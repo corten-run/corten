@@ -11,7 +11,7 @@ import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { checkFileRepresentation, connect, sendEach, start } from "./probe.mjs";
 import { cases, casesFor, selectConnection } from "./requests.mjs";
-import { differences, historicalPlan, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
+import { differences, historicalPlan, IMPORT_MAP_REMOVED, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
 const COLLECTION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -263,6 +263,10 @@ function checkedRelease(root, identity, expectedCollectionId) {
       casesCompared.push(name);
     }
   }
+  // Markers are read when some answer differs, as one does when the import map went: a release
+  // with it and a candidate without it is that declared change, the other way round is not.
+  const importMap = markers && markers[0].hash !== null && markers[1].hash === null;
+  assert.ok(!markers || markers[1].hash === null || markers[0].hash !== null, "the candidate's pages have an import map its release's do not");
   let next = 0;
   for (const { file, expect } of plan) {
     const row = Object.fromEntries(SIDES.map((side) => {
@@ -307,7 +311,7 @@ function checkedRelease(root, identity, expectedCollectionId) {
     probes,
     sameProbe,
     ...(mixed && { connectionComparison: "Unsuffixed slots compare the tag on hyper and the candidate on Corten's native connection; the tag cannot run the -own slots." }),
-    casesCompared, buildMarkerDifferences, notCompared, readings: count,
+    casesCompared, buildMarkerDifferences, ...(importMap && { importMap: IMPORT_MAP_REMOVED }), notCompared, readings: count,
   };
   const files = Object.fromEntries(SIDES.map((side) => [side,
     Object.fromEntries([...accepted[side]].map(([file, bytes]) => [file, sha256(bytes)]))]));

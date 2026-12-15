@@ -17,7 +17,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
+import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, IMPORT_MAP_REMOVED, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
 import { HSTS, cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -950,25 +950,52 @@ test("intentional release wire differences cannot hide unrelated headers or body
 });
 
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
-  function markPages(paths, alter = (text) => text) {
+  // `mapped` names the sides whose pages carry an import map, as builds did before scripts
+  // imported Corten's modules by URL.
+  function markPages(paths, alter = (text) => text, mapped = ["base", "head"]) {
     for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
       const asset = `/corten/${digit.repeat(12)}/corten.js`;
       const shell = digit.repeat(16);
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
-      const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
+      const withMap = mapped.includes(side);
+      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
       for (const name of ["page", "prefill-f32", "prefill-f64"]) {
         const file = join(paths[side], "answers", `${name}.http`);
         const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
         const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
           : page.replace("</head>", `${buildMarkers}</head>`);
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`;
+        const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${body}`;
         writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured);
       }
     }
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
-  assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
+  const report = releaseReport(at.root, RELEASE);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page"]);
+  assert.equal(report.importMap, undefined);
+  // A release with the import map and a candidate without it: the declared change, and the pages
+  // compare equal once the map, its hash and the length it took are out.
+  const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
+  const removed = releaseReport(unmapped.root, RELEASE);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page"]);
+  assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
+  // Not the other way round: a candidate that brings a map back is not the declared change.
+  const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
+  assert.throws(() => releaseReport(remapped.root, RELEASE), /import map its release's do not/);
+  for (const alter of [
+    // A hash left in script-src, or the map's tag left in the page, is not the change.
+    (text) => text.replace("script-src 'self';", "script-src 'self' 'sha256-left';"),
+    (text) => text.replace("<script type=\"module\"", '<script type="importmap">{"imports":{}}</script><script type="module"'),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, ["base"]) });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page: (unexplained wire difference|.*import map)/);
+  }
   const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
   assert.throws(identical.seal, /page: identical probes produced different answers/);
