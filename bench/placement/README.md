@@ -113,19 +113,20 @@ The kit writes the workload's header mask to `plan/mask.json`. An older plan may
 identity, not a change in the work of serving the request: the same code writes the same
 number of bytes. A plan cannot mask it. Instead, before comparing each reply or computing
 its body digests, the kit checks the final header block for at most one `corten-shell` field.
-Its value must be exactly 16 lowercase hexadecimal digits. With that header, a document
-with a `<head>` must have exactly one `<meta name="corten-shell" content="...">` there,
-before `</head>`, with the same value. A partial without a head may send the header alone.
-A missing, misplaced or repeated tag, even a copy in a script, or a tag without a matching
-header stops the comparison.
+Its value, K, must be exactly 16 lowercase hexadecimal digits. For comparisons across
+binaries and body digests the kit substitutes 16 zeros for K in that field and in every
+exact occurrence of `<meta name="corten-shell" content="K">` in that answer's body.
+Without the header it changes no body bytes. A tag with any other value or spelling,
+the key elsewhere, interim headers and trailers stay as received.
 
-One running server must return the same original key whenever the kit repeats the request,
-including A and A-again and each reply in a batch. Only for comparing binaries and taking
-body digests does the kit substitute 16 zeros for those digits in the header and head tag.
-It keeps the raw headers and body unchanged. The same rule applies to the unpadded check,
-verification of every pad, pilots, A/As and changes, including every reply in a batch.
-It does not replace other occurrences of the value, interim headers or trailers.
-An answer without a shell key compares as before.
+Both answers get the same treatment. Every other body byte still counts, so moving,
+adding or dropping a tag on one side fails the padded check or shows up in the difference
+between commits. The kit need not decide whether either answer is well-formed HTML.
+
+Raw captures stay intact. A and A-again must have identical raw bodies and the same
+original key. The key must also stay fixed within each batch, including each start's
+batch in the two-start mask proof. The same comparison applies to the unpadded check,
+verification of every pad, pilots, A/As and changes.
 
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.

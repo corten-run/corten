@@ -1309,8 +1309,8 @@ establish a general ranking.
          still next to each other in order; that each placement of one build has a SHA-256 no
          other placement of that build has (base and head at one pad may be one binary, when the
          change compiles to the same code); and that each answers the workload's requests as the unpadded binary does: status, headers but
-         `Date`, and body as received, after the kit [checks and normalizes the shell key](bench/placement/README.md#shell-key)
-         that changes with each relink. A plan can mask no body bytes and only the header values
+         `Date`, and body as received, after the kit [normalizes each answer's own shell key](bench/placement/README.md#shell-key)
+         in the final header and exact copies of Corten's tag. A plan can mask no body bytes and only the header values
          it names, each one that differs between two starts of one binary (a keyed
          `ETag`). A header value the workload's cost depends on, as `kept`'s depends on `Age`, is
          masked for that comparison only if it can differ between starts, and is then checked

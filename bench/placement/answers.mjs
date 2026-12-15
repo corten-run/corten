@@ -195,7 +195,12 @@ function finalLine(raw) {
 }
 
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
-const startHeads = (heads) => Buffer.from(JSON.stringify(heads.map((raw) => raw.toString("base64"))) + "\n");
+function startHeads(heads) {
+  // Both capture and replay check the raw keys within this one server's batch.
+  const keys = heads.map(raw => comparisonBytes(raw, Buffer.alloc(0), []).key);
+  if (new Set(keys).size > 1) refuse("corten-shell changed between replies in one start");
+  return Buffer.from(JSON.stringify(heads.map((raw) => raw.toString("base64"))) + "\n");
+}
 const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
 const validStartRun = (run) => /^sealed-v1-[0-9a-f-]{36}$/.test(run);
 const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
@@ -249,33 +254,13 @@ export function replayStarts(dir, w, wire, run) {
   else getStarts(w.mask, captures, w.status);
 }
 
-// A relink with a pad changes the executable hash in the key. Match only the tag Corten
-// emits, never a copy of the key elsewhere. Latin1 keeps one character per byte.
+// A relink changes the executable hash in the key. Match page.rs's exact bytes
+// wherever they occur, without interpreting HTML. Latin1 keeps one character per byte.
 const shellPlaceholder = "0000000000000000";
+const shellTag = key => `<meta name="corten-shell" content="${key}">`;
 function comparisonBody(body, key) {
-  if (!body.includes("<")) return body;
-  const bytes = body.toString("latin1");
-  const head = /<head(?:\s[^<>]*)?>/i;
-  let at;
-  for (const match of bytes.matchAll(/<meta\s[^<>]*/gi)) {
-    const tag = match[0];
-    if (!/\sname\s*=\s*["']?corten-shell(?=["'\s/]|$)/i.test(tag)) continue;
-    if (at !== undefined) refuse("duplicate corten-shell meta tag");
-    if (!key || tag !== `<meta name="corten-shell" content="${key}"` || bytes[match.index + tag.length] !== ">")
-      refuse("corten-shell meta tag is malformed or does not match the final header");
-    at = match.index;
-  }
-  if (at === undefined) {
-    if (key && head.test(bytes)) refuse("document has a corten-shell header but no shell meta tag");
-    return body;
-  }
-  // Count copies even in scripts, but never accept a string or comment as the tag.
-  const prefix = bytes.slice(0, at).replace(/<!--[\s\S]*?-->|<(script|style|title|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
-  if (!head.test(prefix) || at >= bytes.search(/<\/head\s*>/i) || /<!--|<(?:script|style|title|template|body)\b|<[^>]*$/i.test(prefix))
-    refuse("corten-shell meta tag is not markup in the document head");
-  const copy = Buffer.from(body);
-  copy.write(shellPlaceholder, bytes.indexOf(key, at), "ascii");
-  return copy;
+  if (!key) return body;
+  return Buffer.from(body.toString("latin1").replaceAll(shellTag(key), shellTag(shellPlaceholder)), "latin1");
 }
 
 /**
@@ -356,7 +341,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
   const answers = {}, open = [], headers304 = request && status === 304 ? [] : undefined;
-  const keys = new Map();
+  const keys = new Map(), originalBodies = [];
   try {
     for (const [i, name] of captureNames.entries()) {
       const port = i === 2 ? bport : aport;
@@ -379,6 +364,9 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
         if (keys.has(port) && keys.get(port) !== compared.key)
           refuse(`corten-shell changed between replies on port ${port}`);
         keys.set(port, compared.key);
+        if (name === "A") originalBodies.push(body);
+        if (name === "A-again" && !originalBodies[i].equals(body))
+          refuse(`two answers of A differ in their bodies: ${join(dir, "A*.body")}`);
         heads.push(compared.headers);
         bodies.push(compared.body);
       }
@@ -390,7 +378,6 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
     }
     const { A, B } = answers, again = answers["A-again"];
     if (!A.headers.equals(again.headers)) refuse(`two answers of A differ in their headers after the mask: ${join(dir, "A*.headers")}`);
-    if (!A.body.equals(again.body)) refuse(`two answers of A differ in their bodies: ${join(dir, "A*.body")}`);
     const headers = await difference(A.fd, B.fd, A.headers, B.headers, diffSeconds), same = A.body.equals(B.body);
     const da = sha256(A.body), db = sha256(B.body), na = A.body.length, nb = B.body.length;
     const line = same ? `bodies same: ${na} bytes, sha256 ${da}` : `bodies differ: ${na} and ${nb} bytes, sha256 ${da} and ${db}`;
