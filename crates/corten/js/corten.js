@@ -268,19 +268,35 @@ const queryAll = (root, selector) => (root instanceof Element ? elementOwn.query
 /** Each element's parsed `data-on`, until the attribute changes. @type {WeakMap<Element, { source: string, list: Binding[] }>} */
 const parsed = new WeakMap();
 
+/**
+ * The parse of each `data-on` text seen lately, shared by the elements that carry it: rows cloned
+ * from one template carry the same text, so 10,000 new rows parse it once. Emptied when it holds
+ * {@link SOURCES} texts, so texts that each name their own values do not pile up.
+ * @type {Map<string, { source: string, list: Binding[] }>}
+ */
+const bySource = new Map();
+
+/** Distinct `data-on` texts {@link bySource} holds before it starts again. */
+const SOURCES = 512;
+
 /** @param {Element} el */
 function bindings(el) {
   const source = attrOf(el, "data-on") ?? "";
   let entry = parsed.get(el);
   if (!entry || entry.source !== source) {
-    entry = { source, list: parseOn(source) };
-    for (const b of entry.list) {
-      /** @type {string[]} */
-      const extra = [];
-      if (b.args.some(takes("f"))) extra.push(FORMAT);
-      if (b.args.some(takes("~"))) extra.push(FIELD);
-      if (extra.length) needs.set(b, [b.module, ...extra]);
-      if (b.type === PROGRESS) load(UPLOAD);
+    entry = bySource.get(source);
+    if (!entry) {
+      entry = { source, list: parseOn(source) };
+      for (const b of entry.list) {
+        /** @type {string[]} */
+        const extra = [];
+        if (b.args.some(takes("f"))) extra.push(FORMAT);
+        if (b.args.some(takes("~"))) extra.push(FIELD);
+        if (extra.length) needs.set(b, [b.module, ...extra]);
+        if (b.type === PROGRESS) load(UPLOAD);
+      }
+      if (bySource.size >= SOURCES) bySource.clear();
+      bySource.set(source, entry);
     }
     parsed.set(el, entry);
   }
