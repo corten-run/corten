@@ -616,7 +616,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
       if (!obj(report)) return `the ${name} part left no report`;
       const results = join(work, "results");
       const run = regular(join(results, "run-id")).trim();
-      if (!/^sealed-v1-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
+      if (!/^sealed-v[12]-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
       if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
       const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;

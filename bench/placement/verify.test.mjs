@@ -240,7 +240,7 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   // Two starts of the base, and then one placement, base-p1, whose comparison asks A twice and B
   // once: five requests for the page, each with the same header names. A request with a client's
   // own User-Agent or Accept could be answered otherwise than the one the comparison makes.
-  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const runId = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
   const mask = [{ header: "x-nonce" }];
   const workload = { name: "plain", status: 200, request: { path: "/page", headers: ["X-Plan: 1"] }, mask };
   const planned = (work) => writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [workload] }));
@@ -426,7 +426,7 @@ test("verify.sh takes no answer of another status than the plan's as evidence fo
 
 test("verify.sh and turns.sh take complete batches and use both starts' last reply in the mask proof", LINUX, async (t) => {
   const request = { method: "POST", body: "ok", batch: 3, path: "/page", headers: [] };
-  const runId = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const runId = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
   const workload = { name: "plain", status: 200, request, mask: [{ header: "x-nonce" }] };
   const before = (work) => {
     writeFileSync(join(work, "plan", "plan.json"), JSON.stringify({ workloads: [workload] }));

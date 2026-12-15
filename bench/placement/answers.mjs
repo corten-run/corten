@@ -217,24 +217,25 @@ function startManifest(replies, status) {
   return Buffer.from(JSON.stringify(slots) + "\n");
 }
 const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
-const validStartRun = (run) => /^sealed-v1-[0-9a-f-]{36}$/.test(run);
+const validStartRun = (run) => /^sealed-v2-[0-9a-f-]{36}$/.test(run);
 const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
 
 // Fixed-width digests keep the header/body boundary in the one seal verify.sh saves.
 const getStartDigest = (raw, body) => sha256(sha256(raw) + sha256(body));
 
-function getStarts(mask, captures, status) {
+function getStarts(mask, captures, status, headersOnly = false) {
   const bad = problems(mask);
   if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
   const [x, y] = captures.map(([file, sum]) => {
     if (!file.endsWith(".raw-headers")) refuse("expected a GET start's .raw-headers file");
-    const raw = regularBytes(file), body = regularBytes(file.slice(0, -".raw-headers".length) + ".body");
-    if (getStartDigest(raw, body) !== sum) refuse(`${file} and its body are not what its start recorded`);
+    const raw = regularBytes(file);
+    const body = headersOnly ? undefined : regularBytes(file.slice(0, -".raw-headers".length) + ".body");
+    if ((headersOnly ? sha256(raw) : getStartDigest(raw, body)) !== sum) refuse(`${file} does not match what its start recorded`);
     const { code } = checkedFinal(raw, body);
     if (status !== undefined && code !== String(status)) refuse(`${file} does not have the planned status ${status}`);
     return { raw, body };
   });
-  if (!x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
+  if (!headersOnly && !x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
   const why = starts(mask, x.raw.toString("latin1"), y.raw.toString("latin1"));
   if (why.length) refuse(why.join("; "));
 }
@@ -272,7 +273,7 @@ export function replayStarts(dir, w, wire, run) {
   if (logged.length !== 1 || logged[0] !== record) refuse("verify.log does not confirm the saved two-start mask proof");
   const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
   if (wire) wireStarts(w, wire, captures);
-  else getStarts(w.mask, captures, w.status);
+  else getStarts(w.mask, captures, w.status, run?.startsWith("sealed-v1-"));
 }
 
 // A relink changes the executable hash in the key. Match page.rs's exact bytes
@@ -343,7 +344,7 @@ export const VERDICT = { same: "answers: same", expected: "answers: differ only 
 
 /** The one form of a handoff: these keys in this order, as JSON.stringify writes them, and a newline. */
 const sealOf = ({ outcome, diff, bodies, wire, headers304, verification, placement, repeat }) => Buffer.from(`${JSON.stringify({ outcome, diff, bodies, wire, headers304, verification, placement, repeat })}\n`);
-const validVerification = (v) => typeof v === "string" && /^sealed-v1-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
+const validVerification = (v) => typeof v === "string" && /^sealed-v[12]-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
 const captureNames = ["A", "A-again", "B"];
 
 /**
@@ -448,7 +449,7 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
+export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, run = verification?.split(" ")[0], status } = {}) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
   if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
@@ -469,8 +470,11 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
   if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
   if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
-  // Older handoffs leave repeat out. New ones bind each raw reply, before any
-  // cross-binary normalization. A bodyless 304 repeats its key, not its Date.
+  // The expected verification pair or placement receipt picks the format, not
+  // the handoff. Standalone comparisons have no run ID.
+  if (run && run.startsWith("sealed-v2-") !== (h.repeat !== undefined))
+    return "the repeat proof does not match this run's seal version";
+  // A bodyless 304 repeats its key, not its Date.
   const count = wire?.replies ?? 1;
   if (h.repeat !== undefined) {
     if (!Array.isArray(h.repeat) || h.repeat.length !== 2 ||
@@ -585,7 +589,7 @@ async function main([mode, say, ...a]) {
       binaries = a.splice(-3).slice(1);
     if (["compare", "compare-wire", "compare-get", "verified"].includes(mode) && a.at(-2) === "--verification") {
       verification = a.splice(-2)[1];
-      if (!validVerification(verification)) refuse("invalid verification binary pair");
+      if (!validVerification(verification) || (mode !== "verified" && !verification.startsWith("sealed-v2-"))) refuse("invalid verification binary pair");
     } else if (["compare", "compare-wire", "compare-get"].includes(mode) && a.at(-2) === "--placement") {
       placement = a.splice(-2)[1];
       if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");

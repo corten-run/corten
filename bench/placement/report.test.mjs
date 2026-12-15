@@ -788,10 +788,15 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
-function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain") {
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain", body) {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const repeat = body === undefined ? undefined : [[sha(body)], [sha(body)]];
+  if (repeat) {
+    digest = sha(body).slice(0, 16);
+    for (const name of ["A", "A-again"]) put(join(dir, `${name}.body`), body);
+  }
   const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
-  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement }) + "\n";
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement, repeat }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
   return `turns: ${workload}: handoff sha256 ${sha(seal)}\n`;
 }
@@ -884,9 +889,9 @@ one change-plain 1 "$RES/p001" 1
   }
 });
 
-test("new known GET reports require post-stop answer and mask seals but historical GET reports still read", () => {
+for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own verification, placement and mask seals`, () => {
   const at = join("change-plain", "p001", "answers");
-  const runId = `sealed-v1-${RUN}`;
+  const runId = `sealed-v${v2 ? 2 : 1}-${RUN}`, body = v2 ? "hello world!" : undefined;
   const bins = new Set();
   const hash = (b) => createHash("sha256").update(b).digest("hex");
   const headers = (nonce, status = "200 OK", key = "0123456789abcdef") =>
@@ -896,11 +901,11 @@ test("new known GET reports require post-stop answer and mask seals but historic
   let starts;
   const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
-    const sum = raw => hash(hash(raw) + hash("ok"));
+    const sum = v2 ? raw => hash(hash(raw) + hash("ok")) : hash;
     starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
     put(join("verify", "start-2.raw-headers"), head2);
-    for (const i of [1, 2]) put(join("verify", `start-${i}.body`), "ok");
+    if (v2) for (const i of [1, 2]) put(join("verify", `start-${i}.body`), "ok");
     put(join("verify", "starts.txt"), starts(head1, head2));
     put("verify.log", starts(head1, head2));
     for (const s of r.schedule) {
@@ -909,7 +914,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
       const receipt = join(path, "..", "placement.txt");
       const original = readFileSync(join(res, receipt), "utf8");
       const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
-      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope);
+      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope, "plain", body);
       put(join(path, "confirmed.txt"), confirmed);
       const answer = confirmed.trim().slice(-64);
       const csv = readFileSync(join(res, path, "..", "counts-plain.csv"));
@@ -920,7 +925,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
     const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
     for (const b of bins) {
       const side = b.replace(/-p\d+$/, "");
-      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", body));
     }
   } });
   const marked = report(dir);
@@ -943,7 +948,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
   tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
   const maskProof = join("verify", "starts.txt");
   tamper(maskProof, "", "not the ordered mask proof");
-  tamper(join("verify", "start-2.body"), "no", "its start recorded");
+  if (v2) tamper(join("verify", "start-2.body"), "no", "its start recorded");
   const headerFile = join("verify", "start-2.raw-headers");
   for (const [second, run, message] of [
     [head1, runId, "two starts"],
@@ -1001,6 +1006,21 @@ test("new known GET reports require post-stop answer and mask seals but historic
   const targetLog = join("verify", `${target}.log`), targetHandoff = join("verify", target, "answers", "handoff.json");
   const targetBodies = join("verify", target, "answers", "bodies.txt");
   const savedLog = readFileSync(join(dir, targetLog)), savedHandoff = readFileSync(join(dir, targetHandoff)), savedBodies = readFileSync(join(dir, targetBodies));
+  const mixed = JSON.parse(savedHandoff);
+  if (v2) {
+    delete mixed.repeat;
+    put(join("verify", target, "answers", "A-again.body"), "hello world?");
+  } else {
+    mixed.repeat = [[hash("hello world!")], [hash("hello world!")]];
+    for (const name of ["A", "A-again"]) put(join("verify", target, "answers", `${name}.body`), "hello world!");
+  }
+  const seal = JSON.stringify(mixed) + "\n";
+  put(targetHandoff, seal);
+  put(targetLog, `turns: plain: handoff sha256 ${hash(seal)}\n`);
+  const mismatch = report(dir);
+  assert.equal(mismatch.exit, 2);
+  has(mismatch.json.refused, `${target}: the repeat proof does not match this run's seal version`);
+  if (v2) put(join("verify", target, "answers", "A-again.body"), "hello world!");
   // Bodies, verdict, and difference are identical. Moving just a genuine donor seal and its
   // matching stop confirmation must fail on the binary pair, not on incidental body bytes.
   put(targetLog, readFileSync(join(dir, "verify", `${donor}.log`)));
@@ -1039,7 +1059,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
   const missing = report(dir);
   assert.equal(missing.exit, 1);
   has(missing.json.problems["change-plain"], "confirmed.txt");
-  writeFileSync(id, `sealed-v2-${RUN}\n`);
+  writeFileSync(id, `sealed-v3-${RUN}\n`);
   has(report(dir).json.refused, "run-id is not a run's id");
   assert.equal(report(results()).exit, 0);
 });
@@ -1069,18 +1089,26 @@ test("declarative replay checks the generated script and sealed batch count for 
   has(old.json.refused, "did not seal the declared wire request and reply count");
 });
 
-for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "placement" : "legacy"} seals requires original headers and successful raw turns`, () => {
+for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exact 304 report with ${version} seals requires original headers and successful raw turns`, () => {
+  const marked = version !== "legacy", v2 = version.startsWith("v2");
   const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
   const sha = b => createHash("sha256").update(b).digest("hex");
   const rawHeaders = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
   const empty = sha("").slice(0, 16), bodies = `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`;
-  const runId = marked ? `sealed-v1-${RUN}` : RUN;
+  const runId = marked ? `sealed-v${v2 ? 2 : 1}-${RUN}` : RUN;
   const digest = name => Buffer.from(name.padEnd(32, ".")).toString("hex");
   const wire = marked ? answerProof({ request, status: 304, mask: [] }) : wireProof(request);
   const evidence = (put, a, { verification, placement } = {}) => {
+    const missing = version === "v2 missing repeat" && a === join("change-plain", "p001", "answers");
+    const keys = ["0123456789abcdef", "fedcba9876543210"];
+    const heads = ["A", "A-again", "B"].map((name, i) => {
+      const raw = missing && i < 2 ? rawHeaders.replace("\r\n\r\n", `\r\ncorten-shell: ${keys[i]}\r\n\r\n`) : rawHeaders;
+      put(join(a, `${name}.raw-headers`), raw);
+      return sha(raw);
+    });
+    const repeat = v2 && !missing ? [[sha("")], [sha("")]] : undefined;
     const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies),
-      wire, headers304: Array(3).fill(sha(rawHeaders)), verification, placement }) + "\n";
-    for (const name of ["A", "A-again", "B"]) put(join(a, `${name}.raw-headers`), rawHeaders);
+      wire, headers304: heads, verification, placement, repeat }) + "\n";
     for (const [file, text] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(a, file), text);
     return sha(seal);
   };
@@ -1117,6 +1145,11 @@ for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "p
     },
   });
   const good = report(dir);
+  if (version === "v2 missing repeat") {
+    assert.equal(good.exit, 1);
+    has(good.json.problems["change-plain"], "p001: the repeat proof does not match this run's seal version");
+    return;
+  }
   assert.equal(good.exit, 0, good.md);
   const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
   writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");

@@ -52,7 +52,7 @@ export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run,
   if (sealed && !seal) throw new Error("placement.txt did not record its answer seal");
   if (sealed && !counts) throw new Error("placement.txt did not record its counts seal");
   const placement = sealed ? sha256(head.join("\n") + "\n") : null;
-  return { A, B, bytes, seal, placement, counts, started: started[1], ended: ended[1], seq, c, i };
+  return { A, B, bytes, run, seal, placement, counts, started: started[1], ended: ended[1], seq, c, i };
 }
 
 // The digest is not an attestation: it binds the closed CSV to its slot and answer handoff.

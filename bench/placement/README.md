@@ -140,13 +140,15 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
-Older handoffs without `repeat` still rely on capture for that equality.
+The run ID sets the rule for every verification and placement handoff. A
+`sealed-v2-` run requires `repeat` in each one. A historical `sealed-v1-` run
+refuses that field and still relies on capture for that equality.
 
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
-only for masked workloads with a wire or sealed GET proof. Use the original kit
-for masked GET starts that sealed only the headers.
+only for masked workloads with a wire or sealed GET proof. For `sealed-v1-`
+GET starts it checks the original header-only seals, not the bodies.
 
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
@@ -561,7 +563,7 @@ step is one of the commands above with its output in the pair's `log/`:
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    body recorded for the pair's base.
 
-   New `run-id` values start with `sealed-v1-`, and every placement records and must match that
+   New `run-id` values start with `sealed-v2-`, and every placement records and must match that
    same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
    digests as well as the run. After the timed child exits successfully, the placement receipt
    binds the closed counts file to that same slot and answer seal. The runner reads the

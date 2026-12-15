@@ -97,7 +97,7 @@ function readPairs(bytes, workerCpus, dir, placement) {
   });
 }
 
-const runIdPattern = /^(?:sealed-v1-)?[0-9a-f-]{36}$/;
+const runIdPattern = /^(?:sealed-v[12]-)?[0-9a-f-]{36}$/;
 
 // New exact-304 measurements retain the same raw log and CSV as other turns.
 // Re-derive the CSV from the expected one warm pair and every counted turn.
@@ -146,7 +146,7 @@ export function read(dir) {
   const runId = text("run-id").trim();
   if (!runIdPattern.test(runId)) refused.push("run-id is not a run's id");
   // The placement records must name this same ID, so a missing sidecar cannot turn a new run into a legacy read.
-  const markedAnswers = runId.startsWith("sealed-v1-");
+  const markedAnswers = runId.startsWith("sealed-");
   const dry = saved.dry ?? null;
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;

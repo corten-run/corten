@@ -515,7 +515,7 @@ test("the final response is its block alone: a line inside it that reads like a 
 test("GET starts compare raw bodies at capture and replay, and seal both originals", LINUX, async t => {
   const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
   const w = { name: "plain", request: { path: "/page", headers: [] }, status: 200, mask: [] };
-  const run = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const run = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
   writeFileSync(plan, JSON.stringify({ workloads: [w] }));
   writeFileSync(script, requestScript(w.request));
   const at = join(dir, "verify");
