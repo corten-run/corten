@@ -52,8 +52,8 @@ pub fn sleep(duration: Duration) -> Sleep {
 /// Waits until `deadline`. See [`sleep`].
 #[track_caller]
 pub fn sleep_until(deadline: Instant) -> Sleep {
-    let state = if worker::here() { State::New } else { State::Tokio { sleep: tokio::time::sleep_until(deadline) } };
-    Sleep { deadline, state }
+    let state = if worker::here() { State::New { deadline } } else { State::Tokio { sleep: tokio::time::sleep_until(deadline) } };
+    Sleep { state }
 }
 
 /// Runs `future` for at most `duration`: its output, or [`Elapsed`] if the time ran out first.
@@ -86,7 +86,6 @@ pin_project_lite::pin_project! {
     /// The future [`sleep`] and [`sleep_until`] return: `()` once its deadline has passed.
     #[must_use = "futures do nothing unless you `.await` or poll them"]
     pub struct Sleep {
-        deadline: Instant,
         #[pin]
         state: State,
     }
@@ -97,43 +96,52 @@ pin_project_lite::pin_project! {
     #[project_replace = Was]
     enum State {
         // Made on a per-core worker, not polled since it was made or its deadline moved.
-        New,
+        New { deadline: Instant },
         // In the queue of the worker that polled it.
-        Queued { entry: worker::Entry },
-        // Off a worker, or polled away from the worker whose queue holds it.
+        Queued { entry: worker::Entry, deadline: Instant },
+        // Off a worker, or polled away from the worker whose queue holds it. Kept once it has
+        // ended, as Tokio's can be moved and waited on again on its own runtime.
         Tokio { #[pin] sleep: tokio::time::Sleep },
-        Done,
+        // Ended in a worker's queue.
+        Done { deadline: Instant },
     }
 }
 
 impl Sleep {
     /// When the wait ends.
     pub fn deadline(&self) -> Instant {
-        self.deadline
+        match &self.state {
+            State::New { deadline } | State::Queued { deadline, .. } | State::Done { deadline } => *deadline,
+            State::Tokio { sleep } => sleep.deadline(),
+        }
     }
 
     /// Whether the deadline has passed.
     pub fn is_elapsed(&self) -> bool {
-        matches!(self.state, State::Done) || Instant::now() >= self.deadline
+        match &self.state {
+            State::Done { .. } => true,
+            State::Tokio { sleep } => sleep.is_elapsed(),
+            State::New { deadline } | State::Queued { deadline, .. } => Instant::now() >= *deadline,
+        }
     }
 
     /// Moves the deadline, earlier or later, even after it has passed. As with Tokio's, the task
     /// that last polled the wait is woken at the new deadline without polling it again first,
     /// unless the wait had ended.
     pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
-        let mut this = self.project();
-        *this.deadline = deadline;
-        match this.state.as_mut().project() {
+        let mut state = self.project().state;
+        match state.as_mut().project() {
             Now::Tokio { sleep } => sleep.reset(deadline),
-            Now::Queued { entry } => {
-                if !entry.reset(deadline.into_std()) {
+            Now::Queued { entry, deadline: queued } => {
+                if entry.reset(deadline.into_std()) {
+                    *queued = deadline;
+                } else {
                     // Not this thread's queue: Tokio's timer once it is next polled.
-                    this.state.as_mut().project_replace(State::New);
+                    state.as_mut().project_replace(State::New { deadline });
                 }
             }
-            Now::New => {}
-            Now::Done => {
-                this.state.as_mut().project_replace(State::New);
+            Now::New { .. } | Now::Done { .. } => {
+                state.as_mut().project_replace(State::New { deadline });
             }
         }
     }
@@ -141,7 +149,7 @@ impl Sleep {
 
 impl std::fmt::Debug for Sleep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Sleep").field("deadline", &self.deadline).finish_non_exhaustive()
+        f.debug_struct("Sleep").field("deadline", &self.deadline()).finish_non_exhaustive()
     }
 }
 
@@ -149,41 +157,31 @@ impl Future for Sleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let this = self.project();
-        let deadline = *this.deadline;
-        let mut state = this.state;
+        let mut state = self.project().state;
         loop {
-            match state.as_mut().project() {
-                Now::Done => return Poll::Ready(()),
-                Now::Tokio { sleep } => {
-                    std::task::ready!(sleep.poll(cx));
-                    state.as_mut().project_replace(State::Done);
-                    return Poll::Ready(());
-                }
-                Now::Queued { entry } => match entry.poll(deadline.into_std(), cx) {
-                    Some(Poll::Ready(())) => {
-                        state.as_mut().project_replace(State::Done);
-                        return Poll::Ready(());
-                    }
+            let next = match state.as_mut().project() {
+                Now::Done { .. } => return Poll::Ready(()),
+                Now::Tokio { sleep } => return sleep.poll(cx),
+                Now::Queued { entry, deadline } => match entry.poll(deadline.into_std(), cx) {
+                    Some(Poll::Ready(())) => State::Done { deadline: *deadline },
                     Some(Poll::Pending) => return Poll::Pending,
                     // Moved off its worker: Tokio's timer from here on. The worker's queue frees
                     // its place when the deadline passes.
-                    None => {
-                        state.as_mut().project_replace(State::Tokio { sleep: tokio::time::sleep_until(deadline) });
-                    }
+                    None => State::Tokio { sleep: tokio::time::sleep_until(*deadline) },
                 },
-                Now::New => {
+                Now::New { deadline } => {
+                    let deadline = *deadline;
                     if Instant::now() >= deadline {
-                        state.as_mut().project_replace(State::Done);
-                        return Poll::Ready(());
+                        State::Done { deadline }
+                    } else {
+                        match worker::Entry::insert(deadline.into_std(), cx.waker().clone()) {
+                            Some(entry) => State::Queued { entry, deadline },
+                            None => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
+                        }
                     }
-                    let next = match worker::Entry::insert(deadline.into_std(), cx.waker().clone()) {
-                        Some(entry) => State::Queued { entry },
-                        None => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
-                    };
-                    state.as_mut().project_replace(next);
                 }
-            }
+            };
+            state.as_mut().project_replace(next);
         }
     }
 }
