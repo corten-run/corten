@@ -121,9 +121,9 @@ It still checks each new capture; the host checks the individual operations agai
 Oracle checks are outside individual primary HTTP latency observations, never a substitute for
 real responses.
 
-Defaults are three passes, a 15-second native warmup, a 30-second calibration and 120-second
-steady admission window, with at most 64 complete cycles and 120 seconds to drain the last
-cycle. A cycle budget exhausted before the window ends is a failure, not an
+Defaults are three passes, a 30-second native warmup (the same as Catalog, Marketplace and
+JSON API), a 30-second calibration and 120-second steady admission window, with at most 64
+complete cycles and 120 seconds to drain the last cycle. A cycle budget exhausted before the window ends is a failure, not an
 invented offered rate.
 
 Rates count actual complete-cycle operations over actual elapsed time including drain, so the

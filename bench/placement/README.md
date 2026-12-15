@@ -83,7 +83,8 @@ that allows content. An exact 304 is the exception: one reply ends at its header
 and the comparison seals two empty bodies. A 304 can carry a representation length in HTTP, but
 this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
 won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
-responses.
+responses. Each wire reply has one header block with CRLF line endings. A bare LF
+cannot end the block early for the mask or shell key check, at capture or on replay.
 The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
 at the message boundary and does not assert that a kept connection would never send later bytes.
 For an exact 304, replay verifies the three captured header blocks against the comparison's
@@ -96,8 +97,11 @@ with each body prefixed by its decimal length and a newline. This keeps even a d
 only in the order or boundaries from passing. The handoff additionally seals the generated
 script's digest and reply count; replay requires that proof for both unpadded verification
 and the placement comparisons. When the plan masks headers, replay also checks the original
-ordered header captures from both starts, bound by their digests in `verify/starts.txt` and
-`verify.log`. The mask must differ at every reply position. Earlier default GET results still
+ordered headers and raw bodies from both starts. Each start's manifest pairs each header
+block with its raw body's SHA-256. The manifest digests are in `verify/starts.txt` and
+`verify.log`. At each reply position the masked values must differ and the raw bodies must
+match across starts. Different positions may have different bodies. Use the original kit
+for older batches with header-only manifests. Earlier default GET results still
 use their saved verdicts; this does not re-prove their two-start mask check.
 
 No saved result is rewritten. An archived run that used an opaque Lua script can still be
@@ -107,6 +111,39 @@ request as intended.
 
 The kit writes the workload's header mask to `plan/mask.json`. An older plan may also contain
 `mask.sed`; the current kit does not read it. Leave saved plans and their evidence unchanged.
+
+<a id="shell-key"></a>**The shell key.** Corten hashes the running executable into a page's
+`corten-shell` key. Even relinking the same code with a pad changes it. The value is build
+identity, not a change in the work of serving the request: the same code writes the same
+number of bytes. A plan cannot mask it. Each final header block the kit reads, including
+at startup and on replay, may have at most one `corten-shell` field. Its value, K, must
+be exactly 16 lowercase hexadecimal digits. A final block with this field cannot have
+folded lines (a continuation beginning with space or tab). The kit refuses the reserved 16-byte marker
+`{corten-shell-1}` anywhere in the raw final block or body, even without a key. This way
+a literal value cannot pass for a replaced key. When the two executable SHA-256s
+differ, the kit substitutes that marker for K in the field and in every
+exact occurrence of `<meta name="corten-shell" content="K">` in that answer's body.
+Without the header it changes no body bytes. A tag with any other value or spelling,
+the key elsewhere, interim headers and trailers stay as received.
+
+Both answers get the same treatment. Every other body byte still counts, so moving,
+adding or dropping a tag on one side fails the padded check or shows up in the difference
+between commits. The kit need not decide whether either answer is well-formed HTML.
+
+Equal binary digests mean raw keys and raw bodies, even on different ports. The same
+applies without digest evidence. A difference stays raw in `diff.txt`. After two copies
+of one binary answer alike, `bodies.txt` uses the marker for the separate check against
+other placements: even when base and head are identical, the pads differ.
+
+Raw captures stay intact. At capture, A and A-again must have identical raw bodies
+and the same original key. Replay checks their sealed verdict, not that equality again.
+The key must stay fixed within each batch. Startup requires the same key or no key
+on both starts of one binary, even without a mask. The report rechecks this proof
+only for masked workloads with a wire or sealed GET proof.
+Ordinary GET starts bind only headers; wire starts also bind raw bodies by position.
+See [#3354 The placement kit's GET starts compare headers only, and replay trusts capture for A and A-again being equal](https://github.com/corten-run/corten/issues/3354).
+The same comparison applies to the unpadded check, verification of every pad, pilots,
+A/As and changes.
 
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.
@@ -474,11 +511,13 @@ step is one of the commands above with its output in the pair's `log/`:
    path is replaced; anything `rename` cannot replace, such as a directory, stops the server and
    fails the start. So a server that takes a
    connection and never answers holds neither script, nor a signal it has held off until that
-   request ends, any longer. A release
-   and `main` may answer differently (today they do on `plain`: the page names the runtime's
-   file by a hash of it), and no plan written before the run can say how. So the difference
-   found there is kept as the workload's `expect` for this run, but only as `turns.sh` reports
-   one after both servers ended and nothing accepted on either port when checked (status 4 and
+   request ends, any longer.
+
+   After the [shell key check](#shell-key), the previous head or the release may still
+   answer differently from `main`, for instance when the page names a new runtime URL.
+   Each pair keeps its own difference as the workload's `expect`
+   for this run, but only when `turns.sh` reports one after both servers ended and nothing
+   accepted on either port when checked (status 4 and
    its line `A and B answer differently; both servers ended and nothing accepted on either port
    when checked`): a difference after which a stop fails, is unconfirmed or is cut by a signal
    ends `turns.sh` 1, and leaves the workload not read. `turns.sh` likewise prints a passing
@@ -496,12 +535,10 @@ step is one of the commands above with its output in the pair's `log/`:
    only when its bytes are exactly that form again, so a key given twice is refused; the trend reads
    the outcome, the difference and the bodies line only from files whose bytes have those
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
-   read. For the previous-head pair, a difference in status, headers after the plan's mask,
-   or body instead leaves that workload not read before its pilot; nothing is adopted as an
-   expectation. For the release pair, the difference is kept
-   (`<run dir>/expect-<workload>.txt`), with the two bodies' digests
-   (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
-   reviewed that difference: the run recorded it.
+   read. Each pair keeps `expect-<workload>.txt` for a difference and `bodies-<workload>.txt`
+   for the two bodies' digests, under `<run dir>/` for the release and
+   `<run dir>/previous-head/` for the previous head. If the workload is read with a difference,
+   the row says "answers differ as recorded". Nobody reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
    part it rebuilds the expected schedule from the checked plan and, for the gated part, the
    pilot's result. It checks the saved schedule, then uses the same placement inventory and

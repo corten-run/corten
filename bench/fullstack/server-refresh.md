@@ -16,7 +16,7 @@ prices still show `$US` rather than the narrow `$`. Live Phoenix is unchanged.
 Both Gin apps use [x/crypto v0.61.0](https://pkg.go.dev/golang.org/x/crypto@v0.61.0),
 [x/sys v0.51.0](https://pkg.go.dev/golang.org/x/sys@v0.51.0) and
 [x/text v0.45.0](https://pkg.go.dev/golang.org/x/text@v0.45.0).
-They retain x/net v0.64.0, the exact version the
+Both now use [x/net v0.65.0](https://pkg.go.dev/golang.org/x/net@v0.65.0), the version the
 [deployment test](../workloads/deployments.test.mjs) requires.
 Earlier results keep their measured inputs. This is not a speed comparison.
 

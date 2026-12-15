@@ -12215,9 +12215,35 @@ rules something out.
     December 10. Against `940e4df7f`, `unstaged` read -0.84% to +0.79% (median +0.06%,
     K = 11, A/A resolved), so its lower bound did not flag a rise above +0.5%. For `plain`
     the new client runtime meant a different URL, shell key and CSP hash of the import map.
-    No pilot ran. Keep the matching-answer rule: unlike the release comparison, this pair
-    must not count a change of answer as a step in the cost of serving the same answer.
-    Neither a release pass nor subtracting two rows supplies that reading.
+    The rule then required identical answers against the previous head, so no pilot ran.
+    Neither a release pass nor subtracting two rows supplies that missing reading.
+
+    Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
+    The page's `corten-shell` key now includes a hash of the running executable. Even a
+    padded relink changes the key, so an unmodified comparison would reject `plain` against
+    its own unpadded build before timing. The key's value does not change the work per
+    request: startup hashes the image once and the same path writes 16 digits. The kit
+    [checks the key](../bench/placement/README.md#shell-key) in the final header and
+    refuses folded lines in a block carrying it. Between executables with different
+    SHA-256s it replaces only that answer's own 16 digits
+    with `{corten-shell-1}`, a marker that cannot itself be a key,
+    in the field and every exact copy of `<meta name="corten-shell" content="K">` where K
+    is that key. The kit refuses the marker in a raw final header block or body so a
+    literal cannot pass for a replaced key. Without the field it changes no body bytes.
+    This compares tag count and position like any other bytes without trying to judge
+    HTML. Repeated replies on one server and both starts of one binary must keep the
+    original key or all omit it. Byte-identical binaries compare raw even on different
+    ports. After raw equality the digest for checking against other placements still
+    accounts for their distinct keys. The two-start batch check also requires identical raw
+    bodies at each corresponding position. This is not a plan mask. The captures remain
+    intact.
+
+    For other differences, such as a changed runtime URL, each pair records its own
+    difference and body digests before any turn. Every
+    placement of the change must reproduce them exactly or the workload is unread. Pilots
+    and A/As still compare the pair's base with itself and must answer alike. The row says
+    "answers differ as recorded": the cost may include a change in what was served.
+    A padded binary must still match its own unpadded build after the key check.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -12625,7 +12651,12 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-14, the four-row review against the gated `results/report.json`
+    Last checked: 2026-12-14, the executable hash in `page.rs` at `6f26e38d89`, the
+    [answer fixtures](../bench/placement/answers.test.mjs) for exact shell tag bytes and
+    key stability on one server, and the
+    [trend fixtures](../bench/placement/trend.test.mjs) for separate recorded differences
+    and refusal of a changed placement, without a new placement run;
+    2026-12-14, the four-row review against the gated `results/report.json`
     files at `d4a002f34`, `d970c2478`, `a541d90c3` and `37f18cf8e`, including the last
     run's `previous-head/unstaged-gated` report and its separate `plain` answer check
     for `940e4df7f` against candidate `0b961beb8`;

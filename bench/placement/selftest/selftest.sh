@@ -8,8 +8,8 @@
 #             that answers with a third body of the wrong one's length (wrong.mjs other) must
 #             fail the same way: the expected difference holds the bodies, not their lengths.
 #             And a stand-in that answers with the probe's own body under its own headers
-#             (wrong.mjs same) must fail as a wrong answer does, its diff.txt ending with the
-#             line "bodies same: <N> bytes, sha256 <the probe's>": a difference in the headers
+#             (wrong.mjs same retains its shell key) must fail as a wrong answer does, ending with
+#             "bodies same: <N> bytes, sha256 <the probe's comparison digest>": a difference in the headers
 #             alone holds the body too. plan.mjs must take each diff.txt as an expected one.
 #   failed    a failed request: the request is one the probe answers 404, which both binaries
 #             answer alike, so the answers pass (the status asked of them is 404 here) and the
@@ -82,7 +82,7 @@ for case in "$@"; do
     answers)
         printf '#!/bin/sh\nunset LD_PRELOAD\nexec node %s/selftest/wrong.mjs "$1"\n' "$KIT" >"$out/wrong-bin"; chmod +x "$out/wrong-bin"
         printf '#!/bin/sh\nunset LD_PRELOAD\nexec node %s/selftest/wrong.mjs "$1" other\n' "$KIT" >"$out/other-bin"; chmod +x "$out/other-bin"
-        printf '#!/bin/sh\nunset LD_PRELOAD\nexec node %s/selftest/wrong.mjs "$1" same %s/wrong/answers/A.body\n' "$KIT" "$out" >"$out/same-bin"; chmod +x "$out/same-bin"
+        printf '#!/bin/sh\nunset LD_PRELOAD\nexec node %s/selftest/wrong.mjs "$1" same %s/wrong/answers/A\n' "$KIT" "$out" >"$out/same-bin"; chmod +x "$out/same-bin"
         run "$out/wrong" "$REQ_PATH" "$STATUS" "$out/wrong-bin"; rc=$?
         [ $rc != 0 ] && grep -q "A and B answer differently" "$out/wrong.log" && [ "$(rows "$out/wrong")" = none ] \
             || { tail -5 "$out/wrong.log"; bad "a wrong answer did not stop the placement (exit $rc, rows $(rows "$out/wrong"))"; }
@@ -94,7 +94,8 @@ for case in "$@"; do
             || { tail -5 "$out/other.log"; bad "a third body of the wrong one's length passed the wrong one's difference (exit $rc, rows $(rows "$out/other"))"; }
         echo "answers: under that difference as the expected one, a third body of the same length stopped the placement before any turn (exit $rc, no counts file)"
         run "$out/same" "$REQ_PATH" "$STATUS" "$out/same-bin"; rc=$?
-        body=$out/wrong/answers/A.body; digest=$(sha256sum <"$body"); digest=${digest%% *}
+        body=$out/wrong/answers/A.body
+        digest=$(node "$KIT/selftest/wrong.mjs" digest "$out/wrong/answers/A") || bad "cannot digest the probe's captured answer"
         [ $rc != 0 ] && grep -q "A and B answer differently" "$out/same.log" && [ "$(rows "$out/same")" = none ] \
             && tail -n 1 "$out/same/answers/diff.txt" | grep -qxF "bodies same: $(wc -c <"$body") bytes, sha256 $digest" && taken "$out/same/answers/diff.txt" \
             || { tail -5 "$out/same.log"; bad "the probe's body under other headers did not stop the placement with a diff.txt ending in its bodies same line (exit $rc, rows $(rows "$out/same"))"; }

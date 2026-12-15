@@ -46,6 +46,6 @@ test("both Gin recipes and modules use the reviewed Go builder and x/net version
     assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS ${stage}`, suite);
     const mod = readFileSync(new URL("go.mod", app), "utf8");
     assert.match(mod, /^go 1\.27\.5\r?$/m, suite);
-    assert.match(mod, /^\s*golang\.org\/x\/net v0\.64\.0(?: \/\/ indirect)?\r?$/m, suite);
+    assert.match(mod, /^\s*golang\.org\/x\/net v0\.65\.0(?: \/\/ indirect)?\r?$/m, suite);
   }
 });

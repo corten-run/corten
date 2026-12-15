@@ -5,7 +5,8 @@
 // it can differ between starts, and is then checked separately against the value or range the
 // plan states, not accepted as any number." So every masked header, with a stated range or
 // without, must be shown to differ between two starts of one binary, and one with a range is then
-// also held to it in every answer. Nothing of a body is masked. A mask is the workload's `mask`
+// also held to it in every answer. A plan cannot mask a body. The kit handles the shell key
+// separately (answers.mjs, comparisonBytes). A mask is the workload's `mask`
 // in the plan, a list of { "header": name } with an optional "range": [low, high] (numbers, low
 // under high). The kit takes a range and no single value: a header that two starts must send
 // differently cannot also be one stated value in every answer. Both checks read the final
@@ -15,7 +16,7 @@
 // block's blank line. The comparison masks a header within the final block alone, the block these
 // checks read, and compares an interim block and the trailers with no header masked, though, as
 // in the final block, with each line's CR before its LF taken off and every Date line left out
-// (answers.mjs, masked).
+// (answers.mjs, comparisonBytes).
 //   node mask.mjs starts <mask.json> <headers> <headers>  two starts of one binary: exit 1 unless
 //                                                       each masked header was sent once by both
 //                                                       and differs
@@ -32,6 +33,7 @@ export function problems(mask) {
     const name = typeof m?.header === "string" ? m.header.toLowerCase() : "";
     if (!/^[a-z0-9-]+$/.test(name)) { why.push(`mask: ${JSON.stringify(m?.header)} is not a header name`); continue; }
     if (name === "date") why.push("mask: Date is left out of every comparison and is not masked");
+    if (name === "corten-shell") why.push("mask: corten-shell is checked as a build key, not masked");
     if (seen.has(name)) why.push(`mask: ${name} is named twice`);
     seen.add(name);
     if (Object.keys(m).some((k) => k !== "header" && k !== "range")) why.push(`mask: ${name} has a field other than header and range`);
@@ -117,9 +119,11 @@ const malformed = (name) => `${name}: malformed value in the final response`;
  * whether a range may instead be taken on the plan's word is the rule's to say, not this kit's.
  */
 export function starts(mask, one, two) {
-  if (!mask.length) return [];
   const why = [];
   const first = finalFields(one), second = finalFields(two);
+  // The two starts run one binary, even when the plan masks no headers.
+  if (fieldValues(first, "corten-shell")[0] !== fieldValues(second, "corten-shell")[0])
+    why.push("corten-shell changed between two starts of one binary");
   for (const m of mask) {
     const a = fieldValues(first, m.header), b = fieldValues(second, m.header);
     if (a.includes(null) || b.includes(null)) why.push(malformed(m.header));

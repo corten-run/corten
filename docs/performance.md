@@ -71,31 +71,13 @@ ETag and downstream-readiness exceptions are disclosed in the group contract.
 
 Report these as short-window medians and ranges, with errors, utilization and headroom limits;
 they do not guarantee a finish by 7 am or establish small differences without repeatability.
-These results do not establish whether each adapter, the JIT runtimes in particular, had stopped
-changing by the end of the 10-second warmup, or whether any app's memory and tail latency hold
-over longer runs. The [convergence and soak passes](../bench/marketplace/README.md#convergence-and-soak-passes)
-take screening readings toward those questions outside the nightly; they do not establish
-either. A convergence pass gives a cell a screening reading of throughput, not a certificate
-of steady state: within a stated tolerance from a named window
-to the end (every window within 10% of the tail median, three-window medians within 5%, trend
-within 5%, the onset window's own throughput within 5%, and medians of the first 60 s and of the
-60 s before the tail no more than 5% above the tail median, comparisons between medians, not of
-each window), or not within it at the end. A cell that failed (a failed request, an app that
-stopped, restarted, was replaced or was OOM-killed, or an event stream that could not confirm the
-load) and a cell whose final 60-second median is zero get no reading. Oscillation or drift inside those bounds reads as within
-tolerance, a last-window shift under 10% can go undetected, the onset is resolved to one window, and
-readings at different window lengths are not comparable. k6's raw engine clock and the app
-container's before-and-after inspect are checked only while a pass runs; its saved summary records
-the outcome but cannot re-verify them. A soak reports memory at the start and end and p99 per
-interval as figures, with no criterion for whether they held; only its fixed rate is reported as
-held (sustained in every interval) or not. No report concludes from a pass that a
-timed warmup is long enough: the timed warmup is set only by a separate reviewed change from a
-saved pass that is like-for-like with the rounds it will time (the same commit, adapter images,
-fixture, upstream and k6 images, CPU settings, host CPU, kernel and online CPUs, startup timeout,
-memory limits, encoding, the warmup's 32 users and the same cold start). An adapter change or
-rebuild (a new commit or image of any measured adapter) needs a new pass, as does a runtime or
-framework version change. None has been saved yet, so these results make no claim either way
-about warmth.
+These historical rounds do not establish whether each adapter, the JIT runtimes in particular,
+had stopped changing by the end of the 10-second warmup, or whether any app's memory and tail
+latency hold over longer runs. The convergence and soak passes that took screening readings
+toward those questions have been retired. The four groups with timed load phases (Catalog,
+Localized Marketplace, JSON API and Mixed Production) default to a 30-second warmup ([#1851 Load phases run 15 s after a 10 s warmup, and nothing shows the JIT
+runtimes had reached steady state or that any app's memory holds over time](https://github.com/corten-run/corten/issues/1851));
+that is a longer warmup, not evidence that any runtime has reached steady state.
 Build times, instructions, bytes and interactive timing are not measured by this suite yet.
 The older measurements below remain historical evidence for their own workloads, not v2
 results. The nonlocalized [catalog](../bench/catalog/README.md) remains an optional, separate

@@ -32,18 +32,18 @@
 //              release tag, or a side the kit refuses for its sections, is known before any
 //              turn (a placement no second pad fits, when its own part is built). The two sides'
 //              unpadded binaries are then started once and their answers compared as turns.sh
-//              compares a placement's, under a placement's time limit. A release and `main` may
-//              answer differently, and no plan written before the run can say how, so the
-//              difference found, as turns.sh reports one after both servers ended and nothing
-//              accepted on either port when checked (status 4 and its line), is kept as the workload's expected difference
-//              (<run dir>/expect-<workload>.txt) and every placement of the run must show
-//              exactly it. Nobody reviewed that difference: the run recorded it. Against the
-//              previous head, a difference instead leaves the workload not read. The digests of
-//              the two bodies are kept too (<run dir>/bodies-<workload>.txt). What the check left
-//              is read only as its handoff binds it: the handoff line turns.sh printed after that
-//              stop names answers/handoff.json by its SHA-256, which names the outcome (the same
-//              for status 0, differ for 4) and the SHA-256s of diff.txt and bodies.txt, so a file
-//              put in place of one of them is refused (answers.mjs handoff)
+//              compares a placement's, under a placement's time limit. The same shell key
+//              check and normalization apply here and at every placement (answers.mjs).
+//              Each pair keeps the difference turns.sh reports after both servers ended
+//              and nothing accepted on either port when checked (status 4 and its line) in
+//              expect-<workload>.txt, and both bodies' digests in bodies-<workload>.txt.
+//              Every placement of the change must show exactly that difference. Pilots and
+//              A/As must answer alike. Nobody reviewed the difference: the run recorded it.
+//              The check's files are read only as its handoff binds them: the handoff line
+//              turns.sh printed after that stop names answers/handoff.json by its SHA-256,
+//              which binds the outcome (same for status 0, differ for 4) and the SHA-256s
+//              of diff.txt and bodies.txt, so a file put in place of one of them is refused
+//              (answers.mjs handoff)
 //   plan       <run dir>/plan.json, check.json with those expected differences, and what it
 //              declares (<run dir>/declared.txt)
 //   parts      for each workload its pilot and then its gated part at the K that pilot sizes,
@@ -575,7 +575,6 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     const workload = t.plan.workloads.find((x) => x.name === w);
     const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
-    if (previous && sealed.outcome === "differ") { why[w] = "answers differ from the previous head"; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
     kept[w] = { ...b, diff: differs ? diff : null };
