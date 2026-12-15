@@ -2032,9 +2032,14 @@ impl<M: Middleware> App<M> {
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
             // production page loads it. With the two runtime modules it imports, so it reads
-            // `data-on` and finds a form field as the runtime does.
+            // `data-on` and finds a form field as the runtime does. Its import of `corten` is the
+            // runtime's URL, as a page has no import map, so it shares the page's runtime.
+            static DEV_JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let dev_js = DEV_JS.get_or_init(|| {
+                crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| crate::runtime_path().to_string()))
+            });
             for (path, source) in [
-                ("/corten/dev.js", crate::DEV_JS),
+                ("/corten/dev.js", dev_js.as_str()),
                 ("/corten/on.js", crate::DEV_ON_JS),
                 ("/corten/field.js", crate::DEV_FIELD_JS),
             ] {

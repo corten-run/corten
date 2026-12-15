@@ -732,7 +732,8 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-store");
-    assert!(script.contains(r#"import { ready } from "corten";"#), "{script}");
+    // It imports the page's runtime by its URL, as there is no import map to name it.
+    assert!(script.contains(&format!(r#"import {{ ready }} from "{}";"#, crate::runtime_path())), "{script}");
     // And the runtime's modules it imports, as written.
     for (path, export) in [("/corten/on.js", "export function parseOn("), ("/corten/field.js", "export function field(")] {
         let (status, headers, script) = call_with(router.clone(), "GET", path, None, None).await;
