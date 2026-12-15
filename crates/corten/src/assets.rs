@@ -597,12 +597,13 @@ impl Assets {
         }
         // Every script imports Corten's modules by URL, so a page needs no import map, an inline
         // script a strict `script-src 'self'` refuses: the runtime at its own versioned URL, the
-        // others relative to the script, as their URLs carry the version these files make.
+        // others relative to the script, as their URLs carry the version these files make. That is
+        // every module served, the static directory's own (`app.js`) as well as `scripts/`.
         for (url, body) in sources.iter_mut() {
-            let Some(depth) = url.strip_prefix("scripts/").filter(|u| u.ends_with(".js")).map(|u| u.matches('/').count() + 1)
-            else {
+            if !(url.ends_with(".js") || url.ends_with(".mjs")) {
                 continue;
-            };
+            }
+            let depth = url.matches('/').count();
             let Ok(text) = std::str::from_utf8(body) else { continue };
             let up = "../".repeat(depth);
             let linked = crate::script::link(text, |name| match name {
@@ -2521,7 +2522,11 @@ mod tests {
             anchor: &0,
         };
         let helper = ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
-        let assets = Assets::build_with(vec![helper], &[READER], &[], "/assets").unwrap();
+        // A module of the static directory's own, outside scripts/ (card-market's app.js).
+        let app = ("app.js".to_string(), Bytes::from_static(b"import { ready } from \"corten\";\nimport \"corten/events\";\n"));
+        let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
+        let text = ("notes.txt".to_string(), Bytes::from_static(b"import \"corten\";"));
+        let assets = Assets::build_with(vec![helper, app, module, text], &[READER], &[], "/assets").unwrap();
         let body = |path: &str| {
             #[cfg(feature = "compress-rust")]
             let body = assets.files[path].body.identity();
@@ -2540,6 +2545,10 @@ mod tests {
             )
         );
         assert_eq!(body("scripts/lib/helper.js"), format!("import{{keep as k}}from\"{runtime}\";export const x=k;"));
+        assert_eq!(body("app.js"), format!("import {{ ready }} from \"{runtime}\";\nimport \"{EVENTS}\";\n"));
+        assert_eq!(body("lib/x.mjs"), format!("export {{ patch }} from '{runtime}';"));
+        // Only modules are linked.
+        assert_eq!(body("notes.txt"), "import \"corten\";");
     }
 
     /// `corten/views` is mapped only for an app with a view, though `tsc` sees `rows()` and
