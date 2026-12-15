@@ -695,10 +695,11 @@ pub fn view_of(
                         (None, Target::Text, _) => format!("text({at}, {value});"),
                         // `fill` (`many`) leaves an element with no class attribute alone when the
                         // switch is off, which is most rows of a new list: a toggle reads the class
-                        // list first.
+                        // list first. The value is made a boolean once, so a new row and a kept one
+                        // treat a value that is not one alike.
                         (None, Target::Class(token), _) if many => format!(
-                            "if ({value} || {}) {{ const e = {at}; const c = {}; if (!c.toggle({token:?}, {value}) && !c.length) {}; }}",
-                            attr_call(&at, &h.tag, "hasAttribute", "\"class\""),
+                            "{{ const e = {at}; const on = !!{value}; if (on || {}) {{ const c = {}; if (!c.toggle({token:?}, on) && !c.length) {}; }} }}",
+                            attr_call("e", &h.tag, "hasAttribute", "\"class\""),
                             classes("e", &h.tag),
                             attr_call("e", &h.tag, "removeAttribute", "\"class\"")
                         ),
