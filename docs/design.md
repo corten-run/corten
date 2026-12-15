@@ -14993,10 +14993,11 @@ rules something out.
     absolute module URLs, which every browser resolves with no map. Nothing reads a format of
     Corten's own ([Rule 10](#rule-standard-formats)).
 
-    What it costs: nothing a request; it saves bytes. Every answer that carries the app's policy
-    loses the hash from `script-src` (54 bytes), and a page loses the map as well (89 bytes for a
-    map naming only the runtime, so 143 an uncompressed page and 86 a zstd one). A script that
-    imports a module carries its URL in place of
+    What it costs: nothing a request; it saves bytes and a little work. Every answer that carries
+    the app's policy loses the hash from `script-src` (54 bytes), and a page loses the map as well
+    (89 bytes for a map naming only the runtime, so 143 an uncompressed page and 86 a zstd one),
+    which a page no longer writes or compresses: 80 instructions fewer an uncompressed page and
+    3,123 fewer (1.5%) a zstd one. A script that imports a module carries its URL in place of
     its name, a few bytes more in a file the browser caches for a release. Startup scans each
     module's text once (not measured; one pass over bytes the server already holds). A served
     script differs from its source where it names a module: a debugger shows the URL where the
@@ -15011,8 +15012,10 @@ rules something out.
     runtime).
 
     Stands on: measured (the Request Cost probe's answers on `248c6e9059` and `efa731f169`: of
-    84, 26 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
-    markers; INSTRUCTIONS; js-framework-benchmark's CSP check, in Chrome
+    114, 33 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
+    markers; the hosted Request Cost plan on the same two, under callgrind, three windows a side:
+    `page` 28,525 to 28,445 instructions a request, `page-browser` 209,265 to 206,142, 80 of 109
+    cases down, none up by more than 0.15% and no allocations up; js-framework-benchmark's CSP check, in Chrome
     159.0.8154.58 on 2026-12-15: the keyed Corten entry served this way loads, adds 1,000 rows and
     reports no violation, and the same entry with the import map reports one and adds none);
     platform (browsers
