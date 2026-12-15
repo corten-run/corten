@@ -7503,13 +7503,15 @@ rules something out.
     negotiation and the envelope are the ones native screens already read.
 
     What it costs: nothing for an app whose scripts do not import it. `corten/read` is a module
-    of its own, as `corten/keys` is, in the import map and preloaded only for apps whose listed
-    scripts import it, so the runtime is the same bytes (43,395, 15,341 with gzip, 13,846 with
-    brotli, on `dea1788d2` and on `4eb3d62d1`) and so is every other app's import map. In an app
-    that imports it, each page's import map names it
-    (`,"corten/read":"/assets/<version>/scripts/corten-read.js"`, 60 bytes, 4 to 9 once the page
-    is compressed), and the pages whose scripts import it preload it (a 77-byte
-    `<link rel="modulepreload">`). The module is 767 bytes, 493 with gzip and 413 with brotli,
+    of its own, as `corten/keys` is, served and preloaded only for apps whose listed scripts
+    import it, so the runtime is the same bytes (43,395, 15,341 with gzip, 13,846 with brotli, on
+    `dea1788d2` and on `4eb3d62d1`) and so is every other app's page. In an app that imports it,
+    each script that does names the module's URL in place of `corten/read`
+    (`../scripts/corten-read.js`, 15 bytes more, in a file the browser caches for a release),
+    and the pages whose scripts import it preload it (a 77-byte `<link rel="modulepreload">`).
+    When this Choice was made each page's import map named it instead (60 bytes a page, 4 to 9
+    once the page is compressed); pages have had no import map since
+    [Choice 85](#choice-modules-by-url). The module is 767 bytes, 493 with gzip and 413 with brotli,
     which the users of an app that reads download once a release. The server's work is
     unchanged: a `req.screen` page costs 37,950 instructions a request as HTML and 41,211 as a
     data client's JSON on `dea1788d2` and on `4eb3d62d1`, within 0.2 of each other in every run
@@ -14969,6 +14971,53 @@ rules something out.
     2026-12-14 at `edbf1c3e0c`, detached refs and nested helper resolution;
     2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
+
+85. <a id="choice-modules-by-url"></a>**Scripts import Corten's modules by URL; a page has no import map.**
+    A script imports `corten`, `corten/views`, `corten/events`, `corten/keys` and `corten/read` by
+    name, as the guides and the generated types write them, and Corten serves it with each of
+    those names replaced by the module's URL: the runtime's own versioned URL, and the others
+    relative to the script, since the assets' version is in its URL already. `App` does it once
+    at startup for every module it serves (the components' scripts and any `.js` or `.mjs` in the
+    static directory), and `script::link` does it for an app that builds its files another way.
+    Only a specifier written as a string after `from`, `import` or `import(` is a name to replace;
+    one a script computes is not, and fails in the browser as a bare name does.
+
+    The standard for naming modules this way is the import map (HTML, `<script type="importmap">`),
+    which pages carried until this Choice. It does not fit because a browser reads an import map
+    only inline: a map with `src` is not supported, so the map is an inline script, which a
+    Content Security Policy refuses unless the policy names its hash or a nonce. Corten's own
+    policy named the hash, so its pages passed it, but a stricter policy set outside the app
+    (`script-src 'self'`, a proxy's or a host's, or a benchmark's: js-framework-benchmark's
+    `default-src 'self'` refused every Corten page) did not, and the hash tied the policy to the
+    runtime's version. What leaves Corten is still standard: a script with relative and
+    absolute module URLs, which every browser resolves with no map. Nothing reads a format of
+    Corten's own ([Rule 10](#rule-standard-formats)).
+
+    What it costs: every answer with a policy loses the hash from `script-src` (54 bytes), and a
+    page loses the map (PAGE_BYTES). A script that imports a module carries its URL in place of
+    its name, a few bytes more in a file the browser caches for a release. Startup reads each
+    module's text once, LINK_COST. A script is now served as its source is not, so a debugger
+    shows the URL where the source has the name. Code that is not served by Corten, a console
+    or a browser extension, cannot import `corten` by name; it imports the runtime's URL.
+
+    Not chosen: keeping the map and naming its hash (the policy outside the app still refuses
+    it); a nonce on the map (it makes every page's policy differ, so a cached page's would not
+    match, and a policy set outside the app still has no nonce); bundling each script with the
+    runtime (each script would carry its own copy, where now every page shares one cached
+    runtime).
+
+    Stands on: measured (PAGE_EVIDENCE; js-framework-benchmark's CSP check in Chrome 159, the
+    keyed Corten entry with no violation and the earlier page with one); platform (browsers
+    resolve a relative or absolute module URL without a map; an import map with `src` is not
+    supported); reasoned (only a string after `from`, `import` or `import(` names a module, which
+    the scanner tells from a string, a comment, a template or a regular expression); value
+    (a strict policy passes, Values 1 and 2; no new format, Rule 10).
+
+    Revisit when: browsers load an external import map (`<script type="importmap" src>`), or a
+    header can carry one, so a map is no inline script; then the standard fits again.
+
+    Last checked: 2026-12-15, at `LAST_CHECKED`, the watchlist's smoke in Chromium, Firefox and
+    WebKit and card-market's and ui-gallery's, all with no import map.
 
 ## Rules
 

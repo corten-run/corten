@@ -1445,7 +1445,9 @@ deadline, the app's middleware, error pages, security headers and compression ru
 per request, in a fixed order (`corten::middleware`). It is one future of Corten's own; axum's `from_fn`,
 which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Corten writes no inline script: each script it serves imports Corten's modules by URL, linked
 once at startup, so the CSP's `script-src` is `'self'` with no hash. A nonce is made only when something asks for one
-(`req.nonce()` in the layout, or a handler that takes `Nonce`). A session lookup runs only for a
+(`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
+script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
+map names `corten`. A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
