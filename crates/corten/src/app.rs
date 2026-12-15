@@ -530,6 +530,8 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
+    /// [`App::per_core_sockets`].
+    pub sockets: bool,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     #[cfg(test)]
@@ -617,6 +619,7 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
+            sockets: false,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
@@ -706,6 +709,15 @@ impl Server {
     /// See [`App::per_core`] for connection affinity, fallbacks, and blocking work.
     pub fn per_core(mut self) -> Self {
         self.0.per_core = true;
+        self
+    }
+
+    /// [`Server::per_core`], with each worker accepting from a TCP listening socket of its own.
+    /// See [`App::per_core_sockets`] for the trade: an uneven share, and connections waiting in
+    /// those sockets are reset when the server stops.
+    pub fn per_core_sockets(mut self) -> Self {
+        self.0.per_core = true;
+        self.0.sockets = true;
         self
     }
 
@@ -1772,12 +1784,9 @@ impl<M: Middleware> App<M> {
     /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
-    /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
-    /// Each worker accepts from a TCP socket of its own on each address: Corten sets
-    /// `SO_REUSEPORT` on the listener and opens one beside it for each other worker, and the
-    /// system divides new connections among them. A blocked worker holds those given to its
-    /// socket. With [`App::max_connections`] every worker accepts from the one socket, since a
-    /// worker takes its permit before it accepts. A worker yields after at most eight consecutive
+    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
+    /// sockets, including a single HTTPS listener ([`App::per_core_sockets`] gives each a socket
+    /// of its own instead). A worker yields after at most eight consecutive
     /// accepts without waiting, giving its connection tasks a chance to run. If workers cannot
     /// start, Corten warns and serves on the calling runtime. If only the listening socket cannot
     /// be duplicated or registered, workers take turns accepting instead. Router, kept answers, connection
@@ -1786,12 +1795,44 @@ impl<M: Middleware> App<M> {
     /// Shutdown or dropping the serving future stops the TCP sockets [`serve`] opened, even
     /// if workers take turns accepting or a blocked worker still holds a socket. For app-supplied
     /// listeners, a blocked worker can keep Corten's copy listening until it yields; Corten does
-    /// not stop sockets a supervisor might still use, only those it opened beside them.
+    /// not stop sockets a supervisor might still use.
     /// `block_in_place` panics. Move blocking work to `spawn_blocking`.
     /// A pool opened in `main` can wake another runtime for every operation; measure with
     /// production traffic before dividing a pool among workers, opening each on its worker.
     pub fn per_core(mut self) -> Self {
         self.connections.per_core = true;
+        self
+    }
+
+    /// [`App::per_core`], with each worker accepting from a TCP listening socket of its own on
+    /// each address. Corten sets `SO_REUSEPORT` on the listener (one it opened or one the app
+    /// supplied) and opens a socket beside it for each other worker, and Linux divides new
+    /// connections among them by a hash of each connection's addresses. On HttpArena's
+    /// limited-conn load (a new connection every ten requests) this served 7% more requests than
+    /// [`App::per_core`] and took no time spinning on the shared socket's lock, but its p99
+    /// latency was about twice as long (`docs/design.md#choice-per-core`), so it is not the
+    /// default.
+    ///
+    /// The trade: the share is uneven, since connections go by hash and not to an idle worker. A
+    /// worker that blocks holds the connections hashed to its socket, about one in N of the new
+    /// ones for N workers, until it yields. When the server stops, connections waiting in the
+    /// sockets Corten opened are reset: a supervisor or a replacement server keeping the
+    /// listener it supplied gets only those waiting in that one, unless the system migrates them
+    /// (`net.ipv4.tcp_migrate_req=1`). Another process of the same user can join the group by
+    /// binding the address with `SO_REUSEPORT` and take a share. The sockets Corten opens take
+    /// the listener's address, its IPv6-only setting and its bound device (`SO_BINDTODEVICE`),
+    /// and Corten's backlog (1,024, capped by `net.core.somaxconn`); not the listener's backlog,
+    /// `TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`.
+    ///
+    /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
+    /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
+    /// user opened, such as a systemd socket created as root for a service that runs as another
+    /// user, or a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten warns, restores the
+    /// listener's `SO_REUSEPORT` setting, and serves as [`App::per_core`] does. Off Linux this is
+    /// [`App::per_core`].
+    pub fn per_core_sockets(mut self) -> Self {
+        self.connections.per_core = true;
+        self.connections.sockets = true;
         self
     }
 
@@ -2668,8 +2709,14 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
+    // A connection limit takes its permit before the accept, so under one every worker accepts
+    // from the same queue: a worker holding a permit for a queue of its own that stays empty
+    // would keep it from the connections waiting in another's.
+    let queues = connections.sockets && limits.open.is_none();
     match workers(limits.clock.as_deref()) {
-        Ok(workers) => serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare), limits).await,
+        Ok(workers) => {
+            serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare, queues), limits).await
+        }
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
             limits.http.clock = crate::h1::has_clock();
@@ -2684,7 +2731,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     service: S,
     drain: Drain,
     stop: impl Future<Output = ()>,
-    (workers, prepare): (&[tokio::runtime::Handle], PrepareWorkers<L>),
+    (workers, prepare, queues): (&[tokio::runtime::Handle], PrepareWorkers<L>, bool),
     held: Held,
 ) where
     L: Listener,
@@ -2698,10 +2745,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    // A connection limit takes its permit before the accept, so under one every worker accepts
-    // from the same queue: a worker holding a permit for a queue of its own that stays empty
-    // would keep it from the connections waiting in another's.
-    let WorkerPlan { listeners: ready, owned, siblings, watch } = prepare(listeners, workers, watch, held.open.is_none());
+    let WorkerPlan { listeners: ready, owned, siblings, watch } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings };
     for (listener, worker) in ready.into_iter().zip(workers) {
@@ -3030,18 +3074,31 @@ pub(crate) type WorkerTcp<L> = (Vec<Vec<L>>, Vec<std::net::TcpListener>);
 /// the system divides new connections among the queues and wakes one worker for each. A copy of
 /// one descriptor on every reactor woke every worker for each connection, and all but one found
 /// none to accept (#2835). A connection the system gave to a worker's queue waits for that
-/// worker, as its connections do. Without `queues` (a connection limit), or where a listener
-/// cannot be shared that way, every worker registers a copy of its descriptor instead; all are
-/// discarded if one registration fails.
+/// worker, as its connections do. Without `queues` ([`App::per_core_sockets`] not set, or a
+/// connection limit), or where a listener cannot be shared that way, every worker registers a
+/// copy of its descriptor instead; all are discarded if one registration fails.
 #[cfg(target_os = "linux")]
 fn worker_tcp<'a>(
     sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
     workers: &[tokio::runtime::Handle],
     queues: bool,
 ) -> Option<WorkerTcp<tokio::net::TcpListener>> {
+    worker_tcp_with(sockets, workers, queues, sibling)
+}
+
+/// [`worker_tcp`], opening each worker's own socket with `open` (a test fails it).
+#[cfg(target_os = "linux")]
+pub(crate) fn worker_tcp_with<'a>(
+    sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
+    workers: &[tokio::runtime::Handle],
+    queues: bool,
+    open: impl FnMut(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>,
+) -> Option<WorkerTcp<tokio::net::TcpListener>> {
     if queues && workers.len() > 1 {
         let had: Vec<_> = sockets.clone().map(|socket| socket2::SockRef::from(socket).reuse_port().unwrap_or(false)).collect();
-        match register_tcp(sockets.clone(), workers, true) {
+        // A socket opened before one failed is closed with the rest, resetting any connection
+        // the system had already given it in that moment.
+        match register_tcp(sockets.clone(), workers, Some(open)) {
             Ok(registered) => return Some(registered),
             Err(error) => {
                 for (socket, had) in sockets.clone().zip(had) {
@@ -3051,7 +3108,7 @@ fn worker_tcp<'a>(
             }
         }
     }
-    register_tcp(sockets, workers, false)
+    register_tcp(sockets, workers, None::<fn(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>>)
         .map_err(|error| {
             tracing::warn!(%error, "corten: could not register TCP listeners on every worker; sharing accepts instead");
         })
@@ -3062,11 +3119,11 @@ fn worker_tcp<'a>(
 fn register_tcp<'a>(
     sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
     workers: &[tokio::runtime::Handle],
-    own: bool,
+    mut own: Option<impl FnMut(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>>,
 ) -> std::io::Result<WorkerTcp<tokio::net::TcpListener>> {
     use std::os::fd::AsFd;
     use tokio::net::TcpListener;
-    if own {
+    if own.is_some() {
         for socket in sockets.clone() {
             socket2::SockRef::from(socket).set_reuse_port(true)?;
         }
@@ -3080,10 +3137,10 @@ fn register_tcp<'a>(
             sockets
                 .clone()
                 .map(|socket| {
-                    if n == 0 || !own {
+                    let Some(open) = own.as_mut().filter(|_| n > 0) else {
                         return TcpListener::from_std(socket.as_fd().try_clone_to_owned()?.into());
-                    }
-                    let sibling = sibling(socket)?;
+                    };
+                    let sibling = open(socket)?;
                     siblings.push(sibling.try_clone()?);
                     TcpListener::from_std(sibling)
                 })
@@ -3093,17 +3150,25 @@ fn register_tcp<'a>(
     Ok((local, siblings))
 }
 
-/// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with Corten's
-/// [`BACKLOG`].
+/// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with its
+/// IPv6-only setting and bound device, and Corten's [`BACKLOG`]. Without the device, a sibling
+/// of a listener bound to one interface (`SO_BINDTODEVICE`, a VRF, systemd's `BindToDevice=`)
+/// would listen on every interface.
 #[cfg(target_os = "linux")]
-fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
+pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockRef, Socket, Type};
     let addr = socket.local_addr()?;
+    let original = SockRef::from(socket);
     let own = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     own.set_reuse_address(true)?;
     own.set_reuse_port(true)?;
     if addr.is_ipv6() {
-        own.set_only_v6(SockRef::from(socket).only_v6()?)?;
+        own.set_only_v6(original.only_v6()?)?;
+    }
+    // Binding to the device the listener's owner chose needs no privilege beyond theirs; a
+    // failure stops the sibling, and the workers share the listener's queue instead.
+    if let Some(device) = original.device()? {
+        own.bind_device(Some(&device))?;
     }
     own.bind(&addr.into())?;
     own.listen(BACKLOG as i32)?;
