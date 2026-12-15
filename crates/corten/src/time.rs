@@ -693,7 +693,7 @@ mod worker {
         /// ended yet: setting it then would clear the readiness the worker has not read, and
         /// the backstop would not wake. Whatever ends those waits sets it again.
         fn arm(&mut self, next: Instant, now: Instant) {
-            let at = next.max(now + crate::exp::grain(GRAIN));
+            let at = crate::exp::grid(next.max(now + crate::exp::grain(GRAIN)));
             // `at` is after `now`, so a timer that has gone off is set no later.
             if self.armed.is_some_and(|armed| armed <= at) {
                 return;

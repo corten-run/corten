@@ -36,6 +36,22 @@ pub(crate) fn grain(default: Duration) -> Duration {
     }
 }
 
+static GRID_NS: AtomicU64 = AtomicU64::new(0);
+static GRID_ORIGIN: OnceLock<Instant> = OnceLock::new();
+
+/// `CORTEN_EXP_GRID_US`: rounds a worker timer's time up to a multiple of this from a process-wide
+/// origin, so waits due within one step share a wake and an unchanged step is not set again.
+pub(crate) fn grid(at: Instant) -> Instant {
+    match GRID_NS.load(Relaxed) {
+        0 => at,
+        ns => {
+            let origin = *GRID_ORIGIN.get_or_init(Instant::now);
+            let since = at.saturating_duration_since(origin).as_nanos() as u64;
+            origin + Duration::from_nanos(since.div_ceil(ns) * ns)
+        }
+    }
+}
+
 /// Whether Corten's own timers are Tokio's (`CORTEN_EXP_INTERNAL=tokio`).
 pub(crate) fn internal_tokio() -> bool {
     INTERNAL_TOKIO.load(Relaxed)
@@ -146,6 +162,10 @@ pub(crate) fn knobs(builder: &mut tokio::runtime::Builder) {
     let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
     if let Some(n) = read("CORTEN_EXP_EVENT_INTERVAL") {
         builder.event_interval(n);
+    }
+    if let Some(us) = read("CORTEN_EXP_GRID_US") {
+        GRID_ORIGIN.get_or_init(Instant::now);
+        GRID_NS.store(u64::from(us) * 1000, Relaxed);
     }
     if let Some(us) = read("CORTEN_EXP_GRAIN_US") {
         GRAIN_NS.store(u64::from(us) * 1000, Relaxed);
