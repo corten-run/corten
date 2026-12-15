@@ -890,9 +890,9 @@ one change-plain 1 "$RES/p001" 1
   }
 });
 
-function sealedGet(v2, masked = true, header = "x-nonce") {
+function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
   const at = join("change-plain", "p001", "answers");
-  const runId = `sealed-v${v2 ? 2 : 1}-${RUN}`, body = v2 ? "hello world!" : undefined;
+  const runId = `sealed-v${v2 ? 2 : 1}-${options.runId ?? RUN}`, body = v2 ? "hello world!" : undefined;
   const bins = new Set();
   const hash = (b) => createHash("sha256").update(b).digest("hex");
   const headers = (nonce, status = "200 OK", key = "0123456789abcdef") =>
@@ -900,7 +900,10 @@ function sealedGet(v2, masked = true, header = "x-nonce") {
   const head1 = headers(1), head2 = headers(2);
   let firstReceipt;
   let starts;
-  const dir = results({ runId, edit: (p) => { if (masked) p.workloads[0].mask = [{ header }]; }, touch: (res, put, r) => {
+  const dir = results({ ...options, runId, edit: (p) => {
+    options.edit?.(p);
+    if (masked) p.workloads[0].mask = [{ header }];
+  }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
     const sum = v2 ? raw => hash(hash(raw) + hash("ok")) : hash;
     starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? header : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
@@ -910,7 +913,7 @@ function sealedGet(v2, masked = true, header = "x-nonce") {
     put(join("verify", "starts.txt"), starts(head1, head2));
     put("verify.log", starts(head1, head2));
     for (const s of r.schedule) {
-      for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
+      for (const b of sides(s.comparison, s.i, r.P, r.Q, r.balancedPhase)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       const receipt = join(path, "..", "placement.txt");
       const original = readFileSync(join(res, receipt), "utf8");
@@ -928,8 +931,14 @@ function sealedGet(v2, masked = true, header = "x-nonce") {
       const side = b.replace(/-p\d+$/, "");
       put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", body));
     }
+    options.touch?.(res, put, r);
   } });
   return { dir, at, runId, bins, hash, headers, head1, head2, firstReceipt, starts };
+}
+
+function freshResults(options) {
+  const runId = options.part === "pilot" ? RUN : "0f8fad5b-d9cb-469f-a165-70867728950f";
+  return sealedGet(true, false, undefined, { runId, ...options }).dir;
 }
 
 for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own verification, placement and mask seals`, () => {
@@ -1092,12 +1101,15 @@ function progress(dir, id) {
   return `== run ${id}: ${part} ${workload}, plan ${plan}; verify start 07:13:16\n`;
 }
 
-test("direct start replay checks unmasked GET bodies too", () => {
+test("direct replay, report and digest check unmasked v2 GET bodies too", () => {
   const { dir, runId } = sealedGet(true, false);
   const w = JSON.parse(readFileSync(join(dir, "plan", "plan.json"))).workloads[0];
   replayStarts(dir, w, null, runId);
-  writeFileSync(join(dir, "verify", "start-2.body"), "changed");
+  assert.equal(report(dir).exit, 0);
+  assert.equal(recompute(dir).status, 0);
+  writeFileSync(join(dir, "verify", "start-2.body"), "no");
   assert.throws(() => replayStarts(dir, w, null, runId), /its start recorded/);
+  refusedMarker(dir, "its start recorded");
 });
 
 test("replay reads the masked x-run-id as a header name, not a run identity", () => {
@@ -1299,6 +1311,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
     const heads = ["A", "A-again", "B"].map((name, i) => {
       const raw = missing && i < 2 ? rawHeaders.replace("\r\n\r\n", `\r\ncorten-shell: ${keys[i]}\r\n\r\n`) : rawHeaders;
       put(join(a, `${name}.raw-headers`), raw);
+      if (v2) put(join(a, `${name}.body`), "");
       return sha(raw);
     });
     const repeat = v2 && !missing ? [[sha("")], [sha("")]] : undefined;
@@ -1310,6 +1323,18 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   const dir = results({ runId,
     edit: p => { Object.assign(p.workloads[0], { request, status: 304 }); },
     touch: (res, put, r) => {
+      if (v2) {
+        const manifest = JSON.stringify([[Buffer.from(rawHeaders).toString("base64"), sha("")]]) + "\n";
+        for (const i of [1, 2]) {
+          put(`verify/start-${i}.raw-headers`, rawHeaders);
+          put(`verify/start-${i}.body`, "");
+          put(`verify/start-${i}.headers.json`, manifest);
+        }
+        const starts = "two starts of base: every header the plan masks differs between them (none masked)\n" +
+          `starts ${runId} ${sha(JSON.stringify(wire))} sha256 ${sha(manifest)} ${sha(manifest)}\n`;
+        put("verify/starts.txt", starts);
+        put("verify.log", starts);
+      }
       const bins = new Set();
       for (const { comparison, i } of r.schedule) {
         for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
@@ -1347,6 +1372,21 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   }
   assert.equal(good.exit, 0, good.md);
   const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
+  if (v2) {
+    assert.equal(recompute(dir).status, 0);
+    for (const name of ["A", "A-again"]) {
+      const file = join(p, "answers", `${name}.body`);
+      writeFileSync(file, "x");
+      const changed = report(dir), digest = recompute(dir);
+      assert.deepEqual([changed.exit, digest.status, digest.stdout], [1, 1, ""]);
+      has(changed.json.problems["change-plain"], `${name}.body`);
+      rmSync(file);
+      const missing = report(dir), absent = recompute(dir);
+      assert.deepEqual([missing.exit, absent.status, absent.stdout], [1, 1, ""]);
+      has(missing.json.problems["change-plain"], `${name}.body`);
+      writeFileSync(file, "");
+    }
+  }
   writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
   const changed = report(dir);
   assert.equal(changed.exit, 1);
@@ -1469,9 +1509,8 @@ test("sizing refuses a directory in place of a saved evidence file", () => {
 const balanced = (p) => { p.workloads[0].balancedPhase = true; };
 const phase = (bin) => Number(bin.split("-p")[1]) % 64;
 const PHASE_RUN = "12345678-9abc-def0-1234-56789abcdef0";
-let ordinary;
-function phaseSource() {
-  return ordinary ??= results({ part: "pilot", runId: PHASE_RUN, edit: (p) => { p.pilot = { K: 100 }; }, change: (_c, _i, A, B) => (phase(B) - phase(A)) / 200 });
+function phaseSource(make = results) {
+  return make({ part: "pilot", runId: PHASE_RUN, edit: (p) => { p.pilot = { K: 100 }; }, change: (_c, _i, A, B) => (phase(B) - phase(A)) / 200 });
 }
 // Recreate the declared digest from the saved input bytes, without calling the diagnostic.
 function phaseHash(dir) {
@@ -1491,9 +1530,9 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   const two = plan((p) => { p.workloads.push({ ...p.workloads[0], name: "other" }); balanced(p); });
   assert.deepEqual(resolve(two, "pilot", "other").P, pads(100).P);
   assert.throws(() => resolve(two, "pilot", "plain"), /requires phaseFrom/);
-  const phaseFrom = phaseSource(), digest = phaseHash(phaseFrom);
+  const phaseFrom = phaseSource(freshResults), digest = phaseHash(phaseFrom);
   const admitted = (p) => { balanced(p); p.workloads[0].phaseFrom = digest; };
-  const pilot = results({ part: "pilot", edit: admitted, phaseFrom, change: (c, i, A, B) => even()(c, Math.ceil(i / 4)) + (phase(B) - phase(A)) / 500 });
+  const pilot = freshResults({ part: "pilot", edit: admitted, phaseFrom, change: (c, i, A, B) => even()(c, Math.ceil(i / 4)) + (phase(B) - phase(A)) / 500 });
   const z = sizing(pilot, 6);
   assert.equal(z.ok, true, z.lines.join("\n"));
   assert.match(z.lines[0], /30 of 30 blocks read/);
@@ -1506,7 +1545,7 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   assert.deepEqual([pilotPage.json.K, pilotPage.json["pilot-plain"].blocks.length, pilotPage.json["pilot-plain"].placements.length], [30, 30, 120]);
   near(pilotPage.json.pilot.sd, Math.sqrt(30 * 31 / 12) / 10000);
   assert.deepEqual(pilotPage.json.phaseAdmission, {
-    record: digest, run: PHASE_RUN, plan: JSON.parse(readFileSync(join(phaseFrom, "plan", "resolved.json"))).plan,
+    record: digest, run: `sealed-v2-${PHASE_RUN}`, plan: JSON.parse(readFileSync(join(phaseFrom, "plan", "resolved.json"))).plan,
     cpuModel: "Made-up CPU", eligible: true, noSizeThrough: 254,
     counts: [7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6, 7, 6, 6, 6], explained: 1,
     reverified: true, review: pilotPage.json.phaseAdmission.review,
@@ -1518,7 +1557,7 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   try { has(report(pilot).json.refused, "no usable ordinary pilot admission"); } finally { writeFileSync(saved, original); }
 
   const edit = (p) => { admitted(p); p.workloads[0].K = 6; };
-  const run = (touch) => results({ edit, phaseFrom, sizedFrom: pilot, touch, change: (c, i, A, B) => (phase(B) - phase(A)) / 500 + (c === "change-plain" ? Math.ceil(i / 4) / 1000 : 0) });
+  const run = (touch) => freshResults({ edit, phaseFrom, sizedFrom: pilot, touch, change: (c, i, A, B) => (phase(B) - phase(A)) / 500 + (c === "change-plain" ? Math.ceil(i / 4) / 1000 : 0) });
   const dir = run(), got = report(dir);
   assert.equal(got.exit, 0, got.md);
   assert.deepEqual([got.json.balancedPhase, got.json.K, got.json.gated.reading], [true, 6, "pass"]);
@@ -1673,24 +1712,32 @@ const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
 /** A plan in two parts: the workload's K is the pilot's to give. */
 const sized = (p) => { p.workloads[0].K = "pilot"; delete p.workloads[0].sizedFrom; };
 
+test("a fresh plan refuses an eligible legacy sizing pilot before writing work", () => {
+  const options = { part: "pilot", edit: sized, change: even() };
+  for (const pilot of [results(options), sealedGet(false, false, undefined, options).dir]) {
+    assert.equal(sizing(pilot).K, 5);
+    results({ edit: sized, sizedFrom: pilot, refused: /--sized-from.*sealed-v2/ });
+  }
+});
+
 test("a plan in two parts: the gated part takes its K from its pilot, and its readings carry no note", () => {
-  const pilot = results({ part: "pilot", edit: sized, change: even() });
-  const res = results({ edit: sized, sizedFrom: pilot, change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
+  const pilot = freshResults({ part: "pilot", edit: sized, change: even() });
+  const res = freshResults({ edit: sized, sizedFrom: pilot, change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
   const saved = JSON.parse(readFileSync(join(res, "plan", "resolved.json"), "utf8"));
-  assert.deepEqual([saved.K, saved.declaredK, saved.sized.K, saved.sized.from, saved.sized.model, saved.sized.models], [5, "pilot", 5, RUN, "Made-up CPU", ["normal", "smoothed"]]);
+  assert.deepEqual([saved.K, saved.declaredK, saved.sized.K, saved.sized.from, saved.sized.model, saved.sized.models], [5, "pilot", 5, `sealed-v2-${RUN}`, "Made-up CPU", ["normal", "smoothed"]]);
   assert.ok(readFileSync(join(res, "plan", "resolved.sh"), "utf8").includes("SIZED_MODEL='Made-up CPU'\n"));
   const r = report(res);
   assert.equal(r.exit, 0);
-  assert.deepEqual([r.json.gated.reading, r.json.sized.K, r.json.sized.from, r.json.sizedFrom], ["pass", 5, RUN, null]);
-  for (const word of ["`plain`: **pass** (meets +1%).", `K = 5 is the smallest at which the sizing check passes from run ${RUN}: normal 0 failing draws of 200000, smoothed 0 failing draws of 200000, against at most 10000.`]) assert.ok(r.md.includes(word), word);
+  assert.deepEqual([r.json.gated.reading, r.json.sized.K, r.json.sized.from, r.json.sizedFrom], ["pass", 5, `sealed-v2-${RUN}`, null]);
+  for (const word of ["`plain`: **pass** (meets +1%).", `K = 5 is the smallest at which the sizing check passes from run sealed-v2-${RUN}: normal 0 failing draws of 200000, smoothed 0 failing draws of 200000, against at most 10000.`]) assert.ok(r.md.includes(word), word);
   assert.ok(!r.md.includes("not checked by the kit") && !r.md.includes("did not check"));
   // A K given as a number, checked at that K itself from an A/A of this kit on the plan's setup.
-  const aa = results({ part: "pilot", change: even() });
-  const checked = report(results({ sizedFrom: aa }));
+  const aa = freshResults({ part: "pilot", change: even() });
+  const checked = report(freshResults({ sizedFrom: aa }));
   assert.deepEqual([checked.json.gated.reading, checked.json.sized.K, checked.json.sizedFrom], ["pass", 5, "an A/A made up for a test"]);
-  assert.ok(checked.md.includes(`K = 5 is the plan's number (which it says was sized from: an A/A made up for a test), checked at that K itself from run ${RUN}: normal 0 failing draws`));
+  assert.ok(checked.md.includes(`K = 5 is the plan's number (which it says was sized from: an A/A made up for a test), checked at that K itself from run sealed-v2-${RUN}: normal 0 failing draws`));
   // The A/A was read on one CPU model and the run is on another: not the A/A's setup.
-  const moved = report(results({ edit: sized, sizedFrom: pilot, model: "Another CPU" }));
+  const moved = report(freshResults({ edit: sized, sizedFrom: pilot, model: "Another CPU" }));
   assert.equal(moved.exit, 2);
   has(moved.json.refused, 'K was checked from an A/A read on "Made-up CPU", and this run\'s host is "Another CPU"');
 });
@@ -1710,7 +1757,7 @@ test("--sized-from: each result that does not size this plan's K is refused in i
   };
   const refused = (r, word) => { assert.equal(r.status, 1, r.out); assert.ok(r.err.includes(word), `no "${word}" in: ${r.err}`); assert.equal(r.written, false, word); };
   const taken = (r, ...words) => { assert.equal(r.status, 0, r.err); for (const w of words) assert.ok(r.out.includes(w), `no "${w}" in: ${r.out}`); assert.equal(r.written, true); };
-  const pilot = results({ part: "pilot", edit: sized, change: even() });
+  const pilot = freshResults({ part: "pilot", edit: sized, change: even() });
 
   // A plan in two parts: the pilot, eligible, under this plan file and on the files it names.
   taken(resolved(sized, pilot), "K = 5, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000", "gated plain: K = 5 placements (from the pilot, by the sizing rule), R = 2", "inputs: sha256 ");
@@ -1718,25 +1765,25 @@ test("--sized-from: each result that does not size this plan's K is refused in i
   refused(resolved((p) => { sized(p); p.workloads[0].declared = "the same workload in other words"; }, pilot), "not this plan file: the pilot and the gated run are two parts of one plan");
   refused(resolved((p) => { sized(p); p.R = 3; }, pilot), "holds workload plain at R = 2, not plain at R = 3");
   refused(resolved(sized, pilot, { probe: PROBE + "// edited since the pilot\n" }), "the probe, the request script or the expected answer changed since the pilot, and the two parts are one plan");
-  refused(resolved(sized, results({ part: "pilot", edit: sized, change: DRIFT })), "sizes no K for plain: the workload is not read across placements under this plan");
-  refused(resolved(sized, results({ part: "pilot", edit: sized, change: even(), touch: (res) => rmSync(join(res, "pilot-plain", "p007"), { recursive: true }) })), "sizes no K for plain");
-  refused(resolved(sized, results({ part: "pilot", edit: sized, touch: (res) => rmSync(join(res, "run-id")) })), "is not a run's results this kit reads");
+  refused(resolved(sized, freshResults({ part: "pilot", edit: sized, change: DRIFT })), "sizes no K for plain: the workload is not read across placements under this plan");
+  refused(resolved(sized, freshResults({ part: "pilot", edit: sized, change: even(), touch: (res) => rmSync(join(res, "pilot-plain", "p007"), { recursive: true }) })), "sizes no K for plain");
+  refused(resolved(sized, freshResults({ part: "pilot", edit: sized, touch: (res) => rmSync(join(res, "run-id")) })), "is not a run's results this kit reads");
   refused(resolved(sized, pilot, { part: "pilot" }), "a pilot is sized from nothing");
   // A pilot of one workload sizes that workload alone, though another of the same plan file is
   // read on the same files: the plan and its inputs are one, and the workload is not.
   const two = (p) => { sized(p); p.workloads.push({ ...p.workloads[0], name: "other", seed: p.workloads[0].seed + 1 }); };
-  const ofPlain = results({ part: "pilot", edit: two, change: even() });
+  const ofPlain = freshResults({ part: "pilot", edit: two, change: even() });
   taken(resolved(two, ofPlain), "gated plain: K = 5 placements (from the pilot, by the sizing rule)");
   refused(resolved(two, ofPlain, { workload: "other" }), "holds workload plain at R = 2, not other at R = 2");
 
   // A K given as a number: checked at that K itself from an A/A of this kit, on this plan's
   // setup; without one, resolved and said to be unchecked.
-  const aa = results({ part: "pilot", change: even() }), same = () => {};
+  const aa = freshResults({ part: "pilot", change: even() }), same = () => {};
   taken(resolved(same, aa), "K = 5: failing draws of 200000 (seed 1983) against at most 10000: normal 0 (the 5th), smoothed 0 (the 5th): passes", "(the plan's number, which it says was sized from: an A/A made up for a test)");
   assert.ok(!resolved(same, aa).out.includes("not checked by the kit"));
   taken(resolved(same), "K = 5 is not checked by the kit: no --sized-from names results of this kit to check it from");
   // The same medians forty times as wide: K = 5 does not pass.
-  refused(resolved(same, results({ part: "pilot", change: even(40) })), "does not pass K = 5 for plain: the plan takes no K the sizing check does not allow");
+  refused(resolved(same, freshResults({ part: "pilot", change: even(40) })), "does not pass K = 5 for plain: the plan takes no K the sizing check does not allow");
   // An A/A read under another plan sizes this one only on this plan's setup.
   const setup = (edit, word, probe) => refused(resolved(edit, aa, { probe }), `was read on another setup than this plan's: its ${word}`);
   setup((p) => { p.workloads[0].secondCpu = 3; }, "workerCpus differs");
@@ -1752,7 +1799,7 @@ test("--sized-from: each result that does not size this plan's K is refused in i
   // The environment is compared by name, whatever order the two plans write it in; everything
   // else as written, so the same load with its fields in another order is another setup.
   const flags = (...names) => (p) => { p.probe.env = Object.fromEntries(names.map((k) => [k, "1"])); };
-  const flagged = results({ part: "pilot", change: even(), edit: flags("ZSTD_SYS_USE_PKG_CONFIG", "A_FLAG") });
+  const flagged = freshResults({ part: "pilot", change: even(), edit: flags("ZSTD_SYS_USE_PKG_CONFIG", "A_FLAG") });
   taken(resolved(flags("A_FLAG", "ZSTD_SYS_USE_PKG_CONFIG"), flagged), "K = 5: failing draws of 200000 (seed 1983) against at most 10000:", "passes");
   setup((p) => { const { threads, connections, seconds } = p.load; p.load = { seconds, connections, threads }; }, "load differs");
   setup(same, "probe or request script differs", PROBE + "// another probe\n");
@@ -1894,7 +1941,7 @@ test("each threshold the plan declares is stated on its own, and the spread only
 
 test("the trend reads a gated part's report.json as it is written: the change's lower bound against its own threshold", () => {
   // At K = 5 the lower bound is the smallest placement median and the bound the largest.
-  const pilot = results({ part: "pilot", edit: sized, change: even() });
+  const pilot = freshResults({ part: "pilot", edit: sized, change: even() });
   const from = (low) => (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : low + (i - 1) / 1000);
   // What a run holds its report to is here what the test itself knows, not what the report
   // says: the plan file it wrote, the plan's two commits, and the K and the run id the pilot's
@@ -1902,10 +1949,10 @@ test("the trend reads a gated part's report.json as it is written: the change's 
   const p = report(pilot).json, K = p.pilot.sizing.K, run = p.run;
   const of = (res, more) => ({ plan: createHash("sha256").update(readFileSync(join(res, "..", "..", "plan.json"))).digest("hex"), base: EXAMPLE.base, head: EXAMPLE.head, dry: false, K, from: run, ...more });
   // A pilot's report as a run takes it: a pilot part's of the plan, complete, and a dry one's too.
-  assert.deepEqual([p.part, p.workload, p.plan, p.dry, p.exit, p.pilot.sizing.ok, K, run], ["pilot", "plain", of(pilot).plan, false, 0, true, 5, RUN]);
-  const d = report(results({ part: "pilot", edit: sized, dry: {}, change: even() })).json;
+  assert.deepEqual([p.part, p.workload, p.plan, p.dry, p.exit, p.pilot.sizing.ok, K, run], ["pilot", "plain", of(pilot).plan, false, 0, true, 5, `sealed-v2-${RUN}`]);
+  const d = report(freshResults({ part: "pilot", edit: sized, dry: {}, change: even() })).json;
   assert.deepEqual([d.part, d.dry, d.exit, d.pilot.sizing.ok], ["pilot", true, 0, false]);
-  const read = (opts, more = {}) => { const res = results(opts); return reading(0.02, "plain", { report: report(res).json, expect: of(res, more) }); };
+  const read = (opts, more = {}) => { const res = freshResults(opts); return reading(0.02, "plain", { report: report(res).json, expect: of(res, more) }); };
   const pass = read({ edit: sized, sizedFrom: pilot, change: from(0.003) });
   assert.deepEqual([pass.state, pass.text], ["pass", "+0.30% to +0.70%, median +0.50%, K = 5, A/A resolved"]);
   near(pass.lower, 0.003);

@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { regularBytes, workerCpus } from "./answers.mjs";
+import { regularBytes, validStartRun, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -317,6 +317,7 @@ async function main(argv) {
     sized = sizing(sizedFrom, w.K === "pilot" ? undefined : w.K, { balancedPhase: Boolean(w.balancedPhase) });
     console.log(sized.lines.join("\n"));
     if (sized.refused) throw new Error(`${sizedFrom} is not a run's results this kit reads`);
+    if (!validStartRun(sized.run)) throw new Error("--sized-from requires a sealed-v2 run: a fresh run cannot use a legacy sizing reference");
     if (sized.workload !== workload || sized.R !== plan.R) throw new Error(`${sizedFrom} holds workload ${sized.workload} at R = ${sized.R}, not ${workload} at R = ${plan.R}`);
     if (w.K === "pilot" && sized.plan !== sha) throw new Error(`${sizedFrom} was run under plan ${sized.plan}, not this plan file: the pilot and the gated run are two parts of one plan`);
     if (w.K === "pilot" && sized.inputs.sha256 !== list.sha256) throw new Error(`${sizedFrom} was run on inputs ${sized.inputs.sha256}, and this plan's are now ${list.sha256}: the probe, the request script or the expected answer changed since the pilot, and the two parts are one plan`);

@@ -96,7 +96,7 @@ the body lengths and digests in `diff.txt` and `bodies.txt` describe the ordered
 with each body prefixed by its decimal length and a newline. This keeps even a difference
 only in the order or boundaries from passing. The handoff additionally seals the generated
 script's digest and reply count; replay requires that proof for both unpadded verification
-and the placement comparisons. When the plan masks headers, replay also checks the original
+and the placement comparisons. For new runs, replay also checks the original
 ordered headers and raw bodies from both starts. Each start's manifest pairs each header
 block with its raw body's SHA-256. The manifest digests are in `verify/starts.txt` and
 `verify.log`. At each reply position the masked values must differ and the raw bodies must
@@ -140,11 +140,13 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
+For a 304 with repeat proof, both `A.body` and `A-again.body` must exist and be empty.
 The run ID selects the format. New runs use `sealed-v2-`: every verification
 and placement handoff needs this `repeat` proof, as do fresh trend prechecks
 and standalone verification. Replay checks the kit's structured run IDs, not
 words in headers, environment values or other free text. References to other
-parts must use the same generation.
+parts must use the same generation. A fresh plan takes `--sized-from` only from
+a `sealed-v2-` run, even when a legacy pilot is eligible under its own rules.
 
 Legacy runs keep their original checks. Neither `sealed-v1-` nor bare IDs
 prove raw repeat equality on replay. A wholesale rewrite into legacy form
@@ -154,8 +156,8 @@ SHA-256 recorded in the evidence tag binds a published run against such edits.
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
-only for masked workloads with a wire or sealed GET proof. For `sealed-v1-`
-GET starts it checks the original header-only seals, not the bodies.
+for every `sealed-v2-` workload. For older runs it rechecks captures only for masked
+workloads with a wire or sealed GET proof. The `sealed-v1-` GET seals cover headers only.
 
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
@@ -588,7 +590,7 @@ step is one of the commands above with its output in the pair's `log/`:
    response mask and checked wrk script. The initial check refuses effective inputs that differ
    from the plan; the measured turns use those verified header lines. The report refuses changed
    saved headers, mask or status before reading counts. For a declared request, new seals
-   bind the script, reply count, expected status and mask. For either kind with a mask,
+   bind the script, reply count, expected status and mask. For either kind, even without a mask,
    replay checks both stopped starts' captured headers and raw bodies against their seals,
    the planned status and mask, and the matching record in this run's verification log. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require

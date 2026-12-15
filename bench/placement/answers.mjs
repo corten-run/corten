@@ -288,7 +288,7 @@ function startProof(text, w, wire, run, file) {
   return sums;
 }
 
-/** A report without a mask still checks the identities in any retained start records. */
+/** Legacy reports that skip the captures still check identities in retained start records. */
 export function replayStarts(dir, w, wire, run, { checkCaptures = true } = {}) {
   const at = join(dir, "verify");
   const saved = optionalRecord(join(at, "starts.txt"));
@@ -519,12 +519,13 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
       return "the comparison did not seal both repeat answers";
     const [first, again] = h.repeat;
     if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
-    if (status !== 304 || !wire) {
-      for (const name of ["A", "A-again"]) {
-        for (const [i, digest] of first.entries()) {
-          const file = replyFile(join(dir, name), count, i) + ".body";
-          if (sha256(regularBytes(file)) !== digest) return `${file} does not match the repeat seal`;
-        }
+    for (const name of ["A", "A-again"]) {
+      for (const [i, digest] of first.entries()) {
+        const file = replyFile(join(dir, name), count, i) + ".body";
+        const body = regularBytes(file);
+        if (wire && status === 304) {
+          if (body.length) return `${file} must be empty for a 304`;
+        } else if (sha256(body) !== digest) return `${file} does not match the repeat seal`;
       }
     }
   }

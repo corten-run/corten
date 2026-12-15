@@ -994,6 +994,7 @@ test("replay checks the two sealed 304 keys, not Date or the other binary's key"
     const s = sealed({ bodies: `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`,
       form: h => JSON.stringify({ ...h, wire, headers304: heads.map(sha256), repeat }) + "\n" });
     for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
+    if (repeat) for (const name of ["A", "A-again"]) writeFileSync(join(s.dir, `${name}.body`), "");
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
   };
@@ -1012,8 +1013,17 @@ for (const key of ["", firstKey]) test(`a captured 304 seals the repeat ${key ? 
   const result = await compare({ dir, ports, request: REVALIDATE, status: 304, mask: [], say: () => {} });
   assert.deepEqual(JSON.parse(readFileSync(join(dir, "handoff.json"))).repeat, [[sha256(key)], [sha256(key)]]);
   writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
-  const h = checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), { status: 304 });
-  assert.equal(h.bodies.bytes, 0);
+  const replay = () => checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), { status: 304 });
+  assert.equal(replay().bodies.bytes, 0);
+  for (const name of ["A", "A-again"]) {
+    const file = join(dir, `${name}.body`);
+    writeFileSync(file, "x");
+    assert.throws(replay, /\.body.*empty/);
+    rmSync(file);
+    assert.throws(replay, /\.body/);
+    writeFileSync(file, "");
+  }
+  assert.equal(replay().outcome, "same");
   assert.deepEqual(s.requests, Array(3).fill(wireBytes(REVALIDATE, s.port)));
 });
 

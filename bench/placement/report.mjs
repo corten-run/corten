@@ -41,7 +41,7 @@ import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { checkedPlacement, optionalRecord, parseHandoff, recordText, Refusal, regularBytes, replayStarts, runIdPattern, turn } from "./answers.mjs";
+import { checkedPlacement, optionalRecord, parseHandoff, recordText, Refusal, regularBytes, replayStarts, runIdPattern, turn, validStartRun } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
@@ -232,7 +232,7 @@ export function read(dir) {
       regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
     proof = markedAnswers ? answerProof(workload) : wire;
     replayStarts(dir, workload, wire, markedAnswers ? runId : undefined, {
-      checkCaptures: Boolean((wire || markedAnswers) && workload.mask.length),
+      checkCaptures: validStartRun(runId) || Boolean((wire || markedAnswers) && workload.mask.length),
     });
     if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
