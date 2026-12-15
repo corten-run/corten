@@ -158,7 +158,10 @@ SHA-256 recorded in the evidence tag binds a published run against such edits.
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
-for every `sealed-v2-` workload. For older runs it rechecks captures only for masked
+for every `sealed-v2-` workload. At capture and on v2 replay, both GET starts and all
+three answers in each GET handoff need the blank line ending the final headers.
+An interim response's blank line does not count. Trailers may follow the final block.
+For older runs the report rechecks start captures only for masked
 workloads with a wire or sealed GET proof. When replay checks exact 304 starts,
 both bodies must be empty and each header block must pass the same check as at
 capture. The `sealed-v1-` GET seals cover headers only.

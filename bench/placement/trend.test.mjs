@@ -312,10 +312,9 @@ const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "333
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
 function headers304(dir, status) {
-  if (status !== 304) return undefined;
-  const headers = 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n';
+  const headers = status === 304 ? 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n' : "HTTP/1.1 200 OK\r\n\r\n";
   for (const name of ["A", "A-again", "B"]) writeFileSync(join(dir, `${name}.raw-headers`), headers);
-  return Array(3).fill(sha256(headers));
+  if (status === 304) return Array(3).fill(sha256(headers));
 }
 
 function repeatAnswers(dir, status) {

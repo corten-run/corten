@@ -65,7 +65,10 @@ async function serving(answer) {
 }
 /** A server that answers every request with exactly the bytes of head (its status and header lines, CRLF each) and body. */
 async function raw(head, body = "aaaa") {
-  const s = tcp((c) => { let got = Buffer.alloc(0); c.on("data", (d) => { got = Buffer.concat([got, d]); if (got.includes("\r\n\r\n")) c.end(Buffer.concat([Buffer.from(head, "latin1"), Buffer.from(`content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`, "latin1")])); }); c.on("error", () => {}); });
+  return responding(head + `content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`);
+}
+async function responding(bytes) {
+  const s = tcp((c) => { let got = Buffer.alloc(0); c.on("data", (d) => { got = Buffer.concat([got, d]); if (got.includes("\r\n\r\n")) c.end(bytes, "latin1"); }); c.on("error", () => {}); });
   await new Promise((done) => s.listen(0, "127.0.0.1", done));
   return { port: s.address().port, close: () => new Promise((done) => s.close(done)) };
 }
@@ -577,6 +580,41 @@ test("two GET starts require the same raw key or no key even without a mask", ()
   }
 });
 
+test("GET capture and replay need the final blank line, not an interim one or EOF", LINUX, async t => {
+  const cli = join(here, "answers.mjs"), args = [join(here, "example/plan.json"), "plain", join(here, "get.lua")];
+  const hints = "HTTP/1.1 103 Early Hints\r\n\r\n", ok = "HTTP/1.1 200 OK\r\n";
+  for (const [response, valid] of [
+    [ok + "Content-Length: 0\r\n", false],
+    [hints + ok + "Connection: close\r\n", false],
+    [ok + "Connection: close\r\n\r\nok", true],
+    [hints + ok + "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-End: yes\r\n\r\n", true],
+  ]) {
+    const s = await responding(response);
+    t.after(s.close);
+    const prefix = join(fresh(), "start");
+    const start = await new Promise(done => execFile(process.execPath,
+      [cli, "start-get", "verify", String(s.port), ...args, prefix],
+      (e, out, err) => done({ status: e?.code ?? 0, out, err })));
+    const slot = getSlot(prefix);
+    const replay = spawnSync(process.execPath, [cli, "starts-get", "verify", ...args, ...slot, ...slot], { encoding: "utf8" });
+    const dir = fresh(), comparison = compared([s.port, s.port], { dir });
+    if (valid) {
+      assert.equal(start.status, 0, start.err);
+      assert.equal(start.out.trim(), slot[1]);
+      assert.equal(readFileSync(prefix + ".body", "utf8"), "ok");
+      assert.equal(replay.status, 0, replay.stderr);
+      const { seal } = await comparison;
+      assert.equal(handoff(dir, `turns: plain: handoff sha256 ${seal}\n`, "turns: plain", ["same"]).outcome, "same");
+    } else {
+      await refused(comparison, "blank line");
+      assert.ok(!existsSync(join(dir, "handoff.json")));
+      assert.deepEqual([start.status, start.out, replay.status, replay.stdout], [1, "", 1, ""]);
+      assert.match(start.err, /blank line/);
+      assert.match(replay.stderr, /blank line/);
+    }
+  }
+});
+
 test("GET startup refuses duplicate, malformed and folded shell headers at capture and replay", LINUX, async t => {
   const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
   const request = { path: "/page", headers: [] };
@@ -861,6 +899,7 @@ test("replay checks the raw A and A-again bodies against each other and the hand
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     writeFileSync(join(s.dir, "A.body"), first);
     writeFileSync(join(s.dir, "A-again.body"), again);
+    for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\n\r\n");
     return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
   };
   assert.equal(verify(undefined, "aaaa", "bbbb").outcome, "same"); // Historical handoff.

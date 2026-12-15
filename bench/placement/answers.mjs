@@ -192,7 +192,7 @@ export async function capture(port, path, lines, prefix, { bound = 15000 } = {})
       if (r.failed) refuse(`curl could not be run: ${r.failed.message}`);
       if (r.late) refuse(`no whole answer on ${port} within ${bound / 1000} s: curl was stopped`);
       if (r.code !== 0) refuse(`the answer on ${port} could not be taken whole: curl ended with ${r.signal ?? `status ${r.code}`}${r.err.length ? ` (${brief(r.err)})` : ""}`);
-      const raw = whole(head), bytes = whole(body), status = r.out.toString("latin1"), { line, code } = checkedFinal(raw, bytes);
+      const raw = whole(head), bytes = whole(body), status = r.out.toString("latin1"), { line, code } = checkedGet(raw, bytes);
       if (!/^[1-9]\d{2}$/.test(status)) refuse(`curl reported no final status for the answer on ${port}: ${JSON.stringify(status.slice(0, 40))}`);
       if (code !== status) refuse(`curl reported the final status ${status} on ${port}, and the status line of the final response it wrote, ${JSON.stringify(line.slice(0, 80))}, does not say so (${prefix}.raw-headers)`);
       return { raw, body: bytes, status, line };
@@ -215,7 +215,16 @@ function checkedFinal(raw, body) {
     key = field.value;
   }
   if (key && b.lines.some(line => /^[ \t]/.test(line))) refuse("folded header in a final block containing corten-shell");
-  return { line: b?.line ?? "", code: b?.code ?? null, key };
+  return { block: b, key, code: b?.code ?? null };
+}
+
+function checkedGet(raw, body) {
+  const { block } = checkedFinal(raw, body);
+  if (!block?.terminated) refuse("the final GET headers lack a terminating blank line");
+  if (body && block.code !== "304") {
+    try { checkFraming(block.lines, body, { curl: true }); } catch (e) { refuse(e.message); }
+  }
+  return block;
 }
 
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
@@ -241,10 +250,6 @@ const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringi
 
 // Fixed-width digests keep the header/body boundary in the one seal verify.sh saves.
 function getStartDigest(raw, body) {
-  const block = finalBlock(raw.toString("latin1"));
-  if (block && block.code !== "304") {
-    try { checkFraming(block.lines, body, { curl: true }); } catch (e) { refuse(e.message); }
-  }
   return sha256(sha256(raw) + sha256(body));
 }
 
@@ -256,7 +261,7 @@ function getStarts(mask, captures, status, headersOnly = false) {
     const raw = regularBytes(file);
     const body = headersOnly ? undefined : regularBytes(file.slice(0, -".raw-headers".length) + ".body");
     if ((headersOnly ? sha256(raw) : getStartDigest(raw, body)) !== sum) refuse(`${file} does not match what its start recorded`);
-    const { code } = checkedFinal(raw, body);
+    const { code } = headersOnly ? checkedFinal(raw) : checkedGet(raw, body);
     if (status !== undefined && code !== String(status)) refuse(`${file} does not have the planned status ${status}`);
     return { raw, body };
   });
@@ -531,6 +536,12 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
       return "the comparison did not seal both repeat answers";
     const [first, again] = h.repeat;
     if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
+    if (!wire || wire.get) {
+      for (const name of captureNames) {
+        const raw = regularBytes(join(dir, name + ".raw-headers"));
+        try { checkedGet(raw); } catch (e) { return name + ": " + e.message; }
+      }
+    }
     for (const name of ["A", "A-again"]) {
       for (const [i, digest] of first.entries()) {
         const file = replyFile(join(dir, name), count, i) + ".body";

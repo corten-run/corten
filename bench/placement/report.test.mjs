@@ -284,7 +284,7 @@ test("the mask: only named headers, each differing between two starts, one with 
   has(stated([{ header: "age", range: [0, 3] }], trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), "age: sent 0 times, not once");
   assert.deepEqual(stated([{ header: "age", range: [0, 3] }], trailed("Age: 2\r\n", "Age: 9\r\n")), []);
   has(starts([{ header: "age", range: [0, 3] }], trailed("", "Age: 1\r\n"), trailed("", "Age: 2\r\n")), "sent it 0 and 0 times");
-  assert.deepEqual(finalBlock(trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), { line: "HTTP/1.1 200 OK", code: "200", lines: ["HTTP/1.1 200 OK", "Transfer-Encoding: chunked"] });
+  assert.deepEqual(finalBlock(trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), { line: "HTTP/1.1 200 OK", code: "200", lines: ["HTTP/1.1 200 OK", "Transfer-Encoding: chunked"], terminated: true });
   assert.equal(finalBlock(hinted("age: 9\r\n", "age: 2\r\n")).line, "HTTP/1.1 200 OK");
   assert.equal(finalBlock("age: 2\r\n\r\n"), null);
   has(maskProblems([{ header: "age", range: [3, 0] }]), "range");
@@ -796,6 +796,7 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
   if (repeat) {
     digest = sha(body).slice(0, 16);
     for (const name of ["A", "A-again"]) put(join(dir, `${name}.body`), body);
+    if (proof?.get) for (const name of ["A", "A-again", "B"]) put(join(dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\n\r\n");
   }
   const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
   const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement, repeat }) + "\n";
@@ -1129,6 +1130,31 @@ test("resealed 200 GET starts check the final length against the captured body",
   for (const field of ["Content-Length: 3", "Content-Length: 1", "Content-Length: 2\r\nTransfer-Encoding: chunked"]) {
     save(raw(field));
     refusedMarker(dir, "Content-Length");
+  }
+});
+
+test("report and digest refuse a missing final blank line in either GET start or any handoff answer", () => {
+  const { dir, starts, at } = sealedGet(true, false);
+  const incomplete = "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+  const complete = incomplete + "\r\n";
+  const save = (one, two) => {
+    writeFileSync(join(dir, "verify/start-1.raw-headers"), one);
+    writeFileSync(join(dir, "verify/start-2.raw-headers"), two);
+    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(one, two));
+  };
+  save(incomplete, complete);
+  refusedMarker(dir, "blank line");
+  save(complete, incomplete.trimEnd());
+  refusedMarker(dir, "blank line");
+  save(complete, complete);
+  assert.equal(report(dir).exit, 0);
+  for (const name of ["A", "A-again", "B"]) {
+    const file = join(dir, at, name + ".raw-headers"), original = readFileSync(file);
+    writeFileSync(file, incomplete);
+    const r = report(dir), d = recompute(dir);
+    assert.deepEqual([r.exit, d.status, d.stdout], [1, 1, ""]);
+    has(r.json.problems["change-plain"], "blank line");
+    writeFileSync(file, original);
   }
 });
 

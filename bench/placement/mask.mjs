@@ -45,8 +45,8 @@ export function problems(mask) {
 const STATUS = /^HTTP\/[0-9.]+ (\d{3})(?: |$)/;
 
 /**
- * The final response's block of headers as curl -D saves them: { line, code, lines }, its status
- * line, that line's status and its lines from the status line to the blank line that ends it, or
+ * The final response's block of headers as curl -D saves them: { line, code, lines, terminated },
+ * its status line, status, lines and whether its own blank line was received, or
  * null when headers do not start with a status line. A block starts with a status line, at the
  * start of headers or right after the blank line that ends an interim 1xx block, and ends at its
  * own blank line; the first block whose status is not 1xx (or the last, when no block follows a
@@ -56,7 +56,8 @@ const STATUS = /^HTTP\/[0-9.]+ (\d{3})(?: |$)/;
  */
 export function finalBlock(headers) {
   const lines = headers.split(/\r?\n/), s = span(lines);
-  return s && { line: lines[s.at], code: s.code, lines: lines.slice(s.at, s.end) };
+  // The empty string after the last LF is not itself a line: the blank line needs its own LF.
+  return s && { line: lines[s.at], code: s.code, lines: lines.slice(s.at, s.end), terminated: s.end < lines.length - 1 };
 }
 
 /**
