@@ -4698,7 +4698,8 @@ rules something out.
     take; the tested full-queue memory cost or delay to established clients is shown to outweigh
     the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in Choice 79 (Linux 7.0,
+    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in [Choice 79](#choice-per-core) of
+    `6ab6a7d699` and `62de700fb9` (Linux 7.0,
     `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
@@ -14640,13 +14641,14 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, the server-CPU sweep (8 to 56) of main, HttpArena's pinned
-    revision, sockets of their own with 1, 8, 64 and 4,096 accepts a turn and ntex above, the
-    `EPOLLEXCLUSIVE` wake count, and the tests that the worker count chooses the sockets unless
-    the app does, that connections waiting in a worker's socket at shutdown are answered (it
-    fails without emptying the sockets) while those in a supplied listener stay for its
-    supervisor, and that the extra sockets copy the bound device and the IPv6-only setting;
-    also 2026-12-15, the sockets of their own on HttpArena's `limited-conn`,
+    Last checked: 2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`),
+    HttpArena's pinned revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8,
+    64 and 4,096 accepts a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and,
+    at `bced7e8ca7`, the tests that the worker count chooses the sockets unless the app does, that
+    connections waiting in a worker's socket at shutdown are answered (the test fails without
+    emptying the sockets) while those in a supplied listener stay for its supervisor, and that
+    the extra sockets copy the bound device and the IPv6-only setting. 2026-12-15, the sockets
+    of their own on HttpArena's `limited-conn`,
     `baseline`, `async` and `connections-1m` against Corten `6ab6a7d699` with and without the
     change (above), and the Linux tests that each of two workers is given connections, that a
     second server is refused the address, that every socket stops listening at shutdown and that
