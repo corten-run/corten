@@ -458,10 +458,11 @@ impl Policy {
     /// does.
     ///
     /// The request's credentials no longer decide it: an answer to a request with a cookie or
-    /// `Authorization` that reads neither goes out with no `Cache-Control` too, and a shared
-    /// cache may keep and hand it to anyone (RFC 9111 lets one store an answer with no
-    /// `Cache-Control` to a request with a cookie). It is for an app that serves no one signed in,
-    /// or whose every answer is the same for everyone.
+    /// `Authorization` that reads neither goes out with no `Cache-Control` too. A shared cache may
+    /// keep the one to a cookie and hand it to anyone (RFC 9111 lets one store an answer with no
+    /// `Cache-Control` to a request with a cookie); it keeps none to `Authorization` without a
+    /// line that allows it (RFC 9111, section 3.5). It is for an app that serves no one signed
+    /// in, or whose every answer is the same for everyone.
     pub fn without_default_cache_control(mut self) -> Self {
         self.cache_default = false;
         self

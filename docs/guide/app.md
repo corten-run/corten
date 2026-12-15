@@ -2151,7 +2151,7 @@ caching goes out with no `Cache-Control` and caches apply their own rules. One C
 visitor's (it sets a cookie, carries the nonce, drew a form's submit key, or something read a
 `Caller`) is still `private, no-cache`, but the request's credentials no longer decide it: an
 answer to a request with a cookie that reads none of it goes out with no line, and a shared cache
-may keep it.
+may keep it (one to a request with `Authorization` it keeps only when a line allows it).
 
 An answer that is the same for every visitor says so in its type, `Public<..>`:
 
