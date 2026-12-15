@@ -15086,8 +15086,8 @@ rules something out.
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `89018c88bd`, sizes, request cost and the smoke tests; at
-    `6ab6a7d699`, the jsfb entry.
+    Last checked: 2026-12-15 at `89018c88bd`, sizes, request cost and the smoke tests;
+    2026-12-15 at `6ab6a7d699`, the jsfb entry.
 
 ## Rules
 
