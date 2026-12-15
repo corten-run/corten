@@ -1,5 +1,5 @@
-//! Corten's time: [`sleep`], [`sleep_until`], [`timeout`] and [`timeout_at`], on Tokio's
-//! [`Instant`].
+//! Corten's time: [`sleep`], [`sleep_until`], [`timeout`], [`timeout_at`], [`interval`] and
+//! [`interval_at`], on Tokio's [`Instant`], for an app's own waits.
 //!
 //! Anywhere Tokio's timer works these do too, and off a per-core worker they are Tokio's. On a
 //! [per-core worker](crate::App::per_core) on Linux they are the worker's own, as are the timers
@@ -75,6 +75,106 @@ pub fn timeout<F: Future>(duration: Duration, future: F) -> Timeout<F> {
 #[track_caller]
 pub fn timeout_at<F: Future>(deadline: Instant, future: F) -> Timeout<F> {
     Timeout { future, sleep: sleep_until(deadline) }
+}
+
+/// Ticks now and every `period` after. See [`interval_at`].
+///
+/// # Panics
+///
+/// If `period` is zero, and as [`sleep`] does.
+#[track_caller]
+pub fn interval(period: Duration) -> Interval {
+    interval_at(Instant::now(), period)
+}
+
+/// Ticks at `start` and every `period` after it. A tick that comes more than 5 ms late (the task
+/// was busy) is followed as [`MissedTickBehavior`] says, [`Burst`](MissedTickBehavior::Burst)
+/// unless set: the ticks it missed come at once. As Tokio's `interval_at`.
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+/// use std::time::Duration;
+/// let start = corten::time::Instant::now();
+/// let mut every = corten::time::interval_at(start, Duration::from_millis(5));
+/// assert_eq!(every.tick().await, start);
+/// assert_eq!(every.tick().await, start + Duration::from_millis(5));
+/// assert!(start.elapsed() >= Duration::from_millis(5));
+/// # });
+/// ```
+///
+/// # Panics
+///
+/// If `period` is zero, and as [`sleep`] does.
+#[track_caller]
+pub fn interval_at(start: Instant, period: Duration) -> Interval {
+    assert!(period > Duration::ZERO, "`period` must be non-zero.");
+    Interval { sleep: Box::pin(sleep_until(start)), period, missed: MissedTickBehavior::Burst }
+}
+
+pub use tokio::time::MissedTickBehavior;
+
+/// The ticks [`interval`] and [`interval_at`] make.
+#[derive(Debug)]
+pub struct Interval {
+    sleep: Pin<Box<Sleep>>,
+    period: Duration,
+    missed: MissedTickBehavior,
+}
+
+impl Interval {
+    /// Waits for the next tick: when it was due.
+    pub async fn tick(&mut self) -> Instant {
+        std::future::poll_fn(|cx| self.poll_tick(cx)).await
+    }
+
+    /// The next tick when it is due, and wakes the task then otherwise.
+    pub fn poll_tick(&mut self, cx: &mut Context<'_>) -> Poll<Instant> {
+        if self.sleep.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+        let due = self.sleep.deadline();
+        let now = Instant::now();
+        let next = if now > due + Duration::from_millis(5) {
+            match self.missed {
+                MissedTickBehavior::Delay => now + self.period,
+                MissedTickBehavior::Skip => {
+                    let behind = (now - due).as_nanos() % self.period.as_nanos();
+                    now + self.period - Duration::from_nanos(behind.try_into().unwrap_or(u64::MAX))
+                }
+                // Burst, and any Tokio adds later.
+                _ => due.checked_add(self.period).unwrap_or_else(|| now + FAR),
+            }
+        } else {
+            due.checked_add(self.period).unwrap_or_else(|| now + FAR)
+        };
+        self.sleep.as_mut().reset(next);
+        Poll::Ready(due)
+    }
+
+    /// Starts again: the next tick is one period from now.
+    pub fn reset(&mut self) {
+        self.reset_at(after(self.period));
+    }
+
+    /// Starts again: the next tick is at `deadline`.
+    pub fn reset_at(&mut self, deadline: Instant) {
+        self.sleep.as_mut().reset(deadline);
+    }
+
+    /// The time between ticks.
+    pub fn period(&self) -> Duration {
+        self.period
+    }
+
+    /// What a late tick is followed by.
+    pub fn missed_tick_behavior(&self) -> MissedTickBehavior {
+        self.missed
+    }
+
+    /// Sets what a late tick is followed by.
+    pub fn set_missed_tick_behavior(&mut self, behavior: MissedTickBehavior) {
+        self.missed = behavior;
+    }
 }
 
 fn after(duration: Duration) -> Instant {

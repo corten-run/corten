@@ -1,7 +1,7 @@
 //! `corten::time`: on a per-core worker waits are the worker's own and end after their deadline;
 //! anywhere else they are Tokio's, paused clock included. Margins are seconds: how late a wait
 //! ends under load is measured, not tested here.
-use crate::time::{sleep, sleep_until, timeout, Instant, Sleep};
+use crate::time::{interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior, Sleep};
 use std::future::Future;
 use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -45,6 +45,45 @@ fn off_a_worker_a_wait_moved_later_or_earlier_ends_at_its_new_deadline() {
     });
 }
 
+/// When each of six ticks was due and came, from the start, for an interval that misses three
+/// ticks after its second: `tick` waits for the next.
+macro_rules! ticks {
+    ($interval:ident, $start:ident) => {{
+        let mut ticks = Vec::new();
+        for n in 0..6 {
+            if n == 2 {
+                tokio::time::sleep(Duration::from_secs(35)).await;
+            }
+            let due = $interval.tick().await;
+            ticks.push(((due - $start).as_secs(), ($start.elapsed()).as_secs()));
+        }
+        ticks
+    }};
+}
+
+#[tokio::test(start_paused = true)]
+async fn off_a_worker_an_interval_ticks_as_tokios_does_however_it_follows_a_late_tick() {
+    for behavior in [MissedTickBehavior::Burst, MissedTickBehavior::Delay, MissedTickBehavior::Skip] {
+        let period = Duration::from_secs(10);
+        let start = Instant::now();
+        let mut ours = interval_at(start, period);
+        ours.set_missed_tick_behavior(behavior);
+        assert_eq!((ours.period(), ours.missed_tick_behavior()), (period, behavior));
+        let ours = ticks!(ours, start);
+        let start = Instant::now();
+        let mut theirs = tokio::time::interval_at(start, period);
+        theirs.set_missed_tick_behavior(behavior);
+        assert_eq!(ours, ticks!(theirs, start), "{behavior:?}");
+    }
+    // Started again, the next tick is a period on.
+    let mut every = crate::time::interval(Duration::from_secs(10));
+    every.tick().await;
+    sleep(Duration::from_secs(3)).await;
+    every.reset();
+    let start = Instant::now();
+    every.tick().await;
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
 /// A wake counter for polling a wait by hand.
 #[derive(Default)]
 struct Count(AtomicUsize);
@@ -212,4 +251,27 @@ fn a_worker_runtime_that_ends_wakes_its_waits_and_they_finish_on_tokios_timer() 
         (woken, queued, start.elapsed() < LATE)
     });
     assert_eq!((woken, queued, ended), (1, 0, true));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_an_interval_ticks_after_each_due_time_on_the_workers_queue() {
+    let (late, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let start = Instant::now();
+            let period = Duration::from_millis(20);
+            let mut every = interval_at(start, period);
+            let mut late = Vec::new();
+            for n in 0..6u32 {
+                let due = every.tick().await;
+                assert_eq!(due, start + period * n);
+                late.push(Instant::now().checked_duration_since(due).expect("never before it is due"));
+            }
+            (late, crate::time::queued_here())
+        })
+    });
+    assert!(late.iter().all(|late| *late < LATE), "{late:?}");
+    // The first tick was due at once and each later one was queued; the next is queued when the
+    // interval is next polled.
+    assert_eq!(queued, (5, 0));
 }
