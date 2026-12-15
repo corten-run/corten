@@ -44,10 +44,11 @@ export function buildOptions(app, root, platform = process.platform) {
   const path = platform === "win32" ? win32 : posix;
   const entry = app === "corten" ? "bench/browser/gen/src/bin/client.js" : `bench/client-heavy/apps/${app}.${["react", "solid"].includes(app) ? "jsx" : app === "remix" ? "tsx" : "js"}`;
   return { absWorkingDir: root, entryPoints: [path.join(root, entry)], bundle: true, format: "esm", minify: true, target: "es2022", write: false, metafile: true,
-    conditions: ["browser", "production"], plugins: ["solid", "svelte", "vue"].includes(app) ? [app] : [], jsx: "automatic",
+    // Corten's page has no import map: `corten-urls` resolves its imports to the files beside the bundle.
+    conditions: ["browser", "production"], plugins: ["solid", "svelte", "vue"].includes(app) ? [app] : app === "corten" ? ["corten-urls"] : [], jsx: "automatic",
     jsxImportSource: app === "react" ? "react" : "remix/component",
     define: { "process.env.NODE_ENV": '"production"', __VUE_OPTIONS_API__: "true", __VUE_PROD_DEVTOOLS__: "false", __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false" },
-    external: app === "corten" ? ["corten", "corten/views"] : [], nodePaths: [path.join(root, "bench/browser/node_modules")], logLevel: "silent" };
+    external: [], nodePaths: [path.join(root, "bench/browser/node_modules")], logLevel: "silent" };
 }
 
 export function documentMarkup(app, workload, screen = "") {
