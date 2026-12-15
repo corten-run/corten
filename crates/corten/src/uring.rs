@@ -9,12 +9,15 @@
 //! **One ring a worker, one enter a turn.** Each worker thread has one ring and one task that
 //! drives it. A connection's task never enters the kernel: a write puts a send on the ring's
 //! submission queue and a read takes what the ring has already received for it. The driver hands
-//! the kernel everything the tasks queued in one `io_uring_enter` (with `GETEVENTS`, which also runs
-//! the receives that completed since the last), takes every completion, wakes the tasks they are
-//! for and goes behind them in the run queue, so what those tasks write goes in its next enter.
-//! When nothing is queued and no receive has completed (the kernel's `IORING_SQ_TASKRUN` flag says
-//! so without a system call) the driver waits for the ring's own descriptor to be readable, which the
-//! worker's epoll watches as it watches any other descriptor.
+//! the kernel everything the tasks queued in one `io_uring_enter`, takes every completion, wakes
+//! the tasks they are for and goes behind them in the run queue, so what those tasks write goes in
+//! its next enter. When nothing is queued and no completion waits, the driver waits for the ring's
+//! own descriptor to be readable, which the worker's epoll watches as it watches any other
+//! descriptor. The kernel posts a completion as the worker's thread returns from any system call
+//! (task work), and interrupts the thread's epoll wait to do so, which makes the descriptor
+//! readable. The ring does not defer that work to the next enter (`IORING_SETUP_DEFER_TASKRUN`):
+//! then nothing wakes a worker that waits in epoll for the receives that become pending (Linux
+//! 6.18 and 7.0 wake neither the ring's descriptor nor, past the first, a registered eventfd).
 //!
 //! **Receives.** One multishot receive a connection, armed when it is accepted, takes buffers from
 //! a ring of provided buffers ([`BUFS`] of [`BUF_LEN`] bytes a worker) as data arrives, so a waiting
@@ -35,7 +38,7 @@
 //! flight names it. A ring that ends with operations in flight leaks their memory instead of
 //! freeing what the kernel may still write.
 //!
-//! **Requirements.** Linux 6.1 (`IORING_SETUP_DEFER_TASKRUN`), io_uring allowed (Docker's default
+//! **Requirements.** Linux 6.1 (multishot receives, single issuer), io_uring allowed (Docker's default
 //! seccomp profile blocks it) and a current-thread runtime (a per-core worker). Where any is
 //! missing, [`Stream::new`] gives back the TCP stream as it was, read and written through epoll.
 use std::cell::RefCell;
@@ -174,8 +177,6 @@ impl Ring {
     fn new() -> io::Result<Ring> {
         let uring = IoUring::builder()
             .setup_single_issuer()
-            .setup_defer_taskrun()
-            .setup_taskrun_flag()
             .setup_cqsize(CQ_ENTRIES)
             .build(ENTRIES)?;
         // SAFETY: the layout's size is not zero.
@@ -205,15 +206,14 @@ impl Ring {
         }
         ring.publish();
         if !ring.wakes_epoll()? {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel does not wake epoll for a ring's deferred receives"));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel does not wake epoll for a ring's receives"));
         }
         Ok(ring)
     }
 
-    /// Whether epoll reports the ring's descriptor readable each time a receive completes into
-    /// deferred work, which an idle driver waits for (Linux 6.18 does not: there neither the ring's
-    /// descriptor nor a registered eventfd is woken past the first). A receive on a socket pair,
-    /// two bytes sent one at a time, each looked for with an edge-triggered epoll.
+    /// Whether epoll reports the ring's descriptor readable each time a receive completes, which an
+    /// idle driver waits for. A receive on a socket pair, two bytes sent one at a time, each looked
+    /// for with an edge-triggered epoll.
     fn wakes_epoll(&mut self) -> io::Result<bool> {
         // Its completions are ignored where the driver takes one after the probe.
         const PROBE: u64 = IGNORED;
@@ -308,7 +308,7 @@ impl Ring {
         }
     }
 
-    /// Hands the kernel what is queued and runs the completions it has deferred.
+    /// Hands the kernel what is queued.
     fn enter(&mut self) {
         let queued = self.uring.submission().len() as u32;
         trace!("enter queued={queued}");
@@ -545,8 +545,7 @@ fn ready() -> bool {
             let ring = slot.as_mut().expect("made above");
             if !ring.driving {
                 // The ring's own descriptor, which epoll reports readable (edge-triggered) each time
-                // a receive completes into deferred work, as an eventfd the ring signals is not:
-                // that is signaled for the first only, until completions are posted.
+                // a completion is posted.
                 // SAFETY: a plain system call; the descriptor is owned below.
                 let fd = unsafe { libc::fcntl(ring.uring.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
                 if fd < 0 {

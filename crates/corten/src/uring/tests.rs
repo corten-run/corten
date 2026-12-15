@@ -158,27 +158,6 @@ async fn connections_that_find_no_buffer_receive_into_their_own() {
     }
 }
 
-/// The kernel sets the task-run flag when a receive completes, which is how an idle driver knows
-/// to enter without a system call to ask.
-#[tokio::test]
-async fn a_completed_receive_raises_the_task_run_flag() {
-    let (server, mut client) = pair().await;
-    ringed!(server);
-    // Let the driver take the receive to the kernel and go idle.
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    client.write_all(b"x").await.unwrap();
-    let start = std::time::Instant::now();
-    let raised = loop {
-        let flag = RING.with(|cell| cell.borrow_mut().as_mut().unwrap().uring.submission().taskrun());
-        if flag || start.elapsed() > std::time::Duration::from_secs(2) {
-            break flag;
-        }
-        std::thread::yield_now();
-    };
-    assert!(raised);
-    drop(server);
-}
-
 /// A keep-alive client as the arena entry's build trains with, on its own thread: a GET, a POST
 /// with a length and a chunked POST whose head, chunk and end arrive as separate writes, in turn
 /// on one connection, each answered before the next is sent.
@@ -256,8 +235,8 @@ async fn a_served_connection_answers_requests_whose_bodies_arrive_in_pieces() {
     outcome.unwrap();
 }
 
-/// A ring is made only where epoll reports its descriptor for each receive that completes into
-/// deferred work (the driver's wait); this kernel does, or `Stream::new` gives back the TCP stream.
+/// A ring is made only where epoll reports its descriptor for each receive that completes (the
+/// driver's wait); this kernel does, or `Stream::new` gives back the TCP stream.
 #[tokio::test]
 async fn a_ring_is_made_only_where_epoll_reports_its_receives() {
     let (server, _client) = pair().await;
