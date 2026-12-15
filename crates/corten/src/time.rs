@@ -210,6 +210,9 @@ mod worker {
         QUEUE.with(|queue| {
             let mut queue = queue.try_borrow_mut().ok()?;
             if queue.is_none() {
+                // Polled on the worker's thread but outside its runtime (another executor's
+                // `block_on`): no queue to start, Tokio's timer as anywhere else.
+                tokio::runtime::Handle::try_current().ok()?;
                 match Queue::start() {
                     Ok(started) => *queue = Some(started),
                     Err(error) => {
