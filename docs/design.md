@@ -15014,18 +15014,18 @@ rules something out.
     js-framework-benchmark entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB
     uncompressed and 19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB
     with the handlers runtime, one run each, the same bytes as its server counts them, 58,847 and
-    19,634 bytes against 19,658 and 7,197); measured (REQUEST_COST); measured (the watchlist
+    19,634 bytes against 19,658 and 7,197); measured (instructions a request, callgrind, against `248c6e9059`: by the request-cost probe on a kept connection, `page` 28,525 to 28,492 and `page-browser` 209,266 to 209,132; by `router_cost` in process, the default error page 19,567 to 19,539, a rendered page 20,861 to 20,875 and a kept one 14,778 to 14,508, and the same page saying `<Corten handlers />` 20,880 rendered and 14,568 kept, at `74d661c183`); measured (the watchlist
     smoke's handlers page loads only `handlers.js`, whose `corten` module has only `keep` and
     `ready` and no `<corten-live>`, and a form a script adds and submits there is sent by the
     browser as a document request; a page with a form loads `corten.js` and sends that form as a
-    patch in the same turn, in Chromium, Firefox and WebKit, on SMOKE_COMMIT); value (fewer bytes
+    patch in the same turn, in Chromium, Firefox and WebKit, on `74d661c183`); value (fewer bytes
     for the pages that need fewer features, Values 1, at no cost to the pages that do not say so).
 
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at CHECK_COMMIT, sizes, request cost, the smoke tests and the jsfb
+    Last checked: 2026-12-15 at `74d661c183`, sizes, request cost, the smoke tests and the jsfb
     entry.
 
 ## Rules
