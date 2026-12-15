@@ -256,7 +256,7 @@ docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
 docker run -d --name corten-watchlist -p 18480:8080 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 npm run smoke -- http://localhost:18480
 docker rm -f corten-watchlist
-docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
 docker rm -f corten-watchlist-dev
 docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .

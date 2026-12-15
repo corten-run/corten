@@ -763,7 +763,7 @@ jobs:
       - name: watchlist under corten dev
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' watchlist-dev ')
         run: |
-          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18483/; do sleep 1; done'
           $PLAYWRIGHT_WITH_DOCKER node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
           docker rm -f corten-watchlist-dev

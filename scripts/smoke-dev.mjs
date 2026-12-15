@@ -1,6 +1,7 @@
 // Browser smoke test of `corten dev` live reload: an open page reloads when the server restarts.
 // Usage: node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev [chromium|firefox|webkit]
-// (the watchlist image, run with -e CORTEN_DEV=1 in a container of that name).
+// (the watchlist image, run with -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 in a container of that name,
+// so its /smoke pages are there).
 // Set CORTEN_DEV_BASELINE to a Git revision to replay the parity cases with its dev.js.
 import { chromium, firefox, webkit } from "@playwright/test";
 import { steady } from "./steady.mjs";
