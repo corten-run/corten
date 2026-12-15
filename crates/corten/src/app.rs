@@ -2843,7 +2843,10 @@ impl WorkerPool {
             // Keep creation and destruction of the runtime off the caller's async runtime.
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
-                Box::new(move || match build(n) {
+                Box::new(move || match {
+                    crate::time::on_worker_thread();
+                    build(n)
+                } {
                     Ok(runtime) => {
                         if ready.send(Ok(runtime.handle().clone())).is_ok() {
                             runtime.block_on(async {

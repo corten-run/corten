@@ -116,6 +116,11 @@ zones = ["dep:jiff"]
 [package.metadata.docs.rs]
 all-features = true
 
+# A per-core worker's own timer for corten::time::sleep (timerfd_create, timerfd_settime): the
+# crate Tokio's I/O driver already builds on Linux, so it adds none.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The HTTP/1.1 differential gate and its Tokio adapter.
 hyper = { version = "1.12", default-features = false, features = ["http1", "server"] }
