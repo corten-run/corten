@@ -14993,12 +14993,16 @@ rules something out.
     absolute module URLs, which every browser resolves with no map. Nothing reads a format of
     Corten's own ([Rule 10](#rule-standard-formats)).
 
-    What it costs: every answer with a policy loses the hash from `script-src` (54 bytes), and a
-    page loses the map (PAGE_BYTES). A script that imports a module carries its URL in place of
-    its name, a few bytes more in a file the browser caches for a release. Startup reads each
-    module's text once, LINK_COST. A script is now served as its source is not, so a debugger
-    shows the URL where the source has the name. Code that is not served by Corten, a console
-    or a browser extension, cannot import `corten` by name; it imports the runtime's URL.
+    What it costs: nothing a request; it saves bytes. Every answer that carries the app's policy
+    loses the hash from `script-src` (54 bytes), and a page loses the map as well (89 bytes for a
+    map naming only the runtime, so 143 an uncompressed page and 86 a zstd one). A script that
+    imports a module carries its URL in place of
+    its name, a few bytes more in a file the browser caches for a release. Startup scans each
+    module's text once (not measured; one pass over bytes the server already holds). A served
+    script differs from its source where it names a module: a debugger shows the URL where the
+    source has the name. Code Corten does not serve (a layout's inline script under a nonce, a
+    console's) cannot import `corten` by name; it imports the runtime's URL,
+    `corten::runtime_path()`.
 
     Not chosen: keeping the map and naming its hash (the policy outside the app still refuses
     it); a nonce on the map (it makes every page's policy differ, so a cached page's would not
@@ -15006,17 +15010,21 @@ rules something out.
     runtime (each script would carry its own copy, where now every page shares one cached
     runtime).
 
-    Stands on: measured (PAGE_EVIDENCE; js-framework-benchmark's CSP check in Chrome 159, the
-    keyed Corten entry with no violation and the earlier page with one); platform (browsers
+    Stands on: measured (the Request Cost probe's answers on `248c6e9059` and `efa731f169`: of
+    84, 26 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
+    markers; INSTRUCTIONS; js-framework-benchmark's CSP check, in Chrome
+    159.0.8154.58 on 2026-12-15: the keyed Corten entry served this way loads, adds 1,000 rows and
+    reports no violation, and the same entry with the import map reports one and adds none);
+    platform (browsers
     resolve a relative or absolute module URL without a map; an import map with `src` is not
     supported); reasoned (only a string after `from`, `import` or `import(` names a module, which
     the scanner tells from a string, a comment, a template or a regular expression); value
-    (a strict policy passes, Values 1 and 2; no new format, Rule 10).
+    (a strict policy passes, Values 1 and 2; no new format, [Rule 10](#rule-standard-formats)).
 
     Revisit when: browsers load an external import map (`<script type="importmap" src>`), or a
     header can carry one, so a map is no inline script; then the standard fits again.
 
-    Last checked: 2026-12-15, at `LAST_CHECKED`, the watchlist's smoke in Chromium, Firefox and
+    Last checked: 2026-12-15, at `cd2463f122`, the watchlist's smoke in Chromium, Firefox and
     WebKit and card-market's and ui-gallery's, all with no import map.
 
 ## Rules
