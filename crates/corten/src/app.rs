@@ -4850,7 +4850,10 @@ impl<S: Steps> Layer<S> {
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+        // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
+        // caller needs `private`: the stages settle it.
+        let ready = (!caller || self.policy.cache_default())
+            && self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
         // not replaced by a `304`.
@@ -4879,6 +4882,7 @@ impl<S: Steps> Layer<S> {
             partial: mount.is_none() && (mode != Mode::Document || fetched),
             nonce: nonced,
             dev: self.shared.dev,
+            cache_default: self.policy.cache_default(),
         };
         if drew_key {
             cache::unrepeatable(&mut res);

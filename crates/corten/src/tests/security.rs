@@ -2316,7 +2316,7 @@ fn lines_of(headers: &http::HeaderMap) -> Vec<(String, Vec<u8>)> {
 fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
     use crate::cache::Seen;
     use crate::security::{Applied, NonceSlot, Sources};
-    let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+    let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false, cache_default: true };
     let (mut given, mut left) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
@@ -2370,7 +2370,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
             };
             for kind in LINES_KINDS.into_iter().chain(["unshared-bare"]) {
                 for (taken, swap) in [(false, false), (false, true), (true, false), (true, true)] {
-                    let personal = Seen { credentials: true, caller: true, partial: true, nonce: false, dev: true };
+                    let personal = Seen { credentials: true, caller: true, partial: true, nonce: false, dev: true, cache_default: true };
                     let was = ready(kind, taken, swap, anyone());
                     assert_eq!(ready(kind, taken, swap, personal), was, "{name}, {scope}: {kind}, whoever asked");
                 }
@@ -3187,7 +3187,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                         if page {
                             applied.document(&mut res, csp, false);
                         }
-                        let seen = Seen { credentials: false, caller, partial: false, nonce: false, dev: false };
+                        let seen = Seen { credentials: false, caller, partial: false, nonce: false, dev: false, cache_default: true };
                         crate::cache::settle(&mut res, seen, "/a/path");
                         res
                     };
@@ -3291,4 +3291,59 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     assert!(BesideATag::of(&more).holds());
     let sent = one("nothing", &more);
     assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
+}
+
+/// `Policy::without_headers` and `without_default_cache_control`: a page, an API's text and JSON
+/// and the API's `404` carry no security line and no `Cache-Control`; an answer that sets a cookie
+/// is still `private, no-cache`; under `hsts` that line stays. The default app keeps every line.
+#[tokio::test]
+async fn a_policy_without_headers_or_default_caching_sends_only_the_answer_s_own_lines() {
+    use crate::security::Policy;
+    let app = |policy: Policy| {
+        let routes = Table::new()
+            .route("/", get(|req: Req| async move { req.test_page("Home", html! { <p>"home"</p> }) }))
+            .route("/cookie", get(|| async { ([(header::SET_COOKIE, "a=1; Path=/")], "set") }));
+        App::new(Routes::from(routes))
+            .policy(policy)
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiRates>(crate::Methods::reads(get(|| async { crate::Json(serde_json::json!({ "rate": 1 })) })))
+            })
+            .router()
+    };
+    const SECURITY: [&str; 7] = [
+        "content-security-policy",
+        "x-content-type-options",
+        "x-frame-options",
+        "referrer-policy",
+        "cross-origin-opener-policy",
+        "permissions-policy",
+        "strict-transport-security",
+    ];
+    let send = |router: crate::Router, uri: &'static str, accept: &'static str| async move {
+        let req = Request::get(uri).header("accept", accept).body(Body::empty()).unwrap();
+        router.oneshot(req).await.unwrap()
+    };
+    let bare = app(Policy::new().without_headers().without_default_cache_control());
+    for (uri, accept) in [("/", "text/html"), ("/api/rates", "application/json"), ("/api/missing", "application/json")] {
+        let res = send(bare.clone(), uri, accept).await;
+        for name in SECURITY {
+            assert!(!res.headers().contains_key(name), "{uri}: {name} in {:?}", res.headers());
+        }
+        assert!(!res.headers().contains_key(header::CACHE_CONTROL), "{uri}: {:?}", res.headers());
+        assert!(res.headers().contains_key(header::CONTENT_TYPE), "{uri}");
+    }
+    let res = send(bare.clone(), "/cookie", "text/plain").await;
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache", "it sets a cookie");
+    let hsts = app(Policy::new().without_headers().hsts());
+    let res = send(hsts, "/api/rates", "application/json").await;
+    assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+    assert!(!res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache", "the default stays without the word");
+    let default = app(Policy::new());
+    for (uri, accept) in [("/", "text/html"), ("/api/rates", "application/json")] {
+        let res = send(default.clone(), uri, accept).await;
+        for name in ["content-security-policy", "x-content-type-options", "cross-origin-opener-policy", "cache-control"] {
+            assert!(res.headers().contains_key(name), "{uri}: {name}");
+        }
+    }
 }
