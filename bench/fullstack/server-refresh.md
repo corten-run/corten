@@ -5,6 +5,21 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Fullstack and Live Gin dependencies, 2026-12-15
+
+Future Fullstack builds use [FastAPI 0.168.0](https://pypi.org/project/fastapi/0.168.0/),
+[Bandit 1.16.0](https://hex.pm/packages/bandit/1.16.0) in Phoenix and
+[twitter_cldr 6.15.0](https://rubygems.org/gems/twitter_cldr/versions/6.15.0)
+in Rails. Rails requests the CLDR currency symbol explicitly so French USD
+prices still show `$US` rather than the narrow `$`. Live Phoenix is unchanged.
+
+Both Gin apps use [x/crypto v0.61.0](https://pkg.go.dev/golang.org/x/crypto@v0.61.0),
+[x/sys v0.51.0](https://pkg.go.dev/golang.org/x/sys@v0.51.0) and
+[x/text v0.45.0](https://pkg.go.dev/golang.org/x/text@v0.45.0).
+They retain x/net v0.64.0, the exact version the
+[deployment test](../workloads/deployments.test.mjs) requires.
+Earlier results keep their measured inputs. This is not a speed comparison.
+
 ## Fullstack app dependencies, 2026-12-14
 
 Future builds use updated locks for Next.js, React Router, SvelteKit and
