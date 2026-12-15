@@ -3246,3 +3246,55 @@ fn json_argument_cost() {
         );
     }
 }
+
+/// What `script::link` takes for an import of one of Corten's modules, and what it leaves: each
+/// case's source, then what it links to.
+#[test]
+fn link_replaces_only_a_string_that_names_a_module() {
+    let url = |name: &str| match name {
+        "corten" => Some("/rt.js".to_string()),
+        "corten/views" => Some("./views.js".to_string()),
+        _ => None,
+    };
+    let cases = [
+        // `export .. from`, on one line and across lines.
+        ("export { a } from \"corten\";", "export { a } from \"/rt.js\";"),
+        ("export * from 'corten/views';", "export * from './views.js';"),
+        ("export {\n  a,\n} from \"corten\";", "export {\n  a,\n} from \"/rt.js\";"),
+        // A default and named imports together.
+        ("import x, { y as z } from \"corten\";", "import x, { y as z } from \"/rt.js\";"),
+        // A dynamic import in double or single quotes, or a template with no `${..}`.
+        ("const m = await import(\"corten\");", "const m = await import(\"/rt.js\");"),
+        ("import('corten/views').then(f);", "import('./views.js').then(f);"),
+        ("import(`corten`);", "import(`/rt.js`);"),
+        // A property named `import` or `from` is no keyword.
+        (
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+        ),
+        ("a\n  .import(\"corten\");", "a\n  .import(\"corten\");"),
+        // A template with `${..}` is computed and stays as written; an import inside a template's
+        // `${..}` is skipped with the template, and the startup warning names its string.
+        ("import(`corten/${name}`);", "import(`corten/${name}`);"),
+        ("const t = `${import(\"corten\")}`;", "const t = `${import(\"corten\")}`;"),
+        // After `)` a `/` divides; after `}` it starts a regular expression.
+        ("const q = (a) / 2, s = \"/\";\nimport \"corten\";", "const q = (a) / 2, s = \"/\";\nimport \"/rt.js\";"),
+        (
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"corten\";",
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"/rt.js\";",
+        ),
+        ("if (ok) /\"corten\"/.test(s);\nimport \"corten\";", "if (ok) /\"corten\"/.test(s);\nimport \"/rt.js\";"),
+        // A string left open ends at its line, so the next line's import is still read.
+        ("const s = \"open\nimport \"corten\";", "const s = \"open\nimport \"/rt.js\";"),
+        ("const s = 'open\nexport * from 'corten';", "const s = 'open\nexport * from '/rt.js';"),
+        ("import \"corten", "import \"corten"),
+        // Text that is not ASCII, in strings, comments and names.
+        ("const é = \"ü\"; // ö\nimport { a } from \"corten\";", "const é = \"ü\"; // ö\nimport { a } from \"/rt.js\";"),
+        ("importé \"corten\"; ñfrom \"corten\";", "importé \"corten\"; ñfrom \"corten\";"),
+        // A name `url` gives no URL for stays as written.
+        ("import \"corten/keys\";", "import \"corten/keys\";"),
+    ];
+    for (source, linked) in cases {
+        assert_eq!(script::link(source, url), linked, "{source:?}");
+    }
+}

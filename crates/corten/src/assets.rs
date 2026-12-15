@@ -63,13 +63,18 @@
 //! cannot tell an older version from a newer one, so an old server answers a new URL the same way
 //! (`docs/design.md#choice-asset-ranges` has what that costs a player).
 //!
-//! A script names the runtime by the runtime's own versioned URL ([`crate::script::link`]), not
-//! through the page, so in that window a script one version's page imports from the other
-//! version's server names the other runtime: the browser loads a second runtime beside the page's
-//! (two runtimes handle the page's events), or asks a server for a runtime URL it does not serve
-//! and the import fails with a 404. A navigation meets the new shell key (`corten-shell`) and
-//! loads the whole page, so only a script an already open page imports late (a component a patch
-//! brings) can meet it, and only while both versions answer.
+//! A script names the runtime by the runtime's own URL ([`crate::script::link`]), a hash of the
+//! runtime's content, not through the page, so this matters only for a deploy that changes the
+//! runtime. A page that imports a script late (an upload field's module, a component a live
+//! fragment or a patch brings) from a server of the other version, during a rolling deploy or, for
+//! a page the old version drew, any time after it, gets a script that names the other runtime.
+//! The browser loads that runtime beside the page's own, or asks a server of the page's version,
+//! which serves only its own runtime, and the import fails with a 404. A second runtime does
+//! nothing: the first marks the page (`Symbol.for("corten.runtime")` on `globalThis`), so events
+//! are handled once. The second one's `keep` and `ready` are the first's, which the mark holds,
+//! but the late script's other calls into the runtime reach the second one, which holds none of
+//! the page's state. A navigation meets the new shell key (`corten-shell`) and loads
+//! the whole page, which ends it.
 
 use std::{
     collections::HashMap,
@@ -2900,7 +2905,17 @@ mod tests {
         );
         let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
         let text = ("notes.txt".to_string(), Bytes::from_static(b"import \"corten\";"));
-        let assets = Assets::build_with(vec![helper, app, module, text], &[READER], &[], "/assets").unwrap();
+        // Two levels down, the views are two up (an app with a view serves them).
+        const ROW: Component = Component {
+            name: "Row",
+            script: None,
+            style: None,
+            event: None,
+            view: Some(crate::script::ViewDef { class: "Row", js: "export class Row {}\n", ts: "" }),
+            anchor: &0,
+        };
+        let rows = ("scripts/lib/rows.js".to_string(), Bytes::from_static(b"import { Row } from \"corten/views\";\n"));
+        let assets = Assets::build_with(vec![helper, app, module, text, rows], &[READER, ROW], &[], "/assets").unwrap();
         let body = |path: &str| {
             #[cfg(feature = "compress-rust")]
             let body = assets.files[path].body.identity();
@@ -2919,6 +2934,7 @@ mod tests {
             )
         );
         assert_eq!(body("scripts/lib/helper.js"), format!("import{{keep as k}}from\"{runtime}\";export const x=k;"));
+        assert_eq!(body("scripts/lib/rows.js"), format!("import {{ Row }} from \"../../{VIEWS}\";\n"));
         // At the top of the directory, `./`: a bare `events.js` is no URL to the browser.
         assert_eq!(
             body("app.js"),

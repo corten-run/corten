@@ -40,10 +40,11 @@ import { WHOLE_ONLY } from "./marks.js";
  * The runtime that runs on this page, as the other build sees it: its `keep` and `ready`.
  * @typedef {{ keep: typeof keep, ready: Promise<void> }} Running
  */
-// Another build of the runtime already runs on this page (a script linked to the other one, which
-// would load it beside this, or an inline script that imports one by its URL): this one runs
-// nothing, so the page has one runtime, the first, and its `keep` and `ready` are that runtime's,
-// so a script works whichever build it imports.
+// Another runtime already runs on this page (a script imported after a deploy that changed the
+// runtime names the new one's URL, a script linked to the other build, or an inline script that
+// imports one by its URL, and loading it runs it beside this one): this one runs nothing, so the
+// page has one runtime, the first. Its `keep` and `ready` are that runtime's, so a script works
+// whichever runtime it imports; its other exports touch only its own state.
 const RUNNING = Symbol.for("corten.runtime");
 const SHARED = /** @type {Record<symbol, Running | null | undefined>} */ (/** @type {unknown} */ (globalThis));
 /** The whole runtime, beside this build: a variable, so the build leaves it a module of its own. */
@@ -67,6 +68,7 @@ const ALONE =
       return ready;
     },
   });
+
 
 // Trusted Types (the CSP's `require-trusted-types-for 'script'`, `trusted-types corten`): markup and
 // the worker's URL reach the DOM only through this policy, which only this module holds, so it

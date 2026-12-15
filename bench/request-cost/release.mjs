@@ -229,7 +229,6 @@ function checkedRelease(root, identity, expectedCollectionId) {
   // way round is not, refused as soon as an answer that differs needs the markers.
   const getMarkers = () => markers ??= (() => {
     const sides = SIDES.map((side) => {
-
       const page = read(side, "answers/page.http");
       assert.equal(releaseAnswer(identity, side, "page", page, builds[side].native).why, null);
       return releaseMarkers(page);
