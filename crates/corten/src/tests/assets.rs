@@ -1302,7 +1302,10 @@ fn startup_warns_about_a_module_that_still_names_corten_after_linking() {
     let _guard = log_to(&lines);
     let files = vec![
         ("linked.js".to_string(), Bytes::from_static(b"import \"corten/events\";\n// import \"corten\"\n")),
-        ("late.js".to_string(), Bytes::from_static(b"const name = \"corten/views\";\nexport const views = () => import(name);\n")),
+        (
+            "late.js".to_string(),
+            Bytes::from_static(b"const name = \"corten/views\";\nexport const views = () => import(name);\n"),
+        ),
     ];
     crate::assets::Assets::build_with(files, &[], &[], "/assets").unwrap();
     let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
