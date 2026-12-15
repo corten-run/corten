@@ -1632,9 +1632,14 @@ pub(crate) struct Shared {
     pub scripts_dir: String,
     /// The import map's JSON: the runtime, the app's typed events and views.
     pub import_map: String,
+    /// The import map of a page that loads the handlers runtime ([`crate::script::Runtime`]): the
+    /// same, with `corten` at [`crate::handlers_path`].
+    pub handlers_map: String,
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
+    /// Those tags have markup only the whole runtime acts on, so every page loads it.
+    pub head_extra_needs_whole: bool,
     /// The application build and the client code, assets and head shared by its pages.
     pub key_base: u64,
     /// The PWA's offline page path; Corten answers it when the app has no route for it.
@@ -1736,11 +1741,14 @@ impl Shared {
 
     fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
-        let import_map = crate::import_map(
-            assets.as_ref().and_then(|a| a.events()).as_deref(),
-            assets.as_ref().and_then(|a| a.views()).as_deref(),
-            &assets.as_ref().map(|a| a.imported()).unwrap_or_default(),
-        );
+        let events = assets.as_ref().and_then(|a| a.events());
+        let views = assets.as_ref().and_then(|a| a.views());
+        let imported = assets.as_ref().map(|a| a.imported()).unwrap_or_default();
+        let map = |runtime| crate::import_map(runtime, events.as_deref(), views.as_deref(), &imported);
+        let import_map = map(crate::script::Runtime::Whole);
+        // It differs only in the runtime's URL, which the runtime's version (hashed below) names.
+        let handlers_map = map(crate::script::Runtime::Handlers);
+        let head_extra_needs_whole = crate::script::markup_needs_whole(&head_extra);
         let mut hasher = std::hash::DefaultHasher::new();
         // No discriminator or substitute value: replicas that cannot read
         // their executable must still agree on the pre-build key.
@@ -1758,7 +1766,9 @@ impl Shared {
             assets,
             scripts_dir,
             import_map,
+            handlers_map,
             head_extra,
+            head_extra_needs_whole,
             key_base: hasher.finish(),
             offline: None,
             locales: None,
@@ -2488,12 +2498,14 @@ impl Req {
         let mut digits = [0; 16];
         let key = crate::ascii::hex(self.key(crate::view::SHELL.get()), &mut digits);
         let mut tags = String::new();
+        let mut runtime = crate::script::Runtime::Whole;
         if swap {
             self.section_links(&mut tags);
             self.swap_preloads(&modules, &mut tags);
         } else {
             tags.reserve(1024 + vars.len());
-            self.head_tags(&modules, key, &mut tags);
+            runtime = self.runtime(&out, &modules, &places);
+            self.head_tags(&modules, key, runtime, &mut tags);
             // After every stylesheet the page links, so its values win a tie as an inline style would.
             if !vars.is_empty() {
                 tags.push_str("<style>");
@@ -2544,6 +2556,10 @@ impl Req {
         }
         if !vars.is_empty() {
             res.extensions_mut().insert(crate::security::StyleBlock(crate::security::hash_source(&vars)));
+        }
+        // Its import map is the handlers runtime's, which its CSP allows in place of the other.
+        if runtime == crate::script::Runtime::Handlers {
+            res.extensions_mut().insert(crate::security::HandlersRuntime);
         }
         // A form's submit key is new on every render, so this body's tag would never match.
         if drawing.drew() {
@@ -3075,9 +3091,29 @@ impl Req {
         }
     }
 
+    /// The build of the runtime a whole document `html` loads (docs/design.md#choice-runtime-per-page):
+    /// the handlers runtime when nothing on it can reach the rest. Its markup, whole before the
+    /// head is written, has nothing only the whole runtime acts on, nor do the app's head tags;
+    /// each module its handlers call, with those it imports, runs on it; and no part of it is
+    /// drawn later (a part read, a layout read's place), which could bring what does.
+    fn runtime(&self, html: &str, modules: &[&'static str], places: &crate::layout::Places) -> crate::script::Runtime {
+        use crate::script::Runtime;
+        let on_handlers =
+            |name: &&str| *name != crate::script::PART_MODULE && self.shared.assets.as_ref().is_some_and(|a| a.on_handlers(name));
+        if self.shared.head_extra_needs_whole
+            || !places.slots.is_empty()
+            || !modules.iter().all(on_handlers)
+            || crate::script::markup_needs_whole(html)
+        {
+            Runtime::Whole
+        } else {
+            Runtime::Handlers
+        }
+    }
+
     /// The tags Corten needs in `<head>` after the page's own: script settings, the shell key,
     /// the app's configured tags, section stylesheets, the import map, the runtime and modules.
-    fn head_tags(&self, modules: &[&'static str], key: &str, out: &mut String) {
+    fn head_tags(&self, modules: &[&'static str], key: &str, runtime: crate::script::Runtime, out: &mut String) {
         out.push_str(r#"<meta name="corten-scripts" content=""#);
         out.push_str(&self.shared.scripts_dir);
         out.push_str(r#""><meta name="corten-shell" content=""#);
@@ -3093,9 +3129,12 @@ impl Req {
         out.push_str(&self.shared.head_extra);
         self.section_links(out);
         out.push_str(r#"<script type="importmap">"#);
-        out.push_str(&self.shared.import_map);
+        out.push_str(match runtime {
+            crate::script::Runtime::Handlers => &self.shared.handlers_map,
+            crate::script::Runtime::Whole => &self.shared.import_map,
+        });
         out.push_str(r#"</script><script type="module" src=""#);
-        out.push_str(crate::runtime_path());
+        out.push_str(runtime.path());
         out.push_str(r#""></script>"#);
         part_preload(modules, out);
         // The modules the page's handlers call, fetched with the runtime rather than on first use.

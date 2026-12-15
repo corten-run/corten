@@ -1843,8 +1843,12 @@ use std::{
 };
 
 pub use corten_macros::{event, script};
+pub use runtime::{fits, script_needs_whole, Runtime, HANDLERS_EXPORTS};
 
 use crate::Component;
+
+mod runtime;
+pub(crate) use runtime::markup_needs_whole;
 
 /// A script module: the handlers of a `#[component(js)]` or a [`script!`] module.
 #[derive(Clone, Copy, Debug)]
@@ -1865,6 +1869,10 @@ pub struct Script {
     /// The script modules of its directory it imports (`import { load } from "./stripe.js"` is
     /// `"stripe"`): a page that loads it preloads them, and the app must list them.
     pub imports: &'static [&'static str],
+    /// The names it imports from `corten` (`import { keep } from "corten"` is `"keep"`), read when
+    /// the crate compiles: a page that loads a script importing any name the handlers runtime
+    /// does not export ([`HANDLERS_EXPORTS`]) loads the whole runtime.
+    pub from_corten: &'static [&'static str],
     /// The names, declaration paths and schemas of its checked handler argument types.
     #[cfg(feature = "types")]
     #[doc(hidden)]

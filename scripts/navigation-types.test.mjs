@@ -16,8 +16,8 @@ const source = readFileSync(runtime, "utf8");
 for (const [where, before, after, code, marker] of [
   ["startedBy source shape", "event.info?.[SOURCE] ??", "event.info?.[SOURCE]?.reviewTypo ??", 2339, "reviewTypo"],
   ["navigate listener source shape", "  const skip =", "  event.info?.[SOURCE]?.reviewTypo;\n  const skip =", 2339, "reviewTypo"],
-  ["optional Navigation API", "const navigation = /** @type {Navigation | undefined} */ (window.navigation);",
-    "const navigation = /** @type {Navigation | undefined} */ (window.navigation);\nnavigation.currentEntry;", 18048, "navigation.currentEntry"],
+  ["optional Navigation API", "const navigation = FULL ? /** @type {Navigation | undefined} */ (window.navigation) : undefined;",
+    "const navigation = FULL ? /** @type {Navigation | undefined} */ (window.navigation) : undefined;\nnavigation.currentEntry;", 18048, "navigation.currentEntry"],
 ]) {
   test(`${where} rejects an unsafe read`, () => {
     assert.equal(source.split(before).length, 2, "the probe must match exactly one runtime expression");

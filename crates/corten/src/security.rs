@@ -519,7 +519,7 @@ impl Policy {
 
     /// The CSP header value for one nonce.
     pub fn csp(&self, nonce: &str) -> String {
-        self.csp_with(Some(nonce), &crate::import_map(None, None, &[]))
+        self.csp_with(Some(nonce), &crate::import_map(crate::script::Runtime::Whole, None, None, &[]))
     }
 
     /// The CSP, with `'nonce-...'` sources only when there is a nonce. `import_map` is the text of
@@ -966,6 +966,13 @@ impl Sources {
 #[derive(Clone, Debug)]
 pub(crate) struct StyleBlock(pub String);
 
+/// Set on a page by [`crate::Req::page`] when it loads the handlers runtime
+/// ([`crate::script::Runtime::Handlers`]): its import map maps `corten` there, so
+/// [`Applied::headers`] allows that map's hash in place of the whole runtime's. Every other page's
+/// CSP is as it was, with no second hash.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HandlersRuntime;
+
 /// Where a page's style block's hash goes in a CSP: after `style-src 'self'`, which every policy
 /// writes (`csp_with`).
 const STYLE_AT: &str = "style-src 'self'";
@@ -1116,6 +1123,9 @@ pub(crate) struct Applied {
 pub(crate) struct Csp {
     parts: Vec<String>,
     without_nonce: HeaderValue,
+    /// The hash of the import map it allows, and of the one a page that loads the handlers
+    /// runtime has ([`HandlersRuntime`]), which takes its place there: same length, one place.
+    maps: (Box<str>, Box<str>),
     /// Where a style block's hash is written: the end of `style-src 'self'` in `without_nonce`,
     /// and the part of `parts` that holds it with the offset of its end there.
     style_at: (usize, usize, usize),
@@ -1153,9 +1163,12 @@ impl Csp {
             .find_map(|(i, part)| part.find(STYLE_AT).map(|at| (i, at + STYLE_AT.len())))
             .expect("every policy writes style-src 'self'");
         let without_nonce = HeaderValue::try_from(text).expect("CSP sources are checked tokens");
+        // The same map with `corten` at the handlers runtime ([`crate::import_map`] writes it first).
+        let handlers_map = import_map.replacen(crate::runtime_path(), crate::handlers_path(), 1);
         Csp {
             parts,
             without_nonce,
+            maps: (hash_source(import_map).into(), hash_source(&handlers_map).into()),
             style_at: (at, part, offset),
             opener: policy.sources.opener.header(),
             referrer: policy.sources.referrer,
@@ -1205,6 +1218,22 @@ impl Csp {
             }
         }
         HeaderValue::try_from(text).ok()
+    }
+
+    /// `value`, this CSP as made for a page, allowing the handlers runtime's import map in place
+    /// of the whole runtime's ([`HandlersRuntime`]).
+    fn for_handlers(&self, value: HeaderValue) -> HeaderValue {
+        let (whole, handlers) = (&*self.maps.0, &*self.maps.1);
+        match std::str::from_utf8(value.as_bytes()).ok().and_then(|text| Some((text, text.find(whole)?))) {
+            Some((text, at)) => {
+                let mut swapped = String::with_capacity(text.len());
+                swapped.push_str(&text[..at]);
+                swapped.push_str(handlers);
+                swapped.push_str(&text[at + whole.len()..]);
+                HeaderValue::try_from(swapped).unwrap_or(value)
+            }
+            None => value,
+        }
     }
 }
 
@@ -1593,6 +1622,8 @@ impl Applied {
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
+        let handlers = page.is_some() && res.extensions_mut().remove::<HandlersRuntime>().is_some();
+        let page_csp = csp;
         let headers = res.headers_mut();
         // Room for the headers below and `Cache-Control` (`Vary` from compression is appended to an
         // existing one, or added): the map grows at most once, and not at all when a page reserved
@@ -1626,6 +1657,7 @@ impl Applied {
                 csp.with_style(Some(&nonce.0), &hash).or_else(|| HeaderValue::try_from(csp.parts.join(&*nonce.0)).ok())
             }
         };
+        let csp = if handlers { csp.map(|value| page_csp.for_handlers(value)) } else { csp };
         // A response that brings a policy of its own is a relayed page (or a bug): it keeps it.
         let kept = csp.and_then(|csp| headers.insert(csp_header, csp)).is_some_and(|brought| self.keep_relayed(res, brought));
         let headers = res.headers_mut();
@@ -1718,7 +1750,10 @@ impl Applied {
             return false;
         }
         if let Some(slot) = nonce {
-            if slot.taken().is_some() || res.extensions().get::<StyleBlock>().is_some() {
+            if slot.taken().is_some()
+                || res.extensions().get::<StyleBlock>().is_some()
+                || res.extensions().get::<HandlersRuntime>().is_some()
+            {
                 return false;
             }
             // What `document` adds to: a document, and a worker's script.
@@ -4545,7 +4580,7 @@ mod tests {
     #[test]
     fn csp_carries_the_nonce_and_extra_sources() {
         let csp = Policy::new().script_src("https://js.stripe.com").frame_src("https://js.stripe.com").csp("abc");
-        let import_map = hash_source(&crate::import_map(None, None, &[]));
+        let import_map = hash_source(&crate::import_map(crate::script::Runtime::Whole, None, None, &[]));
         // A host to load scripts from: the script that makes the `default` policy is allowed by hash.
         let loads = hash_source(SCRIPT_LOADS);
         assert!(csp.contains(&format!("script-src 'self' {import_map} {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");

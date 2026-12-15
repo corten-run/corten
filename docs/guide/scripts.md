@@ -935,6 +935,37 @@ other event gets the browser's default and asks for it, so a later one finds it.
 in the console. A module that throws as it runs fails the same way every time, so its element's
 handler never runs and its error is in the console again at each try.
 
+## Pages that use only handlers
+
+A page that can reach only handlers, refs, `keep()` and views loads a smaller build of the
+runtime, `corten-handlers` (9,975 bytes, 4,148 gzipped), in place of the whole one, and its import
+map maps `corten` there. Corten decides as each page renders, from what it can read before the page
+leaves (`corten::script::Runtime`):
+
+1. the page's markup, templates included, has no form, no link (`<a>` or `<area>` with an
+   `href`), no `<corten-live>`, no part to read again and no script or refresh of its own;
+2. no part of it is drawn later (a part waiting to be read, a layout read's place);
+3. each script module its handlers call, with those it imports, imports nothing from `corten`
+   but `keep` and `ready` (read when the crate compiles), and its code names nothing that can
+   make a form, a link, a navigation, a live fragment or markup from a string (`form`, `submit`,
+   `href`, `location`, `navigation`, `innerHTML`, `createElement("a")` and the like,
+   `corten::script::script_needs_whole`).
+
+Any other page loads the whole runtime, as every page did before. Nothing loads on first use: a
+page has everything it can reach when it loads. The handlers runtime has handlers, refs,
+`keep()`, the page's notice, the checks under `corten dev`, the client zone and the service
+worker; it has no navigation, form submits, patches, live fragments, feeds or part reads. The
+check reads words, so a script that only looks as if it could make a link (a `row.href` on its
+own data) costs its pages the smaller build, never a behavior. Were a script to reach past it
+anyway (a link built from a string the check cannot read), the link or form does what the
+browser does without the runtime: a whole page load, which the server answers as it answers a
+page without JavaScript. A navigation from a page that loaded the whole runtime swaps such a page
+in as any other: the whole runtime has everything the handlers runtime has.
+
+The CSP of such a page allows its import map in place of the whole runtime's (the two differ only
+in `corten`'s URL), so neither page's policy grows. Both builds are precached by the service
+worker (`Pwa`).
+
 ## Events anywhere on the page
 
 A screen's shortcuts act wherever focus is: on the page's background after a click, after a

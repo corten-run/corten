@@ -162,6 +162,14 @@ pub mod url {
     pub struct NulPage<'a> {
         pub name: &'a str,
     }
+
+    /// A page that can reach only handlers: no link, form or live part in its markup, and a
+    /// script that imports only `keep` from `corten`. It loads the handlers runtime
+    /// (`corten::script::Runtime`); `form` draws the same page with a form, which loads the whole one.
+    #[route("/smoke/handlers", get = handlers_page)]
+    pub struct HandlersPage {
+        pub form: Option<bool>,
+    }
 }
 
 /// An older address of the nav page, written by hand as an app's own route might write it, in a
@@ -366,7 +374,40 @@ pub const COMPONENTS: &[corten::Component] = &[
     ScopedPage,
     SharedRefsPage,
     shared_ref_scope::COMPONENT,
+    HandlersOnly,
 ];
+
+#[derive(Id)]
+struct HandlersCountId;
+
+/// A count a handler keeps (`keep()`), in a document with no link of its layout's; with `form`,
+/// a form beside it.
+#[component(js)]
+fn HandlersOnly(form: bool) -> impl Document {
+    let count = refs();
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"Handlers only"</title>
+                <Corten />
+            </head>
+            <body>
+                <main>
+                    <button type="button" on:click={js::bump(count)}>"Add"</button>
+                    <output id={HandlersCountId} ref={count}>"0"</output>
+                    if form {
+                        <form method="get"><button name="sent" value="1">"Send"</button></form>
+                    }
+                </main>
+            </body>
+        </html>
+    }
+}
+
+async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
+    req.page(HandlersOnly { form: page.form.unwrap_or(false) })
+}
 
 #[derive(Id)]
 struct ScopedReadyId;

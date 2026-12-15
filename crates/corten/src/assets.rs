@@ -283,6 +283,9 @@ struct ModuleTag {
     imports_events: bool,
     /// It, or a module it imports, imports the views (`corten/views`).
     imports_views: bool,
+    /// Neither it nor a module it imports needs more of `corten` than the handlers runtime has
+    /// ([`crate::script::Runtime`]).
+    on_handlers: bool,
 }
 
 /// A directory of static files served under a versioned prefix. Load it once, at startup.
@@ -395,6 +398,9 @@ impl Assets {
         let mut imports_views = std::collections::HashSet::new();
         // The script modules each listed script imports from its directory, preloaded with it.
         let mut module_imports: HashMap<String, &'static [&'static str]> = HashMap::new();
+        // The scripts that import a name from `corten` the handlers runtime lacks, so a page that
+        // loads one loads the whole runtime.
+        let mut needs_whole = std::collections::HashSet::new();
         for (at, component) in listed {
             if let Some((same, first)) = seen.iter().find(|(c, _)| c.name == component.name) {
                 let script = |c: &Component| c.script.map(|s| s.source);
@@ -435,6 +441,9 @@ impl Assets {
                 }
                 if !script.imports.is_empty() {
                     module_imports.insert(script.name.to_string(), script.imports);
+                }
+                if !crate::script::fits(&script) {
+                    needs_whole.insert(script.name.to_string());
                 }
             }
             if let Some(event) = component.event {
@@ -544,11 +553,19 @@ impl Assets {
         // compiles, so whether it imports the views is found here. It is read as written,
         // comments included: in an app with views, a commented-out import costs one needless
         // preload; in one without, it is refused below, as an import of `corten/keys` is.
+        // Nor is what it imports from `corten`, what its code makes, or which other static scripts
+        // it imports: when any static script names `corten` or may make what only the whole runtime
+        // acts on (`script::script_needs_whole`), a page that loads a static script loads the
+        // whole runtime.
+        let mut static_needs_whole = false;
         for (url, body) in &sources {
             let Some(name) = url.strip_prefix("scripts/").and_then(|n| n.strip_suffix(".js")) else { continue };
             if !registered.contains(name) && names(body, "corten/views") {
                 imports_views.insert(name.to_string());
             }
+            static_needs_whole |= !registered.contains(name)
+                && (names(body, "corten")
+                    || crate::script::script_needs_whole(&String::from_utf8_lossy(&without_comments(body))));
         }
         if !events.is_empty() {
             if sources.iter().any(|(u, _)| u == EVENTS) {
@@ -659,6 +676,8 @@ impl Assets {
                 let mut imports: Vec<Box<str>> = Vec::new();
                 let mut events = imports_events.contains(name);
                 let mut views = imports_views.contains(name);
+                let whole = |name: &str| needs_whole.contains(name) || (static_needs_whole && !registered.contains(name));
+                let mut on_handlers = !whole(name);
                 let mut found: Vec<&str> = vec![name];
                 let mut at = 0;
                 while at < found.len() {
@@ -670,6 +689,7 @@ impl Assets {
                             imports.push(link.into());
                             events |= imports_events.contains(next);
                             views |= imports_views.contains(next);
+                            on_handlers &= !whole(next);
                         }
                     }
                     at += 1;
@@ -680,6 +700,7 @@ impl Assets {
                     imports: imports.into(),
                     imports_events: events,
                     imports_views: views,
+                    on_handlers,
                 }
             })
             .collect();
@@ -785,6 +806,13 @@ impl Assets {
         let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name)).ok()?;
         let module = &self.module_tags[at];
         Some((&module.tag, module.imports_events, module.imports_views))
+    }
+
+    /// Whether the script module `name`, with the modules it imports, runs on the handlers runtime
+    /// ([`crate::script::Runtime::Handlers`]). An unknown name does not.
+    pub(crate) fn on_handlers(&self, name: &str) -> bool {
+        let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name));
+        at.is_ok_and(|at| self.module_tags[at].on_handlers)
     }
 
     /// What a page the runtime swaps in carries for the script module `name`: the preload tag of
@@ -2316,6 +2344,7 @@ mod tests {
             handlers: &["f"],
             events: &[],
             imports: &[],
+            from_corten: &[],
             #[cfg(feature = "types")]
             types: &[],
         }),
@@ -2391,6 +2420,7 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
+                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2433,6 +2463,7 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
+                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2454,9 +2485,8 @@ mod tests {
             .0
             .ends_with(&format!(r#"<link rel="modulepreload" href="{dir}corten-read.js">"#)));
         assert!(!assets.module("plain").unwrap().0.contains("corten-read"));
-        assert!(
-            crate::import_map(None, None, &assets.imported()).ends_with(&format!(r#","corten/read":"{dir}corten-read.js"}}}}"#))
-        );
+        assert!(crate::import_map(crate::script::Runtime::Whole, None, None, &assets.imported())
+            .ends_with(&format!(r#","corten/read":"{dir}corten-read.js"}}}}"#)));
         assert!(Assets::build(None, &[PLAIN], "/assets").unwrap().imported().is_empty());
         let importer = vec![("scripts/app.js".to_string(), Bytes::from_static(b"import { read } from 'corten/read';"))];
         let error = Assets::build_with(importer, &[PLAIN], &[], "/assets").err().expect("nothing serves corten/read");
@@ -2497,6 +2527,7 @@ mod tests {
                 handlers: &[],
                 events: &[],
                 imports: &[],
+                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2514,6 +2545,7 @@ mod tests {
                 handlers: &[],
                 events: &[],
                 imports: &[],
+                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2543,6 +2575,7 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
+                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2603,6 +2636,7 @@ mod tests {
                 handlers: &[],
                 events: &[SAVED],
                 imports: &[],
+                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2641,6 +2675,7 @@ mod tests {
                 handlers: &["f"],
                 events: &[TOGGLED],
                 imports: &[],
+                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),

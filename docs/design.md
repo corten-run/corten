@@ -14970,6 +14970,54 @@ rules something out.
     2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
+85. <a id="choice-runtime-per-page"></a>**A page that can reach only handlers and views loads a
+    smaller build of the runtime, picked as the page renders; nothing loads on first use.**
+    `npm run build:js` builds the runtime twice from one source: `dist/corten.js`, and
+    `dist/handlers.js` with a build constant that drops navigation, form submits, patches,
+    `<corten-live>`, feeds, part reads, prefetch and scroll keeping. The handlers build exports
+    `keep` and `ready` only. A full document gets it when every one of these holds: no start tag
+    in the page's markup (templates, comments and raw text included, read as the HTML tokenizer
+    reads a tag) is a form, an `<a>` or `<area>` with an `href`, a `<corten-live>`, a part to read
+    (`data-corten-` but the attributes only a swap reads), a refresh or a script that is not JSON
+    data; the document's head extras have none either; no layout part reads the page; and each
+    script module the page loads, with each it imports, imports from `corten` only those two names
+    (the macro lists them as the crate compiles) and has none of the words that make a form, a link,
+    a navigation or markup from a string (`form`, `submit`, `href`, `location`, `navigation`,
+    `innerHTML`, `createElement("a")`, and the others `script_needs_whole` lists). Any other page
+    gets the whole runtime, as before, so a page that can reach a feature has it from the start:
+    a form a script submits in the same turn is still sent as a patch. The import map and its CSP
+    hash name the build the page loads; a navigation swap needs neither, since only the whole
+    runtime navigates. Both builds are served immutable, and a `Pwa` precaches both.
+
+    Two earlier prototypes split the runtime and loaded the rest later.
+    [#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294)
+    loaded it on first use and missed a form a script submitted in the same turn;
+    [#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)
+    kept forms ready but cost a page that used both parts another request and 1,507 bytes, and its
+    first patch 1.30 ms instead of 0.20. Picking per page avoids both: nothing is deferred, and a
+    page that can reach a deferred feature never gets the small build. Not chosen: deciding at
+    startup per route (a route's markup varies with its data, and a page renders once anyway);
+    an app setting (an author can forget a form; the scan cannot); a manifest of used features
+    written by the macro (`html!` sees one component, not the page).
+
+    Stands on: measured (`dist/handlers.js` 9,975 bytes, 4,148 gzip, 3,714 Brotli 11, against
+    the whole runtime's 49,122, 17,877 and 16,147, at `COMMIT`; the js-framework-benchmark entry
+    JSFB_LINE); measured (the watchlist smoke's handlers page loads only `handlers.js`, whose
+    `corten` module has only `keep` and `ready` and no `<corten-live>`, and a form a script adds and
+    submits there is sent by the browser as a document request; the same page with a form loads
+    `corten.js` and sends that form as a patch in the same turn, in Chromium, Firefox and WebKit
+    SMOKE_LINE); reasoned (a script that can make a form, a link or markup only reaches the platform
+    through a name in its source or a module it imports, and both are read; a word in a string or
+    a lookalike name costs the smaller build, never a behavior); value (fewer bytes for the pages
+    that need fewer features, Values 1, without a feature that works on one page and not another).
+
+    Revisit when: a page that loaded `handlers.js` reaches navigation, a patch or a live part (a
+    smoke test or a report), which reopens the scan; a script can reach the runtime's features by
+    a path the scan does not read (a module from another origin imported at run time); the whole
+    runtime comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
+
+    Last checked: 2026-12-15 at `COMMIT`, sizes, the smoke tests and the jsfb entry.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

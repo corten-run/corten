@@ -536,9 +536,12 @@ pub(super) async fn inline_default_page(req: Req) -> HtmlResult {
 async fn the_csp_allows_the_import_map_by_hash_and_a_nonce_only_when_the_shell_asks() {
     let (_, headers, body) = call(app(routes(), None), "GET", None).await;
     let csp = headers["content-security-policy"].to_str().unwrap();
-    let import_map = crate::security::hash_source(&crate::import_map(None, None, &[]));
+    let import_map = crate::security::hash_source(&crate::import_map(crate::script::Runtime::Whole, None, None, &[]));
     assert!(csp.contains(&format!("script-src 'self' {import_map};")) && !csp.contains("nonce"), "{csp}");
-    assert!(body.contains(&format!(r#"<script type="importmap">{}</script>"#, crate::import_map(None, None, &[]))));
+    assert!(body.contains(&format!(
+        r#"<script type="importmap">{}</script>"#,
+        crate::import_map(crate::script::Runtime::Whole, None, None, &[])
+    )));
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
     let (_, again, same) = call(app(routes(), None), "GET", None).await;
@@ -1217,10 +1220,16 @@ async fn an_area_adds_to_the_policy_of_its_pages_only() {
         home_shell != card_shell && card_shell != week_shell && home_shell != week_shell,
         "{home_shell} {card_shell} {week_shell}"
     );
-    // An unknown URL in the area is answered under its policy, as its pages are.
+    // An unknown URL in the area is answered under its policy, as its pages are. Its error page
+    // has no link, so it loads the handlers runtime, whose import map its policy allows in place
+    // of the whole runtime's.
+    let map = |runtime| crate::security::hash_source(&crate::import_map(runtime, None, None, &[]));
+    let (whole_map, handlers_map) = (map(crate::script::Runtime::Whole), map(crate::script::Runtime::Handlers));
     let res = router.clone().oneshot(Request::get("/pay/nothing").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap(), card);
+    let missing = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    assert!(missing.contains(&handlers_map) && !missing.contains(&whole_map), "{missing}");
+    assert_eq!(missing.replace(&handlers_map, &whole_map), card);
     // A write another site sent to the area is refused under the area's policy too.
     let cross = Request::post("/pay/card").header("sec-fetch-site", "cross-site").body(Body::empty()).unwrap();
     let res = router.clone().oneshot(cross).await.unwrap();

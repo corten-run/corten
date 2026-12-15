@@ -908,6 +908,8 @@ pub(crate) struct Entry {
     names: u16,
     cache: crate::cache::Typed,
     style: Option<crate::security::StyleBlock>,
+    /// It loads the handlers runtime ([`crate::security::HandlersRuntime`]).
+    handlers: bool,
     body: Bytes,
     /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
     tags: OnceLock<Box<Tags>>,
@@ -1457,6 +1459,9 @@ impl<'a> Asked<'a> {
         if let Some(style) = &entry.style {
             extensions.insert(style.clone());
         }
+        if entry.handlers {
+            extensions.insert(crate::security::HandlersRuntime);
+        }
         extensions.insert(Kept(entry));
         Some(res)
     }
@@ -1560,8 +1565,9 @@ impl Missed {
             language = true;
         }
         let style = res.extensions().get::<crate::security::StyleBlock>().cloned();
+        let handlers = res.extensions().get::<crate::security::HandlersRuntime>().is_some();
         // Only what is put back on a kept answer: a mark this does not know is not replayed.
-        let known = 2 + usize::from(style.is_some());
+        let known = 2 + usize::from(style.is_some()) + usize::from(handlers);
         if res.status() != StatusCode::OK {
             unkept!(Verdict::Status(res.status().as_u16()));
         }
@@ -1664,6 +1670,7 @@ impl Missed {
             names: parts.headers.keys_len() as u16,
             cache,
             style,
+            handlers,
             body: body.clone(),
             tags: OnceLock::new(),
             #[cfg(feature = "compress-rust")]
@@ -2158,6 +2165,7 @@ mod tests {
             names: 0,
             cache: crate::cache::Typed::for_test(),
             style: None,
+            handlers: false,
             body: Bytes::from(vec![b'x'; body]),
             tags: OnceLock::new(),
             #[cfg(feature = "compress-rust")]

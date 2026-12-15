@@ -80,6 +80,8 @@ pub struct Module {
     /// It imports `keep` from `corten`: its handlers keep their component's state, so the
     /// component is scoped.
     pub keeps: bool,
+    /// The names it imports from `corten` ([`from_corten`]).
+    pub from_corten: Vec<String>,
     /// The classes it imports from `corten/events` when it runs (not a JSDoc type's), each the
     /// Rust `#[event]` in scope where the script is read: served with the script.
     pub imports: Vec<String>,
@@ -122,9 +124,21 @@ impl Module {
                 );
             }
         }
-        let keeps = keeps(&source).map_err(at)?;
+        let from_corten = from_corten(&source).map_err(at)?;
+        let keeps = from_corten.iter().any(|name| name == "keep");
         let served = crate::comments::strip(&source);
-        Ok(Module { name, file, path: path.display().to_string(), served, handlers, groups, keeps, imports, siblings })
+        Ok(Module {
+            name,
+            file,
+            path: path.display().to_string(),
+            served,
+            handlers,
+            groups,
+            keeps,
+            from_corten,
+            imports,
+            siblings,
+        })
     }
 
     /// `::corten::script::Script { .. }`. `at` is the prefix for types named in the script:
@@ -152,6 +166,11 @@ impl Module {
             siblings.extend(literal(name));
             siblings.extend(q(",", &[]));
         }
+        let mut from_corten = TokenStream::new();
+        for name in &self.from_corten {
+            from_corten.extend(literal(name));
+            from_corten.extend(q(",", &[]));
+        }
         let mut types = TokenStream::new();
         for (name, import) in self.argument_types() {
             let ty = format!("{at}{name}").parse().expect("a type path parses");
@@ -172,8 +191,8 @@ impl Module {
             types.extend(q("(__A0, __A1, ::corten::script::__private::ts::<__A2>()),", &[literal(name), declaration, ty]));
         }
         q(
-            "{ __A5 ::corten::__script_literal!({ name: __A0, file: __A1, source: __A2, handlers: &[__A3], events: &[__A4], imports: &[__A6], }, &[__A7]) }",
-            &[literal(&self.name), literal(&self.file), literal(&self.served), names, events, checks, siblings, types],
+            "{ __A5 ::corten::__script_literal!({ name: __A0, file: __A1, source: __A2, handlers: &[__A3], events: &[__A4], imports: &[__A6], from_corten: &[__A8], }, &[__A7]) }",
+            &[literal(&self.name), literal(&self.file), literal(&self.served), names, events, checks, siblings, types, from_corten],
         )
     }
 
@@ -424,9 +443,16 @@ fn rust_ident(name: &str, i: usize) -> Ident {
 }
 
 /// True when the script imports `keep` from `corten` (`import { keep, subscribe } from "corten";`).
-/// Any other import of `corten` in code (a namespace or an `import("corten")`) is an error, since it
-/// would hide that.
+#[cfg(test)]
 pub fn keeps(source: &str) -> Result<bool, (usize, String)> {
+    from_corten(source).map(|names| names.iter().any(|name| name == "keep"))
+}
+
+/// The names the script imports from `corten` (`import { keep, subscribe } from "corten";` is
+/// `keep` and `subscribe`), each once, in the order first imported: which build of the runtime a
+/// page that loads it needs. Any other import of `corten` in code (a namespace or an
+/// `import("corten")`) is an error, since it would hide them.
+pub fn from_corten(source: &str) -> Result<Vec<String>, (usize, String)> {
     let by_name = "import corten's functions by name: import { keep } from \"corten\";";
     let lines: Vec<&str> = source.lines().collect();
     // Code without its comments: `//` to the end of the line and `/* .. */` (to the end of the line
@@ -464,7 +490,7 @@ pub fn keeps(source: &str) -> Result<bool, (usize, String)> {
         }
         out.trim().to_string()
     };
-    let mut keeps = false;
+    let mut imported: Vec<String> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let trimmed = lines[i].trim();
@@ -490,14 +516,18 @@ pub fn keeps(source: &str) -> Result<bool, (usize, String)> {
                     return Err((start + 1, by_name.into()));
                 };
                 let names = rest.split_once('}').map_or(rest, |(names, _)| names);
-                keeps |= names.split(',').any(|name| name.split(" as ").next().is_some_and(|n| n.trim() == "keep"));
+                for name in names.split(',').filter_map(|name| name.split(" as ").next()).map(str::trim) {
+                    if !name.is_empty() && !imported.iter().any(|n| n == name) {
+                        imported.push(name.to_string());
+                    }
+                }
             }
         } else if line.contains("import(") && named(&line) {
             return Err((i + 1, by_name.into()));
         }
         i += 1;
     }
-    Ok(keeps)
+    Ok(imported)
 }
 
 /// The handlers of a script, every top-level `export function` with its JSDoc, and its groups.
@@ -2138,6 +2168,12 @@ mod tests {
         assert_eq!(keeps("const m = /** @type {import(\"corten\").Message<\"count\">} */ (x);"), Ok(false));
         assert_eq!(keeps("/* eslint-disable */ import { keep } from \"corten\";"), Ok(true));
         assert_eq!(keeps("/**\n * @param {import(\"corten\").Message} m\n */"), Ok(false));
+        assert_eq!(from_corten("import { subscribe, keep as k } from 'corten';"), Ok(vec!["subscribe".into(), "keep".into()]));
+        assert_eq!(
+            from_corten("import { keep } from \"corten\";\nimport {\n  ready,\n  keep,\n} from \"corten\";"),
+            Ok(vec!["keep".into(), "ready".into()])
+        );
+        assert_eq!(from_corten("import { Row } from \"corten/views\";\n/** @import { Message } from \"corten\" */"), Ok(vec![]));
         assert!(keeps("import * as corten from \"corten\";").unwrap_err().1.contains("by name"));
         assert!(keeps("const { keep } = await import(\"corten\");").unwrap_err().1.contains("by name"));
     }

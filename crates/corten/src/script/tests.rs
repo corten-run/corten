@@ -2624,6 +2624,123 @@ async fn a_page_whose_handlers_call_an_unserved_module_fails_in_debug_builds() {
     assert!(String::from_utf8_lossy(&body).contains("line_item.js"));
 }
 
+script::script!(mod feed = "feed.js");
+
+/// Each page loads the build of the runtime it can use, decided as it renders: one whose markup
+/// and handler modules reach only handlers and views gets the handlers runtime, with `corten`
+/// mapped to it and its import map allowed by the CSP; a link, a form, or a module that imports
+/// more from `corten` (`subscribe`) gets the whole runtime, as every page did. A swap is unchanged:
+/// only the whole runtime swaps pages in.
+#[tokio::test]
+async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
+    use crate::body::Body;
+    use crate::router::{get, Table};
+    use crate::script::Runtime;
+    use http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    /// A layout with no link of its own, as a single-screen app's.
+    #[component]
+    fn Bare(req: &crate::Req, children: impl Render) -> impl crate::Document {
+        html! {
+            <!DOCTYPE html>
+            <html lang={req.lang()}>
+                <head>
+                    <meta charset="utf-8">
+                    <title>"Page"</title>
+                    <Corten />
+                </head>
+                <body><main>{children}</main></body>
+            </html>
+        }
+    }
+    fn linked() -> impl Render {
+        html! {
+            <Tally />
+            <a href="https://example.com/">"Elsewhere"</a>
+        }
+    }
+    fn with_form() -> impl Render {
+        html! {
+            <Tally />
+            <form method="post"><button>"Go"</button></form>
+        }
+    }
+    macro_rules! page {
+        ($view:expr) => {
+            get(|req: crate::Req| async move {
+                let page: crate::HtmlResult = req.page(Bare { req: &req, children: $view });
+                page
+            })
+        };
+    }
+    let routes = Table::new()
+        .route("/tally", page!(html! { <Tally /> }))
+        .route("/plain", page!(html! { <p>"Text"</p> }))
+        .route("/link", page!(linked()))
+        .route("/form", page!(with_form()))
+        .route("/feed", page!(html! { <p on:click={feed::follow()}>"x"</p> }));
+    let components = [Tally, feed::COMPONENT];
+    let fetch = |uri: &'static str, nav: bool| {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).router();
+        async move {
+            let mut req = Request::get(uri);
+            if nav {
+                req = req.header("corten", "nav");
+            }
+            let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), http::StatusCode::OK, "{uri}");
+            let csp = res.headers()[http::header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+            (csp, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+    };
+    let map_of =
+        |body: &str| body.split(r#"<script type="importmap">"#).nth(1).unwrap().split("</script>").next().unwrap().to_string();
+    for (uri, runtime) in [
+        ("/tally", Runtime::Handlers),
+        ("/plain", Runtime::Handlers),
+        ("/link", Runtime::Whole),
+        ("/form", Runtime::Whole),
+        ("/feed", Runtime::Whole),
+    ] {
+        let (csp, body) = fetch(uri, false).await;
+        let (loads, other) = match runtime {
+            Runtime::Handlers => (crate::handlers_path(), crate::runtime_path()),
+            Runtime::Whole => (crate::runtime_path(), crate::handlers_path()),
+        };
+        assert!(body.contains(&format!(r#"<script type="module" src="{loads}"></script>"#)), "{uri}: {body}");
+        assert!(!body.contains(other), "{uri} never names the other build: {body}");
+        let map = map_of(&body);
+        assert!(map.starts_with(&format!(r#"{{"imports":{{"corten":"{loads}""#)), "{uri}: {map}");
+        assert!(csp.contains(&crate::security::hash_source(&map)), "{uri}: the CSP allows its import map: {csp}");
+        let other_map = map.replace(loads, other);
+        assert!(!csp.contains(&crate::security::hash_source(&other_map)), "{uri}: and not the other one: {csp}");
+    }
+    // A swap names no runtime: the document it is drawn into loaded the whole one.
+    let (_, swap) = fetch("/tally", true).await;
+    assert!(!swap.contains("/corten/"), "{swap}");
+    // Both builds are served, versioned and cached for good.
+    for path in [crate::runtime_path(), crate::handlers_path()] {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).router();
+        let res = app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), http::StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[http::header::CACHE_CONTROL], "public, max-age=31536000, immutable", "{path}");
+    }
+}
+
+/// Which build a page needs is read from its markup and from the names each script imports from
+/// `corten`, which the macros read when the crate compiles.
+#[test]
+fn a_script_says_what_it_imports_from_corten() {
+    use crate::script::Runtime;
+    assert_eq!(Tally.script.unwrap().from_corten, ["keep"]);
+    assert_eq!(feed::COMPONENT.script.unwrap().from_corten, ["subscribe"]);
+    assert_eq!(shared::COMPONENT.script.unwrap().from_corten, [] as [&str; 0]);
+    assert_eq!(Runtime::of("<p>x</p>", &[Tally.script.unwrap()]), Runtime::Handlers);
+    assert_eq!(Runtime::of("<p>x</p>", &[feed::COMPONENT.script.unwrap()]), Runtime::Whole);
+}
+
 #[test]
 fn view_ids_are_fnv1a_as_the_macros_compute_them() {
     assert_eq!((script::view_id(""), script::view_id("a")), (0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c));

@@ -740,6 +740,9 @@ impl Pwa {
         let imports: Vec<String> = self.imports.iter().map(|src| src.url().into_owned()).collect();
         let mut precache = self.precache.clone();
         precache.push(crate::runtime_path().to_string());
+        // And the handlers runtime, which a page that can reach nothing else loads in its place
+        // (`script::Runtime`), so such a page works offline too.
+        precache.push(crate::handlers_path().to_string());
         // The part module beside it (`ReadAgain::now`), so an offline page that waits for a part
         // can still mark its read failed and show its link.
         precache.push(crate::part_path().to_string());
@@ -1052,7 +1055,11 @@ mod tests {
         assert!(js.contains(r#"const OFFLINE = "/offline";"#));
         assert!(js.contains(r#"const NETWORK_ONLY = ["/api/"];"#));
         assert!(js.contains(r#"const CACHED = ["/corten/"];"#));
-        assert!(js.contains(&format!(r#"const PRECACHE = ["/assets/v1/a.css","{}""#, crate::runtime_path())));
+        assert!(js.contains(&format!(
+            r#"const PRECACHE = ["/assets/v1/a.css","{}","{}""#,
+            crate::runtime_path(),
+            crate::handlers_path()
+        )));
         assert!(!js.contains("__"), "every placeholder is filled");
         assert!(!js.contains("importScripts"));
         assert_ne!(js, pwa.clone().version("v2").worker_js());
