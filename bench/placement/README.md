@@ -96,8 +96,11 @@ with each body prefixed by its decimal length and a newline. This keeps even a d
 only in the order or boundaries from passing. The handoff additionally seals the generated
 script's digest and reply count; replay requires that proof for both unpadded verification
 and the placement comparisons. When the plan masks headers, replay also checks the original
-ordered header captures from both starts, bound by their digests in `verify/starts.txt` and
-`verify.log`. The mask must differ at every reply position. Earlier default GET results still
+ordered headers and raw bodies from both starts. Each start's manifest pairs each header
+block with its raw body's SHA-256. The manifest digests are in `verify/starts.txt` and
+`verify.log`. At each reply position the masked values must differ and the raw bodies must
+match across starts. Different positions may have different bodies. Use the original kit
+for older batches with header-only manifests. Earlier default GET results still
 use their saved verdicts; this does not re-prove their two-start mask check.
 
 No saved result is rewritten. An archived run that used an opaque Lua script can still be
@@ -111,10 +114,12 @@ The kit writes the workload's header mask to `plan/mask.json`. An older plan may
 <a id="shell-key"></a>**The shell key.** Corten hashes the running executable into a page's
 `corten-shell` key. Even relinking the same code with a pad changes it. The value is build
 identity, not a change in the work of serving the request: the same code writes the same
-number of bytes. A plan cannot mask it. Instead, before comparing each reply or computing
-its body digests, the kit checks the final header block for at most one `corten-shell` field.
-Its value, K, must be exactly 16 lowercase hexadecimal digits. For comparisons across
-binaries and body digests the kit substitutes 16 zeros for K in that field and in every
+number of bytes. A plan cannot mask it. Each final header block the kit reads, including
+at startup and on replay, may have at most one `corten-shell` field. Its value, K, must
+be exactly 16 lowercase hexadecimal digits. The kit refuses the reserved 16-byte marker
+`{corten-shell-1}` anywhere in the raw final block or body, even without a key. This way
+a literal value cannot pass for a replaced key. For comparisons across binaries and
+comparison body digests the kit substitutes that marker for K in the field and in every
 exact occurrence of `<meta name="corten-shell" content="K">` in that answer's body.
 Without the header it changes no body bytes. A tag with any other value or spelling,
 the key elsewhere, interim headers and trailers stay as received.

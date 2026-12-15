@@ -86,7 +86,8 @@ accepted this gap and the two earlier rows' missing comparisons. None becomes a 
 
 The shell key now includes a hash of the executable, so even a pad would change the
 `plain` answer. Across builds the kit replaces only the digits of each answer's own key
-in its final header and every exact copy of Corten's tag carrying that key. This leaves
+in its final header and every exact copy of Corten's tag carrying that key. The kit refuses
+the [reserved marker](../README.md#shell-key) in a raw final header block or body. This leaves
 tag count and position in the comparison without having to interpret HTML. The key must
 stay fixed on one server. The previous-head pair records any remaining difference before
 its first turn, just as the release pair does.

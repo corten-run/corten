@@ -11,7 +11,8 @@
 #      differ between them (mask.mjs starts, on the headers answers.mjs wrote, by their SHA-256s).
 #      A value that is not shown to differ is not one the plan may mask.
 #      With a declarative request the same checks use a whole batch on one connection, and
-#      every reply position must provide the mask evidence; start-1/2.headers.json bind the order.
+#      every reply position must provide the mask evidence and repeat its raw body.
+#      start-1/2.headers.json bind the ordered headers and raw body digests.
 #   2. For each bin/<side>-p<pad>, it and bin/<side> are started and turns.sh, with no pair,
 #      compares their answers: status, every header but Date after the plan's mask, and the body
 #      byte for byte after normalizing the checked shell key in both (answers.mjs, comparisonBytes).
@@ -131,7 +132,7 @@ for s in 1 2; do
     until curl --disable --noproxy '*' -s --max-time 1 -o /dev/null http://127.0.0.1:18083/ </dev/null 3>&-; do
         i=$((i + 1)); [ $i -lt 100 ] || { echo "verify: nothing answers on 18083" >&2; exit 1; }; sleep 0.1 3>&-
     done
-    # The SHA-256 of the headers it wrote, which the mask's check below reads them by.
+    # SHA-256 of the headers (wire: the ordered headers and raw body digests).
     if [ "$wire" = yes ]; then
         sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
     elif [ -n "${PLACEMENT_PLAN:-}" ]; then

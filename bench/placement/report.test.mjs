@@ -944,6 +944,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
   for (const [second, run, message] of [
     [head1, runId, "two starts"],
     [headers(2, "201 Created"), runId, "does not have the planned status 200"],
+    [headers(2).replace("\r\n\r\n", "\r\n" + "corten-shell: 0123456789abcdef\r\n".repeat(2) + "\r\n"), runId, "corten-shell"],
     [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
   ]) {
     put(headerFile, second);
@@ -1155,7 +1156,9 @@ test("masked declarative replay requires the two original captures and checks th
           const value = mode === "stable" && slot === 3 ? "same" : `${start}-${slot}`;
           const raw = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Nonce: ${value}\r\n\r\n`);
           if (!(mode === "missing-slot" && start === 2 && slot === 3)) put(`${prefix}.${slot}.raw-headers`, raw);
-          return raw.toString("base64");
+          const body = mode === "changed-body" && start === 2 && slot === 3 ? "x" : String(slot);
+          put(`${prefix}.${slot}.body`, mode === "substituted" ? "y" : body);
+          return [raw.toString("base64"), sha(body)];
         });
         const manifest = JSON.stringify(heads) + "\n";
         put(`${prefix}.headers.json`, manifest);
@@ -1170,7 +1173,9 @@ test("masked declarative replay requires the two original captures and checks th
   const valid = report(dir());
   assert.equal(valid.exit, 0, valid.md);
   assert.match(valid.md, /checked the original two-start mask proof at every reply position/);
-  for (const [mode, wanted] of [["absent", "starts.txt"], ["missing-slot", "start-2.3.raw-headers"], ["unlogged", "verify.log"], ["stable", "reply 3: X-Nonce: two starts"]]) {
+  for (const [mode, wanted] of [["absent", "starts.txt"], ["missing-slot", "start-2.3.raw-headers"], ["unlogged", "verify.log"],
+    ["stable", "reply 3: X-Nonce: two starts"], ["changed-body", "reply 3: two starts differ in their raw bodies"],
+    ["substituted", "does not match the ordered headers and bodies"]]) {
     const refused = report(dir(mode));
     assert.equal(refused.exit, 2, refused.md);
     has(refused.json.refused, wanted);

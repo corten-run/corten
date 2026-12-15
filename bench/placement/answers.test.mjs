@@ -76,6 +76,7 @@ const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/pa
 const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
 
 const firstKey = "0123456789abcdef", nextKey = "fedcba9876543210";
+const placeholder = "{corten-shell-1}", zeros = "0000000000000000";
 const masked = (raw, mask) => comparisonBytes(raw, Buffer.alloc(0), mask).headers;
 const meta = (key) => `<meta name="corten-shell" content="${key}">`;
 const document = (key) => `<html><head>${meta(key)}</head><body></body></html>`;
@@ -89,8 +90,8 @@ test("only the final shell key and its matching meta value compare alike across 
   const page = (key) => reply(shell(key), `\xff${document(key)}\0`);
   const a = page(firstKey);
   assert.deepEqual(a, page(nextKey));
-  assert.equal(a.headers.toString(), "HTTP/1.1 200 OK\nCorten-Shell:\t0000000000000000 \n\n");
-  assert.deepEqual(a.body, Buffer.from(`\xff${document("0000000000000000")}\0`, "latin1"));
+  assert.equal(a.headers.toString(), `HTTP/1.1 200 OK\nCorten-Shell:\t${placeholder} \n\n`);
+  assert.deepEqual(a.body, Buffer.from(`\xff${document(placeholder)}\0`, "latin1"));
   assert.notDeepEqual(a, reply(shell(firstKey).replace("\t", " "), `\xff${document(firstKey)}\0`));
   assert.notDeepEqual(a, reply(shell(firstKey), `\xfe${document(firstKey)}\0`));
   assert.deepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), firstKey));
@@ -98,7 +99,25 @@ test("only the final shell key and its matching meta value compare alike across 
   assert.deepEqual(reply("", "\xff\0"), { headers: Buffer.from("HTTP/1.1 200 OK\n\n"), body: Buffer.from([255, 0]) });
   const raw = Buffer.from(`HTTP/1.1 103 Early Hints\r\n${shell(firstKey)}\r\nHTTP/1.1 200 OK\r\n${shell(nextKey)}\r\n${shell(firstKey)}`);
   const { headers } = comparisonBytes(raw, Buffer.from(document(nextKey)), []);
-  assert.equal(headers.toString(), raw.toString().replaceAll("\r", "").replace(nextKey, "0000000000000000"));
+  assert.equal(headers.toString(), raw.toString().replaceAll("\r", "").replace(nextKey, placeholder));
+});
+
+test("a literal zero tag cannot stand for either answer's key or swap places with it", () => {
+  assert.deepEqual(reply(shell(zeros), meta(zeros)), reply(shell(firstKey), meta(firstKey)));
+  assert.notDeepEqual(reply(shell(firstKey), meta(firstKey)), reply(shell(nextKey), meta(zeros)));
+  assert.notDeepEqual(reply(shell(firstKey), meta(zeros)), reply(shell(nextKey), meta(nextKey)));
+  assert.notDeepEqual(reply(shell(firstKey), meta(firstKey) + meta(zeros)), reply(shell(nextKey), meta(zeros) + meta(nextKey)));
+});
+
+test("the reserved shell placeholder is refused anywhere in the raw final block or body", () => {
+  assert.equal(placeholder.length, 16);
+  for (const header of ["", shell(firstKey)]) {
+    assert.throws(() => reply(header, `before${placeholder}after`), /reserved.*placeholder/);
+    assert.throws(() => reply(header, meta(placeholder)), /reserved.*placeholder/);
+    assert.throws(() => reply(header + `Date: ${placeholder}\r\n`, ""), /reserved.*placeholder/);
+  }
+  const raw = `HTTP/1.1 103 Early Hints\r\nX: ${placeholder}\r\n\r\nHTTP/1.1 200 OK\r\n\r\nX: ${placeholder}\r\n`;
+  assert.equal(masked(Buffer.from(raw), []).toString(), raw.replaceAll("\r", ""));
 });
 
 test("a duplicate or malformed final shell header refuses the answer", () => {
@@ -112,7 +131,7 @@ test("a duplicate or malformed final shell header refuses the answer", () => {
 test("only exact copies of the answer's own shell tag change, regardless of surrounding bytes", () => {
   const copies = (key) => `<script>const x = "</head>"</script>${meta(key)}<template>${meta(key)}</template>`;
   assert.deepEqual(reply(shell(firstKey), copies(firstKey)), reply(shell(nextKey), copies(nextKey)));
-  assert.equal(reply(shell(firstKey), copies(firstKey)).body.toString(), copies("0000000000000000"));
+  assert.equal(reply(shell(firstKey), copies(firstKey)).body.toString(), copies(placeholder));
   for (const body of ["<!-- <head> -->", "<!doctype html><html><body>", meta(nextKey),
     meta(firstKey).replace("content=", "value="), meta(firstKey).replaceAll('"', "'")]) {
     assert.equal(reply(shell(firstKey), body).body.toString(), body);
@@ -145,10 +164,10 @@ test("A cannot change its shell key between requests even when its meta tag agre
   assert.equal(existsSync(join(dir, "handoff.json")), false);
 });
 
-test("A cannot change its raw body to the placeholder under the same header", LINUX, async (t) => {
+test("A cannot change its raw body to a literal zero tag under the same header", LINUX, async (t) => {
   let count = 0;
   const a = await serving((q, s) => {
-    plain(document(count++ ? "0000000000000000" : firstKey), { "corten-shell": firstKey })(q, s);
+    plain(document(count++ ? zeros : firstKey), { "corten-shell": firstKey })(q, s);
   });
   t.after(a.close);
   await refused(compared([a.port, a.port]), "differ in their bodies");
@@ -160,7 +179,7 @@ test("shell keys stay in raw captures but not in comparison digests for GET or a
   for (const request of [null, { path: "/page", headers: [], batch: 2 }]) {
     const dir = fresh(), ports = servers.map(s => s.port);
     assert.equal((await compared(ports, { dir, request })).outcome, "same");
-    const body = document("0000000000000000"), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
+    const body = document(placeholder), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
     const digest = sha256(bytes).slice(0, 16);
     assert.equal(readFileSync(join(dir, "bodies.txt"), "utf8"), `body ${bytes.length} bytes as received, sha256 ${digest} A and ${digest} B\n`);
     assert.equal(readFileSync(join(dir, request ? "B.2.body" : "B.body"), "utf8"), document(nextKey));
@@ -228,12 +247,36 @@ test("the wire mask proof rejects a changing shell key within one start, at capt
   const captured = await new Promise(done => execFile(process.execPath, start, (e, out, err) => done({ status: e?.code ?? 0, err })));
   assert.equal(captured.status, 1);
   assert.match(captured.err, /corten-shell/);
-  const manifest = JSON.stringify(heads.map(h => Buffer.from(h).toString("base64"))) + "\n";
+  const manifest = JSON.stringify(heads.map(h => [Buffer.from(h).toString("base64"), sha256("")])) + "\n";
   writeFileSync(`${prefix}.headers.json`, manifest);
   const slot = [prefix, sha256(manifest)];
   const replay = spawnSync(process.execPath, [cli, "starts-wire", "verify", plan, "post", script, ...slot, ...slot], { encoding: "utf8" });
   assert.equal(replay.status, 1);
   assert.match(replay.stderr, /corten-shell/);
+});
+
+test("the two wire starts must agree on raw bodies at each slot, not across slots", async (t) => {
+  const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
+  writeFileSync(plan, JSON.stringify({ workloads: [{ name: "post", request: POST, status: 200, mask: [] }] }));
+  writeFileSync(script, requestScript(POST));
+  const start = async (name, key, tag) => {
+    const prefix = join(dir, name);
+    const wire = ["one", "two", meta(tag)].map(b => `HTTP/1.1 200 OK\r\n${shell(key)}Content-Length: ${b.length}\r\n\r\n${b}`).join("");
+    const s = await batchServer(t, socket => socket.end(wire));
+    const args = [cli, "start-wire", "verify", String(s.port), plan, "post", script, prefix];
+    const sum = await new Promise((resolve, reject) => execFile(process.execPath, args, (e, out) => e ? reject(e) : resolve(out.trim())));
+    return [prefix, sum];
+  };
+  const a = await start("a", firstKey, firstKey), b = await start("b", firstKey, firstKey);
+  const check = other => spawnSync(process.execPath, [cli, "starts-wire", "verify", plan, "post", script, ...a, ...other], { encoding: "utf8" });
+  assert.equal(check(b).status, 0);
+  for (const key of [firstKey, nextKey]) {
+    const changed = check(await start(key, key, nextKey));
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, /reply 3: .*bodies/);
+  }
+  for (const [prefix] of [a, b]) writeFileSync(`${prefix}.2.body`, "new");
+  assert.match(check(b).stderr, /ordered.*captures/);
 });
 
 test("a POST batch sends the declared target, headers and byte-counted body before any reply", async (t) => {
@@ -433,6 +476,26 @@ test("the final response is its block alone: a line inside it that reads like a 
   assert.equal((await compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} })).outcome, "same");
   const kept = readFileSync(join(dir, "A.headers"), "latin1");
   assert.ok(kept.startsWith("HTTP/1.1 200 OK\nage: <masked>\n") && kept.endsWith("\n\nAge: 9\n"), kept);
+});
+
+test("GET startup refuses duplicate and malformed shell headers at capture and replay", LINUX, async t => {
+  const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
+  const request = { path: "/page", headers: [] };
+  writeFileSync(plan, JSON.stringify({ workloads: [{ name: "plain", request, status: 200, mask: [] }] }));
+  writeFileSync(script, requestScript(request));
+  for (const fields of [shell(firstKey).repeat(2), shell("bad")]) {
+    const s = await raw("HTTP/1.1 200 OK\r\n" + fields);
+    t.after(s.close);
+    const prefix = join(fresh(), "start");
+    const args = [cli, "start-get", "verify", String(s.port), plan, "plain", script, prefix];
+    const capture = await new Promise(done => execFile(process.execPath, args, (e, out, err) => done({ status: e?.code ?? 0, err })));
+    assert.equal(capture.status, 1);
+    assert.match(capture.err, /corten-shell/);
+    const file = `${prefix}.raw-headers`, slot = [file, sha256(readFileSync(file))];
+    const replay = spawnSync(process.execPath, [cli, "starts-get", "verify", plan, "plain", script, ...slot, ...slot], { encoding: "utf8" });
+    assert.equal(replay.status, 1);
+    assert.match(replay.stderr, /corten-shell/);
+  }
 });
 
 test("two starts' proof of the mask reads each start's final response alone: an Age only interim 103s send, differing, does not show the final one differs", () => {
@@ -751,12 +814,14 @@ test("the 304 wire capture ends at the complete headers and refuses inputs wrk c
 test("304 saved comparison replay requires empty bodies and three actual 304 header blocks", () => {
   const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
   const good = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const duplicate = good.replace("\r\n\r\n", "\r\n" + shell(firstKey).repeat(2) + "\r\n");
   const other = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
   for (const { bytes, head, proof, error } of [
     { bytes: 0, head: good, proof: good },
     { bytes: 4, head: good, proof: good, error: /did not seal two empty bodies/ },
     { bytes: 0, head: good, error: /did not seal all three 304 headers/ },
     { bytes: 0, head: other, proof: good, error: /B's headers do not match the 304 seal/ },
+    { bytes: 0, head: duplicate, proof: duplicate, error: /B: .*corten-shell/ },
     { bytes: 0, head: other, proof: other, error: /B: expected HTTP\/1\.x 304/ },
   ]) {
     const body = bytes ? sha256("body").slice(0, 16) : empty;

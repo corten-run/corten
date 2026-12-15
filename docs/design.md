@@ -12224,11 +12224,15 @@ rules something out.
     its own unpadded build before timing. The key's value does not change the work per
     request: startup hashes the image once and the same path writes 16 digits. The kit
     [checks the key](../bench/placement/README.md#shell-key) in the final header. Across
-    binaries and for body digests it replaces only that answer's own 16 digits with zeros
+    binaries and for comparison body digests it replaces only that answer's own 16 digits
+    with `{corten-shell-1}`, a marker that cannot itself be a key,
     in the field and every exact copy of `<meta name="corten-shell" content="K">` where K
-    is that key. Without the field it changes no body bytes. This compares tag count and
-    position like any other bytes without trying to judge HTML. Repeated replies on one
-    server must keep the original key. This is not a plan mask. The captures remain intact.
+    is that key. The kit refuses the marker in a raw final header block or body so a
+    literal cannot pass for a replaced key. Without the field it changes no body bytes.
+    This compares tag count and position like any other bytes without trying to judge
+    HTML. Repeated replies on one server must keep the original key. The two-start batch
+    check also requires identical raw bodies at each corresponding position. This is not
+    a plan mask. The captures remain intact.
 
     For other differences, such as a changed runtime URL, each pair records its own
     difference and body digests before any turn. Every
