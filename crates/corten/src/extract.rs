@@ -174,10 +174,10 @@
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 
 pub use crate::handler::{FromRequest, FromRequestParts, OptionalFromRequestParts, State};
+use crate::time::Sleep;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http_body::Body as HttpBody;
-use tokio::time::Sleep;
 
 use crate::{
     body::{Body, BodyDataStream, BoxError},
@@ -813,7 +813,7 @@ impl Future for NextPiece<'_> {
             };
         }
         let Some(due) = read.due else { return Poll::Pending };
-        let timer = read.idle.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
+        let timer = read.idle.timer.get_or_insert_with(|| Box::pin(crate::time::sleep_until(due)));
         loop {
             if timer.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;

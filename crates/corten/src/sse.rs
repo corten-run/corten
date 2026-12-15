@@ -96,7 +96,7 @@ pub(crate) fn response<S>(events: S) -> Response
 where
     S: Stream<Item = Event> + Send + 'static,
 {
-    let body = Events { events, quiet: tokio::time::sleep(KEEP_ALIVE) };
+    let body = Events { events, quiet: crate::time::sleep(KEEP_ALIVE) };
     let mut res = Response::new(Body::new(body));
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
@@ -110,7 +110,7 @@ pin_project_lite::pin_project! {
         #[pin]
         events: S,
         #[pin]
-        quiet: tokio::time::Sleep,
+        quiet: crate::time::Sleep,
     }
 }
 

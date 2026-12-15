@@ -17,6 +17,7 @@
 //! whose only request waits (a proxy that opens a connection for each request) makes none: a
 //! timer no later request used cost that request more than any other the change touches.
 
+use crate::time::{Instant, Sleep};
 use std::{
     cell::Cell,
     future::Future,
@@ -25,7 +26,6 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::time::{Instant, Sleep};
 
 /// No connection is being polled on the thread.
 const NOWHERE: u64 = 0;
@@ -198,7 +198,7 @@ fn asked(id: u64) -> Mine {
     if id == UNNAMED {
         return Mine { id: WAITED, timer: None };
     }
-    let timer = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(Duration::MAX))).ok().map(Held);
+    let timer = std::panic::catch_unwind(|| Box::pin(crate::time::sleep(Duration::MAX))).ok().map(Held);
     #[cfg(test)]
     LIVE.with(|live| live.set(live.get() + isize::from(timer.is_some())));
     #[cfg(test)]
@@ -279,7 +279,7 @@ impl Timer {
             let timer = match Kept::take(limit) {
                 Some(kept) => Timer::Kept { kept },
                 None => {
-                    let timer = tokio::time::sleep(limit);
+                    let timer = crate::time::sleep(limit);
                     // After the timer is made, which panics on a runtime with no clock.
                     ask();
                     Timer::Own { timer }

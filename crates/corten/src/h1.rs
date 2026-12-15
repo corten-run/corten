@@ -745,10 +745,10 @@ pin_project_lite::pin_project! {
         // Bytes written when the quiet wait last started.
         written: u64,
         #[pin]
-        timer: tokio::time::Sleep,
+        timer: crate::time::Sleep,
         // After a probe ([`Conn::probe`]): when to ask next whether the client reset the
         // connection, and the wait before that look. Boxed, made only once a probe has flushed.
-        check: Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+        check: Option<(Pin<Box<crate::time::Sleep>>, Duration)>,
     }
 }
 
@@ -2397,7 +2397,7 @@ fn discard_up_to<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, limit: 
 #[cold]
 #[inline(never)]
 fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
-    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound), check: None })
+    Box::pin(Timed { bound, written, timer: crate::time::sleep(bound), check: None })
 }
 
 /// After a probe ([`Conn::probe`]): whether the client has reset the connection, asked of the
@@ -2407,12 +2407,12 @@ fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
 #[cold]
 #[inline(never)]
 fn poll_reset<I: 'static>(
-    check: &mut Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+    check: &mut Option<(Pin<Box<crate::time::Sleep>>, Duration)>,
     bound: Duration,
     io: &I,
     cx: &mut Context<'_>,
 ) -> Option<io::Error> {
-    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(tokio::time::sleep(RESET_CHECK)), RESET_CHECK));
+    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(crate::time::sleep(RESET_CHECK)), RESET_CHECK));
     while sleep.as_mut().poll(cx).is_ready() {
         if let Some(reset) = reset_of(io) {
             return Some(reset);
@@ -2603,7 +2603,7 @@ pin_project_lite::pin_project! {
         io: &'a mut I,
         left: usize,
         #[pin]
-        timer: tokio::time::Sleep,
+        timer: crate::time::Sleep,
     }
 }
 
@@ -2611,7 +2611,7 @@ impl<'a, I> Drain<'a, I> {
     #[cold]
     #[inline(never)]
     fn new(io: &'a mut I, left: usize) -> Self {
-        Drain { io, left, timer: tokio::time::sleep(DRAIN) }
+        Drain { io, left, timer: crate::time::sleep(DRAIN) }
     }
 }
 

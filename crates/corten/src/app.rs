@@ -2840,7 +2840,8 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        // The hooks end the worker's own waits (`corten::time`) as it parks and wakes.
+        crate::time::worker_hooks(tokio::runtime::Builder::new_current_thread().enable_all()).build()
     }
 
     pub(crate) fn get_or_start(
