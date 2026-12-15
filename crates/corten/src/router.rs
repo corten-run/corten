@@ -1932,22 +1932,30 @@ mod tests {
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
         let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
         let get = entry.pick(&Method::GET, dispatch);
+        let stages = entry.stages.as_ref().unwrap();
+        assert!(entry.plans && get.plans());
         for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
-            // As the router answers: the plan first, then the stages.
-            let stages = entry.stages.as_ref().unwrap();
-            assert!(entry.plans && get.plans());
-            let counted = Arc::strong_count(stages);
+            // As the router answers, with the `GET` slot whatever the method: the plan first, then
+            // the stages.
             let answer = match stages.planned(&req, get) {
-                Ok((answer, offer)) => {
-                    let answering = answer(req, offer);
-                    // Every core's requests would write one count otherwise (`App::per_core`).
-                    assert_eq!(Arc::strong_count(stages), counted, "a planned answer holds no count on the stages");
-                    answering.await
-                }
+                Ok((answer, offer)) => answer(req, offer).await,
                 Err((route, offered)) => stages.clone().run_offered(req, route, offered).await,
             };
+            assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+        // The router's own answer, still pending: a planned one holds no count on the stages
+        // (every core's requests would write one otherwise, `App::per_core`), where the stages'
+        // future for the `POST` holds one.
+        let counted = Arc::strong_count(stages);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answering = router.answer(req);
+            assert_eq!(Arc::strong_count(stages), counted + usize::from(!planned), "planned: {planned}");
+            let Ok(answer) = answering.await;
+            assert_eq!(Arc::strong_count(stages), counted);
             assert_eq!(answer.body().read_fields().is_some(), planned);
         }
     }
