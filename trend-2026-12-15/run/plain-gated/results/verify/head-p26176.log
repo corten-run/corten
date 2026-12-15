@@ -1,0 +1,3 @@
+answers: same
+turns: plain: handoff sha256 24bfb2205a150d349f3a2890b5de331499c3ab9cc77e5935c6def51a6020520f
+plain: done, [evidence directory]/run/plain-gated/results/verify/head-p26176/counts-plain.csv

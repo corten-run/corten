@@ -1,0 +1,10 @@
+comparison change-unstaged placement 1 workload unstaged
+A base-p320 3e5531b4bf8f93f7a5a8dfef5bff9a34b0240425722a7eacd50a4bf279592876
+B head-p320 897e37b2de3376c7719d99ec275ab21d9a1f4f100019e27b43f6a8af85dd119f
+run sealed-v1-2981f35d-1251-420e-98d1-2427c08b682d
+plan e9a8f51ba932ce152b7dff454dc4c3084494cc22eb192257f0dab9d8e7fb7ae0
+seq 35
+started 2026-12-15T23:06:08Z
+answers sha256 d6da7d768f4148cbfe0712ed068ee533b1855a5b2e74153a0b1afdf55dafd1d0
+counts sha256 8b0d8225258a27a6b17fd20644d9544d7cce9bdd1ce017ffe8f5dd3c1ecbae80
+ended 2026-12-15T23:07:29Z

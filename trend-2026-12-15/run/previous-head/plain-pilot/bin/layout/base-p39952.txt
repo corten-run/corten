@@ -1,0 +1,2 @@
+functions in both: 3857; names defined more than once in a binary, left out of the shift and the order: 32; moved by exactly the pad: 3857; neighbours kept: 3764 of 3764; only in the placement: corten_layout_pad
+JSON {"ok":true,"why":[],"pad":39952,"second":false,"functions":3857,"repeated":32,"exact":3857,"neighbours":3764,"neighboursKept":3764,"onlyA":0,"onlyB":["corten_layout_pad"]}

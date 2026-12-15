@@ -1,0 +1,10 @@
+comparison pilot-plain placement 23 workload plain
+A base-p26592 f3228f21672ce374f7c9ab7081be767bcf589b3fa3be9e03cb701f2f54e7bdac
+B base-p37584 1f7675bed17085438d765a660d461c8d4c5def204d597576b127b4c0ae2789d7
+run sealed-v1-087ee334-b108-4b1f-89ea-2541b9d88671
+plan e9a8f51ba932ce152b7dff454dc4c3084494cc22eb192257f0dab9d8e7fb7ae0
+seq 1
+started 2026-12-15T07:01:37Z
+answers sha256 7f50bb8f42ab9dca8d86b46ab8a6e5edfdfab482cd0ed36d7c6da2bc7f0878c6
+counts sha256 d4deaf5923df85136fab73724b664b7a34f94c3bc33cfbe7ac759df1254637a9
+ended 2026-12-15T07:02:57Z
