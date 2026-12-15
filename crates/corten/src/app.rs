@@ -530,8 +530,8 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
-    /// [`App::per_core_sockets`].
-    pub sockets: bool,
+    /// [`App::per_core_sockets`]: None chooses by the number of workers ([`OWN_SOCKETS_FROM`]).
+    pub sockets: Option<bool>,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     #[cfg(test)]
@@ -619,7 +619,7 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
-            sockets: false,
+            sockets: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
@@ -712,12 +712,12 @@ impl Server {
         self
     }
 
-    /// [`Server::per_core`], with each worker accepting from a TCP listening socket of its own.
-    /// See [`App::per_core_sockets`] for the trade: an uneven share, and connections waiting in
-    /// those sockets are reset when the server stops.
-    pub fn per_core_sockets(mut self) -> Self {
+    /// [`Server::per_core`], with each worker accepting from a TCP listening socket of its own
+    /// (`true`) or every worker from the one socket (`false`), whatever the number of workers.
+    /// See [`App::per_core_sockets`] for the trade.
+    pub fn per_core_sockets(mut self, each: bool) -> Self {
         self.0.per_core = true;
-        self.0.sockets = true;
+        self.0.sockets = Some(each);
         self
     }
 
@@ -1784,10 +1784,13 @@ impl<M: Middleware> App<M> {
     /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
-    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
-    /// sockets, including a single HTTPS listener ([`App::per_core_sockets`] gives each a socket
-    /// of its own instead). A worker yields after at most eight consecutive
-    /// accepts without waiting, giving its connection tasks a chance to run. If workers cannot
+    /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
+    /// With fewer than 32 workers they accept from the same sockets; with 32 or more, on Linux,
+    /// each accepts from a TCP listening socket of its own on each address, since every worker
+    /// waiting on one socket wakes for each connection and contends for its lock
+    /// ([`App::per_core_sockets`] has the trade and sets either way). A worker yields after at most
+    /// eight consecutive accepts without waiting (64 from a socket of its own), giving its
+    /// connection tasks a chance to run. If workers cannot
     /// start, Corten warns and serves on the calling runtime. If only the listening socket cannot
     /// be duplicated or registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
@@ -1805,34 +1808,41 @@ impl<M: Middleware> App<M> {
     }
 
     /// [`App::per_core`], with each worker accepting from a TCP listening socket of its own on
-    /// each address. Corten sets `SO_REUSEPORT` on the listener (one it opened or one the app
-    /// supplied) and opens a socket beside it for each other worker, and Linux divides new
-    /// connections among them by a hash of each connection's addresses. On HttpArena's
-    /// limited-conn load (a new connection every ten requests) this served 7% more requests than
-    /// [`App::per_core`] and took no time spinning on the shared socket's lock, but its p99
-    /// latency was about twice as long (`docs/design.md#choice-per-core`), so it is not the
-    /// default.
+    /// each address (`true`) or every worker from the one socket (`false`), whatever the number
+    /// of workers. Without this, [`App::per_core`] gives workers sockets of their own when there
+    /// are 32 or more. For its own sockets Corten sets `SO_REUSEPORT` on the listener (one it
+    /// opened or one the app supplied) and opens a socket beside it for each other worker, and
+    /// Linux divides new connections among them by a hash of each connection's addresses.
     ///
-    /// The trade: the share is uneven, since connections go by hash and not to an idle worker. A
-    /// worker that blocks holds the connections hashed to its socket, about one in N of the new
-    /// ones for N workers, until it yields. When the server stops, connections waiting in the
-    /// sockets Corten opened are reset: a supervisor or a replacement server keeping the
-    /// listener it supplied gets only those waiting in that one, unless the system migrates them
-    /// (`net.ipv4.tcp_migrate_req=1`). Another process of the same user can join the group by
-    /// binding the address with `SO_REUSEPORT` and take a share. The sockets Corten opens take
-    /// the listener's address, its IPv6-only setting and its bound device (`SO_BINDTODEVICE`),
-    /// and Corten's backlog (1,024, capped by `net.core.somaxconn`); not the listener's backlog,
-    /// `TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`.
+    /// On HttpArena's limited-conn load (a new connection every ten requests, on a 64-CPU
+    /// machine), sockets of their own served 7-13% more requests than one socket with 32 workers
+    /// and three to five times as many with 48 or 56, where every worker woke for each connection
+    /// and one socket's workers spent 89-117 µs of CPU a request. With 8 to 24 workers both
+    /// served within about 3% of each other, and one socket's p99 latency was three to six times
+    /// shorter (`docs/design.md#choice-per-core`).
+    ///
+    /// The trade of sockets of their own: the share is uneven, since connections go by hash and
+    /// not to an idle worker. A worker that blocks holds the connections hashed to its socket,
+    /// about one in N of the new ones for N workers, until it yields. When the server stops, each
+    /// worker's socket is emptied: the connections waiting in it are accepted and answered as the
+    /// shutdown's drain allows, and the socket is closed; one that arrives between the two is
+    /// reset unless the system migrates it (`net.ipv4.tcp_migrate_req=1`). So a supervisor or a
+    /// replacement server keeping a listener it supplied gets only those waiting in that one.
+    /// Another process of the same user can join the group by binding the address with
+    /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
+    /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
+    /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
+    /// `TCP_FASTOPEN`.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
     /// user opened, such as a systemd socket created as root for a service that runs as another
     /// user, or a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten warns, restores the
-    /// listener's `SO_REUSEPORT` setting, and serves as [`App::per_core`] does. Off Linux this is
-    /// [`App::per_core`].
-    pub fn per_core_sockets(mut self) -> Self {
+    /// listener's `SO_REUSEPORT` setting, and every worker accepts from the one socket. Off Linux
+    /// this is [`App::per_core`].
+    pub fn per_core_sockets(mut self, each: bool) -> Self {
         self.connections.per_core = true;
-        self.connections.sockets = true;
+        self.connections.sockets = Some(each);
         self
     }
 
@@ -2659,7 +2669,14 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
     let servers = listeners.into_iter().map(|listener| {
-        serve_listener::<false, _, _, _, _, _, _, _>(listener, wrap.clone(), service.clone(), held.clone(), watch.clone())
+        serve_listener::<false, _, _, _, _, _, _, _>(
+            listener,
+            wrap.clone(),
+            service.clone(),
+            held.clone(),
+            watch.clone(),
+            ACCEPTS_PER_TURN,
+        )
     });
     let stopping = async {
         stop.await;
@@ -2709,12 +2726,9 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
-    // A connection limit takes its permit before the accept, so under one every worker accepts
-    // from the same queue: a worker holding a permit for a queue of its own that stays empty
-    // would keep it from the connections waiting in another's.
-    let queues = connections.sockets && limits.open.is_none();
     match workers(limits.clock.as_deref()) {
         Ok(workers) => {
+            let queues = own_sockets(connections.sockets, workers.len(), limits.open.is_some());
             serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare, queues), limits).await
         }
         Err(error) => {
@@ -2723,6 +2737,18 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
             serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
         }
     }
+}
+
+/// The number of per-core workers from which each accepts from a socket of its own unless the app
+/// chose ([`App::per_core_sockets`]): measured in `docs/design.md#choice-per-core`.
+pub(crate) const OWN_SOCKETS_FROM: usize = 32;
+
+/// Whether each of `workers` accepts from a socket of its own: as the app set, or by their
+/// number. Never under a connection limit: a worker takes its permit before it accepts, and one
+/// holding a permit for a queue of its own that stays empty would keep it from the connections
+/// waiting in another's.
+pub(crate) fn own_sockets(set: Option<bool>, workers: usize, limited: bool) -> bool {
+    !limited && set.unwrap_or(workers >= OWN_SOCKETS_FROM)
 }
 
 async fn serve_workers<L, W, F, Io, E, D, S>(
@@ -2748,34 +2774,51 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let WorkerPlan { listeners: ready, owned, siblings, watch } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings };
+    let turn = if queues { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
         loops.spawn_on(
-            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch).await },
+            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn).await },
             worker,
         );
     }
     let stopping = async {
         stop.await;
         let closing = Closing { began: std::time::Instant::now().into(), drain };
-        shutdown.begin(closing);
-        closing
+        let emptied = shutdown.begin(closing);
+        (closing, emptied)
     };
-    let mut cut = 0;
+    // The connections taken from the workers' own sockets as they closed, served apart.
+    let mut emptied_loops = tokio::task::JoinSet::new();
+    let cut = std::sync::atomic::AtomicUsize::new(0);
     {
+        let ended = |ended: Result<usize, tokio::task::JoinError>| match ended {
+            Ok(n) => _ = cut.fetch_add(n, std::sync::atomic::Ordering::Relaxed),
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(error) => panic!("corten: connection worker ended: {error}"),
+        };
         let serving = async {
-            while let Some(ended) = loops.join_next().await {
-                match ended {
-                    Ok(n) => cut += n,
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(error) => panic!("corten: connection worker ended: {error}"),
-                }
+            while let Some(done) = loops.join_next().await {
+                ended(done);
             }
         };
         tokio::pin!(serving);
-        let closing = tokio::select! {
-            closing = stopping => closing,
+        let (closing, emptied) = tokio::select! {
+            stopped = stopping => stopped,
             () = &mut serving => unreachable!("workers drain only after shutdown begins"),
+        };
+        for (n, accepted) in emptied.into_iter().enumerate().filter(|(_, accepted)| !accepted.is_empty()) {
+            let (wrap, service, held) = (wrap.clone(), service.clone(), held.clone());
+            let worker = &workers[n % workers.len()];
+            let serving =
+                async move { serve_emptied::<L::Io, L::Addr, _, _, _, _, _, _>(accepted, wrap, service, held, closing).await };
+            emptied_loops.spawn_on(serving, worker);
+        }
+        let serving = async {
+            while let Some(done) = emptied_loops.join_next().await {
+                ended(done);
+            }
+            serving.await;
         };
         // Give worker timers time to wake their connections and report cuts before dropping the
         // remaining loops. This margin is for collecting the result, not for serving requests.
@@ -2789,7 +2832,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
             }
         }
     }
-    report_drain(drain, cut);
+    report_drain(drain, cut.into_inner());
 }
 
 type ThreadBody = Box<dyn FnOnce() + Send>;
@@ -3074,8 +3117,8 @@ pub(crate) type WorkerTcp<L> = (Vec<Vec<L>>, Vec<std::net::TcpListener>);
 /// the system divides new connections among the queues and wakes one worker for each. A copy of
 /// one descriptor on every reactor woke every worker for each connection, and all but one found
 /// none to accept (#2835). A connection the system gave to a worker's queue waits for that
-/// worker, as its connections do. Without `queues` ([`App::per_core_sockets`] not set, or a
-/// connection limit), or where a listener cannot be shared that way, every worker registers a
+/// worker, as its connections do. Without `queues` ([`own_sockets`]), or where a listener cannot
+/// be shared that way, every worker registers a
 /// copy of its descriptor instead; all are discarded if one registration fails.
 #[cfg(target_os = "linux")]
 fn worker_tcp<'a>(
@@ -3183,12 +3226,118 @@ struct WorkerShutdown {
 }
 
 impl WorkerShutdown {
-    fn begin(&mut self, closing: Closing) {
+    /// Tells the workers, stops the sockets `serve` opened, and empties and stops the workers' own
+    /// sockets, returning what each held: closing one resets the connections waiting in it, so
+    /// they are taken first and served apart ([`serve_emptied`]).
+    fn begin(&mut self, closing: Closing) -> Vec<Vec<(std::net::TcpStream, std::net::SocketAddr)>> {
         if let Some(stopped) = &self.stopped {
             let _ = stopped.send(Some(closing));
         }
         stop_worker_sockets(&std::mem::take(&mut self.owned));
-        stop_siblings(&std::mem::take(&mut self.siblings));
+        let siblings = std::mem::take(&mut self.siblings);
+        let emptied = siblings.iter().map(empty_sibling).collect();
+        stop_siblings(&siblings);
+        emptied
+    }
+}
+
+/// The connections waiting in a worker's own socket, taken without waiting.
+fn empty_sibling(socket: &std::net::TcpListener) -> Vec<(std::net::TcpStream, std::net::SocketAddr)> {
+    let mut accepted = Vec::new();
+    loop {
+        match socket.accept() {
+            Ok(connection) => accepted.push(connection),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            // Empty (`WouldBlock`), or a connection the peer already reset: stop either way, as
+            // one stuck error must not keep shutdown here.
+            Err(_) => return accepted,
+        }
+    }
+}
+
+/// Serves on a worker the connections taken from a worker's own socket as it closed, under the
+/// server's shutdown: each is read first, so a request already sent is answered (an idle one
+/// closes, as others do), and they have the drain's time. Returns how many it cut.
+async fn serve_emptied<I, A, W, F, Io, E, D, S>(
+    accepted: Vec<(std::net::TcpStream, std::net::SocketAddr)>,
+    wrap: Arc<W>,
+    service: S,
+    held: Held,
+    closing: Closing,
+) -> usize
+where
+    I: Send + 'static,
+    A: Send + 'static,
+    Emptied<I, A>: Listener<Io = I, Addr = A>,
+    W: Fn(I) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
+{
+    use std::any::Any;
+    let connections = accepted
+        .into_iter()
+        .filter_map(|(stream, addr)| {
+            stream.set_nonblocking(true).ok()?;
+            let stream = tokio::net::TcpStream::from_std(stream).ok()?;
+            let _ = stream.set_nodelay(true);
+            let (stream, addr): (Box<dyn Any>, Box<dyn Any>) = (Box::new(stream), Box::new(addr));
+            Some((*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?))
+        })
+        .collect();
+    let (taken, all_taken) = tokio::sync::oneshot::channel();
+    let (stopped, stop) = tokio::sync::watch::channel(None);
+    let serving = serve_listener::<true, _, _, _, _, _, _, _>(
+        Emptied { connections, taken: Some(taken) },
+        wrap,
+        service,
+        held,
+        stop,
+        ACCEPTS_PER_TURN,
+    );
+    let close = async {
+        let _ = all_taken.await;
+        // The connections' tasks run before this one runs again, and again once the reactor has
+        // seen their first bytes, so each has read a request already sent before it is told.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        let _ = stopped.send(Some(closing));
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        cut = serving => cut,
+        () = close => unreachable!(),
+    }
+}
+
+/// [`serve_emptied`]'s connections, then none.
+struct Emptied<I, A> {
+    connections: std::collections::VecDeque<(I, A)>,
+    taken: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl<I, A> Listener for Emptied<I, A>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    A: Send + 'static,
+{
+    type Io = I;
+    type Addr = A;
+
+    async fn accept(&mut self) -> (I, A) {
+        if let Some(connection) = self.connections.pop_front() {
+            return connection;
+        }
+        if let Some(taken) = self.taken.take() {
+            let _ = taken.send(());
+        }
+        std::future::pending().await
+    }
+
+    fn local_addr(&self) -> std::io::Result<A> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -3325,7 +3474,14 @@ impl std::task::Wake for Heard {
     }
 }
 
+/// How many connections a worker accepts in a row from a socket others accept from too, before
+/// its connection tasks run.
 const ACCEPTS_PER_TURN: usize = 8;
+
+/// The same from a socket of its own, where a connection left waiting waits for this worker
+/// alone: on limited-conn with 32 workers this halved the p99 latency of eight, at about 1% of
+/// the requests (`docs/design.md#choice-per-core`).
+const OWN_ACCEPTS_PER_TURN: usize = 64;
 
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
@@ -3333,13 +3489,15 @@ const ACCEPTS_PER_TURN: usize = 8;
 /// closed, with how many it closed. Each connection's step `wrap` runs in its own task before
 /// HTTP, then `http` (its limits) serves it. With `held.clock`, a connection waits for a
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
-/// connection is accepted only once one of its permits is free.
+/// connection is accepted only once one of its permits is free. A worker (`PER_CORE`) accepts at
+/// most `turn` in a row before letting its connections run.
 async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     mut listener: L,
     wrap: Arc<W>,
     service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    turn: usize,
 ) -> usize
 where
     L: Listener,
@@ -3379,7 +3537,7 @@ where
     loop {
         let next = if PER_CORE {
             // Leave the worker to its connection tasks before taking more ready accepts.
-            if accepts == ACCEPTS_PER_TURN {
+            if accepts == turn {
                 tokio::task::yield_now().await;
                 accepts = 0;
             }
