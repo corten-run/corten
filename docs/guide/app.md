@@ -1415,6 +1415,17 @@ next in line for it. Even with duplicated TCP listeners, an idle accept takes a 
 `max_connections` before any connection opens. If a worker blocks while holding the last permit,
 other workers cannot accept even if the server has no open connections.
 
+`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
+Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
+Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
+pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+
+A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
+CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
+keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
+your **total** database connection budget rather than giving each worker the full pool. A busy
+worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
+for that trade ([design Choice 79](../design.md#choice-per-core)).
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
 it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
@@ -1441,20 +1452,26 @@ each connection's addresses. Budget two descriptors per worker per listening add
 `App::per_core_sockets(false)` keeps the one socket at any number.
 
 On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten requests, on a
-64-CPU machine), sockets of their own served 7-13% more requests than one socket with 32
-workers, and three to five times as many with 48 or 56, where workers on one socket spent
-89-117 µs of CPU a request. With 8 to 24 workers both served within about 3% of each other, and one
-socket's p99 latency was three to six times shorter. Sockets of their own cost:
+64-CPU machine), sockets of their own served 5-9% more requests than one socket with 32
+workers, at a shorter p99 latency (5.5-6.3 ms against 6.8-7.0), and three to five times as many
+with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Below 32 one socket
+did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests, and with 8
+their p99 latency was 50-55 ms against one socket's 20. A worker takes up to 64 connections in a
+row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
+their own cost:
 
 1. The share is uneven. Connections go by hash, not to a worker that is free, so a connection
    can wait for a busy worker while another is idle.
 2. A blocked worker holds the connections hashed to its socket, about one in N of the new
    connections for N workers, until it yields, besides its open ones.
-3. When the server stops, Corten takes the connections waiting in the sockets it opened and
-   answers them as the shutdown allows, then closes those sockets; one that arrives in between
-   is reset unless the system moves it (`sysctl net.ipv4.tcp_migrate_req=1`). A supervisor or
-   a replacement server that keeps the listener you supplied gets only those waiting in that
-   one. With one socket, every waiting connection stays in your listener for it.
+3. When the server stops, Corten takes the connections waiting in each socket it opened (and,
+   under `serve`, in the socket it bound) and closes that socket at once; one that arrives in
+   between is reset unless the system moves it (`sysctl net.ipv4.tcp_migrate_req=1`). Each
+   connection taken has its handshake and its first request read before it hears of the
+   shutdown, for up to the shutdown grace, then is answered as the drain allows; one that sends
+   nothing in the grace is closed. A supervisor or a replacement server that keeps the listener
+   you supplied gets only those waiting in that one. With one socket, every connection waiting
+   in a listener you supplied stays there for it.
 4. Another process of the same user can bind the address with `SO_REUSEPORT` and be given some
    of its connections. A socket without it, or of another user, is still refused.
 
@@ -1466,17 +1483,7 @@ one socket, because a worker takes its permit before it accepts. Where Linux ref
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
 `SO_REUSEPORT` setting back and every worker accepts from your listener.
-`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
-Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
-Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
-pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
 
-A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
-CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
-keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
-your **total** database connection budget rather than giving each worker the full pool. A busy
-worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
-for that trade ([design Choice 79](../design.md#choice-per-core)).
 
 ## The request path
 

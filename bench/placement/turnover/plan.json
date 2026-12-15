@@ -1,8 +1,8 @@
 {
   "plan": 1,
   "name": "placement-turnover",
-  "base": "6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe",
-  "head": "bced7e8ca765b83f78ec628f3a8db3ccdaeaf316",
+  "base": "5d34fe2454a75fec70c128c0aae851b39c25b1e9",
+  "head": "bd30910b4424c8a06709f231a8ca718d48bb9a30",
   "probe": {
     "dir": "probe",
     "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],

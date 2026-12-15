@@ -14514,11 +14514,16 @@ rules something out.
     keep using its copy, and every connection still waiting in its queue. With sockets of their
     own, those Corten opened for the other workers are its own whoever supplied the original,
     and shutdown or cancellation stops them. Linux resets the connections waiting in a socket
-    that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown Corten first accepts
-    those waiting in its own sockets, without waiting, and serves them under the shutdown's
-    drain (each is told only after its task and the reactor have run, so a request already sent
-    is read and answered); one that arrives between that and the close is reset, and
-    cancellation resets all of them. A supervisor or a replacement server gets only those
+    that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
+    socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
+    the socket it bound), without waiting, just before it closes that socket, and serves them
+    under the shutdown's drain. Each is told of the shutdown only once it has had its step (a
+    TLS handshake) and read once after it, or ended, or the grace has passed, the time a
+    connection with no request is given: told at once, a connection still in its handshake
+    ended unanswered, and over TLS that was every one of them. One that arrives between the
+    taking and the close is reset, and cancellation resets all of them. With one socket shared
+    by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
+    its connections. A supervisor or a replacement server gets only those
     waiting in the original, which keeps `SO_REUSEPORT`. Sockets of their own also let another
     socket of the same user that sets `SO_REUSEPORT` bind the address and take some of its
     connections; Linux refuses one without it or of another user, and `serve`'s own sockets
@@ -14646,7 +14651,14 @@ rules something out.
     one droplet with main and ntex on each, rounds of best-of-three 5-second runs. gcannon
     busy-polls, so its CPUs read 96-100% busy whatever the load; the server's busy CPUs show
     where it is the bottleneck: through 32 it was (7.9 of 8 to 31.4 of 32 busy), at 48 and 56
-    the 8 to 16 client CPUs were, for every build. With every worker on one socket, `limited-conn`
+    the 8 to 16 client CPUs were, for every build. So the 48 and 56 points also had a smaller
+    client: they show the CPU one socket costs a request, not the rate a larger client would
+    reach. No host of the [placement kit](../bench/placement/README.md) reaches 32 or more
+    workers (its server has two CPUs), so this sweep is the evidence for that path, and the
+    maintainer accepted it as such
+    ([decision on #3362 Give each per-core worker a listening socket of its own](https://github.com/corten-run/corten/pull/3362#issuecomment-7749827493));
+    the kit's plans for the default path at two workers and for `per_core_sockets(true)` still
+    decide the change. With every worker on one socket, `limited-conn`
     served within about 3% of sockets of their own with 8 to 24 workers (8: 507,000 to 524,000
     against 509,000 to 524,000; 16: 960,000 to 1,000,000 against 950,000 to 990,000; 24:
     1,449,000 against 1,436,000), 7 to 11% less with 32 (1,771,000 to 1,860,000 against
@@ -14679,7 +14691,8 @@ rules something out.
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
-    CPU model, one kernel and HttpArena's loads); platform (on a Tokio current-thread
+    CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
+    reaches it; the maintainer accepted that sweep); platform (on a Tokio current-thread
     runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
     elsewhere keeps its reactor; Linux `SO_REUSEPORT` picks a group's socket for a connection by
     a hash of its addresses, not by which socket's worker is free, admits to the group only
@@ -14705,7 +14718,12 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`),
+    Last checked: 2026-12-15, at `bd30910b44`, the tests that connections taken from the workers'
+    sockets at shutdown get a handshake-like step and their request answered (they were reset
+    when told two yields after being taken), that `serve`'s own socket is emptied too (it fails
+    without), that a worker takes 64 ready connections in a row from a queue of its own and
+    eight otherwise, and that `serve_per_core` gives 32 workers sockets of their own and 31 one.
+    2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`),
     HttpArena's pinned revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8,
     64 and 4,096 accepts a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and,
     at `bced7e8ca7`, the tests that the worker count chooses the sockets unless the app does, that
