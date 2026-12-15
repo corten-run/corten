@@ -10,9 +10,10 @@
 //! due in one millisecond end at once and then run one after another. A worker keeps its waits in
 //! a queue and ends the due ones each time it is about to wait for I/O and each time it wakes;
 //! while it is idle a kernel timer (a Linux `timerfd` its I/O driver reads with its sockets) ends
-//! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, so deadlines that close
-//! end in one wake. A wait ends within about 0.1 ms of its deadline on an idle worker; on a busy
-//! one, when the worker next checks its I/O, as Tokio's timer would.
+//! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, rounded up to the next
+//! 0.05 ms step every worker shares, so waits due within one step end in one wake. A wait ends
+//! within about 0.15 ms of its deadline on an idle worker; on a busy one, when the worker next checks
+//! its I/O, as Tokio's timer would.
 //!
 //! A wait never ends before its deadline. Under Tokio's paused test clock these are Tokio's.
 use std::future::Future;
@@ -22,10 +23,16 @@ use std::time::Duration;
 
 pub use tokio::time::Instant;
 
-/// How close two deadlines must be to end in one wake of an idle worker: its timer is never set
-/// for less than this ahead, so it wakes the worker at most 10,000 times a second.
+/// How soon an idle worker's timer may go off: never sooner than this ahead, so it wakes the worker
+/// at most 10,000 times a second.
 #[cfg(target_os = "linux")]
 const GRAIN: Duration = Duration::from_micros(100);
+
+/// The steps an idle worker's timer goes off on, counted from a start every worker shares: waits
+/// due within one step end in one wake, and a timer already set for a step is not set again. A closed loop of waits falls into step with it, so a
+/// worker wakes once for many waits.
+#[cfg(target_os = "linux")]
+const STEP: Duration = Duration::from_micros(50);
 
 /// About thirty years: as Tokio does, a later deadline than an `Instant` can hold waits this long.
 const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
@@ -359,6 +366,12 @@ pub(crate) fn queued_here() -> (u64, usize) {
     worker::queued_here()
 }
 
+/// How many times this thread's worker timer has been set.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn timer_sets_here() -> u64 {
+    worker::timer_sets_here()
+}
+
 /// Off Linux a worker has no timer of its own: every wait is Tokio's.
 #[cfg(not(target_os = "linux"))]
 mod worker {
@@ -390,7 +403,7 @@ mod worker {
 
 #[cfg(target_os = "linux")]
 mod worker {
-    use super::GRAIN;
+    use super::{GRAIN, STEP};
     use std::cell::{Cell, RefCell};
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
@@ -412,6 +425,12 @@ mod worker {
     #[cfg(test)]
     thread_local! {
         static QUEUED: Cell<u64> = const { Cell::new(0) };
+        static SETS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn timer_sets_here() -> u64 {
+        SETS.get()
     }
 
     #[cfg(test)]
@@ -626,18 +645,23 @@ mod worker {
             }
         }
 
-        /// Sets the timer for `next`, or for one grain from `now` if `next` is sooner, unless it
+        /// Sets the timer for the step that `next` falls in (or the one a grain from `now` does, if
+        /// `next` is sooner), unless it
         /// is already set for no later than that, or has gone off and its waits have not been
         /// ended yet: setting it then would clear the readiness the worker has not read, and
         /// the backstop would not wake. Whatever ends those waits sets it again.
         fn arm(&mut self, next: Instant, now: Instant) {
-            let at = next.max(now + GRAIN);
+            let at = step_after(next.max(now + GRAIN));
             // `at` is after `now`, so a timer that has gone off is set no later.
             if self.armed.is_some_and(|armed| armed <= at) {
                 return;
             }
             match set(self.timer.get_ref(), at - now) {
-                Ok(()) => self.armed = Some(at),
+                Ok(()) => {
+                    self.armed = Some(at);
+                    #[cfg(test)]
+                    SETS.set(SETS.get() + 1);
+                }
                 Err(error) => tracing::warn!(%error, "corten: could not set a worker's timer"),
             }
         }
@@ -721,6 +745,15 @@ mod worker {
             });
             wakers.into_iter().for_each(Waker::wake);
         }
+    }
+
+    /// The first step at or after `at`.
+    fn step_after(at: Instant) -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(Instant::now);
+        let step = STEP.as_nanos() as u64;
+        let since = u64::try_from(at.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX - step);
+        start + Duration::from_nanos(since.div_ceil(step) * step)
     }
 
     fn timerfd() -> io::Result<OwnedFd> {

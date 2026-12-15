@@ -311,3 +311,26 @@ fn a_busy_worker_ends_a_wait_whose_timer_went_off_before_another_was_queued() {
     });
     assert!(ended, "the due wait ended though the worker was busy");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn waits_due_within_one_step_set_the_workers_timer_once() {
+    let (sets, late) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let deadline = Instant::now() + Duration::from_millis(20);
+            let before = crate::time::timer_sets_here();
+            // Ten waits a microsecond apart, made latest first: each is sooner than the last, yet
+            // all fall in the same step, or the next one.
+            let waits: Vec<_> =
+                (0..10u64).rev().map(|n| tokio::spawn(sleep_until(deadline + Duration::from_micros(n)))).collect();
+            tokio::task::yield_now().await;
+            let sets = crate::time::timer_sets_here() - before;
+            for wait in waits {
+                wait.await.unwrap();
+            }
+            (sets, Instant::now() - deadline)
+        })
+    });
+    assert!((1..=2).contains(&sets), "the timer was set {sets} times");
+    assert!(late < LATE, "{late:?}");
+}
