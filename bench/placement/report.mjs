@@ -99,17 +99,24 @@ function readPairs(bytes, workerCpus, dir, placement) {
 
 const runIdPattern = /^(?:sealed-v[12]-)?[0-9a-f-]{36}$/;
 
-// Bare-ID GET runs can have handoffs and starts.txt, but never a run-bound
-// start, a verification pair, a placement binding or a planned GET proof.
-function checkBareRun(dir, binaries, schedule) {
+// Even an unmasked workload can retain run IDs outside the placement receipts.
+function checkRunMarkers(dir, runId, binaries, schedule) {
   const optional = (file) => {
     try { return regularBytes(join(dir, file)).toString("utf8"); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
   };
-  const conflict = (file) => { throw new Error(`bare run ID conflicts with sealed evidence in ${file}`); };
+  const sealed = runId.startsWith("sealed-");
+  const conflict = (file) => { throw new Error(`${sealed ? "sealed" : "bare"} run ID conflicts with evidence in ${file}`); };
   for (const file of ["verify/starts.txt", "verify.log", "host.txt", "progress.log"]) {
-    if (/^(?:starts|run|== run) sealed-/m.test(optional(file) ?? "")) conflict(file);
+    const text = optional(file) ?? "";
+    for (const [, kind, id] of text.matchAll(/^(starts|run|== run) ([^:\s]+)/gm)) {
+      if (id !== runId || (kind === "starts" && !sealed)) conflict(file);
+    }
+    if (sealed && /^wire starts /m.test(text)) conflict(file);
   }
+  // Sealed runs check each handoff against its exact verification pair or
+  // placement below. Bare runs predate those bindings and the repeat proof.
+  if (sealed) return;
   const check = (path) => {
     const file = join(path, "answers", "handoff.json");
     const bytes = optional(file);
@@ -239,7 +246,7 @@ export function read(dir) {
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
-  if (!markedAnswers) try { checkBareRun(dir, used, r.schedule); }
+  try { checkRunMarkers(dir, runId, used, r.schedule); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));

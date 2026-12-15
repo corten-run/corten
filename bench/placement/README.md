@@ -142,7 +142,9 @@ seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
 The run ID sets the rule for every verification and placement handoff. A
 `sealed-v2-` run requires `repeat` in each one. A historical `sealed-v1-` run
-refuses that field and still relies on capture for that equality. The trend's
+refuses that field and still relies on capture for that equality. Even without
+a mask, every run ID retained in `verify/starts.txt`, `verify.log`, `host.txt`
+or `progress.log` must match `run-id`. The trend's
 initial comparison and a standalone verification require `repeat` even before
 there is a run ID. The trend accepts only newly sealed v2 pilots and gated runs.
 

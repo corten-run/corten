@@ -889,7 +889,7 @@ one change-plain 1 "$RES/p001" 1
   }
 });
 
-function sealedGet(v2) {
+function sealedGet(v2, masked = true) {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v${v2 ? 2 : 1}-${RUN}`, body = v2 ? "hello world!" : undefined;
   const bins = new Set();
@@ -899,10 +899,10 @@ function sealedGet(v2) {
   const head1 = headers(1), head2 = headers(2);
   let firstReceipt;
   let starts;
-  const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
+  const dir = results({ runId, edit: (p) => { if (masked) p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
     const sum = v2 ? raw => hash(hash(raw) + hash("ok")) : hash;
-    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? "x-nonce" : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
     put(join("verify", "start-2.raw-headers"), head2);
     if (v2) for (const i of [1, 2]) put(join("verify", `start-${i}.body`), "ok");
@@ -970,6 +970,9 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
     finally { put(headerFile, head2); put(maskProof, starts(head1, head2)); put("verify.log", starts(head1, head2)); }
   }
   tamper("verify.log", "", "does not confirm the saved two-start mask proof");
+  put("host.txt", `run sealed-v${v2 ? 1 : 2}-${RUN}\n`);
+  refusedMarker(dir, "host.txt");
+  rmSync(join(dir, "host.txt"));
   const other = join("change-plain", "p002", "answers");
   const receiptFile = join(at, "..", "placement.txt");
   const receipt = readFileSync(join(dir, receiptFile), "utf8");
@@ -994,14 +997,13 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
   const reportFile = join(dir, "report.json");
   const saved = JSON.stringify(report(dir).json, null, 1) + "\n";
   put("report.json", saved);
-  const digest = () => spawnSync(process.execPath, [fileURLToPath(new URL("./report.mjs", import.meta.url)), "--recompute-digest", dir], { encoding: "utf8" });
-  const verified = digest();
+  const verified = recompute(dir);
   assert.equal(verified.status, 0, verified.stderr);
   assert.equal(verified.stdout.trim(), createHash("sha256").update(saved).digest("hex"));
   const tampered = JSON.parse(saved);
   tampered.gated.changeBound = 0.07;
   put("report.json", JSON.stringify(tampered, null, 1) + "\n");
-  const rechecked = digest();
+  const rechecked = recompute(dir);
   assert.equal(rechecked.status, 0, rechecked.stderr);
   assert.equal(rechecked.stdout, verified.stdout);
   const tamperedBytes = readFileSync(reportFile);
@@ -1072,6 +1074,49 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
   writeFileSync(id, `sealed-v3-${RUN}\n`);
   has(report(dir).json.refused, "run-id is not a run's id");
   assert.equal(report(results()).exit, 0);
+});
+
+function recompute(dir) {
+  return spawnSync(process.execPath, [join(here, "report.mjs"), "--recompute-digest", dir], { encoding: "utf8" });
+}
+
+function refusedMarker(dir, file) {
+  const r = report(dir), d = recompute(dir);
+  assert.deepEqual([r.exit, d.status, d.stdout], [2, 2, ""], file);
+  has(r.json.refused, file);
+}
+
+for (const v2 of [false, true]) test(`unmasked sealed GET v${v2 ? 2 : 1} refuses each conflicting run marker on replay and digest recomputation`, () => {
+  const { dir, at, runId, head1, head2, starts } = sealedGet(v2, false);
+  const other = `sealed-v${v2 ? 1 : 2}-${RUN}`;
+  const markers = (id) => ({
+    "verify/starts.txt": starts(head1, head2, id),
+    "verify.log": starts(head1, head2, id),
+    "host.txt": `run ${id}\n`,
+    "progress.log": `== run ${id}: gated plain\n`,
+  });
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  const original = markers(runId);
+  for (const [file, value] of Object.entries(original)) put(file, value);
+  const before = report(dir);
+  assert.equal(before.exit, 0, before.md);
+  assert.equal(recompute(dir).status, 0);
+  for (const [file, value] of Object.entries(markers(other))) {
+    put(file, value);
+    refusedMarker(dir, file);
+    put(file, original[file]);
+  }
+  put("progress.log", original["progress.log"] + markers(other)["progress.log"]);
+  refusedMarker(dir, "progress.log");
+  put("progress.log", original["progress.log"]);
+  put("verify.log", original["verify.log"] + "wire starts request.lua sha256 old\n");
+  refusedMarker(dir, "verify.log");
+  if (!v2) {
+    for (const [file, value] of Object.entries(markers(other))) put(file, value);
+    put(join(at, "A.body"), "hello world!");
+    put(join(at, "A-again.body"), "hello world?");
+    refusedMarker(dir, "verify/starts.txt");
+  }
 });
 
 test("a bare run ID and eight-line receipts cannot hide a sealed GET run", () => {
