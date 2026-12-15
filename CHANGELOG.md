@@ -9,7 +9,7 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 ## 0.5.0 (2026-12-15)
 
-- **Breaking:** Handlers no longer add roots. Give the script owner (shared script: the caller supplying `scope`) one HTML element and `#[component(root)]`. Top-level `refs()` or importing `keep` still works.
+- **Breaking:** Handlers no longer add roots. Add `root` to the script owner's existing attribute, for example `#[component(js, root)]`. Give it one HTML element. For a shared script, the caller supplying `scope` owns the root. Top-level `refs()` or importing `keep` still works.
   Rename imports binding `corten`. For custom scope-free element or `unknown` arguments, [implement NonScope](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#components-and-their-roots).
   [#3300 Declare component roots and check scope at the handler call](https://github.com/corten-run/corten/pull/3300).
 
@@ -28,7 +28,7 @@ Pending entries are in [changelog.d/](changelog.d/).
 - Corten does less work to set `Cache-Control` on personal responses and partial page navigations. The cache policies are unchanged.
   [#3342 Settle personal and partial answers with one policy lookup and one allocation](https://github.com/corten-run/corten/pull/3342).
 
-- The workspace now locks zstd 1.6.0, Brotli 9.1.5, crc32fast 1.5.6, getrandom 0.4.4, tracing-core 0.1.37, tracing-attributes 0.1.32, socket2 0.6.7 and Mio 1.2.6. Apps keep their own lockfiles. System libzstd is unchanged.
+- The workspace locks the `zstd` crate at 0.14.5 (`zstd-sys` 2.2.0 bundles libzstd 1.6.0), Brotli 9.1.5, crc32fast 1.5.6, getrandom 0.4.4, tracing-core 0.1.37, tracing-attributes 0.1.32, socket2 0.6.7 and Mio 1.2.6. Apps keep their own lockfiles. System libzstd is unchanged.
   [#3345 Refresh the compression crates in the workspace and Fullstack locks](https://github.com/corten-run/corten/pull/3345) and [#3344 Refresh Mio for Unix listener accepts in the workspace and nodelay locks](https://github.com/corten-run/corten/pull/3344).
 
 - On HTTP/1.1, use one decimal `Content-Length` on `HEAD` replies and `304`s with a body if you set it. Equal lengths are sent once; invalid or conflicting lengths close the connection without a reply.
@@ -39,6 +39,8 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 - The JSON API benchmark now counts client timeouts, HTTP 429s and 5xx responses during timed runs as failures, not missing measurements. The 64-user rate includes failed requests; the failure count beside it covers all loads.
   [#3325 Keep timed request failures in the JSON API comparison](https://github.com/corten-run/corten/pull/3325).
+
+- Recoverable Live reports pass/fail within 10 seconds instead of comparing recovery times. The `Disconnect recovery ms` column and `disconnectMs` summary field are gone. [#3322 Publish Recoverable Live recovery as pass/fail, not a time comparison](https://github.com/corten-run/corten/pull/3322).
 
 - After a request head over 8 KiB, Corten can read the next one in one go if it arrives together and fits. After a buffer reset, a partial head can hold up to the smaller of the configured head limit and 256 KiB until more data arrives or the connection closes.
   [#3308 Read a head longer than 8 KiB in one read after the first on Corten's own connection](https://github.com/corten-run/corten/pull/3308).
