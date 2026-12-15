@@ -3923,7 +3923,7 @@ rules something out.
 
     Last checked: 2026-12-14, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
-    build at `a8ee14fd3e` and the kit's whole plan counted against `e5d11d62f9` (passed as
+    build at `992af688a9` and the kit's whole plan counted against `e5d11d62f9` (passed as
     counted: routes that name nothing within +0.1%, the four `words-` cases 1.5% to 34.8% fewer),
     as [Router layers](router-layers.md) step 5 records;
     2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on

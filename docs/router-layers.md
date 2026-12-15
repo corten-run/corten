@@ -1426,17 +1426,22 @@ Smallest first, each pull request reviewable and readable alone.
    a stage, and the words' answers are tested in process. Reading: counted for routes that
    name nothing, which must not move, and for the four word cases, which fall
    ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)).
-   The kit's whole plan, run locally at `a8ee14fd3e` against `e5d11d62f9`, passed as counted.
-   The word cases fell: `words-origins` 15,033 to 9,796 instructions a request (-34.8%, 11
-   allocations to 5), `words-deadline` 12,310 to 11,518 (-6.4%), `words-compression` 10,917 to
-   10,563 (-3.2%) and `words-error-pages` 14,964 to 14,745 (-1.5%). Routes that name nothing
-   moved by +0.1% at most and allocated the same: `get` 13,902 to 13,911, `text` 14,971 on both,
-   `json-read-host` 9,368 to 9,373. Of `get`'s 9, a profile of the counted window puts 2 in the
-   stage future and about 7 in one allocator routine, called 79 times in the window against
-   76 for the same allocations. The first build of the words read them at run time and held
-   them across the future's awaits, which cost every staged request about 60 instructions
-   and grew its future from 2,848 bytes to 2,864; the words as a type (above) took that back,
-   and the future is 2,848 bytes again.
+   The kit's whole plan, run locally at `992af688a9` merged into `main` against `e5d11d62f9`,
+   passed as counted. The word cases fell: `words-origins` 15,032 to 9,807 instructions a
+   request (-34.8%, 11 allocations to 5), `words-deadline` 12,310 to 11,524 (-6.4%),
+   `words-compression` 10,917 to 10,573 (-3.2%) and `words-error-pages` 14,970 to 14,739
+   (-1.5%). Routes that name nothing moved by +0.1% at most and allocated the same: `get`
+   13,902 to 13,911, `text` 14,976 to 14,977, `json-read-host` 9,368 to 9,376. An earlier
+   profile of `get`'s 9 put 2 in the stage future and about 7 in one allocator routine, called
+   79 times in the window against 76 for the same allocations. The first build of the words
+   read them at run time and held them across the future's awaits, which cost every staged
+   request about 60 instructions and grew its future from 2,848 bytes to 2,864; the words as a
+   type (above) took that back, and the future is 2,848 bytes again (2,184 in a release build,
+   as on base). A later build gave a named stack a planned stage future of its own beside its
+   ordinary one: four copies of the whole future for each app type, which took the release
+   build of the crate's own tests from 15.8 GiB at its peak to 18.4 GiB, past what the hosted
+   release job holds. A read a named stack's plan declines takes that stack's ordinary future
+   instead (`PlannedWords`), and the same build peaks at 13.7 GiB.
 6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
