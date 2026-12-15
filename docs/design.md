@@ -14412,13 +14412,15 @@ rules something out.
     writes are copied, because every answer writes a reference count on them, and a count every
     core writes moves its cache line between the cores on each request; the handlers, stages and
     app state stay shared. On 32 workers serving the HttpArena entry's pipelined `/pipeline`
-    (4,096 connections, 16 requests deep), the shared table answered 8.50 million requests a
-    second at 4.31 CPU microseconds each, and the copies 16.93 million at 1.91 (measured, means
-    of three alternated rounds; in separate `perf stat` runs, user cycles a request fell from
-    about 9,500 to 1,700). The copies cost memory for each worker: the route table's entries and
-    path tree, and each planned read's or write's plan and fixed fields (its encoded header block
-    and header map). The entry's resident memory after the baseline profile was 96 MiB with them
-    and 94 without (one round each). The header/send clock starts before the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    (4,096 connections, 16 requests deep), the shared table answered 7.88 million requests a
+    second at 4.66 CPU microseconds each, and the copies 16.87 million at 1.92 (measured, means
+    of three alternated rounds, and 8.50 against 16.93 million on another VM; in separate
+    `perf stat` runs, user cycles a request fell from about 9,500 to 1,700). The copies cost
+    memory for each worker: the route table's entries and path tree, and each planned read's or
+    write's plan and fixed fields (its encoded header block and header map). The entry's resident
+    memory after the baseline profile was 97 MiB with them and 95 without (one round each). The
+    header/send clock starts before the optional workers. If a worker runtime or thread cannot
+    start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
     is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
     accepts rather than reject an otherwise working listener. A blocked worker can hold or be
