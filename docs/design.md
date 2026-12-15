@@ -14585,7 +14585,9 @@ rules something out.
     A redirect with no line keeps the incoming request's policy for the next hop; a scope or
     handler can still set a policy there. An API sends a stricter scope policy, and a handler's
     explicit policy is still held to the scope's. Pages keep their existing headers; unstaged
-    answers keep their own rules ([Choice 28](#choice-fixed-stages)).
+    answers keep their own rules ([Choice 28](#choice-fixed-stages)). An app whose policy says
+    `Policy::without_headers` sends none of these lines, on pages or API answers, and HSTS only
+    under `hsts`: the app's choice for one no browser loads as a page, not a default.
 
     The omission trades away a legacy fallback. Engines that read
     [`X-Frame-Options`](https://caniuse.com/mdn-http_headers_x-frame-options) but not enforced
