@@ -128,12 +128,12 @@ impl Sleep {
             Now::Queued { entry } => {
                 if !entry.reset(deadline.into_std()) {
                     // Not this thread's queue: Tokio's timer once it is next polled.
-                    this.state.project_replace(State::New);
+                    this.state.as_mut().project_replace(State::New);
                 }
             }
             Now::New => {}
             Now::Done => {
-                this.state.project_replace(State::New);
+                this.state.as_mut().project_replace(State::New);
             }
         }
     }
@@ -157,31 +157,31 @@ impl Future for Sleep {
                 Now::Done => return Poll::Ready(()),
                 Now::Tokio { sleep } => {
                     std::task::ready!(sleep.poll(cx));
-                    state.project_replace(State::Done);
+                    state.as_mut().project_replace(State::Done);
                     return Poll::Ready(());
                 }
                 Now::Queued { entry } => match entry.poll(deadline.into_std(), cx) {
                     Some(Poll::Ready(())) => {
-                        state.project_replace(State::Done);
+                        state.as_mut().project_replace(State::Done);
                         return Poll::Ready(());
                     }
                     Some(Poll::Pending) => return Poll::Pending,
                     // Moved off its worker: Tokio's timer from here on. The worker's queue frees
                     // its place when the deadline passes.
                     None => {
-                        state.project_replace(State::Tokio { sleep: tokio::time::sleep_until(deadline) });
+                        state.as_mut().project_replace(State::Tokio { sleep: tokio::time::sleep_until(deadline) });
                     }
                 },
                 Now::New => {
                     if Instant::now() >= deadline {
-                        state.project_replace(State::Done);
+                        state.as_mut().project_replace(State::Done);
                         return Poll::Ready(());
                     }
                     let next = match worker::Entry::insert(deadline.into_std(), cx.waker().clone()) {
                         Some(entry) => State::Queued { entry },
                         None => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
                     };
-                    state.project_replace(next);
+                    state.as_mut().project_replace(next);
                 }
             }
         }
