@@ -148,7 +148,7 @@ if [ "$wire" = yes ]; then
 elif [ -n "${PLACEMENT_PLAN:-}" ]; then
     said=$(answers starts-get verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" ${run:+"$run"})
 else
-    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
+    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" "$STATUS")
 fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
 printf '%s\n' "$said" >"$out/starts.txt"
 printf '%s\n' "$said"
@@ -166,7 +166,7 @@ one() { # <side> <pad>
     if [ -n "${PLACEMENT_PLAN:-}" ]; then
         line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT" ${slot:+--verification "$slot"})
     else
-        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" ${slot:+--verification "$slot"})
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$STATUS" ${slot:+--verification "$slot"})
     fi || { echo "VERIFY FAILED: $1-p$2 against $1: what turns.sh left is not a verified placement" >&2; exit 1; }
     printf '%s as %s: %s\n' "$1-p$2" "$1" "$line" >>"$out/verdicts.txt"
     verified=$((verified + 1))

@@ -140,7 +140,7 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
-For a 304 with repeat proof, both `A.body` and `A-again.body` must exist and be empty.
+For a 304 with repeat proof, all three saved body files must exist and be empty.
 The run ID selects the format. New runs use `sealed-v2-`: every verification
 and placement handoff needs this `repeat` proof, as do fresh trend prechecks
 and standalone verification. Replay checks the kit's structured run IDs, not
@@ -159,8 +159,13 @@ Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
 for every `sealed-v2-` workload. At capture and on v2 replay, both GET starts and all
-three answers in each GET handoff need the blank line ending the final headers.
-An interim response's blank line does not count. Trailers may follow the final block.
+three answers in each GET handoff need one complete HTTP/1.1 final response of
+the planned status. Each interim block and the final block must end in its own
+CRLF blank line. The space after the status code is required, not a reason phrase.
+Folded fields, conflicting framing and duplicate lengths refuse the answer.
+Only a chunked GET may have trailer fields after the block. Curl saves its body
+decoded; where a length is given it must match the saved bytes. A 204 has no
+body or framing, and a 304 has the restrictions above.
 For older runs the report rechecks start captures only for masked
 workloads with a wire or sealed GET proof. When replay checks exact 304 starts,
 both bodies must be empty and each header block must pass the same check as at

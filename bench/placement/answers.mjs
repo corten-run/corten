@@ -39,9 +39,9 @@
 //   node answers.mjs start <say> <port> <path> <headers.txt> <status> <out prefix>
 //       one answer, of the planned status; writes <out prefix>.raw-headers and .body and prints
 //       the SHA-256 of the two digests, headers then body
-//   node answers.mjs starts <say> <mask.json> <raw headers> <SHA-256> <raw headers> <SHA-256>
+//   node answers.mjs starts <say> <mask.json> <raw headers> <SHA-256> <raw headers> <SHA-256> [<status>]
 //       two starts as captured: identical bodies, every masked header differs (mask.mjs)
-//   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<plan.json> <workload> <request.lua>]
+//   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<status> | <plan.json> <workload> <request.lua>]
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
 //       The compare modes take --binaries <A SHA-256> <B SHA-256> unless the digests
 //       come from --verification. Without a pair the shell keys compare raw.
@@ -59,9 +59,9 @@ import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { finalBlock, finalLines, headerField, problems, starts, stated } from "./mask.mjs";
+import { finalBlock, headerField, problems, starts, stated } from "./mask.mjs";
 import { decodeRecord, parseRecord, Refusal } from "./records.mjs";
-import { answerProof, checkFraming, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireReply, wireStatusProblem } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireReply, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export { Refusal };
@@ -192,7 +192,7 @@ export async function capture(port, path, lines, prefix, { bound = 15000 } = {})
       if (r.failed) refuse(`curl could not be run: ${r.failed.message}`);
       if (r.late) refuse(`no whole answer on ${port} within ${bound / 1000} s: curl was stopped`);
       if (r.code !== 0) refuse(`the answer on ${port} could not be taken whole: curl ended with ${r.signal ?? `status ${r.code}`}${r.err.length ? ` (${brief(r.err)})` : ""}`);
-      const raw = whole(head), bytes = whole(body), status = r.out.toString("latin1"), { line, code } = checkedGet(raw, bytes);
+      const raw = whole(head), bytes = whole(body), status = r.out.toString("latin1"), { line, code } = checkedFinal(raw, bytes);
       if (!/^[1-9]\d{2}$/.test(status)) refuse(`curl reported no final status for the answer on ${port}: ${JSON.stringify(status.slice(0, 40))}`);
       if (code !== status) refuse(`curl reported the final status ${status} on ${port}, and the status line of the final response it wrote, ${JSON.stringify(line.slice(0, 80))}, does not say so (${prefix}.raw-headers)`);
       return { raw, body: bytes, status, line };
@@ -203,28 +203,18 @@ export async function capture(port, path, lines, prefix, { bound = 15000 } = {})
 // Reserve a same-length marker outside the key alphabet. A literal occurrence
 // could otherwise compare equal to a key the kit replaced.
 const shellPlaceholder = "{corten-shell-1}";
-function checkedFinal(raw, body) {
-  const b = finalBlock(raw.toString("latin1"));
-  if (body?.includes(shellPlaceholder) || b?.lines.some(line => line.includes(shellPlaceholder)))
+function checkedFinal(raw, body, status) {
+  const block = finalBlock(raw.toString("latin1"), { body, status });
+  if (body?.includes(shellPlaceholder) || block.line.includes(shellPlaceholder) ||
+      block.fields.some(field => field.value.includes(shellPlaceholder)))
     refuse(`raw final headers or body contain the reserved shell placeholder ${shellPlaceholder}`);
   let key;
-  for (const line of b?.lines ?? []) {
-    const field = headerField(line);
-    if (field?.name !== "corten-shell") continue;
+  for (const field of block.fields) {
+    if (field.name !== "corten-shell") continue;
     if (key || !/^[0-9a-f]{16}$/.test(field.value)) refuse("expected at most one corten-shell header with 16 lowercase hex digits");
     key = field.value;
   }
-  if (key && b.lines.some(line => /^[ \t]/.test(line))) refuse("folded header in a final block containing corten-shell");
-  return { block: b, key, code: b?.code ?? null };
-}
-
-function checkedGet(raw, body) {
-  const { block } = checkedFinal(raw, body);
-  if (!block?.terminated) refuse("the final GET headers lack a terminating blank line");
-  if (body && block.code !== "304") {
-    try { checkFraming(block.lines, body, { curl: true }); } catch (e) { refuse(e.message); }
-  }
-  return block;
+  return { ...block, key };
 }
 
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
@@ -261,8 +251,7 @@ function getStarts(mask, captures, status, headersOnly = false) {
     const raw = regularBytes(file);
     const body = headersOnly ? undefined : regularBytes(file.slice(0, -".raw-headers".length) + ".body");
     if ((headersOnly ? sha256(raw) : getStartDigest(raw, body)) !== sum) refuse(`${file} does not match what its start recorded`);
-    const { code } = headersOnly ? checkedFinal(raw) : checkedGet(raw, body);
-    if (status !== undefined && code !== String(status)) refuse(`${file} does not have the planned status ${status}`);
+    checkedFinal(raw, body, status);
     return { raw, body };
   });
   if (!headersOnly && !x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
@@ -345,21 +334,18 @@ function comparisonBody(body, key) {
  */
 export function comparisonBytes(raw, body, mask, normalize = true) {
   const names = new Set(mask.map((m) => m.header.toLowerCase())), out = [];
-  const final = finalLines(raw.toString("latin1"));
-  const { key } = checkedFinal(raw, body);
-  for (let at = 0, i = 0; at < raw.length; i++) {
-    const nl = raw.indexOf(0x0a, at), stop = nl < 0 ? raw.length : nl;
-    let line = raw.subarray(at, stop);
-    if (nl >= 0 && line.at(-1) === 0x0d) line = line.subarray(0, -1);
-    // A header's name is ASCII: latin1 reads each byte as itself.
-    const text = line.toString("latin1"), field = headerField(text);
-    const inFinal = final !== null && i > final.at && i < final.end;
-    if (normalize && inFinal && field?.name === "corten-shell") line = Buffer.from(text.replace(key, shellPlaceholder), "latin1");
-    const hidden = inFinal && field && field.value !== null && names.has(field.name);
-    if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
-    at = stop + 1;
+  const { lines, at, end, key } = checkedFinal(raw, body);
+  for (const [i, line] of lines.entries()) {
+    const field = headerField(line);
+    if (field?.name === "date") continue;
+    let text = line;
+    if (i > at && i < end) {
+      if (normalize && field.name === "corten-shell") text = line.replace(key, shellPlaceholder);
+      if (names.has(field.name)) text = field.name + ": <masked>";
+    }
+    out.push(text + "\n");
   }
-  return { headers: Buffer.concat(out), body: normalize ? comparisonBody(body, key) : body, key };
+  return { headers: Buffer.from(out.join(""), "latin1"), body: normalize ? comparisonBody(body, key) : body, key };
 }
 
 /**
@@ -536,23 +522,25 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
       return "the comparison did not seal both repeat answers";
     const [first, again] = h.repeat;
     if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
-    if (!wire || wire.get) {
-      for (const name of captureNames) {
-        const raw = regularBytes(join(dir, name + ".raw-headers"));
-        try { checkedGet(raw); } catch (e) { return name + ": " + e.message; }
-      }
-    }
-    for (const name of ["A", "A-again"]) {
+    const exact304 = wire?.replies && status === 304;
+    for (const name of captureNames) {
       for (const [i, digest] of first.entries()) {
-        const file = replyFile(join(dir, name), count, i) + ".body";
+        const prefix = replyFile(join(dir, name), count, i), file = prefix + ".body";
         const body = regularBytes(file);
-        if (wire && status === 304) {
+        if (exact304) {
           if (body.length) return `${file} must be empty for a 304`;
-        } else if (sha256(body) !== digest) return `${file} does not match the repeat seal`;
+          continue; // Check the sealed headers and repeated keys below.
+        }
+        if (name !== "B" && sha256(body) !== digest) return `${file} does not match the repeat seal`;
+        try {
+          const raw = regularBytes(prefix + ".raw-headers");
+          if (wire?.replies) wireReply(raw, body);
+          checkedFinal(raw, body, status);
+        } catch (e) { return name + ": " + e.message; }
       }
     }
   }
-  if (wire && status === 304) {
+  if (wire?.replies && status === 304) {
     const empty = sha256(Buffer.alloc(0)).slice(0, 16);
     if (Number(m[1]) !== 0 || m[2] !== empty || m[3] !== empty) return "the 304 comparison did not seal two empty bodies";
     if (!Array.isArray(h.headers304) || h.headers304.length !== captureNames.length
@@ -708,18 +696,21 @@ async function main([mode, say, ...a]) {
       if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
       wireStarts(w, wire, [[one, s1], [two, s2]]);
       process.stdout.write(`${startLine(w.mask)}\n${run ? sealedStartRecord(run, w, [s1, s2]) : startRecord(wire, [s1, s2])}\n`);
-    } else if ((mode === "starts" && a.length === 5) || (mode === "starts-get" && (a.length === 7 || a.length === 8))) {
-      const [one, s1, two, s2, run] = a.slice(mode === "starts" ? 1 : 3);
+    } else if ((mode === "starts" && [5, 6].includes(a.length)) || (mode === "starts-get" && [7, 8].includes(a.length))) {
+      const [one, s1, two, s2, extra] = a.slice(mode === "starts" ? 1 : 3);
       const get = mode === "starts-get" ? planned(...a.slice(0, 3)) : null;
+      const run = get ? extra : undefined;
       if (get?.wire) refuse("starts-get needs an ordinary GET");
       if (run !== undefined && !validStartRun(run)) refuse("invalid two-start run ID");
       const mask = get ? get.w.mask : json(a[0]);
-      getStarts(mask, [[one, s1], [two, s2]], get?.w.status);
+      const wanted = get ? get.w.status : extra === undefined ? undefined : status(extra);
+      getStarts(mask, [[one, s1], [two, s2]], wanted);
       process.stdout.write(`${startLine(mask)}\n${run ? sealedStartRecord(run, get.w, [s1, s2]) + "\n" : ""}`);
-    } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
-      const [dir, log, turns, ...plan] = a, workload = plan.length ? planned(...plan).w : null;
+    } else if (mode === "verified" && [3, 4, 6].includes(a.length)) {
+      const [dir, log, turns, ...plan] = a, workload = plan.length === 3 ? planned(...plan).w : null;
+      const wanted = plan.length === 1 ? status(plan[0]) : workload?.status;
       const h = checkedVerdict(dir, recordText(log), turns, ["same", "expected"],
-        workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status, fresh: true });
+        workload ? answerProof(workload) : null, { verification: verification ?? null, status: wanted, fresh: true });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
       const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

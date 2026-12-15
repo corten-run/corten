@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import { Answers, chunkedBody } from "../request-cost/requests.mjs";
+import { finalBlock } from "./mask.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
 const MAX_304_HEADERS = 64 * 1024;
@@ -139,50 +140,20 @@ export function checkScript(r, script) {
   return wireProof(r);
 }
 
-// A wire reply has one block. A bare LF must not give the mask reader an
-// earlier end of headers than the length-framed reader saw.
-export function wireHeaderLines(raw) {
-  const at = raw.indexOf("\r\n\r\n");
-  if (at < 0 || at + 4 !== raw.length) throw new Error("expected one CRLF-terminated wire header block");
-  const lines = raw.toString("latin1", 0, at).split("\r\n");
-  if (lines.some(line => /[\r\n]/.test(line))) throw new Error("wire header lines must end in CRLF");
-  return lines;
-}
-
 /** The same header-ended 304 check is used at capture and when reading the sealed headers. */
 export function notModifiedLine(raw) {
   if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
   const at = raw.indexOf("\r\n\r\n");
   if (at < 0) throw new Error("incomplete 304 headers");
-  const [line, ...fields] = wireHeaderLines(raw.subarray(0, at + 4));
-  if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) throw new Error("expected HTTP/1.x 304");
+  const { line, code } = finalBlock(raw.toString("latin1", 0, at + 4));
+  if (code !== "304") throw new Error("expected HTTP/1.x 304");
   if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
-  const lengths = fields.filter(h => /^content-length:/i.test(h));
-  // wrk can wait for a nonzero representation length even though 304 has no content.
-  if (lengths.length > 1 || lengths.some(h => !/^content-length:[ \t]*0[ \t]*$/i.test(h))
-    || fields.some(h => /^transfer-encoding:/i.test(h))) throw new Error("the 304 workload requires no transfer coding or nonzero representation length");
   return line;
 }
 
-// Curl also accepts close-delimited bodies and saves chunked content already
-// decoded. The socket reader needs a length to separate replies in the batch.
-export function checkFraming(lines, body, { curl = false } = {}) {
-  const lengths = lines.filter(h => /^content-length:/i.test(h));
-  const codings = lines.filter(h => /^transfer-encoding:/i.test(h));
-  if (curl && !lengths.length) {
-    if (!codings.length || (codings.length === 1 && /^transfer-encoding:[ \t]*chunked[ \t]*$/i.test(codings[0]))) return;
-    throw new Error("unsupported GET transfer coding");
-  }
-  if (lengths.length !== 1 || codings.length) throw new Error("each reply must have one Content-Length and no transfer coding");
-  const length = /^content-length:[ \t]*(\d+)[ \t]*$/i.exec(lengths[0]);
-  if (!length || Number(length[1]) !== body.length) throw new Error("Content-Length does not match the body");
-}
-
 export function wireReply(raw, body) {
-  const lines = wireHeaderLines(raw), line = lines[0];
-  const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
+  const { line, code: status } = finalBlock(raw.toString("latin1"), { body, wire: true });
   if (!finalWithBody(Number(status))) throw new Error("each reply must be a final HTTP/1.x response whose status allows content");
-  checkFraming(lines, body);
   return { raw, body, status, line };
 }
 

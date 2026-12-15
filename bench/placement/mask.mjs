@@ -10,7 +10,7 @@
 // in the plan, a list of { "header": name } with an optional "range": [low, high] (numbers, low
 // under high). The kit takes a range and no single value: a header that two starts must send
 // differently cannot also be one stated value in every answer. Both checks read the final
-// response's header block alone (final, below): an interim 1xx response's (early hints, say) are
+// response's header block alone (finalBlock, below): an interim 1xx response's (early hints, say) are
 // no evidence for the answer's own, so a masked header an interim block sends and the final one
 // does not is sent 0 times, and neither are the chunked trailers curl writes after the final
 // block's blank line. The comparison masks a header within the final block alone, the block these
@@ -24,6 +24,7 @@
 // <headers> is a response's header lines as curl -D saves them.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Refusal } from "./records.mjs";
 
 /** Why a mask is not usable, or [] when it is. */
 export function problems(mask) {
@@ -42,48 +43,62 @@ export function problems(mask) {
   return why;
 }
 
-const STATUS = /^HTTP\/[0-9.]+ (\d{3})(?: |$)/;
-
-/**
- * The final response's block of headers as curl -D saves them: { line, code, lines, terminated },
- * its status line, status, lines and whether its own blank line was received, or
- * null when headers do not start with a status line. A block starts with a status line, at the
- * start of headers or right after the blank line that ends an interim 1xx block, and ends at its
- * own blank line; the first block whose status is not 1xx (or the last, when no block follows a
- * 1xx one) is the final one. A line inside a block that reads like a status line is one of its
- * header lines, and whatever curl writes after the final block's blank line (a chunked response's
- * trailers) belongs to no block, even a trailer that reads like a status line.
- */
-export function finalBlock(headers) {
-  const lines = headers.split(/\r?\n/), s = span(lines);
-  // The empty string after the last LF is not itself a line: the blank line needs its own LF.
-  return s && { line: lines[s.at], code: s.code, lines: lines.slice(s.at, s.end), terminated: s.end < lines.length - 1 };
-}
-
-/**
- * Where the final response's block is (finalBlock) among headers' lines, split at each LF:
- * { at, end }, the index of its status line and of the line that ends it (its blank line, or one
- * past the last line), or null when headers do not start with a status line.
- */
-export function finalLines(headers) {
-  const s = span(headers.split(/\r?\n/));
-  return s && { at: s.at, end: s.end };
-}
-
-function span(lines) {
+// curl -D writes complete CRLF blocks, then just the trailer fields (no
+// second blank line). Never use an interim block as an answer at EOF.
+export function finalBlock(headers, { status, body, wire = false } = {}) {
+  const lines = headers.split("\r\n");
+  if (lines.pop() !== "") throw new Refusal("missing final blank line or incomplete trailer (expected CRLF)");
+  if (lines.some(line => /[\r\n]/.test(line))) throw new Refusal("header lines must end in CRLF");
   for (let at = 0; ;) {
-    const code = STATUS.exec(lines[at] ?? "")?.[1];
-    if (code === undefined) return null;
-    let end = at + 1;
-    while (end < lines.length && lines[end] !== "") end++;
-    if (!code.startsWith("1") || !STATUS.test(lines[end + 1] ?? "")) return { at, end, code };
-    at = end + 1;
+    const line = lines[at];
+    // The space after the code is required, the reason phrase is optional.
+    const code = /^HTTP\/1\.1 ([1-5]\d\d) [\t\x20-\x7e\x80-\xff]*$/.exec(line)?.[1];
+    if (!code) throw new Refusal("expected a complete HTTP/1.1 status line for the final response or an interim block");
+    const end = lines.indexOf("", at + 1);
+    if (end < 0) throw new Refusal("the response headers lack a terminating blank line");
+    const fields = lines.slice(at + 1, end).map(checkedField);
+    const lengths = fieldValues(fields, "content-length");
+    const codings = fieldValues(fields, "transfer-encoding");
+    if (code.startsWith("1")) {
+      if (wire || code === "101" || lengths.length || codings.length)
+        throw new Refusal("unexpected switch, wire interim response or framing on an interim response");
+      at = end + 1;
+      continue;
+    }
+    if (status !== undefined && code !== String(status)) throw new Refusal("the final response does not have the planned status " + status);
+    if (lengths.length > 1 || (lengths.length && (!/^\d+$/.test(lengths[0]) || codings.length)))
+      throw new Refusal("invalid or duplicate Content-Length or conflicting transfer coding");
+    if (code === "204" || code === "304") {
+      if (code === "204" && (codings.length || lengths.length))
+        throw new Refusal("204 forbids Content-Length and transfer coding");
+      // wrk can wait for content even when a 304 length describes the representation.
+      if (codings.length || (lengths.length && lengths[0] !== "0"))
+        throw new Refusal("the 304 workload requires no transfer coding or nonzero representation length");
+      if (body?.length) throw new Refusal("the body must be empty for a " + code);
+    } else {
+      if (wire && !lengths.length) throw new Refusal("each reply must have one Content-Length and no transfer coding");
+      if (codings.length && (wire || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
+        throw new Refusal("unsupported GET transfer coding");
+      if (body && lengths.length && Number(lengths[0]) !== body.length)
+        throw new Refusal("Content-Length does not match the body");
+    }
+    if (end + 1 < lines.length) {
+      if (!codings.length) throw new Refusal("unexpected bytes after the final header block");
+      for (const trailer of lines.slice(end + 1)) {
+        const { name } = checkedField(trailer);
+        if (name === "content-length" || name === "transfer-encoding") throw new Refusal("framing in a trailer");
+      }
+    }
+    return { line, code, fields, lines, at, end };
   }
 }
 
-/** The final response's header lines (finalBlock), one per line; none when headers start with no status line. */
-export function final(headers) {
-  return finalBlock(headers)?.lines.join("\n") ?? "";
+function checkedField(line) {
+  if (/^[ \t]/.test(line)) throw new Refusal("folded header is not supported");
+  const field = headerField(line);
+  if (!field || !/^[!#$%&'*+.^_\x60|~0-9a-z-]+$/.test(field.name) || field.value === null)
+    throw new Refusal("malformed HTTP header or trailer");
+  return field;
 }
 
 /** A header line without its line ending. A named line with an invalid value keeps its name. */
@@ -95,23 +110,15 @@ export function headerField(line) {
   return { name, value };
 }
 
-/** The values a response's header lines give a header, in order; null for a malformed value. */
+/** The values of a final header, in order. */
 export function values(headers, name) {
-  return fieldValues(headers.split(/\r?\n/), name);
+  return fieldValues(finalBlock(headers).fields, name);
 }
 
-function fieldValues(lines, name) {
-  const out = [];
+function fieldValues(fields, name) {
   const key = name.toLowerCase();
-  for (const l of lines) {
-    const field = headerField(l);
-    if (field?.name === key) out.push(field.value);
-  }
-  return out;
+  return fields.filter(field => field.name === key).map(field => field.value);
 }
-
-const finalFields = (headers) => finalBlock(headers)?.lines.slice(1) ?? [];
-const malformed = (name) => `${name}: malformed value in the final response`;
 
 /**
  * Two starts of one binary: each masked header, with a stated range or without, differs between
@@ -121,14 +128,15 @@ const malformed = (name) => `${name}: malformed value in the final response`;
  */
 export function starts(mask, one, two) {
   const why = [];
-  const first = finalFields(one), second = finalFields(two);
+  let first, second;
+  try { first = finalBlock(one).fields; second = finalBlock(two).fields; }
+  catch (e) { return [e.message]; }
   // The two starts run one binary, even when the plan masks no headers.
   if (fieldValues(first, "corten-shell")[0] !== fieldValues(second, "corten-shell")[0])
     why.push("corten-shell changed between two starts of one binary");
   for (const m of mask) {
     const a = fieldValues(first, m.header), b = fieldValues(second, m.header);
-    if (a.includes(null) || b.includes(null)) why.push(malformed(m.header));
-    else if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
+    if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
     else if (a[0] === b[0]) why.push(`${m.header}: two starts of one binary both sent "${a[0]}"; only a value that differs between starts is masked${m.range === undefined ? "" : ". The kit shows that by the two starts it makes and does not take it on the plan's word, so a header with a range that can differ between starts and did not in these two stops the run here. The plan's author can leave it out of the mask, when this workload always sends that value (a placement whose answers then differ in it fails), or ask on the pull request whether the rule lets a range stand on the plan's word, which this kit does not do"}`);
   }
   return why;
@@ -136,12 +144,11 @@ export function starts(mask, one, two) {
 
 /** An answer's masked values must be well-formed; a ranged header must also be sent once, within its range. */
 export function stated(mask, headers) {
-  if (!mask.length) return [];
   const why = [];
-  const fields = finalFields(headers);
+  let fields;
+  try { fields = finalBlock(headers).fields; } catch (e) { return [e.message]; }
   for (const m of mask) {
     const v = fieldValues(fields, m.header);
-    if (v.includes(null)) { why.push(malformed(m.header)); continue; }
     if (m.range === undefined) continue;
     if (v.length !== 1) { why.push(`${m.header}: sent ${v.length} times, not once`); continue; }
     if (!(/^-?\d+(\.\d+)?$/.test(v[0]) && Number(v[0]) >= m.range[0] && Number(v[0]) <= m.range[1])) why.push(`${m.header}: "${v[0]}", not a number from ${m.range[0]} to ${m.range[1]}`);
@@ -151,10 +158,10 @@ export function stated(mask, headers) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [mode, file, ...rest] = process.argv.slice(2);
-  const text = (f) => readFileSync(f, "utf8");
+  const text = (f) => readFileSync(f, "latin1");
   const end = (why) => { for (const w of why) console.error(`mask.mjs: ${w}`); process.exit(why.length ? 1 : 0); };
   if (!["starts", "stated"].includes(mode) || !file || (mode === "starts" && rest.length !== 2)) { console.error("usage: node mask.mjs starts <mask.json> <headers> <headers> | stated <mask.json> <headers>..."); process.exit(2); }
-  const mask = JSON.parse(text(file));
+  const mask = JSON.parse(readFileSync(file, "utf8"));
   const bad = problems(mask);
   if (bad.length) end(bad);
   if (mode === "starts") end(starts(mask, text(rest[0]), text(rest[1])));

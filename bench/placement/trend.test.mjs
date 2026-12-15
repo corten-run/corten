@@ -319,7 +319,7 @@ function headers304(dir, status) {
 
 function repeatAnswers(dir, status) {
   const body = status === 304 ? "" : "same reply";
-  for (const name of ["A", "A-again"]) writeFileSync(join(dir, `${name}.body`), body);
+  for (const name of ["A", "A-again", "B"]) writeFileSync(join(dir, `${name}.body`), body);
   return [[sha256(body)], [sha256(body)]];
 }
 

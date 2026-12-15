@@ -16,7 +16,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
 import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, replayStarts, sha256, turn } from "./answers.mjs";
-import { problems as maskProblems, starts, stated } from "./mask.mjs";
+import { finalBlock, problems as maskProblems, starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
 import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
@@ -100,7 +100,7 @@ test("only the final shell key and its matching meta value compare alike across 
   assert.deepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), firstKey));
   assert.notDeepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), nextKey));
   assert.deepEqual(reply("", "\xff\0"), { headers: Buffer.from("HTTP/1.1 200 OK\n\n"), body: Buffer.from([255, 0]) });
-  const raw = Buffer.from(`HTTP/1.1 103 Early Hints\r\n${shell(firstKey)}\r\nHTTP/1.1 200 OK\r\n${shell(nextKey)}\r\n${shell(firstKey)}`);
+  const raw = Buffer.from(`HTTP/1.1 103 Early Hints\r\n${shell(firstKey)}\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n${shell(nextKey)}\r\n${shell(firstKey)}`);
   const { headers } = comparisonBytes(raw, Buffer.from(document(nextKey)), []);
   assert.equal(headers.toString(), raw.toString().replaceAll("\r", "").replace(nextKey, placeholder));
 });
@@ -119,7 +119,7 @@ test("the reserved shell placeholder is refused anywhere in the raw final block 
     assert.throws(() => reply(header, meta(placeholder)), /reserved.*placeholder/);
     assert.throws(() => reply(header + `Date: ${placeholder}\r\n`, ""), /reserved.*placeholder/);
   }
-  const raw = `HTTP/1.1 103 Early Hints\r\nX: ${placeholder}\r\n\r\nHTTP/1.1 200 OK\r\n\r\nX: ${placeholder}\r\n`;
+  const raw = `HTTP/1.1 103 Early Hints\r\nX: ${placeholder}\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nX: ${placeholder}\r\n`;
   assert.equal(masked(Buffer.from(raw), []).toString(), raw.replaceAll("\r", ""));
 });
 
@@ -129,7 +129,7 @@ test("a duplicate or malformed final shell header refuses the answer", () => {
     assert.throws(() => reply(shell(bad), ""), /corten-shell/);
   }
   assert.throws(() => reply(shell(firstKey) + shell(firstKey).toLowerCase(), meta(firstKey)), /corten-shell/);
-  for (const space of [" ", "\t"]) assert.throws(() => reply(shell(firstKey) + space + "extra\r\n", ""), /corten-shell/);
+  for (const space of [" ", "\t"]) assert.throws(() => reply(shell(firstKey) + space + "extra\r\n", ""), /folded header/);
 });
 
 test("only exact copies of the answer's own shell tag change, regardless of surrounding bytes", () => {
@@ -222,14 +222,13 @@ test("only a well-formed final header value can be hidden by the mask", () => {
     assert.deepEqual(hide(one), hide(two));
     for (const byte of ["\r", "\x00", "\x7f"]) {
       const malformed = head(2, `aGe: a${byte}b\r\n`);
-      assert.deepEqual(starts(mask, one, malformed), ["age: malformed value in the final response"]);
-      assert.deepEqual(stated(mask, malformed), ["age: malformed value in the final response"]);
-      assert.ok(hide(malformed).includes(`aGe: a${byte}b\n`));
+      assert.match(starts(mask, one, malformed).join(), /malformed|CRLF/);
+      assert.match(stated(mask, malformed).join(), /malformed|CRLF/);
+      assert.throws(() => hide(malformed), /malformed|CRLF/);
     }
     const elsewhere = `HTTP/1.1 103 Early Hints\r\nAge: a\rb\r\n\r\n${one}Age: c\rd\r\n`;
-    assert.deepEqual(stated(mask, elsewhere), []);
-    assert.ok(hide(elsewhere).includes("Age: a\rb\n"));
-    assert.ok(hide(elsewhere).includes("Age: c\rd\n"));
+    assert.match(stated(mask, elsewhere).join(), /CRLF/);
+    assert.throws(() => hide(elsewhere), /CRLF/);
   }
 });
 const CHUNKED = { ...POST, chunked: [1, 2] };
@@ -264,7 +263,7 @@ test("wire batches refuse folded shell fields", async t => {
   for (const space of [" ", "\t"]) {
     const head = `HTTP/1.1 200 OK\r\n${shell(firstKey)}${space}extra\r\nContent-Length: 0\r\n\r\n`;
     const s = await batchServer(t, socket => socket.end(head.repeat(POST.batch)));
-    await refused(compared([s.port, s.port], { request: POST }), "corten-shell");
+    await refused(compared([s.port, s.port], { request: POST }), "folded header");
   }
 });
 
@@ -488,16 +487,15 @@ test("a masked header's stated range is held by the final response's header line
   assert.ok(readFileSync(join(dir, "A.headers"), "latin1").startsWith("HTTP/1.1 103 Early Hints\nAge: 9\n\nHTTP/1.1 200 OK\nage: <masked>\n"));
 });
 
-test("the final response is its block alone: a line inside it that reads like a status line neither ends it nor is its status, and chunked trailers after it are no evidence for the mask", LINUX, async (t) => {
+test("status-shaped fields refuse and valid chunked trailers are no evidence for the mask", LINUX, async (t) => {
   const mask = [{ header: "age", range: [0, 3] }];
-  // curl takes "HTTP/1.1 200 : x" inside the 200's block as a header line: Age is sent twice in
-  // that block, and its status line is the block's first.
+  // Even if curl accepts this line, it is not a field.
   const embedded = await raw("HTTP/1.1 200 OK\r\nAge: 99\r\nHTTP/1.1 200 : x\r\nAge: 2\r\n");
   t.after(embedded.close);
-  assert.equal((await capture(embedded.port, "/page", [], join(fresh(), "x"))).line, "HTTP/1.1 200 OK");
-  await refused(compare({ dir: fresh(), ports: [embedded.port, embedded.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "an answer fails the plan's header mask: A: age: sent 2 times, not once");
+  await refused(capture(embedded.port, "/page", [], join(fresh(), "x")), "malformed");
+  await refused(compare({ dir: fresh(), ports: [embedded.port, embedded.port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "malformed");
   // A chunked answer whose trailers curl writes after the final block's blank line, kept in the
-  // headers compared and read by neither mask check, even a trailer that reads like a status line.
+  // headers compared and read by neither mask check.
   const chunked = async (head, trailers) => {
     const s = tcp((c) => { let got = Buffer.alloc(0); c.on("data", (d) => { got = Buffer.concat([got, d]); if (got.includes("\r\n\r\n")) c.end(`HTTP/1.1 200 OK\r\n${head}transfer-encoding: chunked\r\nconnection: close\r\n\r\n4\r\naaaa\r\n0\r\n${trailers}\r\n`, "latin1"); }); c.on("error", () => {}); });
     await new Promise((done) => s.listen(0, "127.0.0.1", done));
@@ -506,7 +504,7 @@ test("the final response is its block alone: a line inside it that reads like a 
   };
   for (const trailers of ["Age: 2\r\n", "HTTP/1.1 200 : x\r\nAge: 2\r\n"]) {
     const port = await chunked("", trailers), dir = fresh();
-    await refused(compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} }), "an answer fails the plan's header mask: A: age: sent 0 times, not once");
+    await refused(compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} }), trailers.startsWith("HTTP") ? "malformed" : "an answer fails the plan's header mask: A: age: sent 0 times, not once");
     assert.ok(readFileSync(join(dir, "A.raw-headers"), "latin1").endsWith(`\r\n\r\n${trailers}`), trailers);
   }
   const port = await chunked("Age: 2\r\n", "Age: 9\r\n"), dir = fresh();
@@ -580,6 +578,61 @@ test("two GET starts require the same raw key or no key even without a mask", ()
   }
 });
 
+test("only complete HTTP/1.1 blocks and chunked trailer fields reach the mask", () => {
+  const hints = "HTTP/1.1 103 Early Hints\r\n\r\n", ok = "HTTP/1.1 200 OK\r\n\r\n";
+  const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+  for (const headers of [
+    hints, hints + "HTTP/1.1 20", hints + "HTTP/1.1 200\r\n\r\n",
+    hints.slice(0, -2) + ok, hints.replace("103", "101") + ok,
+    hints.replace("1.1", "1.0") + ok, hints + ok.replace("1.1", "1.0"), ok.replace("1.1", "2"),
+    ok + ok, ok + hints, ok + "Age: 2\r\n", ok + "garbage", chunked + ok,
+    chunked + "Age: 2", chunked + "Age: 2\r\n\r\n", chunked + "Content-Length: 2\r\n",
+    ...[" X: y", "\tfold", "X: a\nb", "X: a\rb", "X : y", "X: \0", "No-Colon"].flatMap(field =>
+      [hints.slice(0, -2) + field + "\r\n\r\n" + ok, ok.slice(0, -2) + field + "\r\n\r\n", chunked + field + "\r\n"]),
+    ...["Content-Length: 0", "Transfer-Encoding: chunked"].map(field => hints.slice(0, -2) + field + "\r\n\r\n" + ok),
+    ...["Content-Length: 2", "content-length: 3", "Transfer-Encoding: chunked"].map(field =>
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n" + field + "\r\n\r\n"),
+  ]) {
+    assert.throws(() => finalBlock(headers), Refusal, headers);
+    assert.ok(stated([], headers).length && starts([], ok, headers).length, headers);
+  }
+  assert.equal(finalBlock(hints + "HTTP/1.1 200 \r\n\r\n").code, "200");
+  assert.equal(finalBlock(hints + chunked + "X-End: yes\r\n").code, "200");
+});
+
+test("bodyless GETs refuse body bytes and framing, preserving the kit's zero-length 304", () => {
+  for (const code of [204, 304]) {
+    const head = "HTTP/1.1 " + code + " \r\n";
+    assert.equal(finalBlock(head + "\r\n").code, String(code));
+    assert.throws(() => comparisonBytes(Buffer.from(head + "\r\n"), Buffer.from("x"), []), /empty/);
+    for (const field of ["Content-Length: 1", "Transfer-Encoding: chunked", "Content-Length: 0\r\nContent-Length: 0"])
+      assert.throws(() => finalBlock(head + field + "\r\n\r\n"), Refusal);
+    const zero = head + "Content-Length: 0\r\n\r\n";
+    if (code === 304) assert.equal(finalBlock(zero).code, "304");
+    else assert.throws(() => finalBlock(zero), /Content-Length/);
+  }
+});
+
+test("curl cannot seal a lone 103 or a 103 followed by a partial status line", LINUX, async t => {
+  const cli = join(here, "answers.mjs"), args = [join(here, "example/plan.json"), "plain", join(here, "get.lua")];
+  for (const suffix of ["", "HTTP/1.1 20"]) {
+    const response = "HTTP/1.1 103 Early Hints\r\n\r\n" + suffix;
+    const s = await responding(response);
+    t.after(s.close);
+    const dir = fresh(), prefix = join(dir, "start");
+    const start = await new Promise(resolve => execFile(process.execPath,
+      [cli, "start-get", "verify", String(s.port), ...args, prefix],
+      (e, out) => resolve([e?.code, out])));
+    assert.deepEqual(start, [1, ""]);
+    await assert.rejects(compared([s.port, s.port], { dir }), Refusal);
+    assert.ok(!existsSync(join(dir, "handoff.json")));
+    // curl may itself discard a partial line. Replay the exact damaged bytes, resealed.
+    const slot = getSlot(join(dir, "damaged"), response);
+    const check = spawnSync(process.execPath, [cli, "starts-get", "verify", ...args, ...slot, ...slot], { encoding: "utf8" });
+    assert.deepEqual([check.status, check.stdout], [1, ""]);
+  }
+});
+
 test("GET capture and replay need the final blank line, not an interim one or EOF", LINUX, async t => {
   const cli = join(here, "answers.mjs"), args = [join(here, "example/plan.json"), "plain", join(here, "get.lua")];
   const hints = "HTTP/1.1 103 Early Hints\r\n\r\n", ok = "HTTP/1.1 200 OK\r\n";
@@ -627,11 +680,12 @@ test("GET startup refuses duplicate, malformed and folded shell headers at captu
     const args = [cli, "start-get", "verify", String(s.port), plan, "plain", script, prefix];
     const capture = await new Promise(done => execFile(process.execPath, args, (e, out, err) => done({ status: e?.code ?? 0, err })));
     assert.equal(capture.status, 1);
-    assert.match(capture.err, /corten-shell/);
+    const reason = fields.includes("extra") ? /folded header/ : /corten-shell/;
+    assert.match(capture.err, reason);
     const slot = getSlot(prefix);
     const replay = spawnSync(process.execPath, [cli, "starts-get", "verify", plan, "plain", script, ...slot, ...slot], { encoding: "utf8" });
     assert.equal(replay.status, 1);
-    assert.match(replay.stderr, /corten-shell/);
+    assert.match(replay.stderr, reason);
   }
 });
 
@@ -899,6 +953,7 @@ test("replay checks the raw A and A-again bodies against each other and the hand
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     writeFileSync(join(s.dir, "A.body"), first);
     writeFileSync(join(s.dir, "A-again.body"), again);
+    writeFileSync(join(s.dir, "B.body"), first);
     for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\n\r\n");
     return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
   };
@@ -1033,7 +1088,7 @@ test("replay checks the two sealed 304 keys, not Date or the other binary's key"
     const s = sealed({ bodies: `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`,
       form: h => JSON.stringify({ ...h, wire, headers304: heads.map(sha256), repeat }) + "\n" });
     for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
-    if (repeat) for (const name of ["A", "A-again"]) writeFileSync(join(s.dir, `${name}.body`), "");
+    if (repeat) for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.body`), "");
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
   };
@@ -1241,8 +1296,8 @@ test("masked: Date left out, each masked header's line its name and <masked>, wh
 
 test("masked: a masked header is hidden in the final response's block alone, never in an interim 1xx block or a trailer after the final block, so two answers whose early hints differ in it differ", () => {
   const mask = [{ header: "link" }];
-  const raw = (css, n, trailer) => Buffer.from(`HTTP/1.1 103 Early Hints\r\nLink: </${css}.css>; rel=preload\r\nDate: x\r\n\r\nHTTP/1.1 200 OK\r\nLink: <${n}>\r\nDate: y\r\n\r\nLink: ${trailer}\r\n`, "latin1");
-  assert.deepEqual(masked(raw("a", 1, "t1"), mask), Buffer.from("HTTP/1.1 103 Early Hints\nLink: </a.css>; rel=preload\n\nHTTP/1.1 200 OK\nlink: <masked>\n\nLink: t1\n", "latin1"));
+  const raw = (css, n, trailer) => Buffer.from(`HTTP/1.1 103 Early Hints\r\nLink: </${css}.css>; rel=preload\r\nDate: x\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nLink: <${n}>\r\nDate: y\r\n\r\nLink: ${trailer}\r\n`, "latin1");
+  assert.deepEqual(masked(raw("a", 1, "t1"), mask), Buffer.from("HTTP/1.1 103 Early Hints\nLink: </a.css>; rel=preload\n\nHTTP/1.1 200 OK\nTransfer-Encoding: chunked\nlink: <masked>\n\nLink: t1\n", "latin1"));
   assert.ok(!masked(raw("a", 1, "t"), mask).equals(masked(raw("b", 1, "t"), mask)), "103s that differ in a masked header compared the same");
   assert.ok(!masked(raw("a", 1, "t1"), mask).equals(masked(raw("a", 1, "t2"), mask)), "trailers that differ in a masked header compared the same");
   assert.ok(masked(raw("a", 1, "t"), mask).equals(masked(raw("a", 2, "t"), mask)), "final blocks that differ only in a masked header compared different");

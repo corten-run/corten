@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { replayStarts } from "./answers.mjs";
+import { compare, replayStarts } from "./answers.mjs";
 import { readMap, record } from "./map.mjs";
 import { finalBlock, problems as maskProblems, starts, stated, values } from "./mask.mjs";
 import { gauss, rng } from "./model.mjs";
@@ -273,20 +274,18 @@ test("the mask: only named headers, each differing between two starts, one with 
   assert.deepEqual(stated([{ header: "age", range: [0, 3] }], hinted("age: 9\r\n", "age: 2\r\n")), []);
   has(starts([{ header: "age", range: [0, 3] }], hinted("age: 1\r\n", ""), hinted("age: 2\r\n", "")), "sent it 0 and 0 times");
   assert.deepEqual(starts([{ header: "etag" }], hinted("", 'ETag: "a"\r\n'), hinted("", 'ETag: "b"\r\n')), []);
-  // The final block runs from its status line to its own blank line: a line inside it that reads
-  // like a status line is one of its header lines, and what curl writes after that blank line (a
-  // chunked response's trailers, these bytes as curl 7.88.1 wrote them) is in no block.
+  // Status lines are not fields, even among curl's chunked trailers.
   const embedded = "HTTP/1.1 200 OK\r\nAge: 99\r\nHTTP/1.1 200 : x\r\nAge: 2\r\ncontent-length: 4\r\n\r\n";
-  has(stated([{ header: "age", range: [0, 3] }], embedded), "age: sent 2 times, not once");
-  has(starts([{ header: "age", range: [0, 3] }], embedded, embedded.replace("Age: 2", "Age: 1")), "sent it 2 and 2 times");
+  has(stated([{ header: "age", range: [0, 3] }], embedded), "malformed");
+  has(starts([{ header: "age", range: [0, 3] }], embedded, embedded.replace("Age: 2", "Age: 1")), "malformed");
   const trailed = (head, trailers) => `HTTP/1.1 200 OK\r\n${head}Transfer-Encoding: chunked\r\n\r\n${trailers}`;
   has(stated([{ header: "age", range: [0, 3] }], trailed("", "Age: 2\r\n")), "age: sent 0 times, not once");
-  has(stated([{ header: "age", range: [0, 3] }], trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), "age: sent 0 times, not once");
+  has(stated([{ header: "age", range: [0, 3] }], trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), "malformed");
   assert.deepEqual(stated([{ header: "age", range: [0, 3] }], trailed("Age: 2\r\n", "Age: 9\r\n")), []);
   has(starts([{ header: "age", range: [0, 3] }], trailed("", "Age: 1\r\n"), trailed("", "Age: 2\r\n")), "sent it 0 and 0 times");
-  assert.deepEqual(finalBlock(trailed("", "HTTP/1.1 200 : x\r\nAge: 2\r\n")), { line: "HTTP/1.1 200 OK", code: "200", lines: ["HTTP/1.1 200 OK", "Transfer-Encoding: chunked"], terminated: true });
+  assert.deepEqual(finalBlock(trailed("", "Age: 2\r\n")).fields, [{ name: "transfer-encoding", value: "chunked" }]);
   assert.equal(finalBlock(hinted("age: 9\r\n", "age: 2\r\n")).line, "HTTP/1.1 200 OK");
-  assert.equal(finalBlock("age: 2\r\n\r\n"), null);
+  assert.throws(() => finalBlock("age: 2\r\n\r\n"), /status line/);
   has(maskProblems([{ header: "age", range: [3, 0] }]), "range");
   // A range of one value could never hold a header that two starts send differently.
   has(maskProblems([{ header: "age", range: [0, 0] }]), "age's range is not [low, high] with low under high");
@@ -795,8 +794,10 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
   const repeat = body === undefined ? undefined : [[sha(body)], [sha(body)]];
   if (repeat) {
     digest = sha(body).slice(0, 16);
-    for (const name of ["A", "A-again"]) put(join(dir, `${name}.body`), body);
-    if (proof?.get) for (const name of ["A", "A-again", "B"]) put(join(dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\n\r\n");
+    for (const name of ["A", "A-again", "B"]) {
+      put(join(dir, name + ".body"), body);
+      put(join(dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n");
+    }
   }
   const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
   const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement, repeat }) + "\n";
@@ -1158,6 +1159,43 @@ test("report and digest refuse a missing final blank line in either GET start or
   }
 });
 
+test("a GET handoff needs its planned final response after Early Hints, on placement and verification replay", async t => {
+  const { dir, at, bins } = sealedGet(true, false);
+  const hints = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+  const ok = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n";
+  const paths = [at, join("verify", [...bins][0], "answers")];
+  if (process.platform === "linux") {
+    const server = createServer(socket => socket.once("data", () => socket.end(hints + ok + "hello world!")));
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const port = server.address().port;
+    for (const path of paths) {
+      const dest = join(dir, path), saved = readFileSync(join(dest, "handoff.json"));
+      const { wire, verification, placement } = JSON.parse(saved);
+      const capture = mkdtempSync(join(tmp, "hints-"));
+      await compare({ dir: capture, ports: [port, port], path: "/private", lines: [], status: 200,
+        mask: [], proof: wire, verification, placement });
+      assert.deepEqual(readFileSync(join(capture, "handoff.json")), saved);
+      cpSync(capture, dest, { recursive: true });
+    }
+  } else {
+    for (const path of paths) writeFileSync(join(dir, path, "A-again.raw-headers"), hints + ok);
+  }
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  const results = [];
+  for (const path of paths) {
+    const file = join(dir, path, "A-again.raw-headers");
+    assert.equal(readFileSync(file, "latin1"), hints + ok);
+    for (const suffix of ["", "HTTP/1.1 20", ok.replace("200", "503")]) {
+      writeFileSync(file, hints + suffix);
+      const r = report(dir), d = recompute(dir);
+      results.push([r.exit, d.status, d.stdout]);
+    }
+    writeFileSync(file, hints + ok);
+  }
+  assert.deepEqual(results, [...Array(3).fill([1, 1, ""]), ...Array(3).fill([2, 2, ""])]);
+});
+
 test("replay reads the masked x-run-id as a header name, not a run identity", () => {
   const { dir } = sealedGet(true, true, "x-run-id");
   const r = report(dir);
@@ -1506,7 +1544,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
       refusedMarker(dir, why);
     });
     wireStartPair(put, runId, wire, [rawHeaders, rawHeaders]);
-    for (const name of ["A", "A-again"]) {
+    for (const name of ["A", "A-again", "B"]) {
       const file = join(p, "answers", `${name}.body`);
       writeFileSync(file, "x");
       const changed = report(dir), digest = recompute(dir);
