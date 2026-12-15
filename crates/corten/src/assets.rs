@@ -62,6 +62,14 @@
 //! the current file's strong tag, and a range of it is answered as this version's is. A server
 //! cannot tell an older version from a newer one, so an old server answers a new URL the same way
 //! (`docs/design.md#choice-asset-ranges` has what that costs a player).
+//!
+//! A script names the runtime by the runtime's own versioned URL ([`crate::script::link`]), not
+//! through the page, so in that window a script one version's page imports from the other
+//! version's server names the other runtime: the browser loads a second runtime beside the page's
+//! (two runtimes handle the page's events), or asks a server for a runtime URL it does not serve
+//! and the import fails with a 404. A navigation meets the new shell key (`corten-shell`) and
+//! loads the whole page, so only a script an already open page imports late (a component a patch
+//! brings) can meet it, and only while both versions answer.
 
 use std::{
     collections::HashMap,
@@ -640,7 +648,9 @@ impl Assets {
             }
             let depth = url.matches('/').count();
             let Ok(text) = std::str::from_utf8(body) else { continue };
-            let up = "../".repeat(depth);
+            // A module at the top (`app.js`) names its neighbours `./`: a bare `events.js` is a
+            // specifier the browser refuses with no import map.
+            let up = if depth == 0 { "./".to_string() } else { "../".repeat(depth) };
             let link = |runtime: &str| {
                 crate::script::link(text, |name| match name {
                     "corten" => Some(runtime.to_string()),
@@ -653,6 +663,16 @@ impl Assets {
                 })
             };
             let linked = link(crate::runtime_path());
+            // A name still in a string after linking is one the scanner did not take for an import:
+            // a computed specifier, or an import it misread. The browser would refuse it, so say
+            // so now; a string that only happens to read `corten` can be ignored.
+            let left = without_comments(linked.as_bytes());
+            let specifiers = ["corten", "corten/views", "corten/events"].into_iter();
+            if let Some(name) = specifiers.chain(crate::script::IMPORTED.iter().map(|(s, ..)| *s)).find(|s| names(&left, s)) {
+                tracing::warn!(
+                    "corten: {url} still names {name:?} in a string after its imports were linked; an import that is not a string after from, import or import( is not linked and fails in the browser"
+                );
+            }
             let for_handlers = link(crate::handlers_path());
             if for_handlers != linked {
                 handlers.push((format!("{HANDLERS_DIR}{url}"), Bytes::from(for_handlers.into_bytes())));
@@ -2657,7 +2677,12 @@ mod tests {
         let helper =
             ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
         // A module of the static directory's own, outside scripts/ (card-market's app.js).
-        let app = ("app.js".to_string(), Bytes::from_static(b"import { ready } from \"corten\";\nimport \"corten/events\";\n"));
+        let app = (
+            "app.js".to_string(),
+            Bytes::from_static(
+                b"import { ready } from \"corten\";\nimport \"corten/events\";\nimport { read } from \"corten/read\";\n",
+            ),
+        );
         let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
         let text = ("notes.txt".to_string(), Bytes::from_static(b"import \"corten\";"));
         let assets = Assets::build_with(vec![helper, app, module, text], &[READER], &[], "/assets").unwrap();
@@ -2679,7 +2704,11 @@ mod tests {
             )
         );
         assert_eq!(body("scripts/lib/helper.js"), format!("import{{keep as k}}from\"{runtime}\";export const x=k;"));
-        assert_eq!(body("app.js"), format!("import {{ ready }} from \"{runtime}\";\nimport \"{EVENTS}\";\n"));
+        // At the top of the directory, `./`: a bare `events.js` is no URL to the browser.
+        assert_eq!(
+            body("app.js"),
+            format!("import {{ ready }} from \"{runtime}\";\nimport \"./{EVENTS}\";\nimport {{ read }} from \"./scripts/corten-read.js\";\n")
+        );
         assert_eq!(body("lib/x.mjs"), format!("export {{ patch }} from '{runtime}';"));
         // Only modules are linked.
         assert_eq!(body("notes.txt"), "import \"corten\";");

@@ -285,11 +285,11 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       };
       if (normalize(base, before) === normalize(head, after)) return;
       // Normalizing keeps each side's framed length, less an import map it took out.
+      const [a, b] = markers();
       const framed = (bytes, marks, value) => {
         const mapped = marks.hash ? `<script type="importmap">{"imports":{"corten":"${marks.asset}"}}</script>`.length : 0;
-        return normalize(normalizedReleaseAnswer(name, bytes, marks), value, parts(bytes)[1].length - mapped);
+        return normalize(normalizedReleaseAnswer(name, bytes, marks, mapRemoved([a, b])), value, parts(bytes)[1].length - mapped);
       };
-      const [a, b] = markers();
       assert.equal(framed(base, a, before), framed(head, b, after));
     } else if (name === "cookie-path") {
       const normalize = (bytes, value) => {
@@ -307,7 +307,8 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       const check = (left, right) => !left.equals(right) && staticRemainder(name, left, true) === staticRemainder(name, right, false);
       if (check(base, head)) return;
       const [a, b] = markers();
-      assert.ok(check(normalizedReleaseAnswer(name, base, a), normalizedReleaseAnswer(name, head, b)));
+      const removed = mapRemoved([a, b]);
+      assert.ok(check(normalizedReleaseAnswer(name, base, a, removed), normalizedReleaseAnswer(name, head, b, removed)));
     } else if (transport.has(name)) {
       const afterPost = cases[name].afterPost;
       const [oldStatus, newStatus] = name === "empty-leading-lines" ? ["200 OK", "400 Bad Request"]
@@ -352,7 +353,8 @@ export function verifyDeclaredDifference(name, base, head, markers) {
       };
       assert.equal(unaffected(base, true), unaffected(head, false));
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof MarkerError) throw error;
     throw new Error(`${name}: response differs outside the declared wire change`);
   }
 }
@@ -362,7 +364,7 @@ export function verifyDeclaredDifference(name, base, head, markers) {
 export const IMPORT_MAP_REMOVED = {
   base: "pages carry an inline import map naming the runtime, allowed by its hash in script-src",
   candidate: "no import map and no hash in script-src; scripts import Corten's modules by URL",
-  reason: "A strict script-src 'self' refuses an inline script; the map was the only one a page needed.",
+  reason: "A strict script-src 'self' refuses an inline script; the map was the only one a page needed unless the app's policy lets scripts load from another host.",
   source: change(3364, "Serve scripts linked to Corten's modules by URL, with no import map"),
 };
 
@@ -384,12 +386,18 @@ export function releaseMarkers(bytes) {
   return markers;
 }
 
+/** A refusal of the pages' build markers themselves, which a comparison does not turn into its own. */
+export class MarkerError extends Error {}
+
+/** Whether a pair's markers are the map's removal: the release's pages have one, the candidate's not. */
+export const mapRemoved = ([base, head]) => base.hash !== null && head.hash === null;
+
 /**
  * Normalize only the verified build markers: the shell meta, the runtime's URL and, on a build
  * with an import map, the map and its hash, which are taken out, so a release with the map and a
  * candidate without it compare equal when nothing else differs ([`IMPORT_MAP_REMOVED`]).
  */
-export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }) {
+export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, removed = false) {
   if (!POLICY.has(name)) return bytes;
   let [head, body] = parts(bytes);
   const fields = head.match(/^content-security-policy: [^\r\n]*$/gim);
@@ -403,9 +411,10 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }) {
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
     const coded = cases[name].encoding === "zstd";
     if (coded) {
-      // The decompressed body is compared byte for byte, and the case's oracle has proved the
-      // framing, so the encoded length, which differs with the map, is left out.
-      head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, "\r\ncontent-length: coded\r\n").slice(0, -2);
+      // The retained header proves the encoded length, the same on both sides, except across the
+      // map's removal, which changes it: then the decompressed body is compared byte for byte and
+      // the case's oracle has proved the framing, so only that pair leaves the length out.
+      if (removed) head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, "\r\ncontent-length: coded\r\n").slice(0, -2);
       body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
     }
     let html = body.latin1Slice();
