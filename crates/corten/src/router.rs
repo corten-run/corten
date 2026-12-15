@@ -64,6 +64,12 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         Err(None)
     }
 
+    /// Whether this route has a plan [`Endpoint::planned`] may select, so the router asks the
+    /// stages for a planned answer ([`Stages::planned`]) only then.
+    fn plans(&self) -> bool {
+        false
+    }
+
     /// Bind the concrete handler future to this scope's stages before type erasure.
     fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
@@ -983,6 +989,17 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
+
+    /// The answer of `route`'s plan, where the stages have one that admits the request
+    /// (`crate::app`'s planned reads and writes), or the request back for [`Stages::run`], with
+    /// the route to run it with (a declined plan's ordinary handler). A
+    /// planned answer holds nothing of the stages, so it is made without a count on them: with
+    /// one, every request on every core wrote the same count, which the cores then passed among
+    /// them (`App::per_core`).
+    #[inline]
+    fn planned<'r>(&self, req: Request, route: &'r Route) -> Result<Answering, (Request, &'r Route)> {
+        Err((req, route))
+    }
 }
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
@@ -1034,6 +1051,9 @@ struct Entry {
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
+    /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
+    /// stages for first ([`Stages::planned`]).
+    plans: bool,
 }
 
 /// Only entries with a planned method select the stage slot that checks admission. The
@@ -1074,6 +1094,10 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
             Err(Some(&self.ordinary))
         }
     }
+
+    fn plans(&self) -> bool {
+        true
+    }
 }
 
 /// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
@@ -1106,6 +1130,10 @@ where
             Some(false) => Ok(&self.refused),
             None => Err(Some(&self.ordinary)),
         }
+    }
+
+    fn plans(&self) -> bool {
+        true
     }
 }
 
@@ -1182,11 +1210,11 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let stages = match (around, plan) {
-                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => Some(plan.stages),
-                (stages, _) => stages,
+            let (stages, plans) = match (around, plan) {
+                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => (Some(plan.stages), true),
+                (stages, _) => (stages, false),
             };
-            routes.push(Entry { path, slots, other, written, stages });
+            routes.push(Entry { path, slots, other, written, stages, plans });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1287,15 +1315,21 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
                     _ => entry.pick(req.method(), self),
                 };
-                Some((route, entry.stages.as_ref(), matched))
+                Some((route, entry.stages.as_ref(), matched, entry.plans))
             }
             Err(_) => None,
         };
-        let Some((route, stages, matched)) = routed else {
+        let Some((route, stages, matched, plans)) = routed else {
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
         let answering = match stages {
+            // Asked of the entry and the route first: the request is moved into the stages' look
+            // only for a route with a plan.
+            Some(stages) if plans && route.plans() => match stages.planned(req, route) {
+                Ok(answering) => answering,
+                Err((req, route)) => stages.clone().run(req, route),
+            },
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
         };
@@ -1773,7 +1807,13 @@ mod tests {
         for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
-            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            // As the router answers: the plan first, then the stages.
+            let stages = entry.stages.as_ref().unwrap();
+            assert!(get.plans());
+            let answer = match stages.planned(req, get) {
+                Ok(answering) => answering.await,
+                Err((req, route)) => stages.clone().run(req, route).await,
+            };
             assert_eq!(answer.body().read_fields().is_some(), planned);
         }
     }

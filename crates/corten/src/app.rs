@@ -4441,21 +4441,26 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
 where
     Offer<PLANNED>: Offered,
 {
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // Another field may offer a coding. Negotiate it once: an admitted read is answered with
-        // the winning coding, and the ordinary stages reuse the offer. A name outside the plan's
-        // list that the connection found as it read the head declines the read before the plan
-        // reads a field, whatever coding it offers.
+    // Another field may offer a coding. Read it once for a route with a plan: an admitted read is
+    // answered with the winning coding. A name outside the plan's list that the connection found
+    // as it read the head declines the read before the plan reads a field, whatever coding it
+    // offers. A declined read takes the stages with its route, whose ordinary handler answers.
+    #[inline]
+    fn planned<'r>(&self, req: Request, route: &'r Route) -> Result<crate::router::Answering, (Request, &'r Route)> {
+        if !PLANNED {
+            return Err((req, route));
+        }
         let offered = <Offer<PLANNED> as Offered>::read(&req);
-        let route = if PLANNED {
-            match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
-                Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
-                // Use this same stage Arc on a declined read, not a second Arc around it.
-                Err(ordinary) => ordinary.unwrap_or(route),
-            }
-        } else {
-            route
-        };
+        match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
+            Ok(answer) => Ok(answer(req, <Offer<PLANNED> as Offered>::planned(offered))),
+            Err(ordinary) => Err((req, ordinary.unwrap_or(route))),
+        }
+    }
+
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        // The ordinary stages negotiate the offer again: only a declined plan read it before.
+        #[cfg(feature = "compress-rust")]
+        let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it. The future is
         // built here, not in a helper: passing the request to one copied it once more.
