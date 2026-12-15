@@ -2807,7 +2807,10 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        crate::exp::knobs(&mut builder);
+        builder.build()
     }
 
     pub(crate) fn get_or_start(
@@ -2863,6 +2866,7 @@ impl WorkerPool {
             let handle = startup.recv().map_err(|_| std::io::Error::other("corten: worker exited during startup"))??;
             handles.push(handle);
         }
+        crate::exp::workers(&handles);
         pool.handles = handles.into();
         Ok(pool)
     }

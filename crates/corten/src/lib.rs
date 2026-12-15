@@ -517,6 +517,8 @@ mod client;
 #[cfg(feature = "compress-rust")]
 pub mod compress;
 mod deadline;
+#[doc(hidden)]
+pub mod exp;
 pub mod extract;
 pub mod form;
 mod h1;

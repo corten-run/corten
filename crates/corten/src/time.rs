@@ -307,7 +307,7 @@ mod worker {
         /// Sets the timer for `next`, or for one grain from `now` if `next` is sooner, unless it
         /// is already set for no later than that.
         fn arm(&mut self, next: Instant, now: Instant) {
-            let at = next.max(now + GRAIN);
+            let at = next.max(now + crate::exp::grain(GRAIN));
             if let Some(armed) = self.armed {
                 // Set no later, or gone off and not yet read: the driver sets it again.
                 if armed <= at || armed <= now {
