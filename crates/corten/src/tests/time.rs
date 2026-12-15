@@ -108,8 +108,9 @@ fn a_wait_moved_off_its_worker_ends_on_tokios_timer() {
         let first = std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut wait).poll(cx))).await;
         assert!(first.is_pending());
         assert_eq!(crate::time::queued_here().1, 1);
-        wait
-    });
+        Some(wait)
+    })
+    .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let deadline = wait.deadline();
     runtime.block_on(wait);

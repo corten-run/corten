@@ -2843,19 +2843,20 @@ impl WorkerPool {
             // Keep creation and destruction of the runtime off the caller's async runtime.
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
-                Box::new(move || match {
+                Box::new(move || {
+                    // `corten::time::sleep` queues its waits on this worker's own timer.
                     crate::time::on_worker_thread();
-                    build(n)
-                } {
-                    Ok(runtime) => {
-                        if ready.send(Ok(runtime.handle().clone())).is_ok() {
-                            runtime.block_on(async {
-                                let _ = stop.wait_for(|&stop| stop).await;
-                            });
+                    match build(n) {
+                        Ok(runtime) => {
+                            if ready.send(Ok(runtime.handle().clone())).is_ok() {
+                                runtime.block_on(async {
+                                    let _ = stop.wait_for(|&stop| stop).await;
+                                });
+                            }
                         }
-                    }
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                        }
                     }
                 }),
             )?;
