@@ -8,10 +8,12 @@
 //! 1. `deadline`: no deadline ends the handler. For a handler that answers at once, or one in
 //!    an API whose clients keep their own timeout.
 //! 2. `error_pages`: a failure goes out as the handler made it, not as the app's error page: a
-//!    JSON route's as its problem JSON, one with no body with its status in plain text, and a
-//!    cross-site write's refusal in plain text.
+//!    JSON route's, and any failure to a request for data, as problem JSON, one with no body with
+//!    its status in plain text, and a cross-site write's refusal in plain text.
 //!    Outside an API only: an API's JSON for a failure is the floor's, which no word removes.
-//! 3. `compression`: the answer is never coded, and the request's `Accept-Encoding` is not read.
+//! 3. `compression`: the answer is never coded and sends no `Vary: accept-encoding`. In an API the
+//!    request's `Accept-Encoding` is not read; outside one it is still read to decide whether to
+//!    tag a page's answer, as it is for a route that keeps the stage.
 //! 4. `allowed_origins`: the API's allowed origins are not read for this route, so it answers no
 //!    preflight and sends no `Access-Control-Allow-Origin`. In an API's module only.
 //!
@@ -35,8 +37,10 @@
 //!    body, as `unstaged` does, until a body has its own rules on such a route.
 //! 5. When the app starts: a route that names `deadline` does not run in a scope with
 //!    middleware (the app's, an area's or an API's around it), which may read what the deadline
-//!    guards; and a route that names a word is held to the limits an `unstaged` route has
-//!    (docs/design.md#limit-fixed-stages).
+//!    guards; a route that names `allowed_origins` is not in an API that allows no other origin,
+//!    where it has none to go without (an app whose API takes its origins from configuration stops
+//!    where that configuration names none); and a route that names a word is held to the limits an
+//!    `unstaged` route has (docs/design.md#limit-fixed-stages).
 //!
 //! The words are named once and checked when the crate compiles:
 //!

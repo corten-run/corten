@@ -2049,7 +2049,9 @@ it alone measured fewer cycles a request than the same route keeping it
    at once or bounds its own wait.
 2. `error_pages`: a failure goes out as the handler made it, not as the app's error page. Outside
    an API only, where an API's JSON for a failure is kept by every route.
-3. `compression`: the answer is never coded and the client's `Accept-Encoding` is not read.
+3. `compression`: the answer is never coded and does not vary on the client's `Accept-Encoding`.
+   In an API the offer is not read; outside one it is still read to decide whether to tag a
+   page's answer, as for a route that keeps the stage (below).
 4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
    route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
    the route's 405), so only a page of the app's own origin, or a client that is not a browser,
@@ -2114,12 +2116,17 @@ compiles unless it says otherwise:
    [the section above](#a-route-outside-the-stages)): declared in the module of the innermost
    area or API that holds its path, with no parameter that reaches another prefix, no path
    another module routes and none that meets Corten's own.
+7. When the app starts, a route without `allowed_origins` refuses to run in an API that allows
+   no other origin, since it has none to go without: remove the word. An app whose API takes its
+   origins from configuration (`api.allow_origin(..)` for each one a setting lists) stops there
+   when the setting names none, so name the word only where an origin is always allowed.
 
 What the route answers otherwise is what it would answer with every stage, less that stage's
 work: the same security and cache lines, and the host check's refusal and a panic's `500` as
 for any route of the scope. Without `error_pages` the app's page is what goes, and only that: a
 failure goes out as it was made (an `Error`'s status in plain text, a JSON route's problem JSON as
-with the page), a failure Corten makes with no body (a `501` for a method no route has, a bare
+with the page, and problem JSON as with the page to a request for data, `Accept: application/json`),
+a failure Corten makes with no body (a `501` for a method no route has, a bare
 status) says its status in plain text, and a cross-site write is refused in plain text where the
 page would have drawn its refusal. Without `compression` a page still gets the `ETag` a browser
 that offers a coding revalidates with, and its `304` names no coding in `Vary`.

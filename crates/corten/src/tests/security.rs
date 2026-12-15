@@ -1980,6 +1980,7 @@ async fn an_area_or_an_answer_makes_the_referrer_policy_stricter_only() {
 paths! {
     LinesClosed = "/closed",
     ClosedCaller = "/closed/caller",
+    ClosedUncoded = "/closed/uncoded",
     LinesOpen = "/open",
     LinesArea = "/walled",
     LinesWalled = "/walled/api",
@@ -2245,6 +2246,9 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .api::<LinesClosed>(|api| {
             api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named).post(|body: crate::http::Bytes| async { body })))
                 .route::<ClosedCaller>(crate::Methods::reads(get(|Caller(viewer): Caller<Viewer>| async move { viewer.0 })))
+                // The long answer on a route without compression (`__without(4)`, as the macro
+                // writes it): never coded, so an offer leaves it to the deferred block.
+                .route::<ClosedUncoded>(crate::Methods::reads(get(|| async { lines_answer("long") })).__without(4))
         })
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
@@ -2502,6 +2506,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let nested = "GET /walled/api/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let uncoded = "GET /closed/uncoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2520,6 +2525,8 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
         ("alternating scopes", format!("{first11}{nested}{}", get("/closed/text")), &[200, 200, 200], 3),
         ("coding offer", coding.into(), ok, 0),
+        // A route without compression reads no offer: its answer takes the block, as if none came.
+        ("coding offer, route without compression", uncoded.into(), ok, 1),
         ("CORS scope", get("/open/text"), ok, 0),
         ("HEAD", head.into(), ok, 0),
         ("header of its own", get("/closed/no-referrer"), ok, 0),

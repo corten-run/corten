@@ -223,7 +223,7 @@ fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
 /// `Methods::__without` is public for the macro, which never names a word outside its scope; one
 /// built by hand that does is refused when the app starts, not served with an empty slot.
 #[test]
-#[should_panic(expected = "names a word its scope does not have")]
+#[should_panic(expected = "names a word its scope does not have: error_pages in an API, or allowed_origins outside one")]
 fn a_word_named_by_hand_outside_its_scope_does_not_start() {
     let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
     let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
@@ -554,6 +554,20 @@ async fn a_json_route_without_the_error_page_keeps_its_json_failure() {
     let plain = words_call(&router, "GET", "/figure-plain", &html).await;
     assert_eq!(plain.0, StatusCode::NOT_FOUND);
     assert_eq!(plain.1["content-type"], "application/problem+json", "{:?}", plain.1);
+    assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
+}
+
+/// A request for data (`Accept: application/json`) is answered a failure in problem JSON with the
+/// page or without it, as a JSON route is: the word takes the page, which such a request is never
+/// drawn, and nothing else.
+#[tokio::test]
+async fn a_request_for_data_gets_the_same_json_failure_without_the_error_page() {
+    let router = words_app();
+    let data = [("accept", "application/json")];
+    let kept = words_call(&router, "GET", "/gone", &data).await;
+    let plain = words_call(&router, "GET", "/gone-plain", &data).await;
+    assert_eq!(plain.0, StatusCode::NOT_FOUND);
+    assert!(plain.1["content-type"].to_str().unwrap().contains("json"), "{:?}: {}", plain.1, plain.2);
     assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
 }
 

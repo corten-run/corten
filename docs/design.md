@@ -3022,10 +3022,15 @@ rules something out.
     middleware runs for it (the app's, an area's or an API's around it), since a middleware is
     given the whole request and the deadline is what ends one that waits: keep the deadline or say
     `unstaged`; and a route that names words is held to an `unstaged` route's limits on where it is
-    declared and what its path can reach (above). A route without `allowed_origins` sends no
-    `Access-Control-Allow-Origin` and answers no preflight, and it may take the planned read,
-    which an API that names origins gives no other route. A route without `compression` neither
-    reads `Accept-Encoding` nor codes its answer, nor sends `Vary: accept-encoding`. [Router
+    declared and what its path can reach (above); and a route without `allowed_origins` is refused
+    in an API that allows no other origin, which leaves it nothing to go without, so an app whose
+    API takes its origins from configuration stops where that configuration names none. A route
+    without `allowed_origins` sends no `Access-Control-Allow-Origin` and answers no preflight,
+    and it may take the planned read, which an API that names origins gives no other route. A
+    route without `compression` never codes its answer or sends `Vary: accept-encoding`. In an API
+    it does not read `Accept-Encoding`; outside one it still reads it to decide whether to tag a
+    page's answer, as a page route keeping the stage does, since the tag follows the request and
+    not the coding. The kit's `words-compression` case is an API route. [Router
     layers](router-layers.md) keeps the reader and answer tables, the guarantees and the steps
     still to come (writes and bodies on a named stack, a router without `App`).
     What a route's requests meet is one value when the router is built (`app::stack::Stack`):
@@ -3047,8 +3052,11 @@ rules something out.
     names nothing does not read which shape it has: each shape is a future of its own over the
     steps it shares with the others, since one more value read in the lane costs it half its
     budget (Last checked, the lane's block under `hsts`). The stage future does read the stack's
-    words, a byte its value holds, where each stage a word can empty is, on every staged request
-    (`Words::NONE` for a route that names nothing): a stage future of its own for the stacks that
+    words, on every staged request, where each stage a word can empty is: a byte in the padding
+    of the scope it reads anyway (`Words::NONE` for a route that names nothing; a stack that names
+    words is given its own copy of its scope, made when the router is built), so the stage value
+    grows by nothing. Routes that name nothing rose by up to +0.3% for it, which the review
+    accepted inside the +0.5% counted budget, since it buys back the release build's memory: a stage future of its own for the stacks that
     name words was one more copy of the whole future for every app type, more than the release
     build of Corten's own tests could hold on a hosted runner ([Router layers](router-layers.md)
     step 5). A route that names nothing answers as before.
@@ -3916,9 +3924,8 @@ rules something out.
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
     for it.
-    Revisit a route's stack as a value read only when the router is built when a named stack
-    pays for the flags its stage future reads for every request (a counted reading that shows a
-    route that names nothing moving by more than the budget), or when a shape and `Stack::of`
+    Revisit a route's stack as a value when the words its stage future reads on every staged
+    request cost a route that names nothing more than the +0.5% counted budget, or when a shape and `Stack::of`
     come to resolve the same setting of a scope in two places again.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.

@@ -4278,8 +4278,9 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     late: bool,
     said: crate::stage::Words,
 ) -> Response {
-    // `without(error_pages)` is read where it is used, not held: a local held across an await is a
-    // field of every request's future.
+    // `said` is a parameter, so this future holds it across its awaits: one byte, in padding the
+    // future had before the words. `without(error_pages)` is read from it where it is used, so
+    // nothing worked out from it is held as well.
     use crate::stage::Words;
     let (mode, _) = page.mode;
     let json = api.is_some() || mode == Mode::Data;
@@ -4301,9 +4302,10 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         let status = res.status();
         return if !(status.is_client_error() || status.is_server_error()) {
             res
-        } else if !said.has(Words::ERROR_PAGES) || res.extensions().get::<crate::answer::Answered>().is_some() {
-            // A JSON route's failure is JSON with the app's page or without it: the word takes
-            // the page alone.
+        } else if !said.has(Words::ERROR_PAGES) || json || res.extensions().get::<crate::answer::Answered>().is_some() {
+            // A JSON route's failure, and any failure a request for data is answered, is JSON with
+            // the app's page or without it: the word takes the page alone. (`error_pages` is a
+            // word outside an API only, so `json` here is a request for data.)
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
         } else {
             without_the_page(res)

@@ -13,10 +13,12 @@
 //! Which of a stack's shapes one route takes is still decided where its handler is bound (`staged` in `app.rs`, by the route's path,
 //! and `crate::router::Endpoint::bind_read` and `bind_write`, by its handler's types).
 //!
-//! The value is read when the router is built and not by a request. Each shape is a future of its
-//! own over the steps it shares with the others (the host check, the same-origin check, the API's
-//! JSON for a failure): a request that read a slot to find its steps would pay for the read on
-//! every answer, and the lane's budget is about 53 instructions
+//! The value is read when the router is built. A request reads none of its slots, only its words:
+//! the stage future reads them, a byte the stack's scope holds (`Words::NONE` where the route names
+//! none, `Scope::named`), where each stage a word can empty is, on every staged request. Each shape
+//! is a future of its own over the steps it shares with the others (the host check, the
+//! same-origin check, the API's JSON for a failure): a request that read a slot to find its steps
+//! would pay for the read on every answer, and the lane's budget is about 53 instructions
 //! (docs/design.md#choice-counted-or-measured), where one step or field more in it was counted at
 //! 26 to 29 (`crate::route::Lane`).
 
@@ -219,7 +221,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         // held here too, so a stack never empties a slot its scope does not have.
         assert!(
             !without.has(if mount.is_some() { Words::ERROR_PAGES } else { Words::ALLOWED_ORIGINS }),
-            "corten: a route names a word its scope does not have: error_pages outside an API, allowed_origins in one"
+            "corten: a route names a word its scope does not have: error_pages in an API, or allowed_origins outside one"
         );
         let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
             .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_empty()) });
@@ -267,11 +269,11 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             unnamed == [true; 3] && self.kept() == 7 - self.without.count(),
             "corten: a stack keeps every layer its route does not name"
         );
-        let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
-        let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
-        let plans = self.plans(wire.as_ref());
-        (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
+        // The words go in the scope the stage future reads ([`Scope::named`]).
+        let scope = self.of.scope.named(self.without);
+        let plans = self.plans(wire.as_ref(), &scope);
+        (Arc::new(At::<S, false> { layer: self.of.layer.clone(), scope: Some(scope), wire }), plans)
     }
 
     /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
@@ -282,8 +284,8 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// counts none, and on a stack that keeps every layer: a route that names words answers reads
     /// only. The deadline and compression slots say what the plan does of each: a route without
     /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
-    /// declines takes that future with the same scope and words.
-    fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
+    /// declines takes that future with the same scope, `scope`, which holds the words.
+    fn plans(&self, wire: Option<&Deferral>, scope: &Arc<Scope>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
         // step always runs, the compiler then builds no planned stage (`At<S, true>`) for the app.
         let Some(Middleware(steps)) = &self.middleware else {
@@ -298,7 +300,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         if !fixed {
             return None;
         }
-        let (layer, scope) = (self.of.layer, self.of.scope);
+        let layer = self.of.layer;
         let deadline = self.deadline.as_ref().map_or((false, false), |deadline| (true, deadline.bounds));
         let code = self.compression.is_some();
         let plan =
@@ -317,12 +319,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> {
-                layer: layer.clone(),
-                scope: Some(scope.clone()),
-                wire: wire.cloned(),
-                without: self.without,
-            }),
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()), wire: wire.cloned() }),
         })
     }
 }

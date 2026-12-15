@@ -1081,6 +1081,7 @@ pub(crate) fn base64_groups(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ 
 }
 
 /// A scope replays these in order; it never looks up a name in them after startup.
+#[derive(Clone)]
 pub(crate) struct Lines(Box<[(HeaderName, HeaderValue)]>);
 
 impl Lines {
