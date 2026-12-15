@@ -8,8 +8,9 @@
 //! script reads (`corten/read`), a form whose fields a handler is given as its controls, and view
 //! classes (`corten/views`) whose holes are in a form, past one and a form's whole text, beside
 //! controls named after the members their paths read, a nav whose entry is current at an older
-//! address of its page, one whose entry names an older address holding a raw NUL, and navs whose
-//! entries lead off the site.
+//! address of its page, one whose entry names an older address holding a raw NUL, navs whose
+//! entries lead off the site, and a page with handlers only, which loads the handlers runtime, and
+//! the same page with a form, which loads the whole runtime.
 use std::sync::OnceLock;
 
 use corten::{

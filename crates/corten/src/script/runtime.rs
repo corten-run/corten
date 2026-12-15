@@ -141,8 +141,11 @@ pub(crate) fn markup_needs_whole(html: &str) -> bool {
             // nothing. The browser reads the first `type`; a later one only makes this read the
             // script as one that runs.
             if attr.eq_ignore_ascii_case(b"type") {
-                let kind = value.trim().to_ascii_lowercase();
-                data = !typed && (kind.contains("json") || kind == "importmap" || kind == "speculationrules");
+                let kind = value.trim().as_bytes();
+                data = !typed
+                    && (kind.windows(4).any(|w| w.eq_ignore_ascii_case(b"json"))
+                        || kind.eq_ignore_ascii_case(b"importmap")
+                        || kind.eq_ignore_ascii_case(b"speculationrules"));
                 typed = true;
             }
             refresh |= attr.eq_ignore_ascii_case(b"http-equiv") && value.trim().eq_ignore_ascii_case("refresh");

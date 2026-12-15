@@ -15001,12 +15001,15 @@ rules something out.
     written by the macro (`html!` sees one component, not the page).
 
     Stands on: measured (`dist/handlers.js` 9,975 bytes, 4,148 gzip, 3,714 Brotli 11, against
-    the whole runtime's 49,122, 17,877 and 16,147, at `COMMIT`; the js-framework-benchmark entry
-    JSFB_LINE); measured (the watchlist smoke's handlers page loads only `handlers.js`, whose
+    the whole runtime's 49,122, 17,877 and 16,147, at `ef95e475e9`); measured (the keyed
+    js-framework-benchmark entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB
+    uncompressed and 19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB
+    with the handlers runtime, one run each, the same bytes as its server counts them, 58,847 and
+    19,634 bytes against 19,658 and 7,197); measured (the watchlist smoke's handlers page loads only `handlers.js`, whose
     `corten` module has only `keep` and `ready` and no `<corten-live>`, and a form a script adds and
     submits there is sent by the browser as a document request; the same page with a form loads
-    `corten.js` and sends that form as a patch in the same turn, in Chromium, Firefox and WebKit
-    SMOKE_LINE); reasoned (a script that can make a form, a link or markup only reaches the platform
+    `corten.js` and sends that form as a patch in the same turn, in Chromium, Firefox and WebKit,
+    on `ef95e475e9`); reasoned (a script that can make a form, a link or markup only reaches the platform
     through a name in its source or a module it imports, and both are read; a word in a string or
     a lookalike name costs the smaller build, never a behavior); value (fewer bytes for the pages
     that need fewer features, Values 1, without a feature that works on one page and not another).
@@ -15016,7 +15019,7 @@ rules something out.
     a path the scan does not read (a module from another origin imported at run time); the whole
     runtime comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `COMMIT`, sizes, the smoke tests and the jsfb entry.
+    Last checked: 2026-12-15 at `ef95e475e9`, sizes, the smoke tests and the jsfb entry.
 
 ## Rules
 

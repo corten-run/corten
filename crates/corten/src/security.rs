@@ -1123,9 +1123,10 @@ pub(crate) struct Applied {
 pub(crate) struct Csp {
     parts: Vec<String>,
     without_nonce: HeaderValue,
-    /// The hash of the import map it allows, and of the one a page that loads the handlers
-    /// runtime has ([`HandlersRuntime`]), which takes its place there: same length, one place.
-    maps: (Box<str>, Box<str>),
+    /// The same policy for a page that loads the handlers runtime ([`HandlersRuntime`]), made once
+    /// here: its import map maps `corten` there, so it allows that map's hash in place of this
+    /// one's. None in that policy itself.
+    handlers: Option<Box<Csp>>,
     /// Where a style block's hash is written: the end of `style-src 'self'` in `without_nonce`,
     /// and the part of `parts` that holds it with the offset of its end there.
     style_at: (usize, usize, usize),
@@ -1154,6 +1155,13 @@ pub(crate) struct Csp {
 
 impl Csp {
     fn new(policy: &Policy, import_map: &str) -> Self {
+        // The same map with `corten` at the handlers runtime ([`crate::import_map`] writes it first).
+        let handlers_map = import_map.replacen(crate::runtime_path(), crate::handlers_path(), 1);
+        let handlers = (handlers_map != import_map).then(|| Box::new(Csp::one(policy, &handlers_map, None)));
+        Csp::one(policy, import_map, handlers)
+    }
+
+    fn one(policy: &Policy, import_map: &str, handlers: Option<Box<Csp>>) -> Self {
         let parts: Vec<String> = policy.csp_with(Some("\0"), import_map).split('\0').map(str::to_string).collect();
         let text = policy.csp_with(None, import_map);
         let at = text.find(STYLE_AT).expect("every policy writes style-src 'self'") + STYLE_AT.len();
@@ -1163,12 +1171,10 @@ impl Csp {
             .find_map(|(i, part)| part.find(STYLE_AT).map(|at| (i, at + STYLE_AT.len())))
             .expect("every policy writes style-src 'self'");
         let without_nonce = HeaderValue::try_from(text).expect("CSP sources are checked tokens");
-        // The same map with `corten` at the handlers runtime ([`crate::import_map`] writes it first).
-        let handlers_map = import_map.replacen(crate::runtime_path(), crate::handlers_path(), 1);
         Csp {
             parts,
             without_nonce,
-            maps: (hash_source(import_map).into(), hash_source(&handlers_map).into()),
+            handlers,
             style_at: (at, part, offset),
             opener: policy.sources.opener.header(),
             referrer: policy.sources.referrer,
@@ -1220,20 +1226,10 @@ impl Csp {
         HeaderValue::try_from(text).ok()
     }
 
-    /// `value`, this CSP as made for a page, allowing the handlers runtime's import map in place
-    /// of the whole runtime's ([`HandlersRuntime`]).
-    fn for_handlers(&self, value: HeaderValue) -> HeaderValue {
-        let (whole, handlers) = (&*self.maps.0, &*self.maps.1);
-        match std::str::from_utf8(value.as_bytes()).ok().and_then(|text| Some((text, text.find(whole)?))) {
-            Some((text, at)) => {
-                let mut swapped = String::with_capacity(text.len());
-                swapped.push_str(&text[..at]);
-                swapped.push_str(handlers);
-                swapped.push_str(&text[at + whole.len()..]);
-                HeaderValue::try_from(swapped).unwrap_or(value)
-            }
-            None => value,
-        }
+    /// The policy of a page that loads the handlers runtime ([`HandlersRuntime`]): this one, with
+    /// that page's import map allowed in place of the whole runtime's.
+    fn for_handlers(&self) -> &Csp {
+        self.handlers.as_deref().unwrap_or(self)
     }
 }
 
@@ -1620,10 +1616,12 @@ impl Applied {
     /// answer has a `Vary` already, as the app's last stage found when it settled the language
     /// (`crate::page::vary_on_language`).
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
+        // A page that loads the handlers runtime has its import map allowed in place of the whole
+        // runtime's: the same policy, made for it at startup.
+        let csp =
+            if nonce.is_some() && res.extensions_mut().remove::<HandlersRuntime>().is_some() { csp.for_handlers() } else { csp };
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
-        let handlers = page.is_some() && res.extensions_mut().remove::<HandlersRuntime>().is_some();
-        let page_csp = csp;
         let headers = res.headers_mut();
         // Room for the headers below and `Cache-Control` (`Vary` from compression is appended to an
         // existing one, or added): the map grows at most once, and not at all when a page reserved
@@ -1657,7 +1655,6 @@ impl Applied {
                 csp.with_style(Some(&nonce.0), &hash).or_else(|| HeaderValue::try_from(csp.parts.join(&*nonce.0)).ok())
             }
         };
-        let csp = if handlers { csp.map(|value| page_csp.for_handlers(value)) } else { csp };
         // A response that brings a policy of its own is a relayed page (or a bug): it keeps it.
         let kept = csp.and_then(|csp| headers.insert(csp_header, csp)).is_some_and(|brought| self.keep_relayed(res, brought));
         let headers = res.headers_mut();

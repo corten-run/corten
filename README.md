@@ -213,8 +213,9 @@ and JSDoc from its call. The script stays plain JavaScript.
   Instead the server picks the build as it renders the page: one whose markup has no form, link,
   live fragment or part, and whose scripts import only `keep` and `ready` and make none of those,
   gets [a build with handlers and views alone](docs/guide/scripts.md#pages-that-use-only-handlers)
-  (3,714 bytes against 16,147 with Brotli 11, at `COMMIT`), and any other page the whole runtime
-  ([Choice](docs/design.md#choice-runtime-per-page)).
+  (3,714 bytes against 16,147 with Brotli 11, at `ef95e475e9`, which takes the keyed
+  js-framework-benchmark entry from 19.2 KB to 7.0 KB compressed), and any other page the whole
+  runtime ([Choice](docs/design.md#choice-runtime-per-page)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it
   ([Requests and forms](docs/guide/requests-and-forms.md)).
