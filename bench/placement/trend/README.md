@@ -25,7 +25,7 @@ after the release.
 | workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. |
 | reading | `Release`: `pass` means every release comparison was read and no lower bound reached +2%; `past` names workloads whose lower bounds met or exceeded it. A +1.9% lower bound and +5% upper bound pass against the release, but do not establish that the cost is below +2%. `Previous head`: a lower bound strictly above +0.5% is a release-readiness flag. `not read` names unread workloads for either pair; the workloads cell says why. A pass against the release does not clear an unread or flagged comparison with the previous head. |
 
-"answers differ as recorded" applies only to the release pair: its base and `main` answer the workload's request
+"answers differ as recorded" applies to either pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
 The kit does not judge that difference. It found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
@@ -44,7 +44,7 @@ difference is its plan's expected one, and ends with a bodies line of both bodie
 SHA-256s, or of the one body's when the headers alone differ, so it binds the body even then. A pilot's or an A/A's placement has none, and `turns.sh` holds its two sides to each
 other; the command then holds every placement to the bodies it recorded, by the first 16
 hexadecimal digits of each SHA-256, which `turns.sh` keeps for each placement. A placement that
-fails any of them makes its workload "not read". The run's directory keeps the difference
+fails any of them makes its workload "not read". Each pair's directory keeps the difference
 (`expect-<workload>.txt`) and the digests (`bodies-<workload>.txt`) for whoever reads the row.
 
 The release-relative threshold is the plan's, +2% on the lower bound. It was a proposal until 2026-11-27, when
@@ -73,16 +73,20 @@ The previous-head comparison uses the same workloads, seeds and sizing rule, but
 pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
 second pair is `not compared`. When the newest row has the same head, the run names that row
 by date and records no previous-head comparison. A missing previous commit, missing K,
-unresolved A/A, unreadable report or difference in the pair's answers leaves the affected
-workload `not read`. Thresholds use the unrounded lower bound.
+unresolved A/A, unreadable report or placement that differs from what the pair recorded
+leaves the affected workload `not read`. Thresholds use the unrounded lower bound.
 
 The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
 the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the
 client runtime changed: only its hashed URL, the shell key and the Content Security Policy
-hash of the inline import map differed between answers. That explains why the check stopped
-before the pilot. The release decision in
+hash of the inline import map differed between answers. Under the rule then in force, any
+such difference stopped this pair before the pilot. The release decision in
 [#3188 Release Corten 0.4.0](https://github.com/corten-run/corten/pull/3188#issuecomment-7705611023)
 accepted this gap and the two earlier rows' missing comparisons. None becomes a pass.
+
+The shell key now includes a hash of the executable. Keeping the old rule would leave
+`plain` unread whenever the binary changed, even with the same runtime. The previous-head
+pair now records its own difference before any turn, just as the release pair does.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the

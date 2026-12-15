@@ -474,11 +474,13 @@ step is one of the commands above with its output in the pair's `log/`:
    path is replaced; anything `rename` cannot replace, such as a directory, stops the server and
    fails the start. So a server that takes a
    connection and never answers holds neither script, nor a signal it has held off until that
-   request ends, any longer. A release
-   and `main` may answer differently (today they do on `plain`: the page names the runtime's
-   file by a hash of it), and no plan written before the run can say how. So the difference
-   found there is kept as the workload's `expect` for this run, but only as `turns.sh` reports
-   one after both servers ended and nothing accepted on either port when checked (status 4 and
+   request ends, any longer.
+
+   The `plain` page's `corten-shell` key includes a hash of the running executable. Refusing a
+   difference between the previous head and `main` would leave `plain` unread on every row
+   where the binary changed. Each pair keeps its own difference as the workload's `expect`
+   for this run, but only when `turns.sh` reports one after both servers ended and nothing
+   accepted on either port when checked (status 4 and
    its line `A and B answer differently; both servers ended and nothing accepted on either port
    when checked`): a difference after which a stop fails, is unconfirmed or is cut by a signal
    ends `turns.sh` 1, and leaves the workload not read. `turns.sh` likewise prints a passing
@@ -496,12 +498,10 @@ step is one of the commands above with its output in the pair's `log/`:
    only when its bytes are exactly that form again, so a key given twice is refused; the trend reads
    the outcome, the difference and the bodies line only from files whose bytes have those
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
-   read. For the previous-head pair, a difference in status, headers after the plan's mask,
-   or body instead leaves that workload not read before its pilot; nothing is adopted as an
-   expectation. For the release pair, the difference is kept
-   (`<run dir>/expect-<workload>.txt`), with the two bodies' digests
-   (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
-   reviewed that difference: the run recorded it.
+   read. Each pair keeps `expect-<workload>.txt` for a difference and `bodies-<workload>.txt`
+   for the two bodies' digests, under `<run dir>/` for the release and
+   `<run dir>/previous-head/` for the previous head. If the workload is read with a difference,
+   the row says "answers differ as recorded". Nobody reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
    part it rebuilds the expected schedule from the checked plan and, for the gated part, the
    pilot's result. It checks the saved schedule, then uses the same placement inventory and

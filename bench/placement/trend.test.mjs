@@ -529,8 +529,9 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       const [A, B] = sides(c, i, P, Q, balancedPhase);
       const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
       const placement = sha256(scope);
+      const diff = i === 2 ? answer?.placedDiff ?? found : found;
       const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : answerBody(change ? mine : DIGEST.base),
-        change ? found : "", undefined, placement, proof, workload.status);
+        change ? diff : "", undefined, placement, proof, workload.status);
       const csv = "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n1,base,10,20,10,10,1\n1,head,10,20,10,10,1\n";
       const counts = sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(csv)}\n`);
       writeFileSync(join(at, "..", `counts-${w}.csv`), csv);
@@ -650,27 +651,48 @@ test("at the same head there is no previous-head comparison, and only the releas
   }
 });
 
-test("different previous-head answers are not read or adopted as expectations; the release pair is unchanged", () => {
+test("each pair records its own answer difference before the pilot and reads it in the row", () => {
   const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
   const [headers, bodies] = DIFF.split(/(?=bodies differ:)/);
-  const status = "HTTP/1.1 503 Service Unavailable from B, not status 200";
-  for (const [answer, reason] of [
-    [{ diff: headers + `bodies same: 6124 bytes, sha256 ${DIGEST.base.repeat(4)}\n`, digest: DIGEST.base }, "answers differ from the previous head"],
-    [{ diff: bodies }, "answers differ from the previous head"],
-    [{ refused: status }, status],
+  for (const [diff, digest] of [
+    [headers + `bodies same: 6124 bytes, sha256 ${DIGEST.base.repeat(4)}\n`, DIGEST.base],
+    [bodies, DIGEST.head],
   ]) {
-    const r = compactCommand({ before, previousAnswers: { plain: answer } });
-    assert.equal(r.exit, 3, r.line);
-    assert.equal(rows(r.page)[0].reading, result(PASSES, "not read: `plain`"));
+    const r = compactCommand({ before, previousAnswers: { plain: { diff, digest } } });
+    assert.equal(r.exit, 0, r.line);
+    assert.equal(r.file("expect-plain.txt"), DIFF);
+    assert.equal(r.file("bodies-plain.txt"), BODY(DIGEST.base, DIGEST.head));
+    assert.equal(JSON.parse(r.file(join("previous-head", "plan.json"))).workloads[0].expect, "expect-plain.txt");
+    assert.equal(r.file(join("previous-head", "expect-plain.txt")), diff);
+    assert.equal(r.file(join("previous-head", "bodies-plain.txt")), BODY(DIGEST.base, digest));
     const [release, previous] = rows(r.page)[0].workloads.split("<br>Previous head");
-    assert.match(release, /answers differ as recorded/);
-    assert.ok(previous.includes(reason), previous);
-    assert.doesNotMatch(previous, /answers differ as recorded/);
-    assert.equal(JSON.parse(r.file(join("previous-head", "plan.json"))).workloads[0].expect, undefined);
-    assert.ok(!existsSync(join(r.dir, "previous-head", "expect-plain.txt")));
-    assert.ok(!r.calls.some((c) => /^previous (pilot|gated) plain /.test(c)));
-    assert.deepEqual(r.previous.readings.map((w) => w.state), ["not read", "pass"]);
+    for (const pair of [release, previous]) assert.match(pair, /`plain` [^;]+A\/A resolved, answers differ as recorded;/);
   }
+});
+
+test("a previous-head placement with a different sealed header difference is not read", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const plain = { diff: DIFF, placedDiff: DIFF.replace("618f77240fa962cf", "618f77240fa962ce") };
+  const r = compactCommand({ before, previousAnswers: { plain } });
+  assert.equal(r.exit, 3, r.line);
+  assert.equal(rows(r.page)[0].reading, result(PASSES, "not read: `plain`"));
+  const [release, previous] = rows(r.page)[0].workloads.split("<br>Previous head");
+  assert.match(release, /answers differ as recorded/);
+  assert.match(previous, /change-plain p002: its sealed difference is not the plan's expected difference/);
+  assert.doesNotMatch(previous, /answers differ as recorded/);
+});
+
+test("a refused previous-head answer still stops before the pilot without an expectation", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const refused = "HTTP/1.1 503 Service Unavailable from B, not status 200";
+  const r = compactCommand({ before, previousAnswers: { plain: { refused } } });
+  assert.equal(r.exit, 3, r.line);
+  assert.equal(rows(r.page)[0].reading, result(PASSES, "not read: `plain`"));
+  assert.ok(rows(r.page)[0].workloads.split("<br>Previous head")[1].includes(refused));
+  assert.equal(JSON.parse(r.file(join("previous-head", "plan.json"))).workloads[0].expect, undefined);
+  assert.ok(!existsSync(join(r.dir, "previous-head", "expect-plain.txt")));
+  assert.ok(!r.calls.some((c) => /^previous (pilot|gated) plain /.test(c)));
+  assert.deepEqual(r.previous.readings.map((w) => w.state), ["not read", "pass"]);
 });
 
 test("an unavailable exact previous head is unread, not replaced by the release or another commit", () => {
