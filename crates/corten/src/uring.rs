@@ -13,8 +13,8 @@
 //! the receives that completed since the last), takes every completion, wakes the tasks they are
 //! for and goes behind them in the run queue, so what those tasks write goes in its next enter.
 //! When nothing is queued and no receive has completed (the kernel's `IORING_SQ_TASKRUN` flag says
-//! so without a system call) the driver waits for an eventfd the ring signals, which the worker's
-//! epoll watches as it watches any other descriptor.
+//! so without a system call) the driver waits for the ring's own descriptor to be readable, which the
+//! worker's epoll watches as it watches any other descriptor.
 //!
 //! **Receives.** One multishot receive a connection, armed when it is accepted, takes buffers from
 //! a ring of provided buffers ([`BUFS`] of [`BUF_LEN`] bytes a worker) as data arrives, so a waiting
@@ -75,6 +75,15 @@ const IGNORED: u64 = u64::MAX;
 
 const MSG_NOSIGNAL: i32 = libc::MSG_NOSIGNAL;
 const MSG_WAITALL: i32 = libc::MSG_WAITALL;
+
+macro_rules! trace {
+    ($($arg:tt)*) => {
+        #[cfg(test)]
+        if std::env::var_os("URING_TRACE").is_some() {
+            eprintln!("uring {:?} {}", std::time::Instant::now(), format!($($arg)*));
+        }
+    };
+}
 
 fn data(idx: u32, op: u64) -> u64 {
     (u64::from(idx) << 2) | op
@@ -147,15 +156,14 @@ struct Ring {
     tail: u16,
     /// Enters made so far.
     entered: u64,
-    /// The next turn enters even with nothing queued: the eventfd said a receive completed.
+    /// The next turn enters even with nothing queued: an enter was interrupted.
     force: bool,
-    /// The driver waits for the eventfd or for a task to queue something.
+    /// The driver waits for the ring's descriptor or for a task to queue something.
     parked: bool,
     driver: Option<Waker>,
     driving: bool,
     wakes: Vec<Waker>,
     done: Vec<(u64, i32, u32)>,
-    evfd: OwnedFd,
 }
 
 fn entries_layout() -> std::alloc::Layout {
@@ -174,16 +182,6 @@ impl Ring {
         let entries = NonNull::new(unsafe { std::alloc::alloc_zeroed(entries_layout()) })
             .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?
             .cast::<BufRingEntry>();
-        // SAFETY: a plain system call; the descriptor is owned below.
-        let evfd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if evfd < 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: allocated above with this layout, never registered.
-            unsafe { std::alloc::dealloc(entries.as_ptr().cast(), entries_layout()) };
-            return Err(error);
-        }
-        // SAFETY: a new descriptor no one else owns.
-        let evfd = unsafe { OwnedFd::from_raw_fd(evfd) };
         let mut ring = Ring {
             uring,
             slots: Vec::new(),
@@ -198,14 +196,11 @@ impl Ring {
             driving: false,
             wakes: Vec::new(),
             done: Vec::new(),
-            evfd,
         };
         // SAFETY: the entries stay allocated, and are leaked rather than freed while the kernel may
         // still read them (`Drop`), until the ring is gone.
         unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries.as_ptr() as u64, BUFS, BGID, 0)? };
-        ring.uring.submitter().register_eventfd(ring.evfd.as_raw_fd())?;
-        // Busy until the driver first waits.
-        ring.uring.completion().disable_eventfd();
+
         for bid in 0..BUFS {
             ring.offer(bid);
         }
@@ -254,6 +249,7 @@ impl Ring {
     /// Hands the kernel what is queued and runs the completions it has deferred.
     fn enter(&mut self) {
         let queued = self.uring.submission().len() as u32;
+        trace!("enter queued={queued}");
         // SAFETY: no argument.
         match unsafe { self.uring.submitter().enter::<libc::sigset_t>(queued, 0, EnterFlags::GETEVENTS.bits(), None) } {
             Ok(_) => self.entered += 1,
@@ -263,6 +259,7 @@ impl Ring {
     }
 
     fn arm(&mut self, idx: u32) {
+        trace!("arm {idx}");
         let slot = &mut self.slots[idx as usize];
         slot.armed = true;
         slot.ops += 1;
@@ -285,6 +282,7 @@ impl Ring {
     }
 
     fn send(&mut self, idx: u32) {
+        trace!("send {idx}");
         let slot = &mut self.slots[idx as usize];
         slot.sending = true;
         slot.ops += 1;
@@ -313,6 +311,7 @@ impl Ring {
     }
 
     fn complete(&mut self, user_data: u64, res: i32, flags: u32) {
+        trace!("complete idx={} op={} res={} flags={:#x}", user_data >> 2, user_data & 3, res, flags);
         if user_data == IGNORED {
             return;
         }
@@ -483,11 +482,17 @@ fn ready() -> bool {
             }
             let ring = slot.as_mut().expect("made above");
             if !ring.driving {
-                let evfd = match ring.evfd.try_clone() {
-                    Ok(evfd) => evfd,
-                    Err(_) => return false,
-                };
-                let Ok(watched) = tokio::io::unix::AsyncFd::with_interest(evfd, tokio::io::Interest::READABLE) else {
+                // The ring's own descriptor, which epoll reports readable (edge-triggered) each time
+                // a receive completes into deferred work, as an eventfd the ring signals is not:
+                // that is signaled for the first only, until completions are posted.
+                // SAFETY: a plain system call; the descriptor is owned below.
+                let fd = unsafe { libc::fcntl(ring.uring.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+                if fd < 0 {
+                    return false;
+                }
+                // SAFETY: a new descriptor no one else owns.
+                let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+                let Ok(watched) = tokio::io::unix::AsyncFd::with_interest(fd, tokio::io::Interest::READABLE) else {
                     return false;
                 };
                 ring.driving = true;
@@ -518,7 +523,7 @@ impl Drop for Driving {
     }
 }
 
-async fn drive(evfd: tokio::io::unix::AsyncFd<OwnedFd>) {
+async fn drive(watched: tokio::io::unix::AsyncFd<OwnedFd>) {
     let _driving = Driving;
     let mut wakes = Vec::new();
     loop {
@@ -547,34 +552,30 @@ async fn drive(evfd: tokio::io::unix::AsyncFd<OwnedFd>) {
             continue;
         }
         std::future::poll_fn(|cx| {
+            // What epoll has reported is let go before the ring is looked at, so a receive that
+            // completes after the look is reported again and wakes this task.
+            loop {
+                match watched.poll_read_ready(cx) {
+                    Poll::Ready(Ok(mut guard)) => guard.clear_ready(),
+                    Poll::Ready(Err(error)) => panic!("corten::uring: watching the ring failed: {error}"),
+                    Poll::Pending => break,
+                }
+            }
             RING.with(|cell| {
                 let mut ring = cell.borrow_mut();
                 let ring = ring.as_mut().expect("the ring outlives its driver");
+                if ring.has_work() {
+                    trace!("has work");
+                    ring.parked = false;
+                    return Poll::Ready(());
+                }
                 match &ring.driver {
                     Some(driver) if driver.will_wake(cx.waker()) => {}
                     _ => ring.driver = Some(cx.waker().clone()),
                 }
-                ring.uring.completion().enable_eventfd();
-                // A receive that completed before the eventfd was on set the task-run flag.
-                if ring.has_work() {
-                    ring.parked = false;
-                    ring.uring.completion().disable_eventfd();
-                    return Poll::Ready(());
-                }
-                match evfd.poll_read_ready(cx) {
-                    Poll::Ready(Ok(mut guard)) => {
-                        guard.clear_ready();
-                        ring.force = true;
-                        ring.parked = false;
-                        ring.uring.completion().disable_eventfd();
-                        Poll::Ready(())
-                    }
-                    Poll::Ready(Err(error)) => panic!("corten::uring: watching the ring failed: {error}"),
-                    Poll::Pending => {
-                        ring.parked = true;
-                        Poll::Pending
-                    }
-                }
+                trace!("park");
+                ring.parked = true;
+                Poll::Pending
             })
         })
         .await;
@@ -667,6 +668,7 @@ impl AsyncRead for Ringed {
                 ring.publish();
             }
             let slot = &mut ring.slots[idx as usize];
+            trace!("read {idx} took={took} held={} armed={} eof={}", slot.held.len(), slot.armed, slot.eof);
             if took {
                 // A receive paused for what it held goes on once that has been read.
                 if slot.held.is_empty() && !slot.armed && !slot.eof && slot.rerr.is_none() {
@@ -694,6 +696,7 @@ impl Ringed {
     fn write(&self, cx: &Context<'_>, parts: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
         let len: usize = parts.iter().map(|part| part.len()).sum();
         let wrote = self.with(|ring, idx| {
+            trace!("write {idx} len={len}");
             let slot = &mut ring.slots[idx as usize];
             if let Some(error) = slot.serr {
                 return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
@@ -743,6 +746,7 @@ impl AsyncWrite for Ringed {
             if let Some(error) = slot.serr {
                 return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
             }
+            trace!("flush {idx} sending={} turn={} entered={entered}", slot.sending, slot.turn);
             // Handed to the kernel in an enter and not done: it waits on the client.
             if slot.sending && slot.turn < entered {
                 set(&mut slot.writer, cx);

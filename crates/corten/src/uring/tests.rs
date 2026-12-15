@@ -178,3 +178,80 @@ async fn a_completed_receive_raises_the_task_run_flag() {
     assert!(raised);
     drop(server);
 }
+
+/// A keep-alive client as the arena entry's build trains with, on its own thread: a GET, a POST
+/// with a length and a chunked POST whose head, chunk and end arrive as separate writes, in turn
+/// on one connection, each answered before the next is sent.
+#[tokio::test]
+async fn a_served_connection_answers_requests_whose_bodies_arrive_in_pieces() {
+    use http_body_util::BodyExt;
+    use std::io::{Read, Write};
+    let (probe, _) = pair().await;
+    ringed!(probe);
+    drop(probe);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tower::service_fn(|request: crate::handler::Request| async move {
+        let body = request.into_body().collect().await.map(|body| body.to_bytes()).unwrap_or_default();
+        Ok::<_, std::convert::Infallible>(crate::response::Response::new(format!("{}", body.len()).into()))
+    });
+    let server = tokio::spawn(crate::Server::default().serve_wrapped(
+        vec![listener],
+        |tcp| std::future::ready(Stream::new(tcp)),
+        service,
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let client = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut tcp = std::net::TcpStream::connect(addr).unwrap();
+        tcp.set_nodelay(true).unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut pending = Vec::new();
+        for i in 0..300 {
+            let (pieces, want): (Vec<&[u8]>, &str) = match i % 3 {
+                0 => (vec![b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"], "0"),
+                1 => (vec![b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n20"], "2"),
+                _ => (
+                    vec![b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", b"2\r\n20\r\n", b"0\r\n\r\n"],
+                    "2",
+                ),
+            };
+            for piece in pieces {
+                tcp.write_all(piece).unwrap();
+                std::thread::sleep(std::time::Duration::from_micros(300));
+            }
+            // One answer: its head, then the body its length names.
+            let mut chunk = [0; 4096];
+            let (head, body) = loop {
+                if let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&pending[..end]).to_ascii_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .map(|len| len.trim().parse().unwrap())
+                        .unwrap_or(0);
+                    if pending.len() >= end + 4 + len {
+                        let body = String::from_utf8_lossy(&pending[end + 4..end + 4 + len]).into_owned();
+                        pending.drain(..end + 4 + len);
+                        break (head, body);
+                    }
+                }
+                match tcp.read(&mut chunk) {
+                    Ok(0) => return Err(format!("request {i}: closed")),
+                    Ok(n) => pending.extend_from_slice(&chunk[..n]),
+                    Err(error) => return Err(format!("request {i} (kind {}): {error}", i % 3)),
+                }
+            };
+            if !head.starts_with("http/1.1 200") || body != want {
+                return Err(format!("request {i}: {head:?} {body:?}"));
+            }
+        }
+        Ok(())
+    });
+    let outcome = client.await.unwrap();
+    stop.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    outcome.unwrap();
+}
