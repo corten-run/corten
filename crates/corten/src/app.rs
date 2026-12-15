@@ -2889,6 +2889,7 @@ impl WorkerPool {
                         Ok(runtime) => {
                             if ready.send(Ok(runtime.handle().clone())).is_ok() {
                                 runtime.block_on(async {
+                                    crate::time::start_worker();
                                     let _ = stop.wait_for(|&stop| stop).await;
                                 });
                             }

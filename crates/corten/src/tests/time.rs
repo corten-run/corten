@@ -143,7 +143,8 @@ fn on_a_worker_waits_are_queued_there_and_end_after_their_deadlines() {
             (late, crate::time::queued_here())
         })
     });
-    assert_eq!(queued, (20, 0), "each was queued on the worker, and left it");
+    // One wait the thread was kept from polling until its deadline had passed is never queued.
+    assert!(matches!(queued, (19..=20, 0)), "each was queued on the worker, and left it: {queued:?}");
     assert!(late.iter().all(|late| *late < LATE), "{late:?}");
 }
 
@@ -175,7 +176,7 @@ fn many_waits_on_a_worker_end_after_their_deadlines_and_dropped_ones_leave_the_q
     });
     assert_eq!(ended, 300, "every wait ended after its deadline, every cut one was cut");
     // Each cut task queued its wait and its timeout; each other task its wait.
-    assert_eq!(queued, (400, 0), "all were queued, and none is left");
+    assert!(matches!(queued, (399..=400, 0)), "all were queued, and none is left: {queued:?}");
 }
 
 #[cfg(target_os = "linux")]
@@ -187,7 +188,7 @@ fn a_sooner_wait_moves_the_workers_timer_earlier() {
             let _far = tokio::spawn(sleep(Duration::from_secs(3600)));
             tokio::task::yield_now().await;
             let start = Instant::now();
-            sleep(Duration::from_millis(5)).await;
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(5))).await.expect("the sooner wait ended");
             start.elapsed()
         })
     });
@@ -200,9 +201,10 @@ fn on_a_worker_a_queued_wait_moved_later_or_earlier_ends_at_its_new_deadline() {
     let (later, earlier) = on_a_worker(|| {
         worker_runtime().block_on(async {
             let start = Instant::now();
-            let mut wait = pin!(sleep(Duration::from_millis(5)));
+            // Far enough off that the thread is not kept from its first poll until then.
+            let mut wait = pin!(sleep(Duration::from_millis(50)));
             assert!(poll_with(wait.as_mut(), &Waker::noop().clone()).is_pending());
-            wait.as_mut().reset(start + Duration::from_millis(30));
+            wait.as_mut().reset(start + Duration::from_millis(100));
             wait.as_mut().await;
             let later = start.elapsed();
             let start = Instant::now();
@@ -213,7 +215,7 @@ fn on_a_worker_a_queued_wait_moved_later_or_earlier_ends_at_its_new_deadline() {
             (later, start.elapsed())
         })
     });
-    assert!(later >= Duration::from_millis(30) && later < LATE, "{later:?}");
+    assert!(later >= Duration::from_millis(100) && later < LATE, "{later:?}");
     assert!(earlier >= Duration::from_millis(5) && earlier < LATE, "{earlier:?}");
 }
 
@@ -222,12 +224,13 @@ fn on_a_worker_a_queued_wait_moved_later_or_earlier_ends_at_its_new_deadline() {
 fn the_waker_of_the_last_poll_is_the_one_woken() {
     let (first, second) = on_a_worker(|| {
         worker_runtime().block_on(async {
-            let mut wait = pin!(sleep(Duration::from_millis(5)));
+            // Far enough off that the thread is not kept from its polls until then.
+            let mut wait = pin!(sleep(Duration::from_millis(100)));
             let (first, one) = counted();
             let (second, two) = counted();
             assert!(poll_with(wait.as_mut(), &one).is_pending());
             assert!(poll_with(wait.as_mut(), &two).is_pending());
-            sleep(Duration::from_millis(50)).await;
+            sleep(Duration::from_millis(300)).await;
             (first.0.load(SeqCst), second.0.load(SeqCst))
         })
     });
@@ -240,7 +243,7 @@ fn a_worker_runtime_that_ends_wakes_its_waits_and_they_finish_on_tokios_timer() 
     let (woken, queued, ended) = on_a_worker(|| {
         let runtime = worker_runtime();
         let (count, waker) = counted();
-        let mut wait = Box::pin(sleep(Duration::from_millis(20)));
+        let mut wait = Box::pin(sleep(Duration::from_millis(200)));
         runtime.block_on(async {
             assert!(poll_with(wait.as_mut(), &waker).is_pending());
             // Waits a task still holds when its runtime ends.
@@ -253,8 +256,12 @@ fn a_worker_runtime_that_ends_wakes_its_waits_and_they_finish_on_tokios_timer() 
         // The next runtime on the thread starts a queue of its own; the wait goes to Tokio's.
         let start = Instant::now();
         worker_runtime().block_on(async {
-            wait.as_mut().await;
-            sleep(Duration::from_millis(1)).await;
+            tokio::time::timeout(LATE, async {
+                wait.as_mut().await;
+                sleep(Duration::from_millis(1)).await;
+            })
+            .await
+            .expect("the woken wait ended on Tokio's timer");
         });
         (woken, queued, start.elapsed() < LATE)
     });
@@ -281,7 +288,7 @@ fn on_a_worker_an_interval_ticks_after_each_due_time_on_the_workers_queue() {
     assert!(late.iter().all(|late| *late < LATE), "{late:?}");
     // The first tick was due at once and each later one was queued; the next is queued when the
     // interval is next polled.
-    assert_eq!(queued, (5, 0));
+    assert!(matches!(queued, (4..=5, 0)), "{queued:?}");
 }
 
 #[cfg(target_os = "linux")]
@@ -333,4 +340,92 @@ fn waits_due_within_one_step_set_the_workers_timer_once() {
     });
     assert!((1..=2).contains(&sets), "the timer was set {sets} times");
     assert!(late < LATE, "{late:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_moved_to_another_thread_ends_there_on_tokios_timer_and_its_worker_lets_it_go() {
+    let (waited, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let start = Instant::now();
+            let mut moved = Box::pin(sleep(Duration::from_millis(30)));
+            let mut dropped = Box::pin(sleep(Duration::from_secs(3600)));
+            assert!(poll_with(moved.as_mut(), &Waker::noop().clone()).is_pending());
+            assert!(poll_with(dropped.as_mut(), &Waker::noop().clone()).is_pending());
+            assert_eq!(crate::time::queued_here().1, 2);
+            let waited = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+                runtime.block_on(async { tokio::time::timeout(LATE, moved.as_mut()).await }).expect("the moved wait ended");
+                drop(dropped);
+                start.elapsed()
+            })
+            .join()
+            .unwrap();
+            // The worker lets go of both at its next park.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            (waited, crate::time::queued_here().1)
+        })
+    });
+    assert!(waited >= Duration::from_millis(30) && waited < LATE, "{waited:?}");
+    assert_eq!(queued, 0, "the worker let go of the waits polled and dropped elsewhere");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_in_spawn_blocking_on_a_worker_is_tokios() {
+    let (waited, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            tokio::task::spawn_blocking(|| {
+                let start = Instant::now();
+                let wait = tokio::time::timeout(LATE, sleep(Duration::from_millis(5)));
+                tokio::runtime::Handle::current().block_on(wait).expect("the wait ended");
+                (start.elapsed(), crate::time::queued_here())
+            })
+            .await
+            .unwrap()
+        })
+    });
+    assert!(waited >= Duration::from_millis(5) && waited < LATE, "{waited:?}");
+    assert_eq!(queued, (0, 0), "nothing is queued on the blocking thread");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_whose_timer_cannot_be_set_gives_its_waits_to_tokios_timer() {
+    let (gone, later) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let later = tokio::spawn(sleep(Duration::from_millis(40)));
+            tokio::task::yield_now().await;
+            crate::time::fail_timer_sets_here();
+            // Sooner, so the timer is set again, and that fails.
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(5))).await.expect("the sooner wait ended");
+            tokio::time::timeout(LATE, later).await.expect("the queued wait ended").unwrap();
+            let gone = crate::time::queued_here();
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(1))).await.expect("a later wait ended");
+            (gone, crate::time::queued_here())
+        })
+    });
+    assert_eq!(gone.1, 0, "the queue is gone");
+    assert_eq!(gone.0, later.0, "the later wait was not queued");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_wait_leaves_the_queue_and_the_timer_is_set_later_before_the_worker_parks() {
+    let (armed, far, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let near = tokio::spawn(sleep(Duration::from_millis(5)));
+            let far = Instant::now() + Duration::from_millis(500);
+            let _far = tokio::spawn(sleep_until(far));
+            tokio::task::yield_now().await;
+            near.abort();
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            // The worker parks on Tokio's timer, so its park hook runs with the near wait gone.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            (crate::time::armed_here(), far, crate::time::queued_here().1)
+        })
+    });
+    assert_eq!(queued, 1, "the dropped wait left the queue");
+    assert!(armed.is_some_and(|armed| armed >= far.into_std()), "the timer is set for the far wait: {armed:?}");
 }

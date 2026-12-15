@@ -333,7 +333,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/no-c
         run: |
-          cargo update -p tokio --precise 1.47.0
+          cargo update -p tokio --precise 1.53.0
           cargo check --locked -p corten-run --lib
       # Every published crate still packages and builds on its own from the .crate files, in a
       # target of its own: cargo treats a registry crate as unchanged while its version is, so the

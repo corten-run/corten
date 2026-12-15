@@ -12,10 +12,12 @@
 //! while it is idle a kernel timer (a Linux `timerfd` its I/O driver reads with its sockets) ends
 //! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, rounded up to the next
 //! 0.05 ms step every worker shares, so waits due within one step end in one wake. A wait ends
-//! within about 0.15 ms of its deadline on an idle worker; on a busy one, when the worker next checks
-//! its I/O, as Tokio's timer would.
+//! within about 0.15 ms of its deadline on an idle worker. A busy worker runs no park hooks: it
+//! checks its I/O, and so its timer, between runs of up to 61 tasks, and while busy sets its timer
+//! no sooner than 1 ms ahead, so there a wait can end a millisecond or more late, as with Tokio's.
 //!
-//! A wait never ends before its deadline. Under Tokio's paused test clock these are Tokio's.
+//! A wait never ends before its deadline. Under Tokio's paused test clock these are Tokio's, and
+//! so are waits polled away from the worker they were made on.
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -29,10 +31,16 @@ pub use tokio::time::Instant;
 const GRAIN: Duration = Duration::from_micros(100);
 
 /// The steps an idle worker's timer goes off on, counted from a start every worker shares: waits
-/// due within one step end in one wake, and a timer already set for a step is not set again. A closed loop of waits falls into step with it, so a
-/// worker wakes once for many waits.
+/// due within one step end in one wake, and a timer already set for a step is not set again. A
+/// closed loop of waits falls into step with it, so a worker wakes once for many waits.
 #[cfg(target_os = "linux")]
 const STEP: Duration = Duration::from_micros(50);
+
+/// How soon a busy worker's timer may go off. A busy worker ends its due waits only between runs
+/// of tasks, so a finer timer there buys little and costs a system call and a wake of the
+/// worker's backstop task each time it goes off.
+#[cfg(target_os = "linux")]
+const BUSY: Duration = Duration::from_millis(1);
 
 /// About thirty years: as Tokio does, a later deadline than an `Instant` can hold waits this long.
 const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
@@ -143,10 +151,12 @@ impl Interval {
         let now = Instant::now();
         let next = if now > due + Duration::from_millis(5) {
             match self.missed {
-                MissedTickBehavior::Delay => now + self.period,
+                MissedTickBehavior::Delay => now.checked_add(self.period).unwrap_or_else(|| now + FAR),
                 MissedTickBehavior::Skip => {
                     let behind = (now - due).as_nanos() % self.period.as_nanos();
-                    now + self.period - Duration::from_nanos(behind.try_into().unwrap_or(u64::MAX))
+                    // Under a period, which a `Duration` holds.
+                    let behind = Duration::from_nanos(behind.try_into().unwrap_or(u64::MAX));
+                    now.checked_add(self.period - behind).unwrap_or_else(|| now + FAR)
                 }
                 // Burst, and any Tokio adds later.
                 _ => due.checked_add(self.period).unwrap_or_else(|| now + FAR),
@@ -265,10 +275,23 @@ impl Future for Sleep {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let mut state = self.project().state;
+        if let Now::Tokio { sleep } = state.as_mut().project() {
+            // Tokio's spends the task's budget itself.
+            return sleep.poll(cx);
+        }
+        // As Tokio's does: a task whose budget is spent yields before its wait is looked at.
+        let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
         loop {
             let next = match state.as_mut().project() {
-                Now::Done { .. } => return Poll::Ready(()),
-                Now::Tokio { sleep } => return sleep.poll(cx),
+                Now::Done { .. } => {
+                    coop.made_progress();
+                    return Poll::Ready(());
+                }
+                Now::Tokio { sleep } => {
+                    // Given back: Tokio's spends the budget itself.
+                    drop(coop);
+                    return sleep.poll(cx);
+                }
                 Now::Queued { entry, deadline } => match entry.poll(deadline.into_std(), cx) {
                     Some(Poll::Ready(())) => State::Done { deadline: *deadline },
                     Some(Poll::Pending) => return Poll::Pending,
@@ -322,10 +345,18 @@ impl<F: Future> Future for Timeout<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        let had_budget = tokio::task::coop::has_budget_remaining();
         if let Poll::Ready(output) = this.future.poll(cx) {
             return Poll::Ready(Ok(output));
         }
-        this.sleep.poll(cx).map(|()| Err(Elapsed(())))
+        let elapsed = if had_budget && !tokio::task::coop::has_budget_remaining() {
+            // The future spent the task's budget: the deadline is looked at regardless, as
+            // Tokio's timeout does, or a future that always spends it would never time out.
+            std::pin::pin!(tokio::task::coop::unconstrained(this.sleep)).poll(cx)
+        } else {
+            this.sleep.poll(cx)
+        };
+        elapsed.map(|()| Err(Elapsed(())))
     }
 }
 
@@ -356,8 +387,25 @@ pub(crate) fn on_worker_thread() {
 /// wakes. Elsewhere it does nothing.
 pub(crate) fn worker_hooks(builder: &mut tokio::runtime::Builder) -> &mut tokio::runtime::Builder {
     #[cfg(target_os = "linux")]
-    builder.on_thread_park(worker::end_due).on_thread_unpark(worker::end_due);
+    builder.on_thread_park(worker::park).on_thread_unpark(worker::unpark);
     builder
+}
+
+/// Starts a per-core worker's queue of waits, in its runtime, before its first wait.
+pub(crate) fn start_worker() {
+    worker::start();
+}
+
+/// When this thread's worker timer is set to go off.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn armed_here() -> Option<std::time::Instant> {
+    worker::armed_here()
+}
+
+/// Makes this thread's worker timer fail to be set from now on.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn fail_timer_sets_here() {
+    worker::fail_timer_sets_here();
 }
 
 /// The waits queued on this thread so far, and those in its queue now.
@@ -399,20 +447,20 @@ mod worker {
     }
 
     pub(super) fn mark() {}
+
+    pub(super) fn start() {}
 }
 
 #[cfg(target_os = "linux")]
 mod worker {
-    use super::{GRAIN, STEP};
+    use super::{BUSY, GRAIN, STEP};
     use std::cell::{Cell, RefCell};
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
     use std::future::Future;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::task::{Context, Poll, Waker};
     use std::time::{Duration, Instant};
     use tokio::io::unix::AsyncFd;
@@ -426,6 +474,7 @@ mod worker {
     thread_local! {
         static QUEUED: Cell<u64> = const { Cell::new(0) };
         static SETS: Cell<u64> = const { Cell::new(0) };
+        static FAIL_SET: Cell<bool> = const { Cell::new(false) };
     }
 
     #[cfg(test)]
@@ -435,11 +484,40 @@ mod worker {
 
     #[cfg(test)]
     pub(super) fn queued_here() -> (u64, usize) {
-        (QUEUED.get(), QUEUE.with(|queue| queue.borrow().as_ref().map_or(0, |queue| queue.live)))
+        (QUEUED.get(), QUEUE.with(|queue| queue.borrow().as_ref().map_or(0, |queue| queue.heap.len())))
+    }
+
+    #[cfg(test)]
+    pub(super) fn armed_here() -> Option<Instant> {
+        QUEUE.with(|queue| queue.borrow().as_ref().and_then(|queue| queue.armed))
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_timer_sets_here() {
+        FAIL_SET.set(true);
     }
 
     /// Tells the queues apart, so a wait polled on another thread is not looked up in its queue.
     static QUEUES: AtomicU64 = AtomicU64::new(1);
+
+    /// Set while `AWAY` may hold a wait for some queue to let go of.
+    static ANY_AWAY: AtomicBool = AtomicBool::new(false);
+
+    /// The waits polled or dropped on another thread than their queue's, which their queue lets
+    /// go of (and the waker it holds) at its next park, and the queues still running.
+    static AWAY: Mutex<Away> = Mutex::new(Away { running: Vec::new(), waits: Vec::new() });
+
+    struct Away {
+        running: Vec<u64>,
+        waits: Vec<Key>,
+    }
+
+    fn away() -> std::sync::MutexGuard<'static, Away> {
+        AWAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// When the steps every worker's timer goes off on are counted from.
+    static START: OnceLock<Instant> = OnceLock::new();
 
     pub(super) fn here() -> bool {
         ON_WORKER.get()
@@ -447,6 +525,35 @@ mod worker {
 
     pub(super) fn mark() {
         ON_WORKER.set(true);
+    }
+
+    /// Starts this worker's queue now, in its runtime, rather than at its first wait.
+    pub(super) fn start() {
+        if !ON_WORKER.get() {
+            return;
+        }
+        QUEUE.with(|queue| {
+            if let Ok(mut queue) = queue.try_borrow_mut() {
+                start_in(&mut queue);
+            }
+        });
+    }
+
+    fn start_in(queue: &mut Option<Queue>) -> Option<&mut Queue> {
+        if queue.is_none() {
+            // Polled on the worker's thread but outside its runtime (another executor's
+            // `block_on`): no queue to start, Tokio's timer as anywhere else.
+            tokio::runtime::Handle::try_current().ok()?;
+            match Queue::start() {
+                Ok(started) => *queue = Some(started),
+                Err(error) => {
+                    tracing::warn!(%error, "corten: could not start a worker's timer; its waits use Tokio's");
+                    ON_WORKER.set(false);
+                    return None;
+                }
+            }
+        }
+        queue.as_mut()
     }
 
     /// A queued wait, which leaves the queue when dropped.
@@ -462,16 +569,10 @@ mod worker {
             poll(self.0, deadline, cx)
         }
 
-        /// Queues the wait again for `deadline` with the waker it had; `false` if this thread's
-        /// queue does not hold it.
+        /// Moves the wait to `deadline`, keeping the waker it had; `false` if this thread's queue
+        /// does not hold it.
         pub(super) fn reset(&mut self, deadline: Instant) -> bool {
-            match reset(self.0, deadline) {
-                Some(key) => {
-                    self.0 = key;
-                    true
-                }
-                None => false,
-            }
+            reset(self.0, deadline)
         }
     }
 
@@ -482,7 +583,7 @@ mod worker {
     }
 
     /// A queued wait: its queue, place and the place's generation when it was queued.
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     struct Key {
         queue: u64,
         place: u32,
@@ -493,42 +594,43 @@ mod worker {
         generation: u32,
         /// `None` while the place is free.
         waker: Option<Waker>,
+        /// Where the wait is in the heap, while the place is taken.
+        slot: usize,
     }
 
     struct Queue {
         id: u64,
-        /// Deadlines with their place and its generation; one whose generation has moved on was
-        /// dropped or ended, and is skipped.
-        heap: BinaryHeap<Reverse<(Instant, u32, u32)>>,
+        /// The waits by deadline, soonest first, each with its place; a wait dropped or moved
+        /// leaves at once, so the heap holds the waiting ones only.
+        heap: Vec<(Instant, u32)>,
         places: Vec<Place>,
         free: Vec<u32>,
-        live: usize,
         timer: Arc<AsyncFd<OwnedFd>>,
         /// When the timer is set to go off, `None` when it is not set.
         armed: Option<Instant>,
+        /// The steps' start, read once from `START`.
+        start: Instant,
+        /// The timer could not be set: the queue gives its waits to Tokio's timer and ends.
+        failed: bool,
     }
 
     fn insert(deadline: Instant, waker: Waker) -> Option<Key> {
         if !ON_WORKER.get() {
             return None;
         }
-        QUEUE.with(|queue| {
-            let mut queue = queue.try_borrow_mut().ok()?;
-            if queue.is_none() {
-                // Polled on the worker's thread but outside its runtime (another executor's
-                // `block_on`): no queue to start, Tokio's timer as anywhere else.
-                tokio::runtime::Handle::try_current().ok()?;
-                match Queue::start() {
-                    Ok(started) => *queue = Some(started),
-                    Err(error) => {
-                        tracing::warn!(%error, "corten: could not start a worker's timer; its waits use Tokio's");
-                        ON_WORKER.set(false);
-                        return None;
-                    }
-                }
+        let mut gone = Vec::new();
+        let key = QUEUE.with(|slot| {
+            let mut slot = slot.try_borrow_mut().ok()?;
+            let queue = start_in(&mut slot)?;
+            let key = queue.insert(deadline, waker);
+            if queue.failed {
+                end(&mut slot, &mut gone);
+                return None;
             }
-            queue.as_mut()?.insert(deadline, waker)
-        })
+            Some(key)
+        });
+        gone.into_iter().for_each(Waker::wake);
+        key
     }
 
     fn poll(key: Key, deadline: Instant, cx: &mut Context<'_>) -> Option<Poll<()>> {
@@ -539,12 +641,12 @@ mod worker {
                 queue.release(key);
                 return Some(Poll::Ready(()));
             }
-            let entry = &mut queue.places[key.place as usize];
-            if entry.generation != key.generation {
+            let place = &mut queue.places[key.place as usize];
+            if place.generation != key.generation {
                 // Ended by a queue that is gone, yet not due: Tokio's timer from here on.
                 return None;
             }
-            match &mut entry.waker {
+            match &mut place.waker {
                 Some(waker) if waker.will_wake(cx.waker()) => {}
                 waker => *waker = Some(cx.waker().clone()),
             }
@@ -552,36 +654,86 @@ mod worker {
         })
     }
 
-    fn reset(key: Key, deadline: Instant) -> Option<Key> {
-        QUEUE.with(|queue| {
-            let mut queue = queue.try_borrow_mut().ok()?;
-            let queue = queue.as_mut().filter(|queue| queue.id == key.queue)?;
-            let waker = queue.places[key.place as usize]
-                .waker
-                .clone()
-                .filter(|_| queue.places[key.place as usize].generation == key.generation)?;
-            queue.release(key);
-            queue.insert(deadline, waker)
-        })
+    fn reset(key: Key, deadline: Instant) -> bool {
+        let mut gone = Vec::new();
+        let moved = QUEUE.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else { return false };
+            let Some(queue) = slot.as_mut().filter(|queue| queue.id == key.queue) else { return false };
+            if !queue.reset(key, deadline) {
+                return false;
+            }
+            if queue.failed {
+                end(&mut slot, &mut gone);
+            }
+            true
+        });
+        gone.into_iter().for_each(Waker::wake);
+        moved
     }
 
     fn remove(key: Key) {
-        let _ = QUEUE.try_with(|queue| {
-            if let Ok(mut queue) = queue.try_borrow_mut() {
-                if let Some(queue) = queue.as_mut().filter(|queue| queue.id == key.queue) {
+        let here = QUEUE.try_with(|queue| match queue.try_borrow_mut() {
+            Ok(mut queue) => match queue.as_mut().filter(|queue| queue.id == key.queue) {
+                Some(queue) => {
                     queue.release(key);
+                    true
                 }
-            }
+                None => false,
+            },
+            Err(_) => false,
         });
+        if here != Ok(true) {
+            // Another thread's queue, or this one in use further up the stack: it lets go at
+            // its next park, if it is still running.
+            let mut away = away();
+            if away.running.contains(&key.queue) {
+                away.waits.push(key);
+                ANY_AWAY.store(true, Relaxed);
+            }
+        }
     }
 
-    /// The worker's park hooks: ends the waits that are due and sets the timer for the next.
-    pub(super) fn end_due() {
+    /// Ends the queue: its waits are woken, to go on with Tokio's timer, and the thread's later
+    /// waits are Tokio's.
+    fn end(slot: &mut Option<Queue>, wakers: &mut Vec<Waker>) {
+        if let Some(gone) = slot.take() {
+            tracing::warn!("corten: could not set a worker's timer; its waits use Tokio's");
+            ON_WORKER.set(false);
+            gone.close(wakers);
+        }
+    }
+
+    /// The worker's park hook: ends the waits that are due and sets the timer for the next, or
+    /// clears it when nothing is waiting.
+    pub(super) fn park() {
+        settle(true);
+    }
+
+    /// The worker's unpark hook: ends the waits that are due, and sets the timer for the next if
+    /// it went off.
+    pub(super) fn unpark() {
+        settle(false);
+    }
+
+    fn settle(parking: bool) {
         let mut wakers = Vec::new();
-        let _ = QUEUE.try_with(|queue| {
-            if let Ok(mut queue) = queue.try_borrow_mut() {
-                if let Some(queue) = queue.as_mut().filter(|queue| !queue.heap.is_empty()) {
-                    queue.fire(Instant::now(), &mut wakers);
+        let _ = QUEUE.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                let Some(queue) = slot.as_mut() else { return };
+                if parking && ANY_AWAY.load(Relaxed) {
+                    queue.let_go_of_away();
+                }
+                if queue.heap.is_empty() && queue.armed.is_none() {
+                    return;
+                }
+                let now = Instant::now();
+                queue.fire(now, &mut wakers);
+                if parking || queue.armed.is_none_or(|armed| armed <= now) {
+                    let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
+                    queue.set_for(next, now);
+                }
+                if queue.failed {
+                    end(&mut slot, &mut wakers);
                 }
             }
         });
@@ -592,107 +744,200 @@ mod worker {
     impl Queue {
         fn start() -> io::Result<Queue> {
             // Deprecated in Tokio 1.53.3 for a type whose descriptor can change under it; an
-            // `OwnedFd` cannot. Its replacement, `register_with_interest`, is not in 1.47.
+            // `OwnedFd` cannot. Its replacement, `register_with_interest`, is not in 1.53.0.
             #[allow(deprecated)]
             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
-            tokio::spawn(Backstop { timer: timer.clone() });
+            let id = QUEUES.fetch_add(1, Relaxed);
+            away().running.push(id);
+            tokio::spawn(Backstop { id, timer: timer.clone() });
             Ok(Queue {
-                id: QUEUES.fetch_add(1, Relaxed),
-                heap: BinaryHeap::new(),
+                id,
+                heap: Vec::new(),
                 places: Vec::new(),
                 free: Vec::new(),
-                live: 0,
                 timer,
                 armed: None,
+                start: *START.get_or_init(Instant::now),
+                failed: false,
             })
         }
 
-        fn insert(&mut self, deadline: Instant, waker: Waker) -> Option<Key> {
+        fn insert(&mut self, deadline: Instant, waker: Waker) -> Key {
             let place = match self.free.pop() {
                 Some(place) => place,
                 None => {
-                    let place = u32::try_from(self.places.len()).ok()?;
-                    self.places.push(Place { generation: 0, waker: None });
+                    // A `u32` of places is more waits than memory holds.
+                    let place = self.places.len() as u32;
+                    self.places.push(Place { generation: 0, waker: None, slot: 0 });
                     place
                 }
             };
-            let entry = &mut self.places[place as usize];
-            entry.waker = Some(waker);
-            let generation = entry.generation;
-            self.heap.push(Reverse((deadline, place, generation)));
-            self.live += 1;
+            let generation = self.places[place as usize].generation;
+            self.places[place as usize].waker = Some(waker);
+            self.heap.push((deadline, place));
+            self.up(self.heap.len() - 1);
             #[cfg(test)]
             QUEUED.set(QUEUED.get() + 1);
-            self.arm(deadline, Instant::now());
-            Some(Key { queue: self.id, place, generation })
+            self.arm_sooner(deadline, Instant::now());
+            Key { queue: self.id, place, generation }
         }
 
-        /// Frees the wait's place, if it still has it.
+        /// Moves a waiting wait to `deadline`; `false` if it has ended.
+        fn reset(&mut self, key: Key, deadline: Instant) -> bool {
+            let place = &self.places[key.place as usize];
+            if place.generation != key.generation || place.waker.is_none() {
+                return false;
+            }
+            let slot = place.slot;
+            self.heap[slot].0 = deadline;
+            let slot = self.up(slot);
+            self.down(slot);
+            self.arm_sooner(deadline, Instant::now());
+            true
+        }
+
+        /// Takes a waiting wait out of the queue, if it is still there.
         fn release(&mut self, key: Key) {
-            let entry = &mut self.places[key.place as usize];
-            if entry.generation != key.generation || entry.waker.is_none() {
+            let place = &self.places[key.place as usize];
+            if place.generation != key.generation || place.waker.is_none() {
                 return;
             }
-            entry.waker = None;
+            let slot = place.slot;
+            self.take(slot);
+        }
+
+        /// Takes the wait at `slot` out of the heap and frees its place, giving back its waker.
+        fn take(&mut self, slot: usize) -> Option<Waker> {
+            let (_, place) = self.heap.swap_remove(slot);
+            if slot < self.heap.len() {
+                let moved = self.heap[slot].1;
+                self.places[moved as usize].slot = slot;
+                let slot = self.up(slot);
+                self.down(slot);
+            }
+            let entry = &mut self.places[place as usize];
             entry.generation = entry.generation.wrapping_add(1);
-            self.free.push(key.place);
-            self.live -= 1;
-            // Waits dropped long before their deadline stay in the heap until it: drop them in
-            // one pass once they are most of it.
-            if self.heap.len() > 2 * self.live + 1024 {
-                let places = &self.places;
-                self.heap.retain(|Reverse((_, place, generation))| places[*place as usize].generation == *generation);
+            self.free.push(place);
+            entry.waker.take()
+        }
+
+        /// Lets go of this queue's waits that were polled or dropped on another thread.
+        fn let_go_of_away(&mut self) {
+            let mine: Vec<Key> = {
+                let mut away = away();
+                let (mine, others) = away.waits.drain(..).partition(|key| key.queue == self.id);
+                away.waits = others;
+                ANY_AWAY.store(!away.waits.is_empty(), Relaxed);
+                mine
+            };
+            for key in mine {
+                self.release(key);
             }
         }
 
-        /// Sets the timer for the step that `next` falls in (or the one a grain from `now` does, if
-        /// `next` is sooner), unless it
-        /// is already set for no later than that, or has gone off and its waits have not been
-        /// ended yet: setting it then would clear the readiness the worker has not read, and
-        /// the backstop would not wake. Whatever ends those waits sets it again.
-        fn arm(&mut self, next: Instant, now: Instant) {
-            let at = step_after(next.max(now + GRAIN));
+        /// The first step at or after `at`.
+        fn step_after(&self, at: Instant) -> Instant {
+            let step = STEP.as_nanos() as u64;
+            let since = u64::try_from(at.saturating_duration_since(self.start).as_nanos()).unwrap_or(u64::MAX - step);
+            self.start + Duration::from_nanos(since.div_ceil(step) * step)
+        }
+
+        /// Sets the timer sooner for a wait queued for `next`, unless it is already set for no
+        /// later than that step, or has gone off and its waits have not been ended yet: setting
+        /// it then would clear the readiness the worker has not read, and the backstop would not
+        /// wake. Whatever ends those waits sets it again.
+        fn arm_sooner(&mut self, next: Instant, now: Instant) {
+            let at = self.step_after(next.max(now + GRAIN));
             // `at` is after `now`, so a timer that has gone off is set no later.
             if self.armed.is_some_and(|armed| armed <= at) {
                 return;
             }
-            match set(self.timer.get_ref(), at - now) {
+            self.set_for(Some(at), now);
+        }
+
+        /// Sets the timer for `at`, or clears it, unless it is so already. Only once the waits due
+        /// by `now` have been ended.
+        fn set_for(&mut self, at: Option<Instant>, now: Instant) {
+            if self.armed == at || (at.is_none() && self.armed.is_some_and(|armed| armed <= now)) {
+                // A timer that has gone off is not set again to be cleared: it will not go off.
+                self.armed = at;
+                return;
+            }
+            let after = at.map_or(Duration::ZERO, |at| at.saturating_duration_since(now).max(Duration::from_nanos(1)));
+            match set(self.timer.get_ref(), after) {
                 Ok(()) => {
-                    self.armed = Some(at);
+                    self.armed = at;
                     #[cfg(test)]
                     SETS.set(SETS.get() + 1);
                 }
-                Err(error) => tracing::warn!(%error, "corten: could not set a worker's timer"),
+                Err(error) => {
+                    tracing::warn!(%error, "corten: could not set a worker's timer");
+                    self.failed = true;
+                }
             }
         }
 
-        /// Takes the wakers of the waits due by `now` and sets the timer for the next.
+        /// Takes the wakers of the waits due by `now`.
         fn fire(&mut self, now: Instant, wakers: &mut Vec<Waker>) {
             if self.armed.is_some_and(|armed| armed <= now) {
                 self.armed = None;
             }
-            while let Some(&Reverse((deadline, place, generation))) = self.heap.peek() {
-                let entry = &mut self.places[place as usize];
-                if entry.generation != generation || entry.waker.is_none() {
-                    self.heap.pop();
-                    continue;
-                }
-                if deadline > now {
-                    self.arm(deadline, now);
-                    return;
-                }
-                self.heap.pop();
-                wakers.extend(entry.waker.take());
-                entry.generation = entry.generation.wrapping_add(1);
-                self.free.push(place);
-                self.live -= 1;
+            while self.heap.first().is_some_and(|&(deadline, _)| deadline <= now) {
+                wakers.extend(self.take(0));
             }
+        }
+
+        /// The queue is ending: every waiting wait's waker, and it stops being looked for.
+        fn close(self, wakers: &mut Vec<Waker>) {
+            wakers.extend(self.places.into_iter().filter_map(|place| place.waker));
+            let mut away = away();
+            away.running.retain(|&id| id != self.id);
+            away.waits.retain(|key| key.queue != self.id);
+        }
+
+        /// Moves the wait at `slot` toward the top while it is due sooner than its parent; where
+        /// it ends up.
+        fn up(&mut self, mut slot: usize) -> usize {
+            while slot > 0 {
+                let parent = (slot - 1) / 2;
+                if self.heap[parent].0 <= self.heap[slot].0 {
+                    break;
+                }
+                self.swap(slot, parent);
+                slot = parent;
+            }
+            self.places[self.heap[slot].1 as usize].slot = slot;
+            slot
+        }
+
+        /// Moves the wait at `slot` toward the bottom while a child is due sooner.
+        fn down(&mut self, mut slot: usize) {
+            loop {
+                let left = 2 * slot + 1;
+                let sooner =
+                    [left, left + 1].into_iter().filter(|&child| child < self.heap.len()).min_by_key(|&child| self.heap[child].0);
+                match sooner {
+                    Some(child) if self.heap[child].0 < self.heap[slot].0 => {
+                        self.swap(slot, child);
+                        slot = child;
+                    }
+                    _ => break,
+                }
+            }
+            self.places[self.heap[slot].1 as usize].slot = slot;
+        }
+
+        fn swap(&mut self, a: usize, b: usize) {
+            self.heap.swap(a, b);
+            self.places[self.heap[a].1 as usize].slot = a;
+            self.places[self.heap[b].1 as usize].slot = b;
         }
     }
 
     /// The worker's task that ends due waits while the worker is too busy to wait for I/O, which
     /// is when its park hooks run: Tokio checks I/O, and so the timer, after every 61 tasks.
     struct Backstop {
+        id: u64,
         timer: Arc<AsyncFd<OwnedFd>>,
     }
 
@@ -706,28 +951,60 @@ mod worker {
                     Poll::Ready(Ok(mut ready)) => ready.clear_ready(),
                     Poll::Ready(Err(error)) => {
                         tracing::warn!(%error, "corten: a worker's timer failed; its waits use Tokio's");
-                        ON_WORKER.set(false);
+                        let mut wakers = Vec::new();
+                        QUEUE.with(|slot| {
+                            if let Ok(mut slot) = slot.try_borrow_mut() {
+                                if slot.as_ref().is_some_and(|queue| queue.id == self.id) {
+                                    ON_WORKER.set(false);
+                                    if let Some(queue) = slot.take() {
+                                        queue.close(&mut wakers);
+                                    }
+                                }
+                            }
+                        });
+                        wakers.into_iter().for_each(Waker::wake);
                         return Poll::Ready(());
                     }
                     Poll::Pending => break,
                 }
             }
             let mut wakers = Vec::new();
-            let fired = QUEUE.with(|queue| match queue.try_borrow_mut() {
-                Ok(mut queue) => {
-                    if let Some(queue) = queue.as_mut() {
-                        queue.fire(Instant::now(), &mut wakers);
+            let fired = QUEUE.with(|slot| match slot.try_borrow_mut() {
+                Ok(mut slot) => {
+                    let Some(queue) = slot.as_mut().filter(|queue| queue.id == self.id) else {
+                        return Some(false);
+                    };
+                    let now = Instant::now();
+                    queue.fire(now, &mut wakers);
+                    if !wakers.is_empty() {
+                        // The timer went off and no park hook ended its waits: the worker is busy,
+                        // and checks its I/O only between runs of tasks. It is set no sooner than
+                        // `BUSY` ahead until the worker next parks.
+                        let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + BUSY)));
+                        queue.set_for(next, now);
+                    } else if queue.armed.is_none() {
+                        // Gone off with nothing due (the waits it was set for were dropped).
+                        let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
+                        queue.set_for(next, now);
                     }
-                    true
+                    if queue.failed {
+                        end(&mut slot, &mut wakers);
+                    }
+                    Some(true)
                 }
-                Err(_) => false,
+                Err(_) => None,
             });
-            if !fired {
-                // The queue is in use further up this thread's stack: look again next turn.
-                cx.waker().wake_by_ref();
-            }
             wakers.into_iter().for_each(Waker::wake);
-            Poll::Pending
+            match fired {
+                // The queue is gone (its timer failed): nothing left to end.
+                Some(false) => Poll::Ready(()),
+                Some(true) => Poll::Pending,
+                None => {
+                    // The queue is in use further up this thread's stack: look again next turn.
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            }
         }
     }
 
@@ -736,24 +1013,17 @@ mod worker {
         // dropped with their tasks), and a new runtime on this thread starts a queue of its own.
         fn drop(&mut self) {
             let mut wakers = Vec::new();
-            let _ = QUEUE.try_with(|queue| {
-                if let Ok(mut queue) = queue.try_borrow_mut() {
-                    if let Some(gone) = queue.take() {
-                        wakers.extend(gone.places.into_iter().filter_map(|place| place.waker));
+            let _ = QUEUE.try_with(|slot| {
+                if let Ok(mut slot) = slot.try_borrow_mut() {
+                    if slot.as_ref().is_some_and(|queue| queue.id == self.id) {
+                        if let Some(queue) = slot.take() {
+                            queue.close(&mut wakers);
+                        }
                     }
                 }
             });
             wakers.into_iter().for_each(Waker::wake);
         }
-    }
-
-    /// The first step at or after `at`.
-    fn step_after(at: Instant) -> Instant {
-        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let start = *START.get_or_init(Instant::now);
-        let step = STEP.as_nanos() as u64;
-        let since = u64::try_from(at.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX - step);
-        start + Duration::from_nanos(since.div_ceil(step) * step)
     }
 
     fn timerfd() -> io::Result<OwnedFd> {
@@ -766,14 +1036,19 @@ mod worker {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    /// Sets the timer to go off once, `after` from now (`CLOCK_MONOTONIC`, as `Instant`).
+    /// Sets the timer to go off once, `after` from now (`CLOCK_MONOTONIC`, as `Instant`), or
+    /// clears it for zero.
     fn set(timer: &OwnedFd, after: Duration) -> io::Result<()> {
-        let after = after.max(Duration::from_nanos(1));
+        #[cfg(test)]
+        if FAIL_SET.get() {
+            return Err(io::ErrorKind::Other.into());
+        }
         let value = libc::itimerspec {
             it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
             it_value: libc::timespec {
                 tv_sec: after.as_secs().try_into().unwrap_or(libc::time_t::MAX),
-                tv_nsec: after.subsec_nanos().into(),
+                // Under a billion, which an `i32` holds, and so every target's `c_long`.
+                tv_nsec: i32::try_from(after.subsec_nanos()).unwrap_or(999_999_999).into(),
             },
         };
         // SAFETY: `timer` is an open timerfd, `value` lives across the call, and no old value
