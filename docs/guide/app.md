@@ -1426,26 +1426,31 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
-An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`
-and `interval_at`, on Tokio's `Instant`, with Tokio's signatures. Off these workers, and off
-Linux, they are Tokio's. On a worker they are the worker's own, as are the timers Corten keeps for
-each connection (its deadline, its send and body-read timeouts, an event stream's keep-alive).
-Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle
-worker sleeps whole milliseconds counted from the one it went idle in, so a wait ends about a
-millisecond late, and on a busy worker the waits due in the same millisecond all end at once and
-then run one after another. A worker ends its due waits each time it is about to wait for I/O and
-each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the
-earliest deadline, no sooner than 0.1 ms ahead. Neither ends early. With 32 workers each answering
-after a 10 ms wait, a closed-loop client's mean response took {{guide-means}}. A loop that waits
-100 ms between runs woke {{guide-heartbeat}}.
+An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
+`interval_at`, on Tokio's `Instant`, with Tokio's signatures. Off these workers, and off Linux, they
+are Tokio's. On a worker they are the worker's own, as are the timers Corten keeps for each
+connection (its deadline, its send and body-read timeouts, an event stream's keep-alive). Tokio's
+timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle worker sleeps
+whole milliseconds counted from the one it went idle in, so a wait ends about a millisecond late,
+and on a busy worker the waits due in the same millisecond all end at once and then run one after
+another. A worker ends its due waits each time it is about to wait for I/O and each time it wakes;
+while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the earliest deadline, no
+sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the waits due within one step
+end in one wake. Neither ends early. With 32 workers each answering after a 10 ms wait, a
+closed-loop client's mean response took 11.38 ms with Tokio's timer and 10.37 ms with Corten's at
+1,024 connections, and 12.57 and 10.81 ms at 16,000 (measured on Linux, three rounds, `5c2139ad09`
+against `d2a63038d3`). A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's
+timer and 0.08 ms late with Corten's on an idle worker (`8fcd7f7292`).
 
-The price is a wake for each wait not due with another: the server's CPU time per request went
-{{guide-cost}}. An app that does not wait pays nothing measurable: {{guide-nowait}}. `tokio::time`
-still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
-`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
-Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
-Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
-pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+The price is the wakes for waits no I/O was going to end: the server's CPU time per request went
+from 12.73 to 12.84 microseconds at 1,024 connections, from 12.69 to 13.65 at 4,096 and from 14.52
+to 15.54 at 16,000. An app that does not wait pays nothing measurable: in the arena's baseline and
+limited-conn profiles, which do not wait, throughput and CPU per request stayed within 1% of main's.
+`tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
+`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it. Corten
+turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead. Move
+blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking pool. A
+few busy proxy connections can leave other workers idle; there is no work stealing.
 
 A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
 CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
