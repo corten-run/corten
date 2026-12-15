@@ -85,7 +85,12 @@ export async function generatedFormViews(browser) {
           // The server leaves out an empty class attribute; clearing the last class does too.
           const cleared = !nested.selected && !own.hasAttribute.call(nestedForm, "class");
           FormNested.fill(nestedForm, { label: "Filled", selected: true });
-          return read && cleared && own.getAttribute.call(nestedForm, "class") === "danger";
+          const filled = own.getAttribute.call(nestedForm, "class") === "danger";
+          // `fill` with the switch off reads the form's class attribute past its controls too.
+          FormNested.fill(nestedForm, { label: "Filled", selected: false });
+          const unfilled = !nested.selected && !own.hasAttribute.call(nestedForm, "class");
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
+          return read && cleared && filled && unfilled && own.getAttribute.call(nestedForm, "class") === "danger";
         }),
         choices: run(() => {
           const list = rows(document.querySelector("[data-choices]"), ChoiceRow, document.querySelector("[data-choice]"));
@@ -100,6 +105,18 @@ export async function generatedFormViews(browser) {
           if (list.at(1).el !== el || !first.selected || !el.classList.contains("kept") || span.className !== "danger") return "refill";
           const second = list.get("2");
           if (!second.selected || second.el.firstElementChild.className !== "danger") return "clone";
+          // Filling a kept row with the switch off removes its class and keeps the row's others...
+          span.classList.add("extra");
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: false }]);
+          if (first.selected || span.getAttribute("class") !== "extra") return "fill off";
+          // ...and drops the class attribute when the switched class was the only one.
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
+          span.classList.remove("extra");
+          if (!first.selected || span.className !== "danger") return "fill on";
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: false }]);
+          if (first.selected || span.hasAttribute("class")) return "fill last";
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
+          if (!first.selected || span.className !== "danger") return "fill again";
           second.selected = false;
           if (second.selected || !first.selected || second.el.hasAttribute("class") || second.el.firstElementChild.hasAttribute("class")) return "unset";
           list.replace([{ id: 3, selected: false }]);
