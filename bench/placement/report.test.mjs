@@ -889,7 +889,8 @@ test("new known GET reports require post-stop answer and mask seals but historic
   const runId = `sealed-v1-${RUN}`;
   const bins = new Set();
   const hash = (b) => createHash("sha256").update(b).digest("hex");
-  const headers = (nonce, status = "200 OK") => `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n\r\n`;
+  const headers = (nonce, status = "200 OK", key = "0123456789abcdef") =>
+    `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n${key ? "corten-shell: " + key + "\r\n" : ""}\r\n`;
   const head1 = headers(1), head2 = headers(2);
   let firstReceipt;
   let starts;
@@ -944,7 +945,9 @@ test("new known GET reports require post-stop answer and mask seals but historic
   for (const [second, run, message] of [
     [head1, runId, "two starts"],
     [headers(2, "201 Created"), runId, "does not have the planned status 200"],
-    [headers(2).replace("\r\n\r\n", "\r\n" + "corten-shell: 0123456789abcdef\r\n".repeat(2) + "\r\n"), runId, "corten-shell"],
+    [headers(2).replace("\r\n\r\n", "\r\ncorten-shell: 0123456789abcdef\r\n\r\n"), runId, "corten-shell"],
+    [headers(2, "200 OK", "fedcba9876543210"), runId, "corten-shell"],
+    [headers(2, "200 OK", null), runId, "corten-shell"],
     [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
   ]) {
     put(headerFile, second);
@@ -1154,7 +1157,10 @@ test("masked declarative replay requires the two original captures and checks th
         const prefix = join("verify", `start-${start}`);
         const heads = [1, 2, 3].map((slot) => {
           const value = mode === "stable" && slot === 3 ? "same" : `${start}-${slot}`;
-          const raw = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Nonce: ${value}\r\n\r\n`);
+          const key = mode === "changed-key" && start === 2 ? "fedcba9876543210" : "0123456789abcdef";
+          const field = mode === "missing-key" && start === 2 ? "" : `corten-shell: ${key}\r\n`;
+          const extra = mode === "bare-lf" && slot === 3 ? "X: a\n\n" + field : "";
+          const raw = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: 1\r\nX-Nonce: ${value}\r\n${field}${extra}\r\n`);
           if (!(mode === "missing-slot" && start === 2 && slot === 3)) put(`${prefix}.${slot}.raw-headers`, raw);
           const body = mode === "changed-body" && start === 2 && slot === 3 ? "x" : String(slot);
           put(`${prefix}.${slot}.body`, mode === "substituted" ? "y" : body);
@@ -1175,6 +1181,7 @@ test("masked declarative replay requires the two original captures and checks th
   assert.match(valid.md, /checked the original two-start mask proof at every reply position/);
   for (const [mode, wanted] of [["absent", "starts.txt"], ["missing-slot", "start-2.3.raw-headers"], ["unlogged", "verify.log"],
     ["stable", "reply 3: X-Nonce: two starts"], ["changed-body", "reply 3: two starts differ in their raw bodies"],
+    ["changed-key", "corten-shell"], ["missing-key", "corten-shell"], ["bare-lf", "CRLF"],
     ["substituted", "does not match the ordered headers and bodies"]]) {
     const refused = report(dir(mode));
     assert.equal(refused.exit, 2, refused.md);

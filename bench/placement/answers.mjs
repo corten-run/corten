@@ -58,7 +58,7 @@ import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, r
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalBlock, finalLines, headerField, problems, starts, stated } from "./mask.mjs";
-import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireStatusProblem } from "./request.mjs";
+import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireHeaderLines, wireProof, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
 export class Refusal extends Error {}
@@ -204,6 +204,7 @@ function checkedFinal(raw, body) {
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
 function startManifest(replies, status) {
   const keys = replies.map(({ raw, body }, i) => {
+    try { wireHeaderLines(raw); } catch (e) { refuse(`reply ${i + 1}: ${e.message}`); }
     const { key, code } = checkedFinal(raw, body);
     if (code !== String(status)) refuse(`reply ${i + 1} does not have the planned status ${status}`);
     return key;

@@ -89,8 +89,8 @@ The shell key now includes a hash of the executable, so even a pad would change 
 in its final header and every exact copy of Corten's tag carrying that key. The kit refuses
 the [reserved marker](../README.md#shell-key) in a raw final header block or body. This leaves
 tag count and position in the comparison without having to interpret HTML. The key must
-stay fixed on one server. The previous-head pair records any remaining difference before
-its first turn, just as the release pair does.
+stay fixed on one server and across both starts of its binary. The previous-head pair
+records any remaining difference before its first turn, just as the release pair does.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the

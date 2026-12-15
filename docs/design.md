@@ -12230,9 +12230,10 @@ rules something out.
     is that key. The kit refuses the marker in a raw final header block or body so a
     literal cannot pass for a replaced key. Without the field it changes no body bytes.
     This compares tag count and position like any other bytes without trying to judge
-    HTML. Repeated replies on one server must keep the original key. The two-start batch
-    check also requires identical raw bodies at each corresponding position. This is not
-    a plan mask. The captures remain intact.
+    HTML. Repeated replies on one server and both starts of one binary must keep the
+    original key or all omit it. The two-start batch check also requires identical raw
+    bodies at each corresponding position. This is not a plan mask. The captures remain
+    intact.
 
     For other differences, such as a changed runtime URL, each pair records its own
     difference and body digests before any turn. Every

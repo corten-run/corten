@@ -83,7 +83,8 @@ that allows content. An exact 304 is the exception: one reply ends at its header
 and the comparison seals two empty bodies. A 304 can carry a representation length in HTTP, but
 this workload refuses a nonzero length or transfer coding because `wrk` can wait for content that
 won't arrive. Declarative plans still do not support 1xx, 204 or 205, or chunked and close-delimited
-responses.
+responses. Each wire reply has one header block with CRLF line endings. A bare LF
+cannot end the block early for the mask or shell key check, at capture or on replay.
 The one-reply 304 capture rejects surplus bytes already received with the headers. It closes
 at the message boundary and does not assert that a kept connection would never send later bytes.
 For an exact 304, replay verifies the three captured header blocks against the comparison's
@@ -128,10 +129,13 @@ Both answers get the same treatment. Every other body byte still counts, so movi
 adding or dropping a tag on one side fails the padded check or shows up in the difference
 between commits. The kit need not decide whether either answer is well-formed HTML.
 
-Raw captures stay intact. A and A-again must have identical raw bodies and the same
-original key. The key must also stay fixed within each batch, including each start's
-batch in the two-start mask proof. The same comparison applies to the unpadded check,
-verification of every pad, pilots, A/As and changes.
+Raw captures stay intact. At capture, A and A-again must have identical raw bodies
+and the same original key. Replay checks their sealed verdict, not that equality again.
+The key must stay fixed within each batch. The two-start check and its replay require
+the same key or no key on both starts of one binary, even without a mask at startup.
+Ordinary GET starts bind only headers; wire starts also bind raw bodies by position.
+The same comparison applies to the unpadded check, verification of every pad, pilots,
+A/As and changes.
 
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.

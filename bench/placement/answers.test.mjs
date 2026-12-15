@@ -261,7 +261,7 @@ test("the two wire starts must agree on raw bodies at each slot, not across slot
   writeFileSync(script, requestScript(POST));
   const start = async (name, key, tag) => {
     const prefix = join(dir, name);
-    const wire = ["one", "two", meta(tag)].map(b => `HTTP/1.1 200 OK\r\n${shell(key)}Content-Length: ${b.length}\r\n\r\n${b}`).join("");
+    const wire = ["one", "two", meta(tag)].map(b => `HTTP/1.1 200 OK\r\n${key ? shell(key) : ""}Content-Length: ${b.length}\r\n\r\n${b}`).join("");
     const s = await batchServer(t, socket => socket.end(wire));
     const args = [cli, "start-wire", "verify", String(s.port), plan, "post", script, prefix];
     const sum = await new Promise((resolve, reject) => execFile(process.execPath, args, (e, out) => e ? reject(e) : resolve(out.trim())));
@@ -270,10 +270,15 @@ test("the two wire starts must agree on raw bodies at each slot, not across slot
   const a = await start("a", firstKey, firstKey), b = await start("b", firstKey, firstKey);
   const check = other => spawnSync(process.execPath, [cli, "starts-wire", "verify", plan, "post", script, ...a, ...other], { encoding: "utf8" });
   assert.equal(check(b).status, 0);
-  for (const key of [firstKey, nextKey]) {
-    const changed = check(await start(key, key, nextKey));
+  for (const [name, key, tag, reason] of [
+    ["body", firstKey, nextKey, /reply 3: .*bodies/],
+    ["both", nextKey, nextKey, /corten-shell/],
+    ["key", nextKey, firstKey, /corten-shell/],
+    ["absent", null, firstKey, /corten-shell/],
+  ]) {
+    const changed = check(await start(name, key, tag));
     assert.equal(changed.status, 1);
-    assert.match(changed.stderr, /reply 3: .*bodies/);
+    assert.match(changed.stderr, reason);
   }
   for (const [prefix] of [a, b]) writeFileSync(`${prefix}.2.body`, "new");
   assert.match(check(b).stderr, /ordered.*captures/);
@@ -476,6 +481,27 @@ test("the final response is its block alone: a line inside it that reads like a 
   assert.equal((await compare({ dir, ports: [port, port], path: "/page", lines: [], status: 200, mask, say: () => {} })).outcome, "same");
   const kept = readFileSync(join(dir, "A.headers"), "latin1");
   assert.ok(kept.startsWith("HTTP/1.1 200 OK\nage: <masked>\n") && kept.endsWith("\n\nAge: 9\n"), kept);
+});
+
+test("two GET starts require the same raw key or no key even without a mask", () => {
+  const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua");
+  const request = { path: "/page", headers: [] };
+  writeFileSync(plan, JSON.stringify({ workloads: [{ name: "plain", request, status: 200, mask: [] }] }));
+  writeFileSync(script, requestScript(request));
+  const check = (one, two) => {
+    const slots = [one, two].flatMap((key, i) => {
+      const file = join(dir, `start-${i}.raw-headers`), raw = "HTTP/1.1 200 OK\r\n" + (key ? shell(key) : "") + "\r\n";
+      writeFileSync(file, raw);
+      return [file, sha256(raw)];
+    });
+    return spawnSync(process.execPath, [join(here, "answers.mjs"), "starts-get", "verify", plan, "plain", script, ...slots], { encoding: "utf8" });
+  };
+  for (const key of [null, firstKey]) assert.equal(check(key, key).status, 0);
+  for (const pair of [[firstKey, nextKey], [firstKey, null], [null, nextKey]]) {
+    const result = check(...pair);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /corten-shell/);
+  }
 });
 
 test("GET startup refuses duplicate and malformed shell headers at capture and replay", LINUX, async t => {
@@ -811,6 +837,14 @@ test("the 304 wire capture ends at the complete headers and refuses inputs wrk c
   await assert.rejects(readBatch(length.port, REVALIDATE, 1500), /nonzero representation length/);
 });
 
+const splitBlock = status => `HTTP/1.1 ${status} OK\r\nContent-Length: 0\r\n${shell(firstKey)}X: a\n\n${shell(nextKey)}\r\n`;
+for (const [status, request] of [[200, POST], [304, REVALIDATE]]) {
+  test(`a wire ${status} cannot hide a second shell header behind a bare LF boundary`, async t => {
+    const s = await batchServer(t, socket => socket.end(splitBlock(status).repeat(request.batch ?? 1)), request);
+    await assert.rejects(readBatch(s.port, request, 1500), /CRLF/);
+  });
+}
+
 test("304 saved comparison replay requires empty bodies and three actual 304 header blocks", () => {
   const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
   const good = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
@@ -822,6 +856,7 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
     { bytes: 0, head: good, error: /did not seal all three 304 headers/ },
     { bytes: 0, head: other, proof: good, error: /B's headers do not match the 304 seal/ },
     { bytes: 0, head: duplicate, proof: duplicate, error: /B: .*corten-shell/ },
+    { bytes: 0, head: splitBlock(304), proof: splitBlock(304), error: /B: .*CRLF/ },
     { bytes: 0, head: other, proof: other, error: /B: expected HTTP\/1\.x 304/ },
   ]) {
     const body = bytes ? sha256("body").slice(0, 16) : empty;

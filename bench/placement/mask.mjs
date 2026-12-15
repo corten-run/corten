@@ -119,9 +119,11 @@ const malformed = (name) => `${name}: malformed value in the final response`;
  * whether a range may instead be taken on the plan's word is the rule's to say, not this kit's.
  */
 export function starts(mask, one, two) {
-  if (!mask.length) return [];
   const why = [];
   const first = finalFields(one), second = finalFields(two);
+  // The two starts run one binary, even when the plan masks no headers.
+  if (fieldValues(first, "corten-shell")[0] !== fieldValues(second, "corten-shell")[0])
+    why.push("corten-shell changed between two starts of one binary");
   for (const m of mask) {
     const a = fieldValues(first, m.header), b = fieldValues(second, m.header);
     if (a.includes(null) || b.includes(null)) why.push(malformed(m.header));
