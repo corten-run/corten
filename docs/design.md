@@ -2660,7 +2660,7 @@ rules something out.
     `e4d024b0`, the commit that adds it.
 
 28. <a id="choice-fixed-stages"></a>**A request goes through fixed stages in one order, and the app's own steps are one
-    `Middleware` tuple at one place in it; a route may say it goes through none.** The stages are
+    `Middleware` tuple at one place in it; a route may say it goes through none, or name which of four it goes without.** The stages are
     `corten::middleware`'s; the app's steps are resolved at compile time. Standalone `Server`
     does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
@@ -2942,9 +2942,10 @@ rules something out.
     a scope when one of its paths is under another prefix. A route that says `unstaged` where it
     is declared, in the app's routes
     module, an area's or an API's, goes through none of the stages, the app's, area's and API's
-    middleware among them, and every other route keeps every stage. It is every stage or no stage, so the
-    order a reader checks is still one, and a flag, as `no_store` is, that names what the route
-    goes without. It is for an answer that must cost what the router alone costs and is the same
+    middleware among them; a route that says `without(..)` goes without the stages it names, of four
+    (below); every other route keeps every stage. A stack is every stage, those less the named ones,
+    or no stage, always in this one order, so the order a reader checks is still one, and a
+    flag, as `no_store` is, that names what the route goes without. It is for an answer that must cost what the router alone costs and is the same
     for everyone who can reach it (a public JSON figure a CDN fronts, a value every client polls),
     beside pages that need every stage; the stages add about 1.5 times what its handler, the
     router and the host check cost together (below). What it keeps is none of the stages and is
@@ -2992,11 +2993,46 @@ rules something out.
     not see it; hooks at several stages (before routing, after the caller, around the error page), each a
     place an app's step could run and a reader of the app would have to check; what must see the
     raw request first is a tower layer around the whole app ([Limit 12](#limit-fixed-stages)).
-    Nor presets or flags that keep some stages and drop others, each another path to
-    read and test. How a route might name the stages it goes without, as a subset of this
-    one order, is designed ahead of its code in
-    [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
-    can use a startup plan, as described above; naming a subset of the stages is not built.
+    Nor presets, or flags that keep some stages and drop others beyond the four words below, each
+    another path to read and test. A read names the stages it goes without where it is declared,
+    `#[route("/api/figure", get = figure, without(allowed_origins, compression))]`, from four words,
+    each kept because a route that names it alone measured fewer cycles a request under load than
+    the same route keeping it, read as a placement gate ([Choice 72](#choice-placement-runs)) at
+    sixteen connections on a prototype of the words: `allowed_origins` -14.34% (upper bound
+    -13.55%; 15,142 to 9,797 instructions and 11 to 5 allocations, as the route then takes the
+    planned read), `deadline` -1.77% (-1.35%) for a handler that waits once, and `compression`
+    -1.09% (-0.85%) and `error_pages` -1.25% (-0.87%), whose medians cleared 1% and upper bounds did
+    not: those two are in by the maintainer's decision ("1% is 1%, so I say go with the median on
+    this one"), not by the gate. `middleware` measured -0.37% (+0.12%), and `security_headers` and
+    `cache_rule` cost 4 and 5 instructions more without than with, so they have no word and every
+    named stack keeps them, as it keeps the floor (the host check, the same-origin check on a
+    write, a panic's `500`, `nosniff` and `sandbox`, an API's JSON for a failure and
+    `Strict-Transport-Security`). `error_pages` is a word outside an API only, whose failure is
+    otherwise the floor's JSON, and `allowed_origins` in an API only. Such a route answers reads and
+    reads no body: `get` alone, with no other method, action or `unstaged` beside it, and a handler
+    whose last reader is not the request's body. The compiler holds what a word takes away: a
+    route without `deadline` takes only readers that implement `stage::WithoutDeadline` (the
+    request line and head: no `Signal`, `Req`, `Nonce`, `ClientIp`, `ClientZone`, `Upgrade` or live
+    reader), one without `error_pages` only those that implement `stage::WithoutErrorPages` (no
+    `Req`, `Caller`, `Request`, `Upgrade` or live reader), both allow lists an app adds its own
+    extractor to; neither answers a document, a live stream, a feed, a relay or a switch
+    (`Answer::KEEPS_STAGES`, forwarded by the answers that wrap another); and outside an API a
+    route without `deadline` is without `error_pages` too, since the app's error page is a document
+    drawn for whoever asks. When the app starts, a route without `deadline` is refused where a
+    middleware runs for it (the app's, an area's or an API's around it), since a middleware is
+    given the whole request and the deadline is what ends one that waits: keep the deadline or say
+    `unstaged`; and a route that names words is held to an `unstaged` route's limits on where it is
+    declared and what its path can reach (above); and a route without `allowed_origins` is refused
+    in an API that allows no other origin, which leaves it nothing to go without, so an app whose
+    API takes its origins from configuration stops where that configuration names none. A route
+    without `allowed_origins` sends no `Access-Control-Allow-Origin` and answers no preflight,
+    and it may take the planned read, which an API that names origins gives no other route. A
+    route without `compression` never codes its answer or sends `Vary: accept-encoding`. In an API
+    it does not read `Accept-Encoding`; outside one it still reads it to decide whether to tag a
+    page's answer, as a page route keeping the stage does, since the tag follows the request and
+    not the coding. The kit's `words-compression` case is an API route. [Router
+    layers](router-layers.md) keeps the reader and answer tables, the guarantees and the steps
+    still to come (writes and bodies on a named stack, a router without `App`).
     What a route's requests meet is one value when the router is built (`app::stack::Stack`):
     the floor every route keeps (the host check's names, an API's JSON for a failure, `hsts` and
     the lane's block), what is no stage's (whether Corten's own connection writes the answers,
@@ -3005,13 +3041,29 @@ rules something out.
     route goes without it. Every value of one router starts from the same base, which makes
     each route's floor. The shape the router runs for a value is chosen there: the lane for the
     value with every slot empty, and the stage future, with the planned reads and write where
-    the slots leave a request nothing to decide, for the one that keeps every stage. Which of
-    those a route of a full value takes is still decided where its handler is bound, by its
-    path and its handler's types. No route has a value between the two, and starting an app
-    stops if one were built. A request reads none of it: each shape is a future of its own
-    over the steps it shares with the others, since one more value read in the lane costs it
-    half its budget (Last checked, the lane's block under `hsts`). It adds no surface and
-    changes no answer.
+    the slots leave a request nothing to decide, for the one that keeps every stage. A route
+    that names words has a value of its own for its scope and words, with those slots empty:
+    the same stage future, which skips each empty slot's work (a flag it holds, read where the
+    stage is), and the planned read where the slots leave a request nothing to decide, which an
+    empty `allowed_origins` slot does in an API that names origins. A planned write is built only
+    for a value that keeps every stage. Which of those a route takes is still decided where its
+    handler is bound, by its path and its handler's types. Starting an app stops if a value
+    keeps other than every stage, those less a route's words, or none. A request to a route that
+    names nothing does not read which shape it has: each shape is a future of its own over the
+    steps it shares with the others, since one more value read in the lane costs it half its
+    budget (Last checked, the lane's block under `hsts`). The stage future does read the stack's
+    words, on every staged request, where each stage a word can empty is: a byte its stage value
+    holds (`Words::NONE` for a route that names nothing), which takes that value from 64 bytes to
+    72 in a release build, so the change is measured rather than counted. Routes that name nothing
+    rose by up to +0.48% for it, which was accepted inside the +0.5% budget by the coordinator
+    under the maintainer's standing approval (the decision is recorded on
+    [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)),
+    since it buys back the release build's memory. The same byte in the padding of the scope the future reads
+    kept the value at 64 bytes but cost those routes up to +0.54%, past the budget, and read once
+    before the future starts it grew the future by 8 bytes. A stage future of its own for the
+    stacks that name words was one more copy of the whole future for every app type, more than the release
+    build of Corten's own tests could hold on a hosted runner ([Router layers](router-layers.md)
+    step 5). A route that names nothing answers as before.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3025,7 +3077,8 @@ rules something out.
     ([#1674 Shrink the boxed future for staged requests](https://github.com/corten-run/corten/pull/1674)).
     An HTML answer never goes without security headers: a staged page keeps its document
     headers, and an unstaged one still gets its sandbox. About 3,500 cycles a request (3% on
-    this page) is no reason to take the document headers away. No flag has a measured case.
+    this page) is no reason to take the document headers away. The four words above are the
+    measured cases; no word takes a document's security headers or its deadline.
     Where the declaration shows an answer cannot use a group, leave out that work case by case,
     each in its own change with its own measured cost. One case is taken where the answer shows
     it, at the last stage: an answer that brings no header, or its `Content-Type` alone, is
@@ -3786,10 +3839,12 @@ rules something out.
     lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
     planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
-    layer around the app cannot serve it; or a route needs some stages and not others, and a flag
-    for a group it can do without saves cycles a request under load beyond the spread of
-    alternated rounds, after taking out the work the request or the route's declaration already
-    shows the answer cannot use, without taking away a document's security headers; or a
+    layer around the app cannot serve it; or a stage with no word (the middleware, the security
+    headers, the cache rule) saves cycles a request under load beyond the spread of alternated
+    rounds when a route goes without it, after taking out the work the request or the route's
+    declaration already shows the answer cannot use, without taking away a document's security
+    headers, or a word's saving falls inside that spread (`compression` and `error_pages`, whose
+    upper bounds did not clear 1%, are read again with the next change to their stage); or a
     browser the runtime supports shows a PDF sent with a sandbox differently from one sent without
     it; or no
     app but listings-feed uses `unstaged` by the next minor release; or an unstaged route costs more
@@ -3873,14 +3928,23 @@ rules something out.
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
     for it.
-    Revisit a route's stack as a value read only when the router is built when a route comes to
-    keep some stages and not others ([Router layers](router-layers.md), step 5), whose shape a
-    counted reading then decides, or when a shape and `Stack::of` come to resolve the same
-    setting of a scope in two places again.
+    Revisit a route's stack as a value when the words its stage future reads on every staged
+    request cost a route that names nothing more than the +0.5% counted budget, or when a shape and `Stack::of`
+    come to resolve the same setting of a scope in two places again.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-15, the four words: their placement gates as their receipts give them
+    (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
+    build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
+    counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
+    four `words-` cases 1.5% to 34.8% fewer), and measured, for the stage value's 72 bytes, by the
+    placement reading at `9e94ca2fc6` against `e5d11d62f9`, which passed on all three workloads,
+    every A/A resolved (change bound and median in cycles a request: `get` -0.24% and -0.97%, `get`
+    16 at a time +0.91% and +0.28%, `text` +0.04% and -0.34%,
+    [the placement reading on #3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343#issuecomment-7743326350)),
+    as [Router layers](router-layers.md) step 5 records;
+    2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), a navigation and a `fetch` over HTTP and HTTPS gave the same three `Accept-Encoding`
     lines as before. `Host` was first in Chromium and Firefox and sixth or seventh in WebKit
     (seventh of ten and tenth of thirteen in the earlier Playwright 1.65.1 check);
@@ -15335,10 +15399,16 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none. Planning a buffered JSON or fixed text read
-    changes where the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
-    designs how a route might name the stages it goes without. Missing context now fails
-    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
+    takes every stage; with `unstaged`, none; or, with `without(..)` on a read, every stage but the
+    ones it names of `deadline`, `error_pages` (outside an API), `compression` and
+    `allowed_origins` (in an API) ([Choice 28](#choice-fixed-stages)). The middleware, the security
+    headers and the cache rule have no word: a route that needs a stage but not the app's
+    middleware says `unstaged` and gives itself the rest, and a route without `deadline` is
+    refused at startup where a middleware runs for it. Planning a buffered JSON or fixed text read
+    changes where the fixed work runs, not what a route may omit. Missing context now fails
+    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes. A
+    route that names words is held to an unstaged route's limits on where it is declared and
+    what its path can reach ([Choice 28](#choice-fixed-stages)), answers reads only and reads no body.
     An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,
