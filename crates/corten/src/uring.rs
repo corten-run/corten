@@ -200,12 +200,74 @@ impl Ring {
         // SAFETY: the entries stay allocated, and are leaked rather than freed while the kernel may
         // still read them (`Drop`), until the ring is gone.
         unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries.as_ptr() as u64, BUFS, BGID, 0)? };
-
         for bid in 0..BUFS {
             ring.offer(bid);
         }
         ring.publish();
+        if !ring.wakes_epoll()? {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel does not wake epoll for a ring's deferred receives"));
+        }
         Ok(ring)
+    }
+
+    /// Whether epoll reports the ring's descriptor readable each time a receive completes into
+    /// deferred work, which an idle driver waits for (Linux 6.18 does not: there neither the ring's
+    /// descriptor nor a registered eventfd is woken past the first). A receive on a socket pair,
+    /// two bytes sent one at a time, each looked for with an edge-triggered epoll.
+    fn wakes_epoll(&mut self) -> io::Result<bool> {
+        // Its completions are ignored where the driver takes one after the probe.
+        const PROBE: u64 = IGNORED;
+        let mut pair = [0; 2];
+        // SAFETY: plain system calls; every descriptor is owned as it is made.
+        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, pair.as_mut_ptr()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) };
+        let epoll = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+        if epoll < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let epoll = unsafe { OwnedFd::from_raw_fd(epoll) };
+        let mut event = libc::epoll_event { events: (libc::EPOLLIN | libc::EPOLLET) as u32, u64: 0 };
+        if unsafe { libc::epoll_ctl(epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, self.uring.as_raw_fd(), &mut event) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let reported = || {
+            let mut events = [libc::epoll_event { events: 0, u64: 0 }];
+            unsafe { libc::epoll_wait(epoll.as_raw_fd(), events.as_mut_ptr(), 1, 50) == 1 }
+        };
+        let receive = opcode::RecvMulti::new(Fd(ours.as_raw_fd()), BGID).build().user_data(PROBE);
+        self.push(&receive);
+        self.enter();
+        let mut woken = true;
+        for _ in 0..2 {
+            if unsafe { libc::write(theirs.as_raw_fd(), b"x".as_ptr().cast(), 1) } != 1 {
+                return Err(io::Error::last_os_error());
+            }
+            woken &= reported();
+            self.enter();
+            self.reap_probe();
+        }
+        // The receive ends before the socket is closed, so nothing the kernel holds names it.
+        let cancel = opcode::AsyncCancel::new(PROBE).build().user_data(PROBE);
+        self.push(&cancel);
+        let queued = self.uring.submission().len() as u32;
+        // SAFETY: no argument.
+        unsafe { self.uring.submitter().enter::<libc::sigset_t>(queued, 1, EnterFlags::GETEVENTS.bits(), None)? };
+        self.reap_probe();
+        Ok(woken)
+    }
+
+    /// Takes the probe's completions, giving back any buffer they used.
+    fn reap_probe(&mut self) {
+        let done: Vec<(i32, u32)> = self.uring.completion().map(|cqe| (cqe.result(), cqe.flags())).collect();
+        for (res, flags) in done {
+            if res > 0 {
+                if let Some(bid) = cqueue::buffer_select(flags) {
+                    self.recycle(bid);
+                }
+            }
+        }
     }
 
     /// Puts buffer `bid` back in the ring; the kernel sees it once the tail is published.

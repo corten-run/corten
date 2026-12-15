@@ -255,3 +255,13 @@ async fn a_served_connection_answers_requests_whose_bodies_arrive_in_pieces() {
     tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
     outcome.unwrap();
 }
+
+/// A ring is made only where epoll reports its descriptor for each receive that completes into
+/// deferred work (the driver's wait); this kernel does, or `Stream::new` gives back the TCP stream.
+#[tokio::test]
+async fn a_ring_is_made_only_where_epoll_reports_its_receives() {
+    let (server, _client) = pair().await;
+    ringed!(server);
+    let made = RING.with(|cell| cell.borrow().is_some());
+    assert!(made);
+}
