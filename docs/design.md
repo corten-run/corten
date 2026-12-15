@@ -14471,7 +14471,8 @@ rules something out.
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one app, not an app per
-    loop: one set of routes and handlers, kept-answer store, set of app tasks and shutdown. Each
+    loop: one set of handlers, stages and app state, kept-answer store, set of app tasks and
+    shutdown, with the routes declared once. Each
     worker answers from its own
     copy of the router's table (`Router::for_worker`): each route's matched path and planned
     reads and writes, and one copy for the worker of each plan they bind, so the routes of a
@@ -14484,7 +14485,8 @@ rules something out.
     on them for each request. On 32 workers serving the
     HttpArena entry's pipelined `/pipeline` (4,096 connections, 16 requests deep), the shared
     table answered 7.88 million requests a second at 4.66 CPU microseconds each, and the copies
-    16.87 million at 1.92 (measured, means of three alternated rounds; 8.50 against 16.93
+    16.87 million at 1.92 (measured on cloud VMs, means of three alternated rounds, not read by a
+    placement plan; 8.50 against 16.93
     million on another VM, and 7.50 against 16.40 million at 5.17 and 1.98 microseconds on a
     third, with one copy of each plan a worker; in separate `perf stat` runs, user cycles a
     request fell from about 9,500 to 1,700). The copies cost memory for each worker: each
@@ -14492,8 +14494,11 @@ rules something out.
     encoded header block and header map), and the paths' tree and policies. With 256 planned JSON
     reads in one API, a worker held 158,122 live heap bytes against the shared table's 24,491,
     which is the worker's runtime alone: 503 bytes a planned route (measured, one against four
-    workers). Sharing the tree and policies held 357 bytes a route, and a copy of the plan for
-    each route 1,591. The entry's resident memory after the baseline
+    workers). That is the best shape, every route sharing one scope's plan. In the worst, 256 APIs
+    of one planned read each, so each route has a plan of its own, a worker held 478,992 bytes:
+    1,762 a planned route, about 1,260 of them its plan (measured likewise; the shared table held
+    the runtime's 24,443). Sharing the tree and policies held 357 bytes a route in one scope, and a
+    copy of the plan for each route 1,591. The entry's resident memory after the baseline
     profile was 94 to 96 MiB with the copies and 94 to 95 without (three rounds each). The
     header/send clock starts before the optional workers. If a worker runtime or thread cannot
     start, the partial pool is stopped
@@ -14614,9 +14619,11 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover. Revisit the workers' copies of the route
     table if an answer stops writing a count on what the router holds, or a worker's copy holds
-    more than 1,000 bytes a planned route (503 measured) or 1 MiB for an app's whole table.
+    more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
+    a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-15, `d9b27e7d2d` against `5c2139ad09`: the copies' memory with the
+    Last checked: 2026-12-15, `a5e3e295f6` against `5d34fe2454`: the copies' memory in one scope
+    and in 256; 2026-12-15, `d9b27e7d2d` against `5c2139ad09`: the copies' memory with the
     paths' tree and policies held in place, and the router's instructions with and without the
     pointer; 2026-12-15, `f7ef99d1e4` against `6ab6a7d699`: the three alternated pipelined and baseline
     rounds of the workers' route copies, with one copy of each plan a worker; 2026-12-11, the three-round yield-only burst and turnover measurements of

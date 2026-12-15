@@ -1400,8 +1400,8 @@ runtime you called it on.
 It is still one app. The workers share its handlers, state, stages, cached answers, connection
 limit, timeouts and shutdown. Each worker has its own copy of the route table: each route's
 matched path, and its API's planned JSON and text reads and JSON writes, one copy of each plan a
-worker. A planned answer then changes no reference count another worker changes. The rest is
-shared as before: a route through the stages, a planned one whose plan declines a request
+worker. A planned answer then changes no reference count another worker changes, unless the
+handler or its state holds a reference count. The rest is shared as before: a route through the stages, a planned one whose plan declines a request
 included, takes a count on the app's stages for each request, and each handler call clones the
 state it is given. An app with an access log or a layer (`App::access_log`, `App::layer`) gives its
 workers one shared table, as it did before. Your app state is not copied: a counter or lock in it
