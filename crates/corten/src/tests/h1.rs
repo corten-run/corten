@@ -8625,7 +8625,8 @@ async fn a_planned_read_without_the_deadline_outlives_its_api_s_deadline() {
     native.stop().await;
 }
 
-/// The failure a planned read answers on Corten's own connection (a path that does not parse) names/// no coding on a route without compression, as its answers do not.
+/// The failure a planned read answers on Corten's own connection (a path that does not parse) names
+/// no coding on a route without compression, as its answers do not.
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn a_planned_failure_without_compression_names_no_coding() {

@@ -3055,8 +3055,10 @@ rules something out.
     words, on every staged request, where each stage a word can empty is: a byte its stage value
     holds (`Words::NONE` for a route that names nothing), which takes that value from 64 bytes to
     72 in a release build, so the change is measured rather than counted. Routes that name nothing
-    rose by up to +0.48% for it, which the review accepted inside the +0.5% budget, since it buys
-    back the release build's memory. The same byte in the padding of the scope the future reads
+    rose by up to +0.48% for it, which was accepted inside the +0.5% budget by the coordinator
+    under the maintainer's standing approval (the decision is recorded on
+    [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)),
+    since it buys back the release build's memory. The same byte in the padding of the scope the future reads
     kept the value at 64 bytes but cost those routes up to +0.54%, past the budget, and read once
     before the future starts it grew the future by 8 bytes. A stage future of its own for the
     stacks that name words was one more copy of the whole future for every app type, more than the release
@@ -3936,7 +3938,11 @@ rules something out.
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
     counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
-    four `words-` cases 1.5% to 34.8% fewer; measured, for the stage value's 72 bytes),
+    four `words-` cases 1.5% to 34.8% fewer), and measured, for the stage value's 72 bytes, by the
+    placement reading at `9e94ca2fc6` against `e5d11d62f9`, which passed on all three workloads,
+    every A/A resolved (change bound and median in cycles a request: `get` -0.24% and -0.97%, `get`
+    16 at a time +0.91% and +0.28%, `text` +0.04% and -0.34%,
+    [the placement reading on #3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343#issuecomment-7743326350)),
     as [Router layers](router-layers.md) step 5 records;
     2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), a navigation and a `fetch` over HTTP and HTTPS gave the same three `Accept-Encoding`

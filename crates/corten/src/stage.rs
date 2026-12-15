@@ -8,8 +8,12 @@
 //! 1. `deadline`: no deadline ends the handler. For a handler that answers at once, or one in
 //!    an API whose clients keep their own timeout.
 //! 2. `error_pages`: a failure goes out as the handler made it, not as the app's error page: a
-//!    JSON route's, and any failure to a request for data, as problem JSON, one with no body with
-//!    its status in plain text, and a cross-site write's refusal in plain text.
+//!    JSON route's as problem JSON, one with no body (a `501` for a method no route has) with
+//!    its status in plain text, and a cross-site write's refusal in plain text. A request for
+//!    data gets what it gets with the page: every failure as problem JSON, the `501` too, and a
+//!    cross-site write's refusal in plain text. It is one whose `Accept` names `application/json`
+//!    as its first media type, unless the runtime's `corten` header names a mode (`nav`,
+//!    `action` or `page`), which comes first.
 //!    Outside an API only: an API's JSON for a failure is the floor's, which no word removes.
 //! 3. `compression`: the answer is never coded and sends no `Vary: accept-encoding`. In an API the
 //!    request's `Accept-Encoding` is not read; outside one it is still read to decide whether to

@@ -1428,12 +1428,15 @@ Smallest first, each pull request reviewable and readable alone.
    refusals, and a route without `allowed_origins` reading its plan. The smoke check in
    `examples/card-market` that the step named was not added: no route of that app goes without
    a stage, and the words' answers are tested in process. Reading: measured, since the words take the
-   stage value (`At`) from 64 bytes to 72 (CONTRIBUTING.md, Pull requests, item 2.3); its
-   counts are kept
-   ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)).
+   stage value (`At`) from 64 bytes to 72 (CONTRIBUTING.md, Pull requests, item 2.3). The
+   placement reading was taken at `9e94ca2fc6` against `e5d11d62f9` and passed on all three of
+   its workloads, every A/A resolved, as change bound and median in cycles a request: `get`
+   -0.24% and -0.97%, `get` 16 at a time +0.91% and +0.28%, `text` +0.04% and -0.34%
+   ([the placement reading on #3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343#issuecomment-7743326350)). Its counts are kept below.
    The step asked that routes that name nothing not move. They move, since the stage future
-   reads the words on every staged request, and the step missed that aim. The review accepted that rise inside the +0.5% counted
-   budget, since it buys back the release build's memory (below). At `9994b6c9bc`, the hosted
+   reads the words on every staged request, and the step missed that aim. That rise was accepted inside the +0.5% counted
+   budget by the coordinator under the maintainer's standing approval (the decision is recorded
+   on [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)), since it buys back the release build's memory (below). At `9994b6c9bc`, the hosted
    plan counted `get` 13,941 to 13,980 instructions a request (+0.280%), and the largest rise
    was `get` 16 at a time, +0.330%. The kit's whole plan, run locally at `84d2118c60` merged
    into `main` as it stood on 2026-12-15, against `e5d11d62f9`, passed as counted: the word
@@ -1459,7 +1462,8 @@ Smallest first, each pull request reviewable and readable alone.
    hosted release job was stopped while that compiler ran. Read as a byte, the words leave one
    future, 2,848 bytes (2,184 in a release build, as on base), and the job's own command, under
    `/usr/bin/time -v`, peaks at 16,533,532 KB and takes 15 m 52 s against base's 16,210,336 KB and
-   15 m 13 s.6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
+   15 m 13 s.
+6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
    with the full lines on the refusal; the body limit and the deadline while a body arrives
