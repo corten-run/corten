@@ -4675,6 +4675,16 @@ rules something out.
     of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
     minimum for every burst.
 
+    Revisited 2026-12-15: with `per_core` and every worker accepting from one socket, HttpArena's
+    `limited-conn` overflowed this queue 5,502 to 13,154 times a round, and `async` 202,266 times
+    in one ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    The queue was not too shallow: its workers could not take from it fast enough, waiting on
+    its lock. With a socket of its own for each worker ([Choice 79](#choice-per-core)), each
+    with this depth, `limited-conn` overflowed in none of eight rounds and `async` 12 times in
+    one, so the depth stays.
+    Under `per_core` an address now queues up to this depth times the workers, and that much
+    more kernel memory when full.
+
     Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
@@ -4686,7 +4696,8 @@ rules something out.
     take; the tested full-queue memory cost or delay to established clients is shown to outweigh
     the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
+    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in Choice 79 (Linux 7.0,
+    `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
     memory measurements on Linux release builds without PGO, using Corten
@@ -14391,10 +14402,17 @@ rules something out.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
-    use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
-    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
-    processes nor a listener per worker from an app that serves HTTPS. The connection permit
-    is acquired before accept and can be used on any address. There is one router, kept-answer
+    use the same pool, one loop per available CPU. Each worker accepts from a TCP listening
+    socket of its own on each address, registered with its own reactor; the reactor that accepts
+    a TCP stream owns it. The first worker registers a copy of the original socket's descriptor;
+    for each other worker Corten sets `SO_REUSEPORT` on the original and opens a socket on the
+    same address with the same backlog, which joins its group, and the system divides new
+    connections among them. This needs neither a port shared with other processes nor a
+    listener per worker from an app that serves HTTPS. Under `App::max_connections` every worker
+    registers a copy of the one socket instead: the connection permit is acquired before accept
+    and can be used on any address, and a worker waiting with a permit on a queue of its own
+    that stays empty would hold it from connections waiting in another's. If the sockets cannot
+    be opened, Corten restores the original's `SO_REUSEPORT`, warns and registers copies. There is one router, kept-answer
     store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
     the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
@@ -14403,7 +14421,9 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker. For each server, a worker yields after at
+    No request hands its connection to another worker, and a connection the system gave to a
+    worker's own socket waits for that worker: a blocked worker holds its share of new
+    connections as well as its open ones. For each server, a worker yields after at
     most eight consecutive accepts without waiting, even when the listener is still ready. A wait
     for a connection permit or an accept resets the count because the worker has already yielded.
     Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
@@ -14416,7 +14436,12 @@ rules something out.
     the worker and the caller share ownership of the original descriptor so the caller can
     still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
     entries, Corten drops only its own descriptors; a supervisor or replacement server may
-    keep using its copy. During shutdown the caller allows the accept loops the greater of
+    keep using its copy, which keeps `SO_REUSEPORT`. The sockets Corten opened for the other
+    workers are its own whoever supplied the original, and shutdown or cancellation stops them.
+    `SO_REUSEPORT` lets another socket of the same user that sets it bind the address and take
+    some of its connections; Linux refuses one without it or of another user, and `serve`'s own
+    sockets bind before they set it, so a second copy of the app is still refused the port.
+    During shutdown the caller allows the accept loops the greater of
     App's grace and longest request deadline, or just the standalone server's grace, plus
     100 ms to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
@@ -14498,6 +14523,35 @@ rules something out.
     On turnover the TCP listener polls its single pending accept directly, with the same
     retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
 
+    A socket of its own for each worker reopened this Choice: its condition, turnover rather
+    than active requests limiting throughput, was met on HttpArena's `limited-conn`, where each
+    of 4,096 connections sends ten requests and is reset
+    ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    With every worker holding a copy of one descriptor, 6.5% of the server's sampled cycles were
+    under `inet_csk_accept` (`accept4`), most of it waiting for that socket's lock, and the queue
+    overflowed 5,502 to 13,154 times a round; ntex, with a socket per worker, overflowed none
+    and spent 0.45% there. Sockets of their own
+    served 1,943,393 requests/s against main's 1,810,890 (medians of four interleaved rounds,
+    ranges 1,935,791 to 1,948,764 and 1,785,687 to 1,829,139), at 16.16 against 16.76 server CPU
+    microseconds a request, with no overflow in any round. In profiles of main and of this
+    change, `inet_csk_accept` fell to 0.41% of sampled cycles, spinning on locks from 4.73% to
+    0.47%, and cycles a connection from about 845,000 to 738,000 (`perf stat` on the server's
+    cgroup). The p99 went the other way, 12.0 to 14.4 ms against
+    5.3 to 7.4 ms: the system hashes each connection to a socket, so a worker's share is not
+    even, where a shared queue gave each connection to whichever worker was free. The
+    clock's registration lock, the other cost the arena's code reading named, was not
+    contended (668 `futex` calls in six seconds of 721,368 accepts), and a sharded watch list
+    served 1,810,956 requests/s against main's 1,810,890, so it was not kept. One round each,
+    `baseline` served 2,271,918 against 2,325,535, `async` 1,843,993 against 1,796,057 (its
+    queue overflowed 202,266 times on main and 12 times here), and `connections-1m` held a
+    million connections on both at its fixed rate, its queue overflowing 589 times against
+    164,043. A copy of main's code beside them, built as an arm of its own, served 1,823,252
+    on `limited-conn` and 2,302,810 on `baseline`. These are measured on one droplet of 64
+    vCPUs (32 for the server, 32 for gcannon; Linux 7.0), HttpArena's harness and profiles
+    with the server's CPU set halved, every arm built from the entry against the same Corten
+    commit with one patch; there the client also limits ntex, which served 1,789,707 to
+    1,919,138 on `limited-conn` in three rounds on the same kind of droplet.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result); platform (on a Tokio current-thread
     runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
@@ -14509,12 +14563,19 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    requests, limits throughput with this setting. Revisit the sockets of their own if a deploy
+    loses more to the uneven share the hash gives each worker (the `limited-conn` p99 above) or
+    to the new connections a blocked worker holds than it gains in turnover, or if a connection
+    limit is shown to need them too. Revisit the accept batch when a matched
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    Last checked: 2026-12-15, the sockets of their own on HttpArena's `limited-conn`,
+    `baseline`, `async` and `connections-1m` against Corten `6ab6a7d699` with and without the
+    change (above), and the Linux tests that each of two workers is given connections, that a
+    second server is refused the address, that every socket stops listening at shutdown and that
+    a supplied socket goes on taking connections after it. 2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.

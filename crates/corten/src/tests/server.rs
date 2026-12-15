@@ -1294,7 +1294,8 @@ async fn per_core_expires_partial_heads_on_both_workers_and_a_request_deadline()
                 let _ = stopped.await;
             },
             |_| Ok(handles),
-            prepare_supplied,
+            // One queue for both workers, so while one is blocked the other takes every connection.
+            |listeners, workers, watch, _| prepare_supplied(listeners, workers, watch, false),
         )
         .await;
     });
@@ -1570,7 +1571,7 @@ async fn per_core_does_not_log_an_accept_error_from_stopping_its_socket() {
             let mut plan = if fallback {
                 prepare_owned_tcp_with(vec![socket], &workers, stopped, |_, _| None)
             } else {
-                prepare_owned_tcp(vec![socket], &workers, stopped)
+                prepare_owned_tcp(vec![socket], &workers, stopped, true)
             };
             // Poll after closing the socket, as if the worker had just checked for shutdown.
             if notify {
@@ -1632,14 +1633,14 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
         },
         |_| Ok(handles),
         if fallback {
-            |listeners, workers, watch| {
+            |listeners, workers, watch, _| {
                 let plan = prepare_owned_tcp_with(listeners, workers, watch, |_, _| None);
                 assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Shared(_)]));
                 plan
             }
         } else {
-            |listeners, workers, watch| {
-                let plan = prepare_owned_tcp(listeners, workers, watch);
+            |listeners, workers, watch, queues| {
+                let plan = prepare_owned_tcp(listeners, workers, watch, queues);
                 assert!(matches!(plan.listeners.as_slice(), [WorkerListener::Local(_)]));
                 plan
             }
@@ -1737,6 +1738,116 @@ async fn check_per_core_leaves_supervisor_socket_usable(abort: bool) {
     })
     .await
     .expect("the workers leave the listening socket usable by the supervisor");
+}
+
+/// Each worker accepts from a queue of its own: the first from the socket `serve` opened, the
+/// other from one Corten opened beside it with `SO_REUSEPORT`, and the system gives connections
+/// to both. Once the server stops, neither listens (#2835).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_gives_each_worker_a_listening_socket_of_its_own() {
+    use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
+    use std::io::ErrorKind;
+    use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    let address = listeners[0].local_addr().unwrap();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let grace = Duration::from_millis(50);
+    let (stop, stopped) = oneshot::channel();
+    let handles = pool.handles.clone();
+    let server = tokio::spawn(serve_per_core(
+        listeners,
+        plain,
+        App::new(Routes::from(routes)).router(),
+        Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        |listeners, workers, watch, queues| {
+            assert!(queues, "no connection limit");
+            let plan = prepare_owned_tcp(listeners, workers, watch, queues);
+            assert_eq!(plan.siblings.len(), 1, "one socket of its own for the second worker");
+            plan
+        },
+    ));
+    // Each connection comes from a port of its own, which the system hashes to one of the two
+    // queues: 64 all reaching one worker would be a chance of one in 2^63.
+    let mut workers = std::collections::BTreeSet::new();
+    for _ in 0..64 {
+        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        let (headers, body) = worker_answer(&mut client).await;
+        assert!(headers.starts_with("http/1.1 200"), "{headers}");
+        workers.insert(body);
+        if workers.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(workers.into_iter().collect::<Vec<_>>(), ["corten-core-0", "corten-core-1"]);
+    // `SO_REUSEPORT` admits only a socket that sets it too: a second copy of the app is refused.
+    let refused = bind(Some("127.0.0.1"), address.port()).await.expect_err("a second server took the address");
+    assert_eq!(refused.kind(), ErrorKind::AddrInUse);
+    stop.send(()).unwrap();
+    timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    // Several tries, each from a new port, so any queue the address could hash to is reached.
+    for _ in 0..16 {
+        let error = timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().expect_err("a socket still listens");
+        assert!(matches!(error.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset), "{error}");
+    }
+}
+
+/// On a listener the app supplies, the socket Corten opened for the second worker is Corten's to
+/// stop: once the server stops, every new connection reaches the app's own copy, which a
+/// supervisor may go on accepting from.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_stops_its_own_sockets_beside_a_supplied_listener() {
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+        sync::oneshot,
+        time::timeout,
+    };
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    supervisor.set_nonblocking(true).unwrap();
+    let addr = supervisor.local_addr().unwrap();
+    let supplied = TcpListener::from_std(supervisor.try_clone().unwrap()).unwrap();
+    let supervisor = TcpListener::from_std(supervisor).unwrap();
+    let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+    let grace = Duration::from_millis(50);
+    let (stop, stopped) = oneshot::channel();
+    let handles = pool.handles.clone();
+    let server = tokio::spawn(serve_per_core(
+        vec![supplied],
+        plain,
+        App::new(Routes::from(routes)).router(),
+        Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        |listeners, workers, watch, queues| {
+            let plan = prepare_supplied(listeners, workers, watch, queues);
+            assert_eq!(plan.siblings.len(), 1, "one socket of its own for the second worker");
+            plan
+        },
+    ));
+    let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    assert!(worker_answer(&mut client).await.1.starts_with("corten-core-"));
+    stop.send(()).unwrap();
+    timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    for _ in 0..16 {
+        let next = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().expect("the supplied socket still listens");
+        let (_, peer) = timeout(PER_CORE_WAIT, supervisor.accept()).await.expect("the supervisor's copy takes it").unwrap();
+        assert_eq!(peer, next.local_addr().unwrap());
+    }
 }
 
 #[cfg(target_os = "linux")]

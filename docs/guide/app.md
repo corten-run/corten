@@ -1384,11 +1384,17 @@ sends an empty `500` and closes instead. Protocol handoff is available only when
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
 wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
 Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
-per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. Workers normally accept
-from the same TCP listening sockets: even one HTTPS listener can use all of them. With a Unix
-socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
-take turns accepting instead. If workers run out of descriptors while accepting, each can log
+per worker, plus two per worker per listening address for TCP. If a worker runtime or thread
+cannot start, Corten logs a warning and serves on the calling runtime. Each worker normally
+accepts from a TCP listening socket of its own on each address: Corten sets `SO_REUSEPORT` on
+the socket it was given and opens one more on the same address for each other worker, and the
+system spreads new connections over them, so even one HTTPS listener can use all of them. With
+`App::max_connections`, every worker accepts from the one socket instead, because a worker takes
+its permit before it accepts. If Corten cannot open those sockets, workers accept from the one
+socket and Corten logs a warning. With a Unix socket, a custom listener or a TCP descriptor that
+cannot be duplicated or registered, workers take turns accepting instead. `SO_REUSEPORT` lets
+another socket of the same user that also sets it bind the address and be given some of its
+connections; a socket without it is still refused. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
 handlers spawn stay on its worker. For each server, a worker yields after at most eight
 consecutive accepts without waiting, giving connections already on the worker a chance to run.
@@ -1406,7 +1412,8 @@ for work Corten should track through shutdown, or [`App::task`](#tasks) for work
 The option changes no HTTP or security headers.
 
 Use nonblocking handlers. A long computation or a blocking call stops the worker's other
-connections and accepts, including those of other servers. When workers take turns accepting,
+connections and accepts, including those of other servers. A blocked worker with a socket of its
+own also holds the new connections the system gave to that socket until it yields. When workers take turns accepting,
 one blocked worker can stop all new accepts for a server: it can hold the pending accept or be
 next in line for it. Even with duplicated TCP listeners, an idle accept takes a permit from
 `max_connections` before any connection opens. If a worker blocks while holding the last permit,
@@ -1415,7 +1422,8 @@ other workers cannot accept even if the server has no open connections.
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
 it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
-Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
+Corten only drops its own descriptors and stops the sockets it opened beside them, so a
+supervisor can keep using its copy, which keeps `SO_REUSEPORT`. A blocked worker
 can leave its copy listening and the accept queue open until it yields. During shutdown, the
 caller waits for workers until the greater of the server's own shutdown grace and longest
 request deadline, plus 100 ms to collect the workers' close counts. This does not extend the
