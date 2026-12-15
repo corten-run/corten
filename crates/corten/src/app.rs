@@ -4035,8 +4035,9 @@ impl PlannedRead {
     }
 
     /// The same plan with its own fields, for one per-core worker's copy of the routes
-    /// (`Router::for_worker`): each answer writes a count on the plan and on its fields.
-    pub(crate) fn for_worker(&self) -> Arc<Self> {
+    /// (`Router::for_worker`, through [`WorkerPlans`]): each answer writes a count on the plan
+    /// and on its fields.
+    fn for_worker(&self) -> Arc<Self> {
         Arc::new(Self {
             fields: self.fields.for_worker(),
             host: self.host.clone(),
@@ -4235,13 +4236,38 @@ std::thread_local! {
     pub(crate) static PLANNED_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(feature = "json")]
-impl PlannedWrite {
-    /// The same plan with its own read plan ([`PlannedRead::for_worker`]).
-    pub(crate) fn for_worker(&self) -> Arc<Self> {
-        Arc::new(Self { read: self.read.for_worker(), allowed: self.allowed.clone(), hsts: self.hsts })
+/// One per-core worker's copies of the plans its routes bind (`Router::for_worker`), each made
+/// once: the routes of a scope share their scope's plans, and a worker's copies of them share
+/// that worker's copy of each, so a copy of the routes holds one copy of each plan, not one for
+/// each route. Keyed by the address of the plan copied, which the app's routes hold while the
+/// copy is made.
+#[derive(Default)]
+pub(crate) struct WorkerPlans {
+    reads: std::collections::HashMap<*const PlannedRead, Arc<PlannedRead>>,
+    #[cfg(feature = "json")]
+    writes: std::collections::HashMap<*const PlannedWrite, Arc<PlannedWrite>>,
+}
+
+impl WorkerPlans {
+    /// This worker's copy of `plan`.
+    pub(crate) fn read(&mut self, plan: &Arc<PlannedRead>) -> Arc<PlannedRead> {
+        self.reads.entry(Arc::as_ptr(plan)).or_insert_with(|| plan.for_worker()).clone()
     }
 
+    /// This worker's copy of `plan`, whose read plan is this worker's copy of its own.
+    #[cfg(feature = "json")]
+    pub(crate) fn write(&mut self, plan: &Arc<PlannedWrite>) -> Arc<PlannedWrite> {
+        if let Some(copy) = self.writes.get(&Arc::as_ptr(plan)) {
+            return copy.clone();
+        }
+        let copy = Arc::new(PlannedWrite { read: self.read(&plan.read), allowed: plan.allowed.clone(), hsts: plan.hsts });
+        self.writes.insert(Arc::as_ptr(plan), copy.clone());
+        copy
+    }
+}
+
+#[cfg(feature = "json")]
+impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
     #[inline(always)]
@@ -4506,7 +4532,7 @@ where
         route: &'r Route,
     ) -> Result<(&'r crate::router::ReadWriter, ReadOffer), (&'r Route, crate::router::Negotiated)> {
         if !PLANNED {
-            return Err((route, Default::default()));
+            return Err((route, crate::router::UNREAD));
         }
         let offered = <Offer<PLANNED> as Offered>::read(req);
         match route.planned(req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
@@ -4518,7 +4544,7 @@ where
     #[inline]
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         // No offer read yet: the stages negotiate it as they answer.
-        self.run_offered(req, route, Default::default())
+        self.run_offered(req, route, crate::router::UNREAD)
     }
 
     fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {

@@ -71,8 +71,9 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// This endpoint for one of the app's per-core workers ([`Router::for_worker`]) where that
-    /// copy is not this one: a planned read's, whose answers each write a count on its plan.
-    fn for_worker(&self) -> Option<Route> {
+    /// copy is not this one: a planned read's, whose answers each write a count on its plan,
+    /// bound to that worker's copy of the plan (`plans`).
+    fn for_worker(&self, _plans: &mut crate::app::WorkerPlans) -> Option<Route> {
         None
     }
 
@@ -1031,7 +1032,7 @@ pub(crate) trait Stages: Send + Sync + 'static {
         _: &Request,
         route: &'r Route,
     ) -> Result<(&'r ReadWriter, crate::app::ReadOffer), (&'r Route, Negotiated)> {
-        Err((route, Negotiated::default()))
+        Err((route, UNREAD))
     }
 }
 
@@ -1042,6 +1043,13 @@ pub(crate) type Negotiated = Option<crate::compress::Accepts>;
 /// Without compression there is no offer to read.
 #[cfg(not(feature = "compress-rust"))]
 pub(crate) type Negotiated = ();
+
+/// No offer read: the stages read it themselves.
+#[cfg(feature = "compress-rust")]
+pub(crate) const UNREAD: Negotiated = None;
+/// No offer read: the stages read it themselves.
+#[cfg(not(feature = "compress-rust"))]
+pub(crate) const UNREAD: Negotiated = ();
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
 /// [layers](crate::App::layer), as [`crate::App::router`] makes it. A tower `Service`, cloned
@@ -1071,7 +1079,8 @@ impl std::fmt::Debug for Router {
 }
 
 struct Dispatch {
-    paths: matchit::Router<usize>,
+    /// Shared with the per-core workers' copies ([`Router::for_worker`]).
+    paths: Arc<matchit::Router<usize>>,
     routes: Vec<Entry>,
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
@@ -1080,7 +1089,8 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
-    policies: crate::security::WirePolicies,
+    /// Shared with the per-core workers' copies, as `paths` is.
+    policies: Arc<crate::security::WirePolicies>,
 }
 
 /// A path's handlers, ready to answer.
@@ -1142,8 +1152,8 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
         true
     }
 
-    fn for_worker(&self) -> Option<Route> {
-        Some((self.again)(self.plan.for_worker()))
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {
+        Some((self.again)(plans.read(&self.plan)))
     }
 }
 
@@ -1185,8 +1195,8 @@ where
         true
     }
 
-    fn for_worker(&self) -> Option<Route> {
-        Some((self.again)(self.plan.for_worker()))
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {
+        Some((self.again)(plans.write(&self.plan)))
     }
 }
 
@@ -1210,10 +1220,11 @@ impl Entry {
         }
     }
 
-    /// Its own path and planned reads, the rest shared ([`Router::for_worker`]).
-    fn for_worker(&self) -> Entry {
+    /// Its own path and planned reads, bound to the worker's copies of their plans (`plans`),
+    /// the rest shared ([`Router::for_worker`]).
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Entry {
         let slots =
-            self.slots.each_ref().map(|slot| slot.as_ref().map(|route| route.for_worker().unwrap_or_else(|| route.clone())));
+            self.slots.each_ref().map(|slot| slot.as_ref().map(|route| route.for_worker(plans).unwrap_or_else(|| route.clone())));
         Entry {
             path: Arc::from(&*self.path),
             slots,
@@ -1290,6 +1301,7 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
+        let (paths, policies) = (Arc::new(paths), Arc::new(policies));
         let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
@@ -1376,11 +1388,14 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
-    /// [`Router::for_worker`]: the same table, with each entry's own copy.
+    /// [`Router::for_worker`]: the same table, with each entry's own copy, and one copy of each
+    /// plan for all of them. The paths' tree and the policies no request writes a count on are
+    /// shared.
     fn for_worker(&self) -> Dispatch {
+        let mut plans = crate::app::WorkerPlans::default();
         Dispatch {
             paths: self.paths.clone(),
-            routes: self.routes.iter().map(Entry::for_worker).collect(),
+            routes: self.routes.iter().map(|entry| entry.for_worker(&mut plans)).collect(),
             stages: self.stages.clone(),
             not_found: self.not_found.clone(),
             connect: self.connect.clone(),
@@ -1929,24 +1944,36 @@ mod tests {
         #[derive(crate::Route)]
         #[route("/api/item")]
         struct Item;
+        #[derive(crate::Route)]
+        #[route("/api/other")]
+        struct Other;
         let router = App::new(crate::Routes::new())
             .dev(false)
-            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .api::<Api>(|api| {
+                api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) }))
+                    .route::<Other>(crate::route::get(|| async { crate::Json(8_i64) }))
+            })
             .build_router(true);
         let workers = [router.for_worker(), router.for_worker()];
-        let get = || http::Request::builder().uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
-        let Ok(app) = router.answer(get()).await;
+        let get = |uri| http::Request::builder().uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+        let Ok(app) = router.answer(get("/api/item")).await;
         let fields = app.body().read_fields().expect("planned");
         let mut seen = vec![fields.bytes().as_ptr()];
         for worker in &workers {
-            let Ok(answer) = worker.answer(get()).await;
+            let Ok(answer) = worker.answer(get("/api/item")).await;
             let own = answer.body().read_fields().expect("still planned");
             assert_eq!(own.bytes(), fields.bytes());
             assert!(!seen.contains(&own.bytes().as_ptr()), "each copy has fields of its own");
             seen.push(own.bytes().as_ptr());
+            // The scope's other route reads the same plan: one copy of it for the worker.
+            let Ok(other) = worker.answer(get("/api/other")).await;
+            assert_eq!(other.body().read_fields().expect("planned").bytes().as_ptr(), own.bytes().as_ptr(), "one copy a scope");
             let (Inner::Routes(theirs), Inner::Routes(ours)) = (&router.inner, &worker.inner) else { panic!("native routers") };
-            assert!(!Arc::ptr_eq(&theirs.routes[0].path, &ours.routes[0].path));
-            assert_eq!(theirs.routes[0].path, ours.routes[0].path);
+            for (theirs, ours) in theirs.routes.iter().zip(&ours.routes) {
+                assert!(!Arc::ptr_eq(&theirs.path, &ours.path));
+                assert_eq!(theirs.path, ours.path);
+            }
+            assert!(Arc::ptr_eq(&theirs.paths, &ours.paths) && Arc::ptr_eq(&theirs.policies, &ours.policies), "shared");
         }
     }
 

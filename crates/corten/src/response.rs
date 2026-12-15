@@ -305,9 +305,12 @@ fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Re
     // are: a map made by its first header holds six, and grew when the security headers came.
     if COMPACT {
         // A map a request on this thread gave back with a compact answer's room, or one with
-        // none, which this header gives that room ([`COMPACT_HEADERS`]).
-        debug_assert_eq!(headers.capacity(), 0);
-        std::mem::forget(std::mem::replace(headers, crate::h1::head::compact_headers()));
+        // none, which this header gives that room ([`COMPACT_HEADERS`]). The map it replaces is
+        // let go only with no room, as in `room_for_app_headers`; one with room is dropped.
+        let old = std::mem::replace(headers, crate::h1::head::compact_headers());
+        if old.capacity() == 0 {
+            std::mem::forget(old);
+        }
     } else {
         room_for_app_headers(headers);
     }
