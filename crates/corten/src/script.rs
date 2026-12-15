@@ -2368,7 +2368,8 @@ pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
             }
             _ if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 => {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80) {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80)
+                {
                     i += 1;
                 }
                 // `a.import(..)` and `a.from` are properties, not the keywords.
@@ -2377,8 +2378,8 @@ pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
                     _ if property => Token::Value,
                     "from" => Token::From,
                     "import" => Token::Import,
-                    "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case"
-                    | "do" | "else" | "yield" | "await" => Token::Punct,
+                    "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
+                    | "else" | "yield" | "await" => Token::Punct,
                     _ => Token::Value,
                 };
             }

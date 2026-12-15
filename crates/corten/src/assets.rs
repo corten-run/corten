@@ -2521,7 +2521,8 @@ mod tests {
             view: None,
             anchor: &0,
         };
-        let helper = ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
+        let helper =
+            ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
         // A module of the static directory's own, outside scripts/ (card-market's app.js).
         let app = ("app.js".to_string(), Bytes::from_static(b"import { ready } from \"corten\";\nimport \"corten/events\";\n"));
         let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
