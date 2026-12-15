@@ -70,6 +70,12 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         false
     }
 
+    /// This endpoint for one of the app's per-core workers ([`Router::for_worker`]) where that
+    /// copy is not this one: a planned read's, whose answers each write a count on its plan.
+    fn for_worker(&self) -> Option<Route> {
+        None
+    }
+
     /// Bind the concrete handler future to this scope's stages before type erasure.
     fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
@@ -161,28 +167,44 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
     /// [`Endpoint::bind_read`] for a handler with a fixed answer and URL readers.
     fn bind_planned_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_answer(H::READ)?;
+        Some(self.read_method(plan.clone()))
+    }
+
+    /// This handler's planned read of `plan`, which a per-core worker's copy binds again to its
+    /// own copy of the plan ([`Endpoint::for_worker`]).
+    fn read_method(self: Arc<Self>, plan: Arc<crate::app::PlannedRead>) -> Route {
         let bound = Arc::new((self.clone(), plan.clone()));
-        Some(Arc::new(ReadMethod {
-            plan: plan.clone(),
+        let again = self.clone();
+        Arc::new(ReadMethod {
+            plan,
             ordinary: self,
+            again: Box::new(move |plan| again.clone().read_method(plan)),
             planned: move |req, offer| {
                 let bound = bound.clone();
                 Box::pin(async move {
                     bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
-        }))
+        })
     }
 
     /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
     #[cfg(feature = "json")]
     fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_write(H::WRITE)?;
+        Some(self.write_method(plan.clone()))
+    }
+
+    /// This handler's planned write of `plan`, bound again as [`Self::read_method`] is.
+    #[cfg(feature = "json")]
+    fn write_method(self: Arc<Self>, plan: Arc<crate::app::PlannedWrite>) -> Route {
         let bound = Arc::new((self.clone(), plan.clone()));
         let refusing = plan.clone();
-        Some(Arc::new(WriteMethod {
-            plan: plan.clone(),
+        let again = self.clone();
+        Arc::new(WriteMethod {
+            plan,
             ordinary: self,
+            again: Box::new(move |plan| again.clone().write_method(plan)),
             refused: move |req, _| refusing.refuse(req),
             // Admitted only without a coding to apply (`WriteMethod::planned`).
             planned: move |req, _| {
@@ -194,7 +216,7 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                         .await
                 }) as Answering
             },
-        }))
+        })
     }
 }
 
@@ -1080,6 +1102,8 @@ struct ReadMethod<F> {
     plan: Arc<crate::app::PlannedRead>,
     planned: F,
     ordinary: Route,
+    /// The same handler's planned read of another copy of the plan ([`Endpoint::for_worker`]).
+    again: Box<dyn Fn(Arc<crate::app::PlannedRead>) -> Route + Send + Sync>,
 }
 
 impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
@@ -1098,6 +1122,10 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
     fn plans(&self) -> bool {
         true
     }
+
+    fn for_worker(&self) -> Option<Route> {
+        Some((self.again)(self.plan.for_worker()))
+    }
 }
 
 /// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
@@ -1109,6 +1137,8 @@ struct WriteMethod<F, G> {
     planned: F,
     refused: G,
     ordinary: Route,
+    /// The same handler's planned write of another copy of the plan ([`Endpoint::for_worker`]).
+    again: Box<dyn Fn(Arc<crate::app::PlannedWrite>) -> Route + Send + Sync>,
 }
 
 #[cfg(feature = "json")]
@@ -1135,8 +1165,13 @@ where
     fn plans(&self) -> bool {
         true
     }
+
+    fn for_worker(&self) -> Option<Route> {
+        Some((self.again)(self.plan.for_worker()))
+    }
 }
 
+#[derive(Clone)]
 enum OtherMethods {
     Any(Route),
     Refuse(Route),
@@ -1153,6 +1188,20 @@ impl Entry {
         match own {
             Some(route) => route,
             None => self.other.pick(method, dispatch),
+        }
+    }
+
+    /// Its own path and planned reads, the rest shared ([`Router::for_worker`]).
+    fn for_worker(&self) -> Entry {
+        let slots =
+            self.slots.each_ref().map(|slot| slot.as_ref().map(|route| route.for_worker().unwrap_or_else(|| route.clone())));
+        Entry {
+            path: Arc::from(&*self.path),
+            slots,
+            other: self.other.clone(),
+            written: self.written,
+            stages: self.stages.clone(),
+            plans: self.plans,
         }
     }
 }
@@ -1226,6 +1275,18 @@ impl Router {
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
+    /// A copy of these routes for one of the app's per-core workers ([`crate::App::per_core`]).
+    /// Each answer writes a count on its route's path (`MatchedPath`) and on a planned read's
+    /// plan and fields; written from every core, those counts move between the cores' caches
+    /// with each request. A worker's copy has its own of each, and shares the handlers, the
+    /// stages and the rest. A router inside the app's layers is shared as it is.
+    pub(crate) fn for_worker(&self) -> Router {
+        match &self.inner {
+            Inner::Routes(dispatch) => Router { inner: Inner::Routes(Arc::new(dispatch.for_worker())), edge: self.edge },
+            Inner::Layered(_) => self.clone(),
+        }
+    }
+
     pub(crate) fn wire_policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
         let Inner::Routes(dispatch) = &self.inner else { unreachable!("layered routers never defer policy") };
         dispatch.policies.get(index)
@@ -1296,6 +1357,20 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
+    /// [`Router::for_worker`]: the same table, with each entry's own copy.
+    fn for_worker(&self) -> Dispatch {
+        Dispatch {
+            paths: self.paths.clone(),
+            routes: self.routes.iter().map(Entry::for_worker).collect(),
+            stages: self.stages.clone(),
+            not_found: self.not_found.clone(),
+            connect: self.connect.clone(),
+            not_implemented: self.not_implemented.clone(),
+            known: self.known,
+            policies: self.policies.clone(),
+        }
+    }
+
     #[inline]
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
@@ -1809,12 +1884,49 @@ mod tests {
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
             // As the router answers: the plan first, then the stages.
             let stages = entry.stages.as_ref().unwrap();
-            assert!(get.plans());
+            assert!(entry.plans && get.plans());
+            let counted = Arc::strong_count(stages);
             let answer = match stages.planned(req, get) {
-                Ok(answering) => answering.await,
+                Ok(answering) => {
+                    // Every core's requests would write one count otherwise (`App::per_core`).
+                    assert_eq!(Arc::strong_count(stages), counted, "a planned answer holds no count on the stages");
+                    answering.await
+                }
                 Err((req, route)) => stages.clone().run(req, route).await,
             };
             assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+    }
+
+    /// A per-core worker's copy answers a planned read as the app's router does, from its own
+    /// copy of the plan's fields and the route's path, so no core writes a count another does.
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn a_worker_s_copy_answers_a_planned_read_with_fields_of_its_own() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .build_router(true);
+        let workers = [router.for_worker(), router.for_worker()];
+        let get = || http::Request::builder().uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+        let Ok(app) = router.answer(get()).await;
+        let fields = app.body().read_fields().expect("planned");
+        let mut seen = vec![fields.bytes().as_ptr()];
+        for worker in &workers {
+            let Ok(answer) = worker.answer(get()).await;
+            let own = answer.body().read_fields().expect("still planned");
+            assert_eq!(own.bytes(), fields.bytes());
+            assert!(!seen.contains(&own.bytes().as_ptr()), "each copy has fields of its own");
+            seen.push(own.bytes().as_ptr());
+            let (Inner::Routes(theirs), Inner::Routes(ours)) = (&router.inner, &worker.inner) else { panic!("native routers") };
+            assert!(!Arc::ptr_eq(&theirs.routes[0].path, &ours.routes[0].path));
+            assert_eq!(theirs.routes[0].path, ours.routes[0].path);
         }
     }
 

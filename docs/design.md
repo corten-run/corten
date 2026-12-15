@@ -13465,6 +13465,9 @@ rules something out.
     mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
     The same wire comparison holds fixed text answers against a pass-through layer for
     GET, both kinds of HEAD, failures, admitted client heads, and the scope's header settings.
+    The router asks the stages for a planned answer by reference (`Stages::planned`), and only
+    for a route with a plan, so a planned answer takes no count on the stages; a declined plan
+    and every other route take one for the ordinary stages' future, as before.
 
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
@@ -13476,9 +13479,17 @@ rules something out.
     request's parts). Nothing is carried across the await: the thread keeps one spare map with
     exactly that room, and the next answer made on the thread with the ordinary reservation
     takes it instead of allocating one, or allocates one with the same room when another answer
-    took it first, so the reply is the same either way. `capacity() == 12` bounds the index,
+    took it first, so the reply is the same either way. A decoded map with exactly the small
+    map's room (six slots, what a map gives itself at its first header) is given back the same
+    way, to a second spare that only the next small answer takes; a small answer with none kept
+    starts with no room and its first header gives it those six. Behind a small answer the
+    connection decodes each request in that answer's map, so on a keep-alive connection a bare
+    or URL-only unstaged route's request and answer share two allocations instead of making and
+    freeing them for each request. A handler that reads nothing gives its request's extension
+    map back too, as a planned read does. The depth-16 `pipeline` case went from 8 allocations
+    a request to 4 (counted). `capacity() == 12` and `capacity() == 6` bound the index,
     not the storage retained for repeated values. A map with any other room, or given back while the
-    thread keeps one (an answer such as a redirect takes none), is freed, and a
+    thread keeps one of that room (an answer such as a redirect takes none), is freed, and a
     larger decoded index is not retained for the reply. The decoder reserves for the scanned header
     lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
     thirteen-field requests with the ordinary reservation. Staged answers still reserve for
@@ -14395,7 +14406,17 @@ rules something out.
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
     is acquired before accept and can be used on any address. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
+    store, set of app tasks and shutdown, not an app per loop. Each worker answers from its own
+    copy of the router's table (`Router::for_worker`): the routes' paths and planned reads and
+    writes are copied, because every answer writes a reference count on them, and a count every
+    core writes moves its cache line between the cores on each request; the handlers, stages and
+    app state stay shared. On 32 workers serving the HttpArena entry's pipelined `/pipeline`
+    (4,096 connections, 16 requests deep), the shared table answered 8.50 million requests a
+    second at 4.31 CPU microseconds each, and the copies 16.93 million at 1.91 (measured, means
+    of three alternated rounds; in separate `perf stat` runs, user cycles a request fell from
+    about 9,500 to 1,700). Revisit
+    if an answer stops writing a count on what the router holds, or a worker's copy grows past
+    the table's own size. The header/send clock starts before
     the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
     is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize

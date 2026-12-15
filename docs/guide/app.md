@@ -1397,8 +1397,11 @@ for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
-It is still one app. The workers share its router, cached answers, connection limit, timeouts
-and shutdown. App tasks run once on the calling runtime. Workers are shared by servers in the
+It is still one app. The workers share its routes, handlers, state, cached answers, connection
+limit, timeouts and shutdown; each worker answers from its own copy of the route table, so a
+request does not change memory another core reads for its own requests. Your app state is not
+copied: a counter or lock in it that every request updates is still one for all the workers.
+App tasks run once on the calling runtime. Workers are shared by servers in the
 same process and last until the process exits. A detached task spawned by a handler, and any app
 resources it owns, can outlive both `serve` and the runtime that called it. Use a request's
 [`Signal`](cancellation.md) to cancel request work, [`Signal::finish`](cancellation.md#work-that-must-finish)

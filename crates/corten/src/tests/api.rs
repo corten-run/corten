@@ -541,6 +541,37 @@ async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
     assert_eq!(kept(), before + 3, "a planned write gives its map back");
 }
 
+/// A per-core worker's copy of the router (`Router::for_worker`) still plans the reads and
+/// writes the app's router plans, with the same answers.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_worker_s_copy_of_the_router_plans_the_same_reads_and_writes() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let read = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let app = planned_read_app().build_router(true);
+    let worker = app.for_worker().for_worker();
+    let (ours, theirs) = (app.oneshot(read()).await.unwrap(), worker.oneshot(read()).await.unwrap());
+    assert_eq!(
+        ours.body().read_fields().map(|fields| fields.bytes().to_vec()),
+        theirs.body().read_fields().map(|f| f.bytes().to_vec())
+    );
+    assert!(theirs.body().read_fields().is_some(), "the worker's read was planned");
+    assert_eq!(ours.into_body().collect().await.unwrap().to_bytes(), theirs.into_body().collect().await.unwrap().to_bytes());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let worker = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true).for_worker();
+    let write = Request::builder()
+        .method("POST")
+        .uri("/api/write/7")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("20"))
+        .unwrap();
+    let plans = crate::app::PLANNED_WRITE_RUNS.get();
+    let got = worker.oneshot(write).await.unwrap();
+    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the worker's write was planned");
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_failures_match_the_stages() {

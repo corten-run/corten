@@ -973,6 +973,11 @@ pub(crate) trait TransportService: HttpService {
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
+
+    /// The service one per-core worker serves its connections with.
+    fn for_worker(&self) -> Self {
+        self.clone()
+    }
 }
 
 impl TransportService for Router {
@@ -981,6 +986,10 @@ impl TransportService for Router {
 
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
         self.wire_policy(index)
+    }
+
+    fn for_worker(&self) -> Self {
+        Router::for_worker(self)
     }
 }
 
@@ -2698,7 +2707,8 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     for (listener, worker) in ready.into_iter().zip(workers) {
-        let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
+        // Each worker answers with its own copy of what every answer writes a count on.
+        let (wrap, service, held, watch) = (wrap.clone(), service.for_worker(), held.clone(), watch.clone());
         loops.spawn_on(
             async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch).await },
             worker,
@@ -3918,6 +3928,11 @@ impl ReadFields {
         &self.0.encoded
     }
 
+    /// The same fields in a copy of their own ([`PlannedRead::for_worker`]).
+    fn for_worker(&self) -> Self {
+        Self(Arc::new(CompiledRead { encoded: self.0.encoded.clone(), headers: self.0.headers.clone() }))
+    }
+
     /// Restore the same fields before the ordinary writer handles a changed response.
     #[cold]
     pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
@@ -3974,7 +3989,7 @@ pub(crate) struct PlannedRead {
     // Compression eligibility uses a bit in the existing one-byte bounds field.
     flags: u8,
     scope: Arc<Scope>,
-    failure: Box<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
+    failure: Arc<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl PlannedRead {
@@ -3995,7 +4010,7 @@ impl PlannedRead {
         let (fields, varies) = ReadFields::new(lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
-            Box::new(move |res, _offer: ReadOffer| {
+            Arc::new(move |res, _offer: ReadOffer| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
@@ -4017,6 +4032,18 @@ impl PlannedRead {
             scope: scope.clone(),
             failure,
         }))
+    }
+
+    /// The same plan with its own fields, for one per-core worker's copy of the routes
+    /// (`Router::for_worker`): each answer writes a count on the plan and on its fields.
+    pub(crate) fn for_worker(&self) -> Arc<Self> {
+        Arc::new(Self {
+            fields: self.fields.for_worker(),
+            host: self.host.clone(),
+            flags: self.flags,
+            scope: self.scope.clone(),
+            failure: self.failure.clone(),
+        })
     }
 
     /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
@@ -4210,6 +4237,11 @@ std::thread_local! {
 
 #[cfg(feature = "json")]
 impl PlannedWrite {
+    /// The same plan with its own read plan ([`PlannedRead::for_worker`]).
+    pub(crate) fn for_worker(&self) -> Arc<Self> {
+        Arc::new(Self { read: self.read.for_worker(), allowed: self.allowed.clone(), hsts: self.hsts })
+    }
+
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
     #[inline(always)]
@@ -5052,7 +5084,7 @@ mod tests {
             host: policy.host_check(),
             flags: u8::from(varies) * PlannedRead::VARIES,
             scope: scopes.app,
-            failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
+            failure: std::sync::Arc::new(|res, _| Box::pin(std::future::ready(res))),
         };
         let request = || {
             crate::http::Request::builder()
