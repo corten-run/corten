@@ -14,7 +14,8 @@
 #      every reply position must provide the mask evidence; start-1/2.headers.json bind the order.
 #   2. For each bin/<side>-p<pad>, it and bin/<side> are started and turns.sh, with no pair,
 #      compares their answers: status, every header but Date after the plan's mask, and the body
-#      as received, byte for byte; two answers of the unpadded binary must agree too, and a masked
+#      byte for byte after normalizing the checked shell key in both (answers.mjs, comparisonBytes).
+#      Two answers of the unpadded binary must agree too, and a masked
 #      header with a stated range must be within it in every answer. A placement is recorded as
 #      verified only from what answers.mjs verifies of what turns.sh left: its handoff line,
 #      printed after its servers' stop, the handoff.json of that SHA-256, the diff.txt and

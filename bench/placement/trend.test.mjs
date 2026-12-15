@@ -406,7 +406,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 //   swapped  a workload's answers check, which ends as it would, leaves what it sealed and then
 //            something else: { outcome } sealed in place of the outcome it found, { at, text } a
 //            regular file of that text put at answers/<at> after the handoff was sealed
-const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
+const DIFF = `5c5\n< x-runtime: 618f77240fa962cf\n---\n> x-runtime: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
 function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousReports = null, previousAnswers = {}, real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {

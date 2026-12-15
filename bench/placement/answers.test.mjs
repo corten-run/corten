@@ -15,8 +15,8 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
-import { capture, checkedVerdict, compare, create, handoff, masked, Refusal, sha256, turn } from "./answers.mjs";
-import { starts, stated } from "./mask.mjs";
+import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, sha256, turn } from "./answers.mjs";
+import { problems as maskProblems, starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
 import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
 
@@ -74,6 +74,55 @@ const refused = (p, word) => p.then(() => assert.fail(`not refused (${word})`), 
 const compared = (ports, more = {}) => compare({ dir: fresh(), ports, path: "/page", lines: [], status: 200, mask: [], say: () => {}, ...more });
 
 const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Type: text/plain"], body: "é\0", batch: 3 };
+
+const firstKey = "0123456789abcdef", nextKey = "fedcba9876543210";
+const masked = (raw, mask) => comparisonBytes(raw, Buffer.alloc(0), mask).headers;
+const meta = (key) => `<meta name="corten-shell" content="${key}">`;
+const shell = (key) => `Corten-Shell:\t${key} \r\n`;
+const reply = (headers, body) => comparisonBytes(Buffer.from(`HTTP/1.1 200 OK\r\n${headers}\r\n`), Buffer.from(body, "latin1"), []);
+
+test("only the final shell key and its matching meta value compare alike across builds", () => {
+  const page = (key) => reply(shell(key), `\xff${meta(key)}\0`);
+  const a = page(firstKey);
+  assert.deepEqual(a, page(nextKey));
+  assert.equal(a.headers.toString(), "HTTP/1.1 200 OK\nCorten-Shell:\t0000000000000000 \n\n");
+  assert.deepEqual(a.body, Buffer.from(`\xff${meta("0000000000000000")}\0`, "latin1"));
+  assert.notDeepEqual(a, reply(shell(firstKey).replace("\t", " "), `\xff${meta(firstKey)}\0`));
+  assert.notDeepEqual(a, reply(shell(firstKey), `\xfe${meta(firstKey)}\0`));
+  assert.deepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), firstKey));
+  assert.notDeepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), nextKey));
+  assert.deepEqual(reply("", "\xff\0"), { headers: Buffer.from("HTTP/1.1 200 OK\n\n"), body: Buffer.from([255, 0]) });
+  const raw = Buffer.from(`HTTP/1.1 103 Early Hints\r\n${shell(firstKey)}\r\nHTTP/1.1 200 OK\r\n${shell(nextKey)}\r\n${shell(firstKey)}`);
+  const { headers } = comparisonBytes(raw, Buffer.from(meta(nextKey)), []);
+  assert.equal(headers.toString(), raw.toString().replaceAll("\r", "").replace(nextKey, "0000000000000000"));
+});
+
+test("a duplicate, malformed or uncorroborated shell key refuses the answer", () => {
+  assert.match(maskProblems([{ header: "Corten-Shell" }]).join("; "), /corten-shell/);
+  for (const bad of ["", firstKey.slice(1), firstKey + "0", firstKey.toUpperCase(), "g".repeat(16)]) {
+    assert.throws(() => reply(shell(bad), ""), /corten-shell/);
+    assert.throws(() => reply(shell(firstKey), meta(bad)), /corten-shell/);
+  }
+  assert.throws(() => reply(shell(firstKey) + shell(firstKey).toLowerCase(), meta(firstKey)), /corten-shell/);
+  assert.throws(() => reply("", meta(firstKey)), /corten-shell/);
+  assert.throws(() => reply(shell(firstKey), meta(nextKey)), /corten-shell/);
+  assert.throws(() => reply(shell(firstKey), meta(firstKey) + meta(nextKey)), /corten-shell/);
+  assert.throws(() => reply(shell(firstKey), meta(firstKey).replace("content=", "value=")), /corten-shell/);
+});
+
+test("shell keys stay in raw captures but not in comparison digests for GET or a declared batch", LINUX, async (t) => {
+  const servers = await Promise.all([firstKey, nextKey].map(key => serving(plain(meta(key), { "corten-shell": key }))));
+  for (const server of servers) t.after(server.close);
+  for (const request of [null, { path: "/page", headers: [], batch: 2 }]) {
+    const dir = fresh(), ports = servers.map(s => s.port);
+    assert.equal((await compared(ports, { dir, request })).outcome, "same");
+    const body = meta("0000000000000000"), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
+    const digest = sha256(bytes).slice(0, 16);
+    assert.equal(readFileSync(join(dir, "bodies.txt"), "utf8"), `body ${bytes.length} bytes as received, sha256 ${digest} A and ${digest} B\n`);
+    assert.equal(readFileSync(join(dir, request ? "B.2.body" : "B.body"), "utf8"), meta(nextKey));
+    assert.ok(readFileSync(join(dir, request ? "B.2.raw-headers" : "B.raw-headers")).includes(nextKey));
+  }
+});
 
 test("only a well-formed final header value can be hidden by the mask", () => {
   const head = (age, extra = "") => `HTTP/1.1 200 OK\r\nAge:\t${age} \r\n${extra}\r\n`;

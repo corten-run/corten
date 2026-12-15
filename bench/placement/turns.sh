@@ -29,7 +29,8 @@
 #   PORT_A, PORT_B  the ports on 127.0.0.1 A's and B's servers listen on (18081 and 18082, as
 #               plan.mjs writes them)
 # A compared answer is the status line, every header line but Date with the plan's mask applied,
-# each header byte but the CR before each line's end, and the body as received, byte for byte.
+# each header byte but the CR before each line's end, and the body, byte for byte except for
+# the checked shell key in the final headers and body (answers.mjs, comparisonBytes).
 # For declarative requests answers.mjs captures an ordered batch with the same wire definition
 # as the generated wrk script. For the default GET, curl takes each answer once,
 # with the request verify.sh's starts send too (Host and the plan's header lines, curl's own Accept
@@ -253,7 +254,7 @@ fresh() { # <A|B>: (re)starts that binary; its server's process number is then i
 fresh A; fresh B
 
 # The two binaries answer the same: status and headers but Date, after the plan's mask, and the
-# body as received. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
+# body, with the shell key normalized. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
 # compare the masked headers once (see the header). It runs in a subshell of its own, a command
 # substitution that closes descriptors 5 and 6 before it runs anything, so it does not hold the
 # servers' inputs open, and a KILL of this shell while it stalls still stops both servers. It

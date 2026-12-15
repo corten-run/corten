@@ -108,6 +108,21 @@ request as intended.
 The kit writes the workload's header mask to `plan/mask.json`. An older plan may also contain
 `mask.sed`; the current kit does not read it. Leave saved plans and their evidence unchanged.
 
+<a id="shell-key"></a>**The shell key.** Corten hashes the running executable into a page's
+`corten-shell` key. Even relinking the same code with a pad changes it. The value is build
+identity, not a change in the work of serving the request: the same code writes the same
+number of bytes. A plan cannot mask it. Instead, before comparing each reply or computing
+its body digests, the kit checks the final header block for at most one `corten-shell` field.
+Its value must be exactly 16 lowercase hexadecimal digits. A
+`<meta name="corten-shell" content="...">` tag must have that exact value and requires the
+header. A malformed key or disagreement stops the comparison.
+
+The kit substitutes 16 zeros for just those digits in the comparison headers and body.
+It keeps the raw headers and body unchanged. The same rule applies to the unpadded check,
+verification of every pad, pilots, A/As and changes, including every reply in a batch.
+It does not replace other occurrences of the value, interim headers or trailers.
+An answer without a shell key compares as before.
+
 The pad lists are not in the plan: `pads.mjs` gives the two lists for a K in the declared mode,
 and `plan.mjs` refuses lists that miss that mode's phase rules.
 
@@ -476,9 +491,9 @@ step is one of the commands above with its output in the pair's `log/`:
    connection and never answers holds neither script, nor a signal it has held off until that
    request ends, any longer.
 
-   The `plain` page's `corten-shell` key includes a hash of the running executable. Refusing a
-   difference between the previous head and `main` would leave `plain` unread on every row
-   where the binary changed. Each pair keeps its own difference as the workload's `expect`
+   After the [shell key check](#shell-key), the previous head or the release may still
+   answer differently from `main`, for instance when the page names a new runtime URL.
+   Each pair keeps its own difference as the workload's `expect`
    for this run, but only when `turns.sh` reports one after both servers ended and nothing
    accepted on either port when checked (status 4 and
    its line `A and B answer differently; both servers ended and nothing accepted on either port

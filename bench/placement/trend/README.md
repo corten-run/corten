@@ -31,7 +31,7 @@ The kit does not judge that difference. It found it before any turn, by starting
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
 recorded like any other. A pilot's or an A/A's placement has the pair's base on both sides, which
 must answer alike. A placement of the change, the base against `main`, is held to what was
-recorded:
+recorded, after the [shell key check](../README.md#shell-key) in both pairs:
 
 1. The status line and every header line but `Date`, after the plan's mask (the plan masks no
    header): the lines that differ, with both sides' values, are the ones recorded and no others.
@@ -84,9 +84,10 @@ such difference stopped this pair before the pilot. The release decision in
 [#3188 Release Corten 0.4.0](https://github.com/corten-run/corten/pull/3188#issuecomment-7705611023)
 accepted this gap and the two earlier rows' missing comparisons. None becomes a pass.
 
-The shell key now includes a hash of the executable. Keeping the old rule would leave
-`plain` unread whenever the binary changed, even with the same runtime. The previous-head
-pair now records its own difference before any turn, just as the release pair does.
+The shell key now includes a hash of the executable, so even a pad would change the
+`plain` answer. The kit checks and replaces just the key's digits before comparison and
+digesting. The previous-head pair records any remaining difference before its first turn,
+just as the release pair does.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the

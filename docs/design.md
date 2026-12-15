@@ -12219,13 +12219,20 @@ rules something out.
     Neither a release pass nor subtracting two rows supplies that missing reading.
 
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
-    The page's `corten-shell` key now includes a hash of the running executable. Requiring
-    identical answers between heads would leave `plain` unread on every change of binary.
-    Instead each pair records its own difference and body digests before any turn. Every
+    The page's `corten-shell` key now includes a hash of the running executable. Even a
+    padded relink changes the key, so an unmodified comparison would reject `plain` against
+    its own unpadded build before timing. The key's value does not change the work per
+    request: startup hashes the image once and the same path writes 16 digits. The kit
+    [checks the key](../bench/placement/README.md#shell-key) in the final header and any
+    matching meta tag, then replaces just those digits with zeros for comparison and body
+    digests. This is not a plan mask. The original captures remain intact.
+
+    For other differences, such as a changed runtime URL, each pair records its own
+    difference and body digests before any turn. Every
     placement of the change must reproduce them exactly or the workload is unread. Pilots
     and A/As still compare the pair's base with itself and must answer alike. The row says
     "answers differ as recorded": the cost may include a change in what was served.
-    This does not excuse a padded binary answering differently from its unpadded build.
+    A padded binary must still match its own unpadded build after the key check.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -12633,7 +12640,8 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-14, the executable hash in `page.rs` at `6f26e38d89` and the
+    Last checked: 2026-12-14, the executable hash in `page.rs` at `6f26e38d89`, the
+    [answer fixtures](../bench/placement/answers.test.mjs) for shell key agreement and the
     [trend fixtures](../bench/placement/trend.test.mjs) for separate recorded differences
     and refusal of a changed placement, without a new placement run;
     2026-12-14, the four-row review against the gated `results/report.json`

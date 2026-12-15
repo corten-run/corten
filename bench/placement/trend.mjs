@@ -32,9 +32,9 @@
 //              release tag, or a side the kit refuses for its sections, is known before any
 //              turn (a placement no second pad fits, when its own part is built). The two sides'
 //              unpadded binaries are then started once and their answers compared as turns.sh
-//              compares a placement's, under a placement's time limit. The page's shell key
-//              includes a hash of the executable, so `main` can answer differently from either
-//              base. Each pair keeps the difference turns.sh reports after both servers ended
+//              compares a placement's, under a placement's time limit. The same shell key
+//              check and normalization apply here and at every placement (answers.mjs).
+//              Each pair keeps the difference turns.sh reports after both servers ended
 //              and nothing accepted on either port when checked (status 4 and its line) in
 //              expect-<workload>.txt, and both bodies' digests in bodies-<workload>.txt.
 //              Every placement of the change must show exactly that difference. Pilots and

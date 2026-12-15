@@ -14,7 +14,8 @@
 // the final response's block it wrote says (mask.mjs, finalBlock). The headers' difference is the
 // system diff's, run once, on the masked headers' files, through those descriptors, under timeout
 // of its own (10 s, KILL 2 s later), so neither curl (--max-time 10) nor diff outlives a stop of
-// this process by more than its own bound. Every byte stays a Buffer from capture to file; text is made of it only to say something.
+// this process by more than its own bound. Raw captures are unchanged; comparison and body
+// digests use the same bytes with the build-specific shell key replaced (comparisonBytes).
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
@@ -247,8 +248,27 @@ export function replayStarts(dir, w, wire, run) {
   else getStarts(w.mask, captures, w.status);
 }
 
+// A relink with a pad changes the executable hash in the key. Match only the tag Corten
+// emits, never a copy of the key elsewhere. Latin1 keeps one character per byte.
+const shellPlaceholder = "0000000000000000";
+function comparisonBody(body, key) {
+  if (!body.includes("<")) return body;
+  let copy;
+  const bytes = body.toString("latin1");
+  for (const match of bytes.matchAll(/<meta\s[^<>]*/gi)) {
+    const tag = match[0];
+    if (!/\sname\s*=\s*["']?corten-shell(?=["'\s/]|$)/i.test(tag)) continue;
+    if (!key || tag !== `<meta name="corten-shell" content="${key}"` || bytes[match.index + tag.length] !== ">")
+      refuse("corten-shell meta tag is malformed or does not match the final header");
+    copy ??= Buffer.from(body);
+    copy.write(shellPlaceholder, match.index + tag.indexOf(key), "ascii");
+  }
+  return copy ?? body;
+}
+
 /**
- * An answer's header lines as compared, from the bytes curl wrote: each line's own CR before its
+ * An answer's comparison bytes: replace only the final shell key and its matching meta
+ * value before comparing or digesting. For the headers, each line's own CR before its
  * LF taken off, every Date line left out, each well-formed line of a header the plan masks in the final
  * response's block (mask.mjs, finalBlock) "<name>: <masked>", and every other byte as it is (no
  * whitespace folded, every line kept, however many). An interim 1xx response's block is part of
@@ -258,20 +278,27 @@ export function replayStarts(dir, w, wire, run) {
  * answer sent with early hints differs from one sent without, and from one whose early hints
  * differ, even in a header the plan masks.
  */
-export function masked(raw, mask) {
+export function comparisonBytes(raw, body, mask) {
   const names = new Set(mask.map((m) => m.header.toLowerCase())), out = [];
   const final = finalLines(raw.toString("latin1"));
+  let key;
   for (let at = 0, i = 0; at < raw.length; i++) {
     const nl = raw.indexOf(0x0a, at), stop = nl < 0 ? raw.length : nl;
     let line = raw.subarray(at, stop);
     if (nl >= 0 && line.at(-1) === 0x0d) line = line.subarray(0, -1);
     // A header's name is ASCII: latin1 reads each byte as itself.
-    const field = headerField(line.toString("latin1"));
-    const hidden = field && field.value !== null && names.has(field.name) && final !== null && i > final.at && i < final.end;
+    const text = line.toString("latin1"), field = headerField(text);
+    const inFinal = final !== null && i > final.at && i < final.end;
+    if (inFinal && field?.name === "corten-shell") {
+      if (key || !/^[0-9a-f]{16}$/.test(field.value)) refuse("expected at most one corten-shell header with 16 lowercase hex digits");
+      key = field.value;
+      line = Buffer.from(text.replace(key, shellPlaceholder), "latin1");
+    }
+    const hidden = inFinal && field && field.value !== null && names.has(field.name);
     if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
     at = stop + 1;
   }
-  return Buffer.concat(out);
+  return { headers: Buffer.concat(out), body: comparisonBody(body, key) };
 }
 
 /**
@@ -334,8 +361,9 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
           heads.push(Buffer.from(`reply ${i + 1}:\n`));
           bodies.push(Buffer.from(`${body.length}\n`));
         }
-        heads.push(masked(raw, mask));
-        bodies.push(body);
+        const compared = comparisonBytes(raw, body, mask);
+        heads.push(compared.headers);
+        bodies.push(compared.body);
       }
       const headers = Buffer.concat(heads), body = Buffer.concat(bodies);
       const fd = createFd(`${at}.headers`);
