@@ -1,1 +1,0 @@
-- The [Client Heavy benchmark](https://github.com/corten-run/corten/issues/2092) now builds Solid 2.0.5 with its 2.0.4 compiler.
