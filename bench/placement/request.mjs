@@ -139,12 +139,22 @@ export function checkScript(r, script) {
   return wireProof(r);
 }
 
+// A wire reply has one block. A bare LF must not give the mask reader an
+// earlier end of headers than the length-framed reader saw.
+export function wireHeaderLines(raw) {
+  const at = raw.indexOf("\r\n\r\n");
+  if (at < 0 || at + 4 !== raw.length) throw new Error("expected one CRLF-terminated wire header block");
+  const lines = raw.toString("latin1", 0, at).split("\r\n");
+  if (lines.some(line => /[\r\n]/.test(line))) throw new Error("wire header lines must end in CRLF");
+  return lines;
+}
+
 /** The same header-ended 304 check is used at capture and when reading the sealed headers. */
 export function notModifiedLine(raw) {
   if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
   const at = raw.indexOf("\r\n\r\n");
   if (at < 0) throw new Error("incomplete 304 headers");
-  const [line, ...fields] = raw.toString("latin1", 0, at).split("\r\n");
+  const [line, ...fields] = wireHeaderLines(raw.subarray(0, at + 4));
   if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) throw new Error("expected HTTP/1.x 304");
   if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
   const lengths = fields.filter(h => /^content-length:/i.test(h));
@@ -189,7 +199,9 @@ export function readBatch(port, r, bound = 10_000) {
       try { frames = parser.push(chunk); } catch { return end("each reply must have Content-Length framing"); }
       for (const frame of frames) {
         const at = frame.indexOf("\r\n\r\n") + 4, raw = frame.subarray(0, at), body = frame.subarray(at);
-        const lines = raw.toString("latin1").split("\r\n"), line = lines[0];
+        let lines;
+        try { lines = wireHeaderLines(raw); } catch (e) { return end(e.message); }
+        const line = lines[0];
         const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
         if (!finalWithBody(Number(status))) return end("each reply must be a final HTTP/1.x response whose status allows content");
         if (lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
