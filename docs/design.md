@@ -15100,11 +15100,11 @@ rules something out.
     URL with no import map: by `router_cost` in process, the default error page 19,504 to 19,538,
     a rendered page 20,797 to 20,850 and the same page saying `<Corten handlers />` 20,889; a
     kept page 14,778 to 14,500 either way, where the kept path does no less work, so the drop is
-    code layout and reads as unchanged; by the request-cost probe on a kept connection, `page` 28,445 to
-    28,480, `page-public` 33,281 to 33,326 and `page-browser` 206,106 to 206,121, all under the
-    0.5% budget); measured (`size_of` on x86-64: a module's tags
-    56 to 88 bytes, `Assets` 352 to 408 and the app's shared state 448 to 472, one each per app
-    and per module, none per request); measured (card-market in release, 20 alternating starts a
+    code layout and reads as unchanged; by the request-cost probe on a kept connection, `page`
+    28,445 to 28,480, `page-public` 33,281 to 33,326 and `page-browser` 206,106 to 206,121, all
+    under the 0.5% budget); measured (`size_of` on x86-64: a module's tags 56 to 88 bytes,
+    `Assets` 352 to 408 and the app's shared state 448 to 472, one each per app and per module,
+    none per request); measured (card-market in release, 20 alternating starts a
     side: spawn to first answer, median 6.30 ms (5.71 to 18.48) before and 6.23 ms (5.85 to
     24.92) after, and resident memory two seconds idle, median 8,928 KB (8,792 to 9,064) and
     8,964 KB (8,776 to 9,132): the runs vary more than the builds differ); measured (the watchlist
@@ -15117,12 +15117,13 @@ rules something out.
     Chromium, Firefox and WebKit, on `ef3c34321e`, and the dev smoke's warning of a
     `<corten-live>` a script draws there); value (fewer bytes for the pages that need fewer
     features, Values 1, at no cost to the pages that do not say so).
+
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `cf5d23e1b5`, request cost, startup and memory; at `ef3c34321e`,
-    sizes and the smoke tests; 2026-12-15 at `6ab6a7d699`, the jsfb entry.
+    Last checked: 2026-12-15 at `cf5d23e1b5`, request cost, startup and memory; 2026-12-15 at
+    `ef3c34321e`, sizes and the smoke tests; 2026-12-15 at `6ab6a7d699`, the jsfb entry.
 
 ## Rules
 
