@@ -12223,15 +12223,18 @@ rules something out.
     padded relink changes the key, so an unmodified comparison would reject `plain` against
     its own unpadded build before timing. The key's value does not change the work per
     request: startup hashes the image once and the same path writes 16 digits. The kit
-    [checks the key](../bench/placement/README.md#shell-key) in the final header. Across
-    binaries and for comparison body digests it replaces only that answer's own 16 digits
+    [checks the key](../bench/placement/README.md#shell-key) in the final header and
+    refuses folded lines in a block carrying it. Between executables with different
+    SHA-256s it replaces only that answer's own 16 digits
     with `{corten-shell-1}`, a marker that cannot itself be a key,
     in the field and every exact copy of `<meta name="corten-shell" content="K">` where K
     is that key. The kit refuses the marker in a raw final header block or body so a
     literal cannot pass for a replaced key. Without the field it changes no body bytes.
     This compares tag count and position like any other bytes without trying to judge
     HTML. Repeated replies on one server and both starts of one binary must keep the
-    original key or all omit it. The two-start batch check also requires identical raw
+    original key or all omit it. Byte-identical binaries compare raw even on different
+    ports. After raw equality the digest for checking against other placements still
+    accounts for their distinct keys. The two-start batch check also requires identical raw
     bodies at each corresponding position. This is not a plan mask. The captures remain
     intact.
 

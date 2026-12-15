@@ -126,6 +126,7 @@ test("a duplicate or malformed final shell header refuses the answer", () => {
     assert.throws(() => reply(shell(bad), ""), /corten-shell/);
   }
   assert.throws(() => reply(shell(firstKey) + shell(firstKey).toLowerCase(), meta(firstKey)), /corten-shell/);
+  for (const space of [" ", "\t"]) assert.throws(() => reply(shell(firstKey) + space + "extra\r\n", ""), /corten-shell/);
 });
 
 test("only exact copies of the answer's own shell tag change, regardless of surrounding bytes", () => {
@@ -173,15 +174,28 @@ test("A cannot change its raw body to a literal zero tag under the same header",
   await refused(compared([a.port, a.port]), "differ in their bodies");
 });
 
-test("shell keys stay in raw captures but not in comparison digests for GET or a declared batch", LINUX, async (t) => {
+test("only different executable digests allow different shell keys for GET or a declared batch", LINUX, async (t) => {
   const servers = await Promise.all([firstKey, nextKey].map(key => serving(plain(document(key), { "corten-shell": key }))));
   for (const server of servers) t.after(server.close);
   for (const request of [null, { path: "/page", headers: [], batch: 2 }]) {
     const dir = fresh(), ports = servers.map(s => s.port);
-    assert.equal((await compared(ports, { dir, request })).outcome, "same");
+    const a = sha256("first"), b = sha256("second");
+    for (const binaries of [[a, a], undefined]) {
+      const raw = fresh();
+      assert.equal((await compared(ports, { dir: raw, request, binaries })).outcome, "differ");
+      const diff = readFileSync(join(raw, "diff.txt"), "utf8");
+      assert.ok(diff.includes(firstKey) && diff.includes(nextKey) && diff.includes("bodies differ:"));
+      const bytes = document(firstKey);
+      assert.ok(diff.includes(sha256(request ? `${bytes.length}\n${bytes}`.repeat(2) : bytes)));
+    }
+    assert.equal((await compared(ports, { dir, request, binaries: [a, b] })).outcome, "same");
     const body = document(placeholder), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
     const digest = sha256(bytes).slice(0, 16);
     assert.equal(readFileSync(join(dir, "bodies.txt"), "utf8"), `body ${bytes.length} bytes as received, sha256 ${digest} A and ${digest} B\n`);
+    const same = fresh();
+    assert.equal((await compared([ports[0], ports[0]], { dir: same, request, binaries: [a, a] })).outcome, "same");
+    assert.ok(readFileSync(join(same, "A.headers")).includes(firstKey));
+    assert.deepEqual(readFileSync(join(same, "bodies.txt")), readFileSync(join(dir, "bodies.txt")));
     assert.equal(readFileSync(join(dir, request ? "B.2.body" : "B.body"), "utf8"), document(nextKey));
     assert.ok(readFileSync(join(dir, request ? "B.2.raw-headers" : "B.raw-headers")).includes(nextKey));
   }
@@ -235,6 +249,14 @@ async function batchServer(t, respond, request = POST) {
   t.after(() => new Promise((done) => { for (const s of sockets) s.destroy(); server.close(done); }));
   return { port: server.address().port, requests };
 }
+
+test("wire batches refuse folded shell fields", async t => {
+  for (const space of [" ", "\t"]) {
+    const head = `HTTP/1.1 200 OK\r\n${shell(firstKey)}${space}extra\r\nContent-Length: 0\r\n\r\n`;
+    const s = await batchServer(t, socket => socket.end(head.repeat(POST.batch)));
+    await refused(compared([s.port, s.port], { request: POST }), "corten-shell");
+  }
+});
 
 test("the wire mask proof rejects a changing shell key within one start, at capture and replay", async (t) => {
   const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), prefix = join(dir, "start");
@@ -504,12 +526,12 @@ test("two GET starts require the same raw key or no key even without a mask", ()
   }
 });
 
-test("GET startup refuses duplicate and malformed shell headers at capture and replay", LINUX, async t => {
+test("GET startup refuses duplicate, malformed and folded shell headers at capture and replay", LINUX, async t => {
   const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
   const request = { path: "/page", headers: [] };
   writeFileSync(plan, JSON.stringify({ workloads: [{ name: "plain", request, status: 200, mask: [] }] }));
   writeFileSync(script, requestScript(request));
-  for (const fields of [shell(firstKey).repeat(2), shell("bad")]) {
+  for (const fields of [shell(firstKey).repeat(2), shell("bad"), shell(firstKey) + " extra\r\n", shell(firstKey) + "\textra\r\n"]) {
     const s = await raw("HTTP/1.1 200 OK\r\n" + fields);
     t.after(s.close);
     const prefix = join(fresh(), "start");

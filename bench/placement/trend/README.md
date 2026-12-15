@@ -85,11 +85,13 @@ such difference stopped this pair before the pilot. The release decision in
 accepted this gap and the two earlier rows' missing comparisons. None becomes a pass.
 
 The shell key now includes a hash of the executable, so even a pad would change the
-`plain` answer. Across builds the kit replaces only the digits of each answer's own key
+`plain` answer. Between binaries with different SHA-256s the kit replaces only the digits of each answer's own key
 in its final header and every exact copy of Corten's tag carrying that key. The kit refuses
 the [reserved marker](../README.md#shell-key) in a raw final header block or body. This leaves
 tag count and position in the comparison without having to interpret HTML. The key must
-stay fixed on one server and across both starts of its binary. The previous-head pair
+stay fixed on one server, across both starts, and between byte-identical binaries on
+different ports. After identical binaries answer alike, the body digest for comparison
+against other placements still accounts for the pad changing the key. The previous-head pair
 records any remaining difference before its first turn, just as the release pair does.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's

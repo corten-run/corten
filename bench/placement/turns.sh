@@ -30,7 +30,7 @@
 #               plan.mjs writes them)
 # A compared answer is the status line, every header line but Date with the plan's mask applied,
 # each header byte but the CR before each line's end, and the body, byte for byte except for
-# the checked shell key across binaries (answers.mjs, comparisonBytes). Repeated replies
+# the checked shell key across distinct binary digests (answers.mjs, comparisonBytes). Repeated replies
 # from one server must keep the original key.
 # For declarative requests answers.mjs captures an ordered batch with the same wire definition
 # as the generated wrk script. For the default GET, curl takes each answer once,
@@ -119,6 +119,12 @@ if [ -n "${PLACEMENT_PLAN:-}" ]; then
     fi
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || fail "only the kit's default GET can run without a resolved plan"
+fi
+# Verification already supplies the two digests. A placement ID alone is
+# opaque, and the trend's unpadded comparison has no ID at all.
+if [ "${1:-}" != --verification ]; then
+    a_sum=$(sha256sum <"$abin") && b_sum=$(sha256sum <"$bbin") || fail "cannot hash the two probe binaries"
+    set -- "$@" --binaries "${a_sum%% *}" "${b_sum%% *}"
 fi
 aport=$PORT_A; bport=$PORT_B
 # Before any start, nothing takes a connection on either port: curl's 7 is a refused one, and
@@ -255,7 +261,7 @@ fresh() { # <A|B>: (re)starts that binary; its server's process number is then i
 fresh A; fresh B
 
 # The two binaries answer the same: status and headers but Date, after the plan's mask, and the
-# body, with the shell key normalized. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
+# body, normalizing the shell key only for distinct binaries. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
 # compare the masked headers once (see the header). It runs in a subshell of its own, a command
 # substitution that closes descriptors 5 and 6 before it runs anything, so it does not hold the
 # servers' inputs open, and a KILL of this shell while it stalls still stops both servers. It

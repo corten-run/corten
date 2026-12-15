@@ -1339,6 +1339,21 @@ require("node:http").createServer((q, s) => { if (!put && q.url !== "/") { put =
 /** A server that answers the page with status (readiness, /, with 200), as serve() makes one. */
 const answering = (status, body) => `require("node:http").createServer((q, s) => { if (q.url !== "/") s.statusCode = ${status}; s.setHeader("content-type", "text/plain"); s.end(${JSON.stringify(body)}); }).listen(Number(process.argv[2]), "127.0.0.1");`;
 
+test("the trend compares raw shell keys on different ports when the probe binaries are identical", LINUX, () => {
+  const server = `require("node:http").createServer((q, s) => {
+    const key = process.argv[2].padStart(16, "0");
+    s.setHeader("corten-shell", key);
+    s.end('<meta name="corten-shell" content="' + key + '">');
+  }).listen(Number(process.argv[2]), "127.0.0.1");`;
+  const same = answers("same-binary", server, server, 60);
+  assert.equal(same.status, 4, same.said);
+  const diff = readFileSync(join(same.answers, "diff.txt"), "utf8");
+  for (const port of ["18081", "18082"]) assert.ok(diff.includes(port.padStart(16, "0")), diff);
+  assert.match(diff, /bodies differ:/);
+  const other = answers("other-binary", server, server + "\n// different build", 60);
+  assert.equal(other.status, 0, other.said);
+});
+
 test("the answers check on real servers: the same, two bodies of one length, and a side that never answers", LINUX, () => {
   const same = answers("answers-same", serve("aaaa"), serve("aaaa"), 60);
   assert.equal(same.status, 0, same.said);

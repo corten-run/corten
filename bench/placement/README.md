@@ -117,10 +117,11 @@ The kit writes the workload's header mask to `plan/mask.json`. An older plan may
 identity, not a change in the work of serving the request: the same code writes the same
 number of bytes. A plan cannot mask it. Each final header block the kit reads, including
 at startup and on replay, may have at most one `corten-shell` field. Its value, K, must
-be exactly 16 lowercase hexadecimal digits. The kit refuses the reserved 16-byte marker
+be exactly 16 lowercase hexadecimal digits. A final block with this field cannot have
+folded lines (a continuation beginning with space or tab). The kit refuses the reserved 16-byte marker
 `{corten-shell-1}` anywhere in the raw final block or body, even without a key. This way
-a literal value cannot pass for a replaced key. For comparisons across binaries and
-comparison body digests the kit substitutes that marker for K in the field and in every
+a literal value cannot pass for a replaced key. When the two executable SHA-256s
+differ, the kit substitutes that marker for K in the field and in every
 exact occurrence of `<meta name="corten-shell" content="K">` in that answer's body.
 Without the header it changes no body bytes. A tag with any other value or spelling,
 the key elsewhere, interim headers and trailers stay as received.
@@ -129,11 +130,18 @@ Both answers get the same treatment. Every other body byte still counts, so movi
 adding or dropping a tag on one side fails the padded check or shows up in the difference
 between commits. The kit need not decide whether either answer is well-formed HTML.
 
+Equal binary digests mean raw keys and raw bodies, even on different ports. The same
+applies without digest evidence. A difference stays raw in `diff.txt`. After two copies
+of one binary answer alike, `bodies.txt` uses the marker for the separate check against
+other placements: even when base and head are identical, the pads differ.
+
 Raw captures stay intact. At capture, A and A-again must have identical raw bodies
 and the same original key. Replay checks their sealed verdict, not that equality again.
-The key must stay fixed within each batch. The two-start check and its replay require
-the same key or no key on both starts of one binary, even without a mask at startup.
+The key must stay fixed within each batch. Startup requires the same key or no key
+on both starts of one binary, even without a mask. The report rechecks this proof
+only for masked workloads with a wire or sealed GET proof.
 Ordinary GET starts bind only headers; wire starts also bind raw bodies by position.
+See [#3354 The placement kit's GET starts compare headers only, and replay trusts capture for A and A-again being equal](https://github.com/corten-run/corten/issues/3354).
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
 

@@ -14,8 +14,8 @@
 // the final response's block it wrote says (mask.mjs, finalBlock). The headers' difference is the
 // system diff's, run once, on the masked headers' files, through those descriptors, under timeout
 // of its own (10 s, KILL 2 s later), so neither curl (--max-time 10) nor diff outlives a stop of
-// this process by more than its own bound. Raw captures are unchanged; comparison and body
-// digests use the same bytes with the build-specific shell key replaced (comparisonBytes).
+// this process by more than its own bound. Raw captures are unchanged; only comparisons
+// across distinct binary digests replace the build-specific shell key (comparisonBytes).
 // Repeated replies on one server must also have the same original key.
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
@@ -43,7 +43,9 @@
 //       two starts' headers, as start wrote and named them: every masked header differs (mask.mjs)
 //   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<plan.json> <workload> <request.lua>]
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
-//       compare, compare-wire and verified take an optional trailing --verification <run, A digest,
+//       The compare modes take --binaries <A SHA-256> <B SHA-256> unless the digests
+//       come from --verification. Without a pair the shell keys compare raw.
+//       The compare modes and verified take an optional --verification <run, A digest,
 //       padded binary name, B digest, as one space-separated argument> for an untimed verification.
 //   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv> [<worker CPUs> <placement>]
 //       appends the turn's two outputs, byte for byte, to the raw log and then, when they hold
@@ -198,6 +200,7 @@ function checkedFinal(raw, body) {
     if (key || !/^[0-9a-f]{16}$/.test(field.value)) refuse("expected at most one corten-shell header with 16 lowercase hex digits");
     key = field.value;
   }
+  if (key && b.lines.some(line => /^[ \t]/.test(line))) refuse("folded header in a final block containing corten-shell");
   return { line: b?.line ?? "", code: b?.code ?? null, key };
 }
 
@@ -287,7 +290,7 @@ function comparisonBody(body, key) {
  * answer sent with early hints differs from one sent without, and from one whose early hints
  * differ, even in a header the plan masks.
  */
-export function comparisonBytes(raw, body, mask) {
+export function comparisonBytes(raw, body, mask, normalize = true) {
   const names = new Set(mask.map((m) => m.header.toLowerCase())), out = [];
   const final = finalLines(raw.toString("latin1"));
   const { key } = checkedFinal(raw, body);
@@ -298,12 +301,12 @@ export function comparisonBytes(raw, body, mask) {
     // A header's name is ASCII: latin1 reads each byte as itself.
     const text = line.toString("latin1"), field = headerField(text);
     const inFinal = final !== null && i > final.at && i < final.end;
-    if (inFinal && field?.name === "corten-shell") line = Buffer.from(text.replace(key, shellPlaceholder), "latin1");
+    if (normalize && inFinal && field?.name === "corten-shell") line = Buffer.from(text.replace(key, shellPlaceholder), "latin1");
     const hidden = inFinal && field && field.value !== null && names.has(field.name);
     if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
     at = stop + 1;
   }
-  return { headers: Buffer.concat(out), body: comparisonBody(body, key), key };
+  return { headers: Buffer.concat(out), body: normalize ? comparisonBody(body, key) : body, key };
 }
 
 /**
@@ -345,9 +348,17 @@ const captureNames = ["A", "A-again", "B"];
  * say: where it writes a difference that is not expected, and how one differs from the expected
  * one (stderr). diffSeconds: diff's own bound.
  */
-export async function compare({ dir, ports: [aport, bport], path, lines, request = null, status, mask, expect = null, expected = null, verification, placement, proof = request ? wireProof(request) : undefined, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
+export async function compare({ dir, ports: [aport, bport], binaries, path, lines, request = null, status, mask, expect = null, expected = null, verification, placement, proof = request ? wireProof(request) : undefined, say = (t) => process.stderr.write(t), diffSeconds = 10 }) {
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
+  if (verification) {
+    const [, a, , b] = verification.split(" ");
+    binaries = [a, b];
+  }
+  if (binaries !== undefined && (!Array.isArray(binaries) || binaries.length !== 2 ||
+    !binaries.every(d => typeof d === "string" && /^[0-9a-f]{64}$/.test(d))))
+    refuse("invalid binary digests");
+  const normalize = binaries !== undefined && binaries[0] !== binaries[1];
   const answers = {}, open = [], headers304 = request && status === 304 ? [] : undefined;
   const keys = new Map(), originalBodies = [];
   try {
@@ -367,7 +378,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
           heads.push(Buffer.from(`reply ${i + 1}:\n`));
           bodies.push(Buffer.from(`${body.length}\n`));
         }
-        const compared = comparisonBytes(raw, body, mask);
+        const compared = comparisonBytes(raw, body, mask, normalize);
         // The executable cannot change between A and A-again, or within a batch.
         if (keys.has(port) && keys.get(port) !== compared.key)
           refuse(`corten-shell changed between replies on port ${port}`);
@@ -392,7 +403,12 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
     // The difference: diff's output and then the bodies line, or nothing when neither differs.
     // These bytes alone are compared with the expected difference and written, once, as diff.txt.
     const text = headers.same && same ? Buffer.alloc(0) : Buffer.concat([headers.text, Buffer.from(`${line}\n`)]);
-    const bodies = Buffer.from(`body ${na} bytes as received, sha256 ${da.slice(0, 16)} A and ${db.slice(0, 16)} B\n`);
+    // Only after raw equality: bodies.txt also checks this answer against other
+    // placements (different images). Don't let a pad's key break that comparison
+    // when base and head happened to link identically. diff.txt stays raw.
+    const acrossPads = !normalize && binaries && !text.length && keys.get(aport)
+      ? sha256(comparisonBody(A.body, keys.get(aport))) : null;
+    const bodies = Buffer.from(`body ${na} bytes as received, sha256 ${(acrossPads ?? da).slice(0, 16)} A and ${(acrossPads ?? db).slice(0, 16)} B\n`);
     const fd = createFd(join(dir, "diff.txt"));
     open.push(fd);
     writeFileSync(fd, text);
@@ -535,7 +551,9 @@ async function main([mode, say, ...a]) {
   };
   if (!say) usage();
   try {
-    let verification, placement;
+    let verification, placement, binaries;
+    if (["compare", "compare-wire", "compare-get"].includes(mode) && a.at(-3) === "--binaries")
+      binaries = a.splice(-3).slice(1);
     if (["compare", "compare-wire", "compare-get", "verified"].includes(mode) && a.at(-2) === "--verification") {
       verification = a.splice(-2)[1];
       if (!validVerification(verification)) refuse("invalid verification binary pair");
@@ -562,16 +580,16 @@ async function main([mode, say, ...a]) {
       const headers = headerBytes(w.request);
       if (sha256(headers) !== headersSha) refuse("effective GET headers differ from the plan");
       plannedGet(w, st, path, headers, mask);
-      const r = await compare({ dir, ports: [port(ap), port(bp)], path: w.request.path, lines: w.request.headers, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], binaries, path: w.request.path, lines: w.request.headers, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare-wire" && a.length === 7) {
       const [dir, ap, bp, file, name, script, expect] = a, { w, wire } = planned(file, name, script);
       if (!wire) refuse("compare-wire needs a declarative request");
-      const r = await compare({ dir, ports: [port(ap), port(bp)], request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], binaries, request: w.request, status: w.status, mask: w.mask, expect: expected(expect), expected: expect || null, verification, placement, proof: answerProof(w) });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (mode === "compare" && (a.length === 7 || a.length === 8)) {
       const [dir, ap, bp, path, headers, st, mask, expect = ""] = a;
-      const r = await compare({ dir, ports: [port(ap), port(bp)], path, lines: lines(headers), status: status(st), mask: json(mask), expect: expected(expect), expected: expect || null, verification, placement });
+      const r = await compare({ dir, ports: [port(ap), port(bp)], binaries, path, lines: lines(headers), status: status(st), mask: json(mask), expect: expected(expect), expected: expect || null, verification, placement });
       process.stdout.write(`${r.outcome} ${r.seal}\n`);
     } else if (["start", "start-get"].includes(mode) && a.length === 5) {
       const [p, path, headers, st, prefix] = a;
