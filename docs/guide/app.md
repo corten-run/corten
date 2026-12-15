@@ -1397,11 +1397,16 @@ for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
-It is still one app. The workers share its routes, handlers, state, cached answers, connection
-limit, timeouts and shutdown; each worker answers from its own copy of the route table, so a
-request does not change memory another core reads for its own requests. Your app state is not
-copied: a counter or lock in it that every request updates is still one for all the workers.
-App tasks run once on the calling runtime. Workers are shared by servers in the
+It is still one app. The workers share its handlers, state, stages, cached answers, connection
+limit, timeouts and shutdown. Each worker has its own copy of the route table: each route's
+matched path, and its API's planned JSON and text reads and JSON writes, one copy of each plan a
+worker. A planned answer then changes no reference count another worker changes. The rest is
+shared as before: a route through the stages, a planned one whose plan declines a request
+included, takes a count on the app's stages for each request, and each handler call clones the
+state it is given. An app with an access log or a layer (`App::access_log`, `App::layer`) gives its
+workers one shared table, as it did before. Your app state is not copied: a counter or lock in it
+that every request updates is still one for all the workers. App tasks run once on the calling
+runtime. Workers are shared by servers in the
 same process and last until the process exits. A detached task spawned by a handler, and any app
 resources it owns, can outlive both `serve` and the runtime that called it. Use a request's
 [`Signal`](cancellation.md) to cancel request work, [`Signal::finish`](cancellation.md#work-that-must-finish)

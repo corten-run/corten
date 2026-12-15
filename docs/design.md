@@ -14409,17 +14409,24 @@ rules something out.
     is acquired before accept and can be used on any address. There is one app, not an app per
     loop: one set of routes and handlers, kept-answer store, set of app tasks and shutdown. Each
     worker answers from its own
-    copy of the router's table (`Router::for_worker`): the routes' paths and planned reads and
-    writes are copied, because every answer writes a reference count on them, and a count every
-    core writes moves its cache line between the cores on each request; the handlers, stages and
-    app state stay shared. On 32 workers serving the HttpArena entry's pipelined `/pipeline`
-    (4,096 connections, 16 requests deep), the shared table answered 7.88 million requests a
-    second at 4.66 CPU microseconds each, and the copies 16.87 million at 1.92 (measured, means
-    of three alternated rounds, and 8.50 against 16.93 million on another VM; in separate
-    `perf stat` runs, user cycles a request fell from about 9,500 to 1,700). The copies cost
-    memory for each worker: the route table's entries and path tree, and each planned read's or
-    write's plan and fixed fields (its encoded header block and header map). The entry's resident
-    memory after the baseline profile was 97 MiB with them and 95 without (one round each). The
+    copy of the router's table (`Router::for_worker`): each route's matched path and planned
+    reads and writes, and one copy for the worker of each plan they bind, so the routes of a
+    scope share it, are copied, because every answer writes a reference count on them, and a
+    count every core writes moves its cache line between the cores on each request. The paths'
+    tree, the deferred policies, the handlers, stages and app state stay shared; a route through
+    the stages still takes a count on them for each request. On 32 workers serving the
+    HttpArena entry's pipelined `/pipeline` (4,096 connections, 16 requests deep), the shared
+    table answered 7.88 million requests a second at 4.66 CPU microseconds each, and the copies
+    16.87 million at 1.92 (measured, means of three alternated rounds; 8.50 against 16.93
+    million on another VM, and 7.50 against 16.40 million at 5.17 and 1.98 microseconds on a
+    third, with one copy of each plan a worker; in separate `perf stat` runs, user cycles a
+    request fell from about 9,500 to 1,700). The copies cost memory for each worker: each
+    route's entry, path and bound planned method, and each scope's plans with their fixed fields
+    (an encoded header block and header map). With 256 planned JSON reads in one API, a worker
+    held 118,347 live heap bytes against the shared table's 24,491, which is the worker's runtime
+    alone: 357 bytes a planned route (measured, one against four workers). A copy of the plan
+    for each route had held 1,591 bytes a route. The entry's resident memory after the baseline
+    profile was 94 to 96 MiB with the copies and 94 to 95 without (three rounds each). The
     header/send clock starts before the optional workers. If a worker runtime or thread cannot
     start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
@@ -14538,11 +14545,12 @@ rules something out.
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover. Revisit the workers' copies of the route
-    table if an answer stops writing a count on what the router holds, or an app's table is
-    large enough that a copy for each worker matters.
+    table if an answer stops writing a count on what the router holds, or a worker's copy holds
+    more than 1,000 bytes a planned route (357 measured) or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-15, the three alternated pipelined rounds of the workers' route copies
-    above; 2026-12-11, the three-round yield-only burst and turnover measurements of
+    Last checked: 2026-12-15, `f7ef99d1e4` against `6ab6a7d699`: the three alternated pipelined
+    and baseline rounds of the workers' route copies, with one copy of each plan a worker, and
+    their memory above; 2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.
