@@ -1,0 +1,2 @@
+- Gin benchmark apps use x/net 0.65.0, and the standalone Catalog, Marketplace and Live Corten apps lock socket2 0.6.7, as Corten's workspace does. Earlier results keep their measured inputs.
+  [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
