@@ -164,6 +164,28 @@ export function notModifiedLine(raw) {
   return line;
 }
 
+// Curl also accepts close-delimited bodies and saves chunked content already
+// decoded. The socket reader needs a length to separate replies in the batch.
+export function checkFraming(lines, body, { curl = false } = {}) {
+  const lengths = lines.filter(h => /^content-length:/i.test(h));
+  const codings = lines.filter(h => /^transfer-encoding:/i.test(h));
+  if (curl && !lengths.length) {
+    if (!codings.length || (codings.length === 1 && /^transfer-encoding:[ \t]*chunked[ \t]*$/i.test(codings[0]))) return;
+    throw new Error("unsupported GET transfer coding");
+  }
+  if (lengths.length !== 1 || codings.length) throw new Error("each reply must have one Content-Length and no transfer coding");
+  const length = /^content-length:[ \t]*(\d+)[ \t]*$/i.exec(lengths[0]);
+  if (!length || Number(length[1]) !== body.length) throw new Error("Content-Length does not match the body");
+}
+
+export function wireReply(raw, body) {
+  const lines = wireHeaderLines(raw), line = lines[0];
+  const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
+  if (!finalWithBody(Number(status))) throw new Error("each reply must be a final HTTP/1.x response whose status allows content");
+  checkFraming(lines, body);
+  return { raw, body, status, line };
+}
+
 /** One socket, one write, and exactly one declared batch (or a single header-ended 304). */
 export function readBatch(port, r, bound = 10_000) {
   return new Promise((resolve, reject) => {
@@ -199,14 +221,7 @@ export function readBatch(port, r, bound = 10_000) {
       try { frames = parser.push(chunk); } catch { return end("each reply must have Content-Length framing"); }
       for (const frame of frames) {
         const at = frame.indexOf("\r\n\r\n") + 4, raw = frame.subarray(0, at), body = frame.subarray(at);
-        let lines;
-        try { lines = wireHeaderLines(raw); } catch (e) { return end(e.message); }
-        const line = lines[0];
-        const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
-        if (!finalWithBody(Number(status))) return end("each reply must be a final HTTP/1.x response whose status allows content");
-        if (lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
-          return end("each reply must have one Content-Length and no transfer coding");
-        replies.push({ raw, body, status, line });
+        try { replies.push(wireReply(raw, body)); } catch (e) { return end(e.message); }
         complete += frame.length;
       }
       if (replies.length >= wanted) {

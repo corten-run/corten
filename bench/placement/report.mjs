@@ -41,12 +41,13 @@ import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { checkedPlacement, optionalRecord, parseHandoff, recordText, Refusal, regularBytes, replayStarts, runIdPattern, turn, validStartRun } from "./answers.mjs";
+import { checkedPlacement, optionalRecord, parseHandoff, recordJson, recordText, Refusal, regularBytes, replayStarts, runIdPattern, turn, validStartRun } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, resolve, setup } from "./plan.mjs";
+import { parseRecord } from "./records.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { checkTurn } from "./workers.mjs";
@@ -112,7 +113,7 @@ function checkRunRecords(dir, runId, saved, binaries, schedule) {
   const report = optionalRecord(join(dir, "report.json"));
   if (report !== undefined) {
     let r;
-    try { r = JSON.parse(report); } catch { conflict("report.json"); }
+    try { r = parseRecord(report, "report.json"); } catch { conflict("report.json"); }
     // A refusal report has no run identity. Never use a saved report's figures.
     if (!(r?.exit === 2 && Array.isArray(r.refused) && r.run === undefined) && r?.run !== runId) conflict("report.json");
     references("report.json", r.sized, r.phaseAdmission, r.gated?.retryAdmission);
@@ -179,8 +180,8 @@ export function read(dir) {
   const bytes = regularBytes(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
   let plan, saved;
   try {
-    plan = JSON.parse(recordText("plan/plan.json", bytes));
-    saved = JSON.parse(text(join("plan", "resolved.json")));
+    plan = recordJson("plan/plan.json", bytes);
+    saved = recordJson(join(dir, "plan", "resolved.json"));
   } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return { refused: ["invalid plan/resolved.json"] };
   const bad = problems(plan, { historical: true });
@@ -245,7 +246,7 @@ export function read(dir) {
     if (!existsSync(m) || !existsSync(rec)) { refused.push(`${side}: no unpadded map or no record from it; a run without that record has no reading across placements`); continue; }
     const map = readMap(mapText(regularBytes(m)));
     records[side] = record(map);
-    if (!same(records[side], JSON.parse(recordText(rec)))) refused.push(`${side}: record-${side}.json is not what its map gives`);
+    if (!same(records[side], recordJson(rec))) refused.push(`${side}: record-${side}.json is not what its map gives`);
     for (const why of refusals(map)) refused.push(`${side} has no reading across placements: ${why}`);
   }
   const second = Object.values(records).some((x) => x.aligned.length > 0);
@@ -267,7 +268,7 @@ export function read(dir) {
   const check = (file, want) => {
     if (!existsSync(join(dir, file))) return false;
     const j = text(file).split("\n").find((l) => l.startsWith("JSON "));
-    try { const o = JSON.parse(j.slice(5)); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
+    try { const o = parseRecord(j.slice(5), file); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
@@ -628,7 +629,7 @@ export function admitRetry(dir, plan, workload, inputSha) {
   const bytes = regularBytes(join(dir, "plan", "plan.json"));
   const expected = structuredClone(plan);
   delete expected.workloads.find((w) => w.name === workload.name).retry;
-  if (hash(bytes) !== json.plan || !isDeepStrictEqual(JSON.parse(bytes.toString("utf8")), expected) || json.inputs !== inputSha) {
+  if (hash(bytes) !== json.plan || !isDeepStrictEqual(recordJson("plan/plan.json", bytes), expected) || json.inputs !== inputSha) {
     throw new Error("the retry must match the first run's plan and inputs except for retry: true on this workload");
   }
   return { run: json.run, report: hash(reportBytes(json)) };

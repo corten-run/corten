@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { regularBytes, validStartRun, workerCpus } from "./answers.mjs";
+import { recordJson, regularBytes, validStartRun, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -269,7 +269,7 @@ async function main(argv) {
   const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from"), retryFrom = option("--retry-from");
   const [file, part, workload, work] = argv;
   if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
-  const bytes = readFileSync(file), plan = JSON.parse(bytes.toString("utf8")), why = problems(plan);
+  const bytes = readFileSync(file), plan = recordJson(file, bytes), why = problems(plan);
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
   console.log(`plan ${plan.name}, sha256 ${sha}: base ${plan.base}, head ${plan.head}`);

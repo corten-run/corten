@@ -91,7 +91,7 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedPlacement, handoff, recordText, regularBytes, validStartRun } from "./answers.mjs";
+import { checkedPlacement, handoff, recordJson, recordText, regularBytes, validStartRun } from "./answers.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { answerProof } from "./request.mjs";
@@ -454,7 +454,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   if (promisor.status > 1 || promisor.status < 0 || extension > 1 || extension < 0) refuse("git could not say whether the checkout is a partial clone");
   if (extension === 0 || /^remote\..*\.promisor true$/m.test(String(promisor.stdout ?? ""))) refuse("the checkout is a partial clone (a remote of it is a promisor), which lacks objects and fetches them as they are read, so a run would build and list from what it does not hold: use a full clone");
   let t, bad;
-  try { t = JSON.parse(readFileSync(plan, "utf8")); bad = problems(t); } catch (e) { refuse(`${plan} cannot be read as a trend plan: ${e.message}`); }
+  try { t = recordJson(plan); bad = problems(t); } catch (e) { refuse(`${plan} cannot be read as a trend plan: ${e.message}`); }
   if (bad.length) refuse(`${plan} is not a usable trend plan:\n  ${bad.join("\n  ")}`);
   const probe = path(dirname(plan), t.plan.probe.dir);
   if (!existsSync(probe)) refuse(`${probe}, the plan's probe, is not there`);
@@ -587,7 +587,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
   } catch (e) { why[w] = `what the check before any turn left could not be read (${clean(e?.message ?? e)})`; }
 
   // The plan the parts are read from, and what it declares.
-  const file = write("plan.json", expect), planBytes = regularBytes(file), planForRun = JSON.parse(planBytes.toString("utf8")), sha = createHash("sha256").update(planBytes).digest("hex");
+  const file = write("plan.json", expect), planBytes = regularBytes(file), planForRun = recordJson(file, planBytes), sha = createHash("sha256").update(planBytes).digest("hex");
   const declared = exec(process.execPath, [kit("plan.mjs"), file], { env });
   writeFileSync(join(dir, "declared.txt"), declared.stdout ?? "");
   if (declared.status !== 0) for (const w of names) why[w] ??= `plan.mjs refused the plan: ${clean(String(declared.stderr ?? "").trim().split("\n").at(-1))}`;
@@ -599,7 +599,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
   // report a failed part left is not read.
   const saved = (work) => {
     const bytes = regularBytes(join(work, "results", "report.json"));
-    return { json: JSON.parse(recordText("report.json", bytes)), digest: createHash("sha256").update(bytes).digest("hex") };
+    return { json: recordJson("report.json", bytes), digest: createHash("sha256").update(bytes).digest("hex") };
   };
   const workload = (w) => {
     const pilot = join(dir, `${w}-pilot`), gated = join(dir, `${w}-gated`);

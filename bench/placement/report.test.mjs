@@ -1113,6 +1113,25 @@ test("direct replay, report and digest check unmasked v2 GET bodies too", () => 
   refusedMarker(dir, "its start recorded");
 });
 
+test("resealed 200 GET starts check the final length against the captured body", () => {
+  const { dir, starts } = sealedGet(true, false);
+  const raw = field => "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\n" + field + "\r\n\r\n";
+  const first = raw("Content-Length: 2");
+  const save = second => {
+    writeFileSync(join(dir, "verify/start-1.raw-headers"), first);
+    writeFileSync(join(dir, "verify/start-2.raw-headers"), second);
+    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(first, second));
+  };
+  for (const field of ["Content-Length: 2", "Connection: close", "Transfer-Encoding: chunked"]) {
+    save(raw(field));
+    assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  }
+  for (const field of ["Content-Length: 3", "Content-Length: 1", "Content-Length: 2\r\nTransfer-Encoding: chunked"]) {
+    save(raw(field));
+    refusedMarker(dir, "Content-Length");
+  }
+});
+
 test("replay reads the masked x-run-id as a header name, not a run identity", () => {
   const { dir } = sealedGet(true, true, "x-run-id");
   const r = report(dir);
@@ -1153,6 +1172,17 @@ test("replay checks decoded sizing, phase and retry references and the saved rep
     writeFileSync(join(dir, "report.json"), JSON.stringify({ ...json, ...fields }));
     refusedMarker(dir, "report.json");
   }
+});
+
+for (const file of ["plan/resolved.json", "report.json"]) test(`${file} refuses duplicate decoded identity keys`, () => {
+  const { dir, runId } = sealedGet(true, false);
+  const path = join(dir, file), other = runId.replace("v2", "v1");
+  const original = file === "report.json" ? report(dir).json : JSON.parse(readFileSync(path));
+  const json = JSON.stringify({ ...original, phaseAdmission: { run: runId }, note: '}{ "run": "not a key"' });
+  writeFileSync(path, json.replace('"run":', '"r\\u0075n":'));
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  writeFileSync(path, json.replace('"run":', `"r\\u0075n":"${other}","run":`));
+  refusedMarker(dir, file);
 });
 
 for (const version of ["bare", "v1", "v2"]) test(`${version} parsed records refuse noncanonical separators and encodings`, () => {
@@ -1315,6 +1345,50 @@ function wireStartPair(put, runId, wire, headers, body = "") {
   put("verify/starts.txt", starts);
   put("verify.log", starts);
 }
+
+test("resealed 200 declarative starts require exactly one length matching the body and no transfer coding", async t => {
+  const request = { method: "POST", path: "/post", headers: [], body: "ok" };
+  const wire = answerProof({ request, status: 200, mask: [] });
+  const { dir, runId } = sealedGet(true, false, undefined, { edit: p => { p.workloads[0].request = request; } });
+  const put = (file, bytes) => writeFileSync(join(dir, file), bytes);
+  const raw = fields => "HTTP/1.1 200 OK\r\n" + fields + "\r\n";
+  const length = "Content-Length: 2\r\n";
+  const save = fields => wireStartPair(put, runId, wire, [raw(length), raw(fields)], "ok");
+  save(length);
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  for (const fields of ["Content-Length: 3\r\n", "Content-Length: 1\r\n", "", length + length, length + "Transfer-Encoding: chunked\r\n"])
+    await t.test(fields.trim().replaceAll("\r\n", ", ") || "missing length", () => {
+      save(fields);
+      refusedMarker(dir, "Content-Length");
+    });
+});
+
+test("planning and wire validation refuse malformed POST text before it can become U+FFFD", () => {
+  const request = { method: "POST", path: "/post", headers: [], body: "pre\uFFFDpost" };
+  const wire = answerProof({ request, status: 200, mask: [] });
+  const raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+  const { dir } = sealedGet(true, false, undefined, {
+    edit: p => { p.workloads[0].request = request; },
+    touch: (res, put) => wireStartPair(put, readFileSync(join(res, "run-id"), "utf8").trim(), wire, [raw, raw], "ok"),
+  });
+  const file = join(dir, "plan/plan.json"), bytes = readFileSync(file);
+  const check = () => spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "test", file, "plain",
+    join(dir, "plan/request.lua"), "200", "/post", join(dir, "plan/headers.txt"), join(dir, "plan/mask.json")], { encoding: "utf8" });
+  assert.deepEqual([check().status, report(dir).exit, recompute(dir).status], [0, 0, 0]);
+  const at = bytes.indexOf("\uFFFD"), work = join(dir, "new-work");
+  assert.ok(at > 0);
+  for (const bad of [Buffer.concat([bytes.subarray(0, at), Buffer.of(0xff), bytes.subarray(at + 3)]),
+    Buffer.concat([Buffer.from("\uFEFF"), bytes]), Buffer.concat([bytes, Buffer.of(0)])]) {
+    writeFileSync(file, bad);
+    const input = join(dir, "plan.json");
+    writeFileSync(input, bad);
+    const fresh = spawnSync(process.execPath, [join(here, "plan.mjs"), input, "gated", "plain", work], { encoding: "utf8" });
+    const checked = check();
+    assert.deepEqual([fresh.status, checked.status, existsSync(work)], [1, 1, false]);
+    for (const result of [fresh, checked]) assert.match(result.stderr, /UTF-8 without a BOM or NUL/);
+    refusedMarker(dir, "UTF-8 without a BOM or NUL");
+  }
+});
 
 for (const v2 of [false, true]) test(`v${v2 ? 2 : 1} declarative POST preserves interior U+FEFF through planning, report and digest`, () => {
   const request = { method: "POST", path: "/post", headers: [], body: "pre\uFEFFpost" };

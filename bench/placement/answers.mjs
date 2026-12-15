@@ -54,17 +54,17 @@
 //   node answers.mjs put <say> <file> [<text>]
 //       creates file, holding text and a newline, or nothing
 // <say> starts each line this prints when it fails ("turns: <workload>", say).
-import { isUtf8 } from "node:buffer";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { finalBlock, finalLines, headerField, problems, starts, stated } from "./mask.mjs";
-import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireHeaderLines, wireProof, wireStatusProblem } from "./request.mjs";
+import { decodeRecord, parseRecord, Refusal } from "./records.mjs";
+import { answerProof, checkFraming, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireReply, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
-export class Refusal extends Error {}
+export { Refusal };
 const refuse = (why) => { throw new Refusal(why); };
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -111,10 +111,12 @@ export function regularBytes(file) {
   } finally { closeSync(fd); }
 }
 
-// Only for the kit's text records. Response headers and bodies are raw bytes.
 export function recordText(file, bytes = regularBytes(file)) {
-  if (!isUtf8(bytes) || bytes.includes(0) || bytes.subarray(0, 3).equals(Buffer.from("\uFEFF"))) refuse(`${file}: expected UTF-8 without a BOM or NUL`);
-  return bytes.toString("utf8");
+  return decodeRecord(file, bytes);
+}
+
+export function recordJson(file, bytes) {
+  return parseRecord(recordText(file, bytes), file);
 }
 
 export function optionalRecord(file) {
@@ -222,7 +224,7 @@ function startManifest(replies, status) {
     if (status === 304 && body.length) refuse(`reply ${i + 1}: start body must be empty for a 304`);
     try {
       if (status === 304) notModifiedLine(raw);
-      else wireHeaderLines(raw);
+      else wireReply(raw, body);
     } catch (e) { refuse(`reply ${i + 1}: ${e.message}`); }
     const { key, code } = checkedFinal(raw, body);
     if (code !== String(status)) refuse(`reply ${i + 1} does not have the planned status ${status}`);
@@ -238,7 +240,13 @@ export const validStartRun = (run) => runIdPattern.exec(run)?.[1] === "sealed-v2
 const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
 
 // Fixed-width digests keep the header/body boundary in the one seal verify.sh saves.
-const getStartDigest = (raw, body) => sha256(sha256(raw) + sha256(body));
+function getStartDigest(raw, body) {
+  const block = finalBlock(raw.toString("latin1"));
+  if (block && block.code !== "304") {
+    try { checkFraming(block.lines, body, { curl: true }); } catch (e) { refuse(e.message); }
+  }
+  return sha256(sha256(raw) + sha256(body));
+}
 
 function getStarts(mask, captures, status, headersOnly = false) {
   const bad = problems(mask);
@@ -383,7 +391,7 @@ const captureNames = ["A", "A-again", "B"];
 
 export function parseHandoff(text) {
   let h;
-  try { h = JSON.parse(text); } catch { return null; }
+  try { h = parseRecord(text, "handoff.json"); } catch { return null; }
   return h && [h.outcome, h.diff, h.bodies].every(v => typeof v === "string") &&
     [h.diff, h.bodies].every(d => /^[0-9a-f]{64}$/.test(d)) && sealOf(h).equals(Buffer.from(text)) ? h : null;
 }
@@ -606,7 +614,7 @@ export function workerCpus(plan, w) {
 async function main([mode, say, ...a]) {
   const usage = () => { console.error("usage: node answers.mjs <mode> <say> ... (see the file header for the modes)"); process.exit(2); };
   // The plan's files, read only as regular files of their own, so none can hold this process.
-  const json = (f) => { try { return JSON.parse(regularBytes(f).toString("utf8")); } catch (e) { return refuse(`${f} cannot be read: ${e.message}`); } };
+  const json = (f) => { try { return recordJson(f); } catch (e) { return refuse(`${f} cannot be read: ${e.message}`); } };
   const lines = (f) => { let t; try { t = new TextDecoder("utf-8", { fatal: true }).decode(regularBytes(f)); } catch (e) { refuse(`${f} cannot be read as UTF-8 header lines: ${e.message}`); } return headerLines(t); };
   const status = (s) => (/^\d{3}$/.test(s) ? Number(s) : refuse(`the planned status ${JSON.stringify(s)} is not a status`));
   const port = (p) => (/^\d+$/.test(p) && Number(p) > 0 && Number(p) < 65536 ? Number(p) : refuse(`${JSON.stringify(p)} is not a port`));

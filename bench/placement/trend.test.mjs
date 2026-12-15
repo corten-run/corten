@@ -909,7 +909,8 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   for (const [text, word] of [[whole.slice(0, whole.length / 2), could], ["", could], ["null", "the gated part left no report"], ["[1, 2]", "the gated part left no report"],
     [JSON.stringify({ ...COMPACT_PASS.plain, K: JSON.parse(odd) }), "the gated part's report has another placement count than the plan"],
     [`{"exit": 2, "refused": [${odd}]}`, "the gated part's report does not name its saved run ID"],
-    [`${whole.slice(0, -1)},"complete":"all"}`, "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
+    [`${whole.slice(0, -1)},"complete":"all"}`, could + "report.json: duplicate JSON key)"],
+    [JSON.stringify({ ...COMPACT_PASS.plain, complete: "all" }), "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
   // The same of the pilot's, whose K the gated part's is held to: no gated part is run on it.
   const early = [...PARTS("plain").slice(0, 3), ...PARTS("unstaged")];
   for (const text of ['{"exit": 0, "pilot": {"sizing"', "null", `"pilot"`]) unreadable({ "pilot plain": text }, text === `"pilot"` ? "the pilot part's report is not a complete pilot's of this run" : could, early);
