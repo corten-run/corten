@@ -166,10 +166,22 @@ pub mod url {
 
     /// A page that says `<Corten handlers />`, with a script that imports only `keep` from
     /// `corten`, so it loads the handlers runtime (`corten::script::Runtime`), and a link and a form
-    /// that work as plain HTML there; `form` draws a page that says `<Corten />`, with a form.
+    /// that work as plain HTML there; `form` draws a page that says `<Corten />`, with a form, and
+    /// `whole` adds a `<corten-live>` drawn by `html!`, which gives the page the whole runtime as it
+    /// renders. `again` adds a component that writes the mark of a
+    /// page to read again itself, and `live` a `<corten-live>` written as raw HTML: neither is seen
+    /// as the page renders, so the handlers runtime hands the page to the whole one. `inline` adds
+    /// an inline module script that imports the handlers runtime by its URL
+    /// (`corten::handlers_path()`), after `<Corten .. />` or, with `first`, before it.
     #[route("/smoke/handlers", get = handlers_page)]
+    #[derive(Default)]
     pub struct HandlersPage {
         pub form: Option<bool>,
+        pub whole: Option<bool>,
+        pub again: Option<bool>,
+        pub live: Option<bool>,
+        pub inline: Option<bool>,
+        pub first: Option<bool>,
     }
 }
 
@@ -400,10 +412,11 @@ script!(mod handlers_twice = "handlers_twice.js");
 
 /// A count a handler keeps (`keep()`), with a row per bump from a view (`corten/views`), a typed
 /// event the page hears (`corten/events`) and a module beside the script, in a document that says
-/// it loads the handlers runtime. Its link and its form work as plain HTML: a whole page load and a
-/// document submit.
+/// it loads the handlers runtime (unless `whole` draws a live fragment, which gives it the whole
+/// one). Its link and its form work as plain HTML: a whole page load and a document submit. `again`
+/// and `live` add what only the whole runtime acts on, written where the server does not see it.
 #[component(js)]
-pub(crate) fn HandlersOnly() -> impl Document {
+pub(crate) fn HandlersOnly(whole: bool, again: bool, live: bool, before: String, after: String) -> impl Document {
     let count = refs();
     let list = refs();
     let row = refs();
@@ -413,7 +426,12 @@ pub(crate) fn HandlersOnly() -> impl Document {
         <html lang="en">
             <head>
                 <title>"Handlers only"</title>
+                {raw(before.as_str())}
                 <Corten handlers />
+                {raw(after.as_str())}
+                if again {
+                    <ReadsAgain />
+                }
             </head>
             <body>
                 <main on:HandlersBumped={js::heard(event, heard)}>
@@ -422,13 +440,35 @@ pub(crate) fn HandlersOnly() -> impl Document {
                     <output ref={heard} aria-label="Heard">"0"</output>
                     <ul ref={list}><HandlersRow n={0} /></ul>
                     <template ref={row}><HandlersRow n={0} /></template>
-                    <a href={url::HandlersPage { form: Some(false) }}>"Again"</a>
+                    <a href={url::HandlersPage { form: Some(false), ..Default::default() }}>"Again"</a>
                     <form method="get"><button name="form" value="false">"Send"</button></form>
+                    if live {
+                        {raw(LIVE_TRADES)}
+                    }
+                    if whole {
+                        <SeenLive />
+                    }
                 </main>
             </body>
         </html>
     }
 }
+
+/// The mark of a page to read again every two seconds, written by hand as `ReadAgain` writes it: a
+/// component's own attribute, which nothing notes as the page renders.
+#[component]
+fn ReadsAgain() -> impl Render {
+    html! { <noscript data-corten-read-again="2"><meta http-equiv="refresh" content="2"></noscript> }
+}
+
+/// The last trade, drawn by `html!`, which the page notes as it renders.
+#[component]
+fn SeenLive() -> impl Render {
+    html! { <corten-live src={crate::app::url::Trades} since={0}><crate::home::LastTrade text="No trades yet." /></corten-live> }
+}
+
+/// The last trade, as raw HTML (`raw`), which nothing reads as the page renders.
+const LIVE_TRADES: &str = r#"<corten-live src="/live/trades" since="0"><p id="last-trade">No trades yet.</p></corten-live>"#;
 
 /// A form, in a document that loads the whole runtime.
 #[component]
@@ -450,7 +490,28 @@ fn WithForm() -> impl Document {
 }
 
 async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
-    if page.form.unwrap_or(false) { req.page(WithForm {}) } else { req.page(HandlersOnly {}) }
+    if page.form.unwrap_or(false) {
+        return req.page(WithForm {});
+    }
+    let on = |flag: Option<bool>| flag.unwrap_or(false);
+    // The other build of the runtime, imported by an inline script under the page's nonce: its
+    // keep() is handed to the page's handlers (`cortenOther`), and it marks the page once its
+    // `ready` resolves.
+    let script = on(page.inline).then(|| {
+        format!(
+            r#"<script type="module" nonce="{}">import {{ keep, ready }} from "{}"; globalThis.cortenOther = {{ keep }}; ready.then(() => document.documentElement.setAttribute("data-other-ready", ""));</script>"#,
+            req.nonce(),
+            corten::handlers_path()
+        )
+    });
+    let (before, after) = if on(page.first) { (script, None) } else { (None, script) };
+    req.page(HandlersOnly {
+        whole: on(page.whole),
+        again: on(page.again),
+        live: on(page.live),
+        before: before.unwrap_or_default(),
+        after: after.unwrap_or_default(),
+    })
 }
 
 #[derive(Id)]

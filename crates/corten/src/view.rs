@@ -2439,7 +2439,7 @@ impl<N: AsRef<str>, V: AttrValue> Attrs for [(N, V)] {
                 && !PRINTED_BY_CORTEN.iter().any(|printed| name.eq_ignore_ascii_case(printed))
             {
                 if name.len() > RUNTIME_ATTR.len() && name[..RUNTIME_ATTR.len()].eq_ignore_ascii_case(RUNTIME_ATTR) {
-                    crate::page::drew_whole("a data-corten- attribute from a spread");
+                    crate::page::drew_whole(crate::page::Drew::Pairs);
                 }
                 value.write_attr(&format!(" {name}"), out);
             }
@@ -2467,7 +2467,7 @@ impl<N: AsRef<str>, V: AttrValue> Attrs for Vec<(N, V)> {
 pub mod __private {
     use std::fmt::Display;
 
-    pub use crate::page::{drew_whole, HandlersOnly};
+    pub use crate::page::{drew_whole, Drew, HandlersOnly};
 
     /// The `href={..}` of an `<a>` that `aria-label` or `aria-labelledby` names: a value that can
     /// write no href (`None`, `false`) would leave an element with no role, whose name assistive

@@ -2423,7 +2423,11 @@ fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
                     b'`' => last == Token::ImportCall,
                     _ => matches!(last, Token::From | Token::Import | Token::ImportCall),
                 };
-                if named && closed && literal {
+                // `import(..)` names the literal only when the literal is its whole first argument:
+                // `import("./x.js" + suffix)` computes its name.
+                let whole = last != Token::ImportCall
+                    || matches!(bytes[end..].iter().find(|c| !c.is_ascii_whitespace()), Some(b')' | b','));
+                if named && closed && literal && whole {
                     let clause = match last {
                         Token::From => Some(&source[statement..from_at]),
                         Token::Import => Some(""),

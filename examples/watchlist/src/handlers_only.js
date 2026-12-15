@@ -14,6 +14,10 @@ import { twice } from "./handlers_twice.js";
  */
 export function bump(count, list, row) {
   const kept = keep(() => ({ n: 0 }));
+  // The other build of the runtime, which the smoke loads beside this page's (`cortenOther`): its
+  // keep() is the running runtime's, so it gives the same state.
+  const other = /** @type {{ cortenOther?: { keep: typeof keep } }} */ (globalThis).cortenOther;
+  if (other) count.dataset.same = String(other.keep(() => ({ n: -1 })) === kept);
   kept.n += 1;
   count.value = String(kept.n);
   rows(list, HandlersRow, row).push([{ n: kept.n }]);

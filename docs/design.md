@@ -15178,23 +15178,36 @@ rules something out.
     `compile_fail` doctests on `Corten`); a typed spread such as `{..req.nav(&News)}` writes none
     of the runtime's attributes and is not refused. What it cannot see, the page notes as it
     renders: `<corten-live>` drawn by `html!`, `ReadAgain` and its forms, a `data-corten-`
-    attribute from a spread of pairs, the URL of a script module of the app's own (`req.asset`,
-    written or formatted while the page renders), and `corten::runtime_path()` (an inline module
+    attribute from a spread of pairs, the URL of a script module of the app's own that needs the
+    whole runtime (`req.asset`, written or formatted while the page renders; a stylesheet or a
+    module that needs only the handlers build gives the page nothing), and
+    `corten::runtime_path()` (an inline module
     script importing the runtime), beside the layout places and the modules the render already
     collects. A script module needs the whole runtime when it, or a module it reaches, takes from
     `corten` a name the handlers build lacks (a namespace, a default or a dynamic import of
     `corten` takes all of it), computes the name of a module it imports, or names one the app
     does not serve: at startup Corten reads every served module's imports as it links them
-    (static imports, `export .. from` and literal `import(..)`) and follows each relative path,
-    nested and `../` ones included, and Corten's own modules; what it cannot follow counts as
-    needing the whole runtime, and the answer is kept on the module's tag. A page that says
-    `<Corten handlers />` and has any of these gets the whole runtime, in a release build too: a
-    few comparisons on what the render already holds. Raw HTML (`Raw`) and an app's own `Attrs`
-    are not read: under `corten dev` the server logs a warning naming what it found, and the
-    runtime's dev checks warn of a `<corten-live>` or part on the page the server did not see (a
-    script's, raw HTML's) and of a script that loads the whole runtime beside the handlers one. A
-    second build on a page does nothing: the first to load marks the page, and the other adds no
-    listener, observer or element.
+    (static imports, `export .. from` and literal `import(..)`), in one pass, and then walks back
+    along the imports from each module that needs the whole runtime itself, so each module and
+    each import is visited once (relative paths, nested and `../` ones included, and Corten's own
+    modules); what it cannot follow counts as needing the whole runtime, and the answer is kept
+    on the module's tag. A page that says `<Corten handlers />` and has any of these gets the
+    whole runtime, in a release build too: a few comparisons on what the render already holds,
+    noted in one byte of the render's own, which only `<Corten handlers />` and those notes write.
+
+    Raw HTML (`raw`), an app's own `Attrs` and a component's own attribute are not read as the
+    page renders. The handlers build finds them instead: as it starts, one `querySelector` of the
+    marks only the whole runtime acts on (`js/marks.js`, which a test holds to every `data-corten-`
+    name in the runtime and the crates) and of the whole runtime's own script after its own. When
+    it finds one it imports the whole runtime and hands the page to it, a second request, which
+    the server's notes spare every page they see. The whole build drops the check, so a page that
+    says `<Corten />` loads none of it. Under `corten dev` the server logs a warning naming what
+    it found, and the runtime's dev checks warn of a hand-over, of a mark a script draws later
+    (the handlers build looks once) and of a script that loads the whole runtime beside the
+    handlers one. A second build on a page runs nothing: the first to load holds the page's slot
+    (`Symbol.for("corten.runtime")`) with its `keep` and `ready`, which the other build's exports
+    return, so a script works whichever build it imports (an inline script that imports
+    `corten::handlers_path()` on a page the server gave the whole runtime, before or after it).
 
     Scripts import Corten's modules by URL ([Choice 86](#choice-modules-by-url)), so a module's
     URL names the runtime it links to: `App` serves each module that imports `corten` again under

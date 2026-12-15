@@ -2454,7 +2454,8 @@ impl Req {
         let swap = self.mode.swaps() && !(self.mode == Mode::Action && self.whole_action);
         let (part, size) = if swap { (Part::Swap, &SWAP) } else { (Part::Full, &FULL) };
         let mut out = String::with_capacity(size.load(Ordering::Relaxed));
-        HEAD_AT.set(Head::NONE);
+        HEAD_AT.set(None);
+        ASKED.set(0);
         crate::view::SHELL.set(0);
         let drawing = crate::form::Drawing::start();
         // A full page's custom properties (`style={..}`) go in one style block its CSP allows by
@@ -2478,13 +2479,16 @@ impl Req {
             let (modules, vars) = crate::style::collect_vars(|| self.render_into(Parted(doc, part), &mut out, true));
             (modules?, vars, crate::layout::Places::default())
         };
-        let Head { at: Some(at), mut runtime, whole } = HEAD_AT.replace(Head::NONE) else {
+        let Some(at) = HEAD_AT.take() else {
             return Err(Error::corten("corten: the document's <head> has no <Corten />"));
         };
+        let asked = ASKED.get();
+        let mut runtime = crate::script::Runtime::Whole;
         // A page that says `<Corten handlers />` and drew what has no plain HTML to fall back to
         // gets the whole runtime. A swap keeps the runtime the document loaded with.
-        if runtime == crate::script::Runtime::Handlers && !swap {
-            if let Some(why) = self.needs_whole(whole, &modules, &places) {
+        if asked & HANDLERS != 0 && !swap {
+            runtime = crate::script::Runtime::Handlers;
+            if let Some(why) = self.needs_whole(Drew::of(asked), &modules, &places) {
                 runtime = crate::script::Runtime::Whole;
                 #[cfg(debug_assertions)]
                 if self.shared.dev {
@@ -3097,12 +3101,12 @@ impl Req {
     /// needs nothing: it works as plain HTML.
     fn needs_whole(
         &self,
-        whole: Option<&'static str>,
+        whole: Option<Drew>,
         modules: &[&'static str],
         places: &crate::layout::Places,
     ) -> Option<NeedsWhole<'_>> {
         if let Some(what) = whole {
-            return Some(NeedsWhole::Drew(what));
+            return Some(NeedsWhole::Drew(what.what()));
         }
         if !places.slots.is_empty() || modules.contains(&crate::script::PART_MODULE) {
             return Some(NeedsWhole::Part);
@@ -4839,36 +4843,70 @@ impl std::fmt::Display for NeedsWhole<'_> {
 }
 
 thread_local! {
-    /// Where `<Corten />` was written in the document being rendered, whether it said `handlers`,
-    /// and what the document drew that only the whole runtime acts on.
-    static HEAD_AT: Cell<Head> = const { Cell::new(Head::NONE) };
+    /// Where `<Corten />` was written in the document being rendered.
+    static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Whether the document being rendered said `<Corten handlers />` ([`HANDLERS`]), and the first
+    /// thing it drew that only the whole runtime acts on ([`Drew`], in the bits below). Only
+    /// `HandlersOnly` and [`drew_whole`] write it, so a page that says `<Corten />` and draws none of
+    /// these pays one byte cleared and read.
+    static ASKED: Cell<u8> = const { Cell::new(0) };
 }
 
-/// What `<Corten />` said of the document being rendered, and what the document drew.
-#[derive(Clone, Copy)]
-struct Head {
-    /// Where `<Corten />` was written, once it was.
-    at: Option<usize>,
-    runtime: crate::script::Runtime,
-    /// The first thing it drew that only the whole runtime acts on and that has no plain HTML to
-    /// fall back to: a `<corten-live>`, a part or page to read again, or a script module of the
-    /// app's own ([`drew_whole`]).
-    whole: Option<&'static str>,
+/// [`ASKED`]'s bit for `<Corten handlers />`.
+const HANDLERS: u8 = 0x80;
+
+/// What a document drew that only the whole runtime acts on and that has no plain HTML to fall
+/// back to ([`drew_whole`]), kept in a byte as it renders.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Drew {
+    /// A `<corten-live>`, which `html!` drew.
+    Live = 1,
+    /// A page to read again (`ReadAgain`).
+    ReadAgain,
+    /// A part to read again (`ReadAgain::from`).
+    ReadFrom,
+    /// A part to read now (`ReadAgain::now`).
+    ReadNow,
+    /// A `data-corten-` attribute from a spread of pairs.
+    Pairs,
+    /// The URL of a script module of the app's own that needs the whole runtime (`req.asset`).
+    Module,
+    /// The runtime's URL (`corten::runtime_path`), which a script imports.
+    Runtime,
 }
 
-impl Head {
-    const NONE: Head = Head { at: None, runtime: crate::script::Runtime::Whole, whole: None };
+impl Drew {
+    /// What it is, for `corten dev`'s warning.
+    fn what(self) -> &'static str {
+        match self {
+            Drew::Live => "a <corten-live>",
+            Drew::ReadAgain => "a page to read again (ReadAgain)",
+            Drew::ReadFrom => "a part to read again (ReadAgain::from)",
+            Drew::ReadNow => "a part to read now (ReadAgain::now)",
+            Drew::Pairs => "a data-corten- attribute from a spread",
+            Drew::Module => "the URL of a script module of its own that needs the whole runtime (req.asset)",
+            Drew::Runtime => "an import of the runtime (corten::runtime_path)",
+        }
+    }
+
+    /// The one `asked` holds, if any.
+    fn of(asked: u8) -> Option<Drew> {
+        const ALL: [Drew; 7] =
+            [Drew::Live, Drew::ReadAgain, Drew::ReadFrom, Drew::ReadNow, Drew::Pairs, Drew::Module, Drew::Runtime];
+        ALL.into_iter().find(|drew| *drew as u8 == asked & !HANDLERS)
+    }
 }
 
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
 /// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
 /// A note outside a document is cleared when the next one starts.
 #[doc(hidden)]
-pub fn drew_whole(what: &'static str) {
-    let mut head = HEAD_AT.get();
-    if head.whole.is_none() {
-        head.whole = Some(what);
-        HEAD_AT.set(head);
+pub fn drew_whole(what: Drew) {
+    let asked = ASKED.get();
+    if asked & !HANDLERS == 0 {
+        ASKED.set(asked | what as u8);
     }
 }
 
@@ -4979,18 +5017,20 @@ pub fn drew_whole(what: &'static str) {
 ///
 /// What a page draws through components, spreads and expressions is not refused: when it draws a
 /// `<corten-live>`, a part or page to read again, a layout read's place, a `data-corten-`
-/// attribute from a spread of pairs, or a URL of a script module of its own (`req.asset`, written
-/// or formatted), or writes an inline module script importing the runtime by its URL, or its
-/// handlers call a module that reaches more of `corten` than `keep` and `ready` (or one Corten
-/// cannot follow), the page loads the whole runtime, which `corten dev` logs as a warning. Raw HTML
-/// (`Raw`) and an app's own `Attrs` that write a `<corten-live>` or a `data-corten-` attribute are
-/// not read: `corten dev` warns in the browser when such a page has one.
+/// attribute from a spread of pairs, or a URL of a script module of its own that needs the whole
+/// runtime (`req.asset`, written or formatted), or writes an inline module script importing the
+/// runtime by its URL, or its handlers call a module that reaches more of `corten` than `keep` and
+/// `ready` (or one Corten cannot follow), the page loads the whole runtime, which `corten dev` logs
+/// as a warning. Raw HTML (`raw`), an app's own `Attrs` and a component's own attribute that write
+/// a `<corten-live>` or a `data-corten-` attribute are not read as the page renders: the handlers
+/// runtime finds them as it starts and hands the page to the whole runtime, a second request, which
+/// `corten dev` warns of in the browser.
 pub struct Corten;
 
 impl Render for Corten {
     #[inline]
     fn render(&self, out: &mut String) {
-        HEAD_AT.set(Head { at: Some(out.len()), runtime: crate::script::Runtime::Whole, ..HEAD_AT.get() });
+        HEAD_AT.set(Some(out.len()));
     }
 }
 
@@ -5003,7 +5043,7 @@ impl<C: Render> Render for HandlersOnly<C> {
     #[inline]
     fn render(&self, out: &mut String) {
         self.0.render(out);
-        HEAD_AT.set(Head { runtime: crate::script::Runtime::Handlers, ..HEAD_AT.get() });
+        ASKED.set(ASKED.get() | HANDLERS);
     }
 }
 
@@ -5267,7 +5307,7 @@ impl Render for ReadAgainWithoutJavaScript {
 impl Render for ReadAgain {
     fn render(&self, out: &mut String) {
         use std::fmt::Write;
-        drew_whole("a page to read again (ReadAgain)");
+        drew_whole(Drew::ReadAgain);
         let seconds = self.seconds();
         let _ = write!(
             out,
@@ -5286,7 +5326,7 @@ pub struct ReadAgainFrom<R> {
 impl<R: crate::route::Route> Render for ReadAgainFrom<R> {
     fn render(&self, out: &mut String) {
         use std::fmt::Write;
-        drew_whole("a part to read again (ReadAgain::from)");
+        drew_whole(Drew::ReadFrom);
         let _ = write!(out, r#"<template data-corten-read-again="{}" data-from=""#, self.again.seconds());
         self.route.write_href(out, true);
         out.push_str(r#""></template>"#);
@@ -5306,7 +5346,7 @@ pub struct ReadNow<R> {
 impl<R: crate::route::Route> Render for ReadNow<R> {
     fn render(&self, out: &mut String) {
         crate::script::uses(crate::script::PART_MODULE);
-        drew_whole("a part to read now (ReadAgain::now)");
+        drew_whole(Drew::ReadNow);
         out.push_str(r#"<template data-corten-read-now data-from=""#);
         self.route.write_href(out, true);
         out.push_str(r#""></template>"#);

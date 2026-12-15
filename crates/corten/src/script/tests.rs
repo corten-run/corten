@@ -2760,7 +2760,8 @@ impl Render for Waiting {
 /// A page that says `<Corten handlers />` keeps that runtime with a link, a typed spread or a form,
 /// which work as plain HTML, and gets the whole runtime when it draws what has none to fall back
 /// to: a `<corten-live>`, a part read later, a page to read again, a `data-corten-` attribute from
-/// a spread of pairs, the URL of a script module of its own (`req.asset`, written or formatted), an
+/// a spread of pairs, the URL of a script module of its own that needs it (`req.asset`, written or
+/// formatted; one that takes only `keep` and `ready` keeps the handlers runtime), an
 /// inline module script importing the runtime (`corten::runtime_path()`), or a module its handlers
 /// call that imports more from `corten` (`subscribe`). So does a release build: nothing is looked
 /// for but what the render already holds.
@@ -2783,6 +2784,15 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
     async fn nav(req: crate::Req) -> crate::HtmlResult {
         req.page(Single { req: &req, children: nav_link(&req) })
     }
+    async fn asset(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: own_module(&req, APP_JS) })
+    }
+    async fn light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: own_module(&req, LIGHT_JS) })
+    }
+    async fn formatted(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: formatted_module(&req) })
+    }
     let routes = Table::new()
         .route("/tally", single!(html! { <Tally /> }))
         .route("/link", single!(linked()))
@@ -2793,12 +2803,13 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
         .route("/part", single!(waiting()))
         .route("/again", single!(again()))
         .route("/pairs", single!(pairs()))
-        .route("/asset", single!(own_module()))
-        .route("/formatted", single!(formatted_module()))
+        .route("/asset", get(asset))
+        .route("/light", get(light))
+        .route("/formatted", get(formatted))
         .route("/inline", single!(inline()));
     let components = [Tally, feed::COMPONENT];
     let fetch = |uri: &'static str, dev: bool| {
-        let app = crate::App::new(Routes::from(routes.clone())).components(&components).dev(dev).router();
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).assets(Modules).dev(dev).router();
         async move {
             let res = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(res.status(), http::StatusCode::OK, "{uri}");
@@ -2809,7 +2820,7 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
         body.contains(&format!(r#"<script type="module" src="{}">"#, runtime.path()))
     };
     for dev in [false, true] {
-        for uri in ["/tally", "/link", "/nav", "/form"] {
+        for uri in ["/tally", "/link", "/nav", "/form", "/light"] {
             let body = fetch(uri, dev).await;
             assert!(loads(&body, crate::script::Runtime::Handlers), "{uri}: {body}");
         }
@@ -2909,17 +2920,33 @@ fn pairs() -> impl Render {
     }
 }
 
-fn own_module() -> impl Render {
+/// A static directory with a module that needs the whole runtime (`subscribe`) and one that takes
+/// only what the handlers runtime has.
+struct Modules;
+
+impl crate::assets::Embed for Modules {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "script::tests::Modules";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[
+        ("app.js", b"import { subscribe } from \"corten\";\nexport const s = subscribe;\n"),
+        ("light.js", b"import { keep } from \"corten\";\nexport const k = keep;\n"),
+    ];
+}
+
+const APP_JS: crate::assets::Asset = crate::assets::Asset::__embedded(<Modules as crate::assets::Embed>::OWNER, "app.js");
+const LIGHT_JS: crate::assets::Asset = crate::assets::Asset::__embedded(<Modules as crate::assets::Embed>::OWNER, "light.js");
+
+fn own_module(req: &crate::Req, file: crate::assets::Asset) -> impl Render + '_ {
     html! {
         <Tally />
-        <script type="module" src={crate::assets::AssetUrl::unserved("app.js")}></script>
+        <script type="module" src={req.asset(file)}></script>
     }
 }
 
-fn formatted_module() -> impl Render {
+fn formatted_module(req: &crate::Req) -> impl Render + '_ {
     html! {
         <Tally />
-        <p>{crate::assets::AssetUrl::unserved("app.js").to_string()}</p>
+        <p>{req.asset(APP_JS).to_string()}</p>
     }
 }
 
@@ -2975,6 +3002,13 @@ fn a_script_says_what_it_imports() {
     assert_eq!(of("const c = await import(\"corten\");").from_corten, ["*"]);
     assert!(of("const m = await import(name);").computed);
     assert!(of("const m = await import(`./${name}.js`);").computed);
+    // The literal names the module only when it is the whole first argument.
+    let joined = of("const m = await import(\"./x.js\" + suffix);");
+    assert!(joined.computed && joined.modules.is_empty());
+    assert!(of("const c = await import(\"corten\" + v);").from_corten.is_empty());
+    let with_options = of("const j = await import(\"./x.json\", { with: { type: \"json\" } });\nawait import( './y.js' );");
+    assert_eq!((with_options.modules, with_options.computed), (vec!["./x.json", "./y.js"], false));
+    assert_eq!(of("export * from \"corten\";").from_corten, ["*"]);
     assert!(!of("/** @type {import(\"corten\").Message} */ let m;").computed);
 }
 

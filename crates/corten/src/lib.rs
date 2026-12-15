@@ -852,6 +852,9 @@ pub(crate) const DEV_ON_JS: &str = include_str!("../js/on.js");
 /// How the runtime finds a form field a handler is given (`js/field.js`), which `dev.js` imports,
 /// at `/corten/field.js`.
 pub(crate) const DEV_FIELD_JS: &str = include_str!("../js/field.js");
+/// The marks only the whole runtime acts on (`js/marks.js`), which `dev.js` imports, at
+/// `/corten/marks.js`.
+pub(crate) const DEV_MARKS_JS: &str = include_str!("../js/marks.js");
 
 /// FNV-1a, 64 bit: a stable content hash for versioned URLs (not for security).
 pub(crate) mod fnv {
@@ -886,7 +889,7 @@ pub fn runtime_version() -> &'static str {
 /// importing the runtime) gets the whole runtime (docs/design.md#choice-runtime-per-page); such a
 /// script imports [`handlers_path`] to keep the handlers runtime.
 pub fn runtime_path() -> &'static str {
-    page::drew_whole("an import of the runtime (corten::runtime_path)");
+    page::drew_whole(page::Drew::Runtime);
     runtime_url()
 }
 

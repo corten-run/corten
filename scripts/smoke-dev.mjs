@@ -50,6 +50,19 @@ try {
     check("dev mode warns of a <corten-live> a script draws on a page that loads the handlers runtime, and not of a link", warned && said.length === 1 && said[0].includes("drew") && said[0].includes("corten-live"), said.join("; "));
     await single.close();
   }
+  // The same page with a <corten-live> written as raw HTML, which the server did not see: the
+  // handlers runtime hands the page to the whole runtime, whose dev checks say so, once.
+  {
+    const handed = await browser.newPage();
+    /** @type {string[]} */
+    const said = [];
+    handed.on("console", (m) => (m.type() === "warning" || m.type() === "error") && m.text().startsWith("corten:") && said.push(m.text()));
+    const reported = handed.waitForEvent("console", { predicate: (m) => m.text().includes("handed the page to it"), timeout: 10000 }).then(() => true, () => false);
+    await handed.goto(`${base}/smoke/handlers?live=true`);
+    const warned = await reported;
+    check("dev mode says when the handlers runtime hands a page to the whole runtime, naming the mark", warned && said.length === 1 && said[0].includes("corten-live"), said.join("; "));
+    await handed.close();
+  }
   // A control drawn with a value its own attributes refuse is reported, as the page loads and
   // when a patch draws one; a new form's blank required field, a refused one drawn again with what
   // was sent, a control in no form and one in a novalidate form are not (#850). Each report comes

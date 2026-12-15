@@ -249,7 +249,7 @@ pub(crate) fn WatchForm<'a>(others: &'a [(&'static str, &'static str)]) -> impl 
 struct LastTradeId;
 
 #[component]
-fn LastTrade(text: &str) -> impl Patch {
+pub(crate) fn LastTrade(text: &str) -> impl Patch {
     html! { <p id={LastTradeId}>{text}</p> }
 }
 

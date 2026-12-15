@@ -136,12 +136,14 @@ impl Asset {
 pub struct AssetUrl<'a> {
     prefix: &'a str,
     path: &'a str,
+    /// It is a script module that needs the whole runtime ([`beyond_handlers`]).
+    whole: bool,
 }
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
     pub(crate) const fn unserved(path: &'a str) -> Self {
-        AssetUrl { prefix: "/", path }
+        AssetUrl { prefix: "/", path, whole: false }
     }
 
     fn write(&self, out: &mut String) {
@@ -150,12 +152,13 @@ impl<'a> AssetUrl<'a> {
         crate::view::Render::render(self.path, out);
     }
 
-    /// A page's own module may import the whole runtime, and is linked to it at this URL, so a
-    /// page that writes the URL of one, drawn or formatted, gets it
+    /// A page's own module is linked to the whole runtime at this URL, so a page that writes the
+    /// URL of one that needs it, drawn or formatted, gets it. One that takes only what the handlers
+    /// runtime has works beside it, whichever loads first
     /// (docs/design.md#choice-runtime-per-page).
     fn note_module(&self) {
-        if self.path.ends_with(".js") || self.path.ends_with(".mjs") {
-            crate::page::drew_whole("a script module of its own (req.asset)");
+        if self.whole {
+            crate::page::drew_whole(crate::page::Drew::Module);
         }
     }
 }
@@ -279,6 +282,9 @@ struct File {
     weak_identity_tag: Option<HeaderValue>,
     #[cfg(feature = "compress-rust")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
+    /// It is a script module that needs the whole runtime ([`beyond_handlers`]), so a page that
+    /// writes its URL gets it ([`AssetUrl`]).
+    whole: bool,
 }
 
 #[cfg(feature = "compress-rust")]
@@ -729,6 +735,7 @@ impl Assets {
                     weak_identity_tag,
                     #[cfg(feature = "compress-rust")]
                     stored_tags: Default::default(),
+                    whole: beyond.contains_key(&url),
                 },
             );
         }
@@ -835,12 +842,18 @@ impl Assets {
             file.owner,
             self.owner.unwrap_or("none")
         );
-        AssetUrl { prefix: &self.prefix, path: file.path }
+        AssetUrl { prefix: &self.prefix, path: file.path, whole: self.needs_whole(file.path) }
+    }
+
+    /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
+    /// for a module's path.
+    fn needs_whole(&self, path: &str) -> bool {
+        (path.ends_with(".js") || path.ends_with(".mjs")) && self.files.get(path).is_some_and(|file| file.whole)
     }
 
     /// The URL of the file at `path` (`cards/item_1.svg`), a name from data, when there is one.
     pub fn find<'a>(&'a self, path: &'a str) -> Option<AssetUrl<'a>> {
-        self.files.contains_key(path).then_some(AssetUrl { prefix: &self.prefix, path })
+        self.files.contains_key(path).then(|| AssetUrl { prefix: &self.prefix, path, whole: self.needs_whole(path) })
     }
 
     /// The URL for `path` (relative to the directory, like `style.css`), which must be there.
@@ -1863,14 +1876,20 @@ pub(crate) fn content_type(path: &str) -> &'static str {
 /// has an `import(..)` whose name it computes, or names a module Corten does not serve beside it
 /// (another site, an absolute path, a bare name, a query). What cannot be followed counts as
 /// needing it, so a page never loads a script its runtime lacks names for.
+///
+/// Every module served is one a page may load (a `scripts/{name}.js` its handlers call, or one of
+/// the directory's own it links with `req.asset`), so each is read once, and the answer is carried
+/// back along the imports in one pass from the modules with a reason of their own: linear in the
+/// modules and their imports.
 fn beyond_handlers(sources: &[(String, Bytes)]) -> HashMap<String, Box<str>> {
     let served: std::collections::HashSet<&str> = sources.iter().map(|(url, _)| url.as_str()).collect();
     let is_module = |url: &str| url.ends_with(".js") || url.ends_with(".mjs");
-    // Each module's own reason, if any, and the modules it names.
-    let mut own: HashMap<&str, (Option<String>, Vec<String>)> = HashMap::new();
+    // Each module with a reason of its own, and the modules that import each module.
+    let mut own: Vec<(&str, String)> = Vec::new();
+    let mut importers: HashMap<&str, Vec<&str>> = HashMap::new();
     for (url, body) in sources.iter().filter(|(url, _)| is_module(url)) {
         let Ok(text) = std::str::from_utf8(body) else {
-            own.insert(url, (Some("is not UTF-8, so Corten cannot read its imports".into()), Vec::new()));
+            own.push((url, "is not UTF-8, so Corten cannot read its imports".into()));
             continue;
         };
         let imports = crate::script::imports_of(text);
@@ -1882,38 +1901,35 @@ fn beyond_handlers(sources: &[(String, Bytes)]) -> HashMap<String, Box<str>> {
         if imports.computed && reason.is_none() {
             reason = Some("imports a module by a name it computes".into());
         }
-        let mut next = Vec::new();
         for spec in imports.modules {
-            match resolve(url, spec).filter(|to| served.contains(to.as_str())) {
-                Some(to) => next.push(to),
+            match resolve(url, spec).as_deref().and_then(|to| served.get(to).copied()) {
+                Some(to) => importers.entry(to).or_default().push(url),
                 // One of Corten's modules the app does not serve is a startup error of its own.
                 None if spec.starts_with("corten/") => {}
                 None if reason.is_none() => reason = Some(format!("imports {spec}, which Corten does not serve beside it")),
                 None => {}
             }
         }
-        own.insert(url, (reason, next));
+        if let Some(reason) = reason {
+            own.push((url, reason));
+        }
     }
-    let mut beyond = HashMap::new();
-    for start in own.keys() {
-        let mut seen = vec![start.to_string()];
-        let mut at = 0;
-        while at < seen.len() {
-            let Some((reason, next)) = own.get(seen[at].as_str()) else {
-                at += 1;
-                continue;
-            };
-            if let Some(reason) = reason {
-                let said = if at == 0 { reason.clone() } else { format!("reaches {}, which {reason}", seen[at]) };
-                beyond.insert(start.to_string(), said.into());
-                break;
+    // Back along the imports: a module that imports one that needs the whole runtime needs it too,
+    // for the reason of the nearest one with a reason of its own. Each module is reached once.
+    let mut beyond: HashMap<String, Box<str>> = HashMap::new();
+    let mut queue: std::collections::VecDeque<(&str, usize)> = std::collections::VecDeque::new();
+    for (at, (url, reason)) in own.iter().enumerate() {
+        if beyond.insert(url.to_string(), reason.as_str().into()).is_none() {
+            queue.push_back((url, at));
+        }
+    }
+    while let Some((url, at)) = queue.pop_front() {
+        for &from in importers.get(url).map(Vec::as_slice).unwrap_or_default() {
+            if !beyond.contains_key(from) {
+                let (origin, reason) = &own[at];
+                beyond.insert(from.to_string(), format!("reaches {origin}, which {reason}").into());
+                queue.push_back((from, at));
             }
-            for to in next {
-                if !seen.contains(to) {
-                    seen.push(to.clone());
-                }
-            }
-            at += 1;
         }
     }
     beyond
@@ -2196,6 +2212,8 @@ mod tests {
                 ("scripts/whole.js", "import * as corten from \"corten\";\nexport const c = corten;\n"),
                 ("scripts/cycle_a.js", "import \"./cycle_b.js\";\nimport { ready } from \"corten\";\nexport const r = ready;\n"),
                 ("scripts/cycle_b.js", "import \"./cycle_a.js\";\n"),
+                ("scripts/again.js", "export * from \"corten\";\n"),
+                ("shared/plain.js", "export const y = 2;\n"),
             ],
         );
         let assets = Assets::load(&root, "/assets").unwrap();
@@ -2210,10 +2228,78 @@ mod tests {
         assert_eq!(why("elsewhere"), "imports https://example.com/x.js, which Corten does not serve beside it");
         assert_eq!(why("missing"), "imports ./not_here.js, which Corten does not serve beside it");
         assert_eq!(why("whole"), "imports all of corten (a namespace, a default or a dynamic import)");
+        assert_eq!(why("again"), "imports all of corten (a namespace, a default or a dynamic import)");
+        // A module of the directory's own: a page that writes its URL gets the whole runtime only
+        // when the module needs it.
+        assert!(assets.find("shared/deep.js").is_some_and(|url| url.whole));
+        assert!(assets.find("shared/plain.js").is_some_and(|url| !url.whole));
+        assert!(assets.find("scripts/fits.js").is_some_and(|url| !url.whole));
+        assert!(assets.find("scripts/nested.js").is_some_and(|url| url.whole));
         assert_eq!(resolve("scripts/lib/a.js", "../../b.js").as_deref(), Some("b.js"));
         assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
         assert_eq!(resolve("a.js", "/b.js"), None);
         assert_eq!(resolve("a.js", "./b.js?v=1"), None);
+    }
+
+    /// On a generated graph of 2,000 modules, each importing up to three others (cycles included),
+    /// one pass back along the imports gives every module the answer a walk from it finds, and
+    /// takes a few milliseconds of startup.
+    #[test]
+    fn the_whole_runtime_s_modules_are_found_in_one_pass_over_a_large_graph() {
+        const N: usize = 2_000;
+        // A fixed linear congruential sequence, so the graph is the same on every run.
+        let mut seed: u64 = 2026121501;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut edges: Vec<Vec<usize>> = Vec::with_capacity(N);
+        let mut needs: Vec<bool> = Vec::with_capacity(N);
+        let mut sources = Vec::with_capacity(N);
+        for i in 0..N {
+            let to: Vec<usize> = (0..next(4)).map(|_| next(N)).collect();
+            let own = next(100) == 0;
+            let mut text = String::new();
+            for t in &to {
+                // Half nested a directory down, so `../` paths are followed too.
+                if t % 2 == 0 {
+                    text.push_str(&format!("import \"./m{t}.js\";\n"));
+                } else {
+                    text.push_str(&format!("import \"./lib/m{t}.js\";\n"));
+                }
+            }
+            text.push_str(if own { "import { subscribe } from \"corten\";\n" } else { "import { keep } from \"corten\";\n" });
+            let url = if i % 2 == 0 { format!("scripts/m{i}.js") } else { format!("scripts/lib/m{i}.js") };
+            // A module in lib/ names its neighbours from one directory down.
+            if i % 2 == 1 {
+                text = text.replace("\"./m", "\"../m").replace("\"./lib/m", "\"./m");
+            }
+            sources.push((url, Bytes::from(text)));
+            edges.push(to);
+            needs.push(own);
+        }
+        let started = std::time::Instant::now();
+        let beyond = beyond_handlers(&sources);
+        let took = started.elapsed();
+        // A walk from each module, as the earlier version did, for the answer.
+        for (i, (url, _)) in sources.iter().enumerate() {
+            let mut seen = vec![false; N];
+            let mut stack = vec![i];
+            let mut found = false;
+            while let Some(at) = stack.pop() {
+                if std::mem::replace(&mut seen[at], true) {
+                    continue;
+                }
+                if needs[at] {
+                    found = true;
+                    break;
+                }
+                stack.extend(&edges[at]);
+            }
+            assert_eq!(beyond.contains_key(url), found, "{url}");
+        }
+        assert!(!beyond.is_empty() && beyond.len() < N, "{} of {N} need the whole runtime", beyond.len());
+        eprintln!("beyond_handlers over {N} modules: {} need the whole runtime, in {took:?}", beyond.len());
     }
     #[tokio::test]
     async fn versioned_urls_are_immutable_and_old_versions_are_not_cached() {

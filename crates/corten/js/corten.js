@@ -34,12 +34,39 @@ import { patchOf, snapshotOf } from "./feed.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
 import { FULL } from "./full.js";
+import { WHOLE_ONLY } from "./marks.js";
 
+/**
+ * The runtime that runs on this page, as the other build sees it: its `keep` and `ready`.
+ * @typedef {{ keep: typeof keep, ready: Promise<void> }} Running
+ */
 // Another build of the runtime already runs on this page (a script linked to the other one, which
-// would load it beside this): this one does nothing, so the page has one runtime, the first.
+// would load it beside this, or an inline script that imports one by its URL): this one runs
+// nothing, so the page has one runtime, the first, and its `keep` and `ready` are that runtime's,
+// so a script works whichever build it imports.
 const RUNNING = Symbol.for("corten.runtime");
-const SHARED = /** @type {Record<symbol, boolean>} */ (/** @type {unknown} */ (globalThis));
-const ALONE = !SHARED[RUNNING] && (SHARED[RUNNING] = true);
+const SHARED = /** @type {Record<symbol, Running | null | undefined>} */ (/** @type {unknown} */ (globalThis));
+/** The whole runtime, beside this build: a variable, so the build leaves it a module of its own. */
+const WHOLE = "./corten.js";
+// The handlers runtime on a page with a mark only the whole runtime acts on, which the server did
+// not see as it rendered the page (marks.js), or on a page that loads the whole runtime after it
+// (an inline script that imports this build ran first): it loads the whole runtime and hands the
+// page to it, and runs nothing itself. The slot says so (null), so the whole runtime knows the
+// page's modules may have run before it.
+const HANDOVER = !FULL && !SHARED[RUNNING] && !!document.querySelector(`${WHOLE_ONLY},script[src="${new URL(WHOLE, import.meta.url).pathname}"]`);
+if (HANDOVER) SHARED[RUNNING] = null;
+const HANDED = SHARED[RUNNING] === null;
+/** @type {boolean} */
+const ALONE =
+  !HANDOVER &&
+  !SHARED[RUNNING] &&
+  !!(SHARED[RUNNING] = {
+    keep,
+    /** @returns {Promise<void>} */
+    get ready() {
+      return ready;
+    },
+  });
 
 // Trusted Types (the CSP's `require-trusted-types-for 'script'`, `trusted-types corten`): markup and
 // the worker's URL reach the DOM only through this policy, which only this module holds, so it
@@ -143,7 +170,9 @@ const untilRetry = (name) => Math.max(0, (failed.get(name)?.[1] ?? 0) - performa
 
 /** Modules the first page loads with its own module scripts, until they arrive. @type {Map<string, () => void>} */
 const arriving = new Map();
-let contentLoaded = false;
+// Handed the page by the handlers runtime, which it loaded after the page's modules ran: each is
+// imported the usual way (no request: the browser has it), as their events are past.
+let contentLoaded = HANDED;
 if (ALONE) document.addEventListener("DOMContentLoaded", () => {
   contentLoaded = true;
   // A module script that failed or never arrived: imported the usual way instead.
@@ -415,6 +444,8 @@ let running = null;
  * @returns {T}
  */
 export function keep(init) {
+  const other = SHARED[RUNNING];
+  if (!ALONE && other) return other.keep(init);
   if (!running) throw new Error("corten: keep() outside a handler");
   const root = scopeOf(running[0], running[1].home);
   if (states.has(root)) return /** @type {T} */ (states.get(root));
@@ -3867,8 +3898,14 @@ if (FULL && ALONE) {
   if (metas.querySelector("[data-corten-part]")) readParts();
 }
 
-/** Resolves once the script modules the first page's handlers use are imported. */
-export const ready = Promise.all(loading.values()).then(() => undefined);
+/**
+ * Resolves once the script modules the first page's handlers use are imported: the running
+ * runtime's, in a build that runs nothing.
+ */
+/** @type {Promise<void>} */
+export const ready = ALONE
+  ? Promise.all(loading.values()).then(() => undefined)
+  : (HANDOVER ? import(WHOLE) : Promise.resolve()).then(() => SHARED[RUNNING]?.ready);
 
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.

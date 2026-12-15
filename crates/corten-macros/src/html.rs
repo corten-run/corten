@@ -2923,7 +2923,7 @@ impl Gen {
         // Only the whole runtime streams into it, so a page that says `<Corten handlers />` and
         // draws one gets that runtime (docs/design.md#choice-runtime-per-page).
         if name.eq_ignore_ascii_case("corten-live") {
-            self.out.extend(q("::corten::view::__private::drew_whole(\"a <corten-live>\");", &[]));
+            self.out.extend(q("::corten::view::__private::drew_whole(::corten::view::__private::Drew::Live);", &[]));
         }
         self.text.push('<');
         self.text.push_str(name);

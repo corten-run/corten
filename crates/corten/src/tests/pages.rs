@@ -735,7 +735,11 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     // It imports the page's runtime by its URL, as there is no import map to name it.
     assert!(script.contains(&format!(r#"import {{ ready }} from "{}";"#, crate::runtime_path())), "{script}");
     // And the runtime's modules it imports, as written.
-    for (path, export) in [("/corten/on.js", "export function parseOn("), ("/corten/field.js", "export function field(")] {
+    for (path, export) in [
+        ("/corten/on.js", "export function parseOn("),
+        ("/corten/field.js", "export function field("),
+        ("/corten/marks.js", "export const WHOLE_ONLY ="),
+    ] {
         let (status, headers, script) = call_with(router.clone(), "GET", path, None, None).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(headers["content-type"], "text/javascript; charset=utf-8", "{path}");
@@ -745,7 +749,7 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     let prod = App::new(Routes::from(failing())).dev(false).router();
     let (_, _, body) = call(prod.clone(), "GET", None).await;
     assert!(!body.contains("database") && !body.contains("corten-dev"));
-    for path in ["/corten/dev", "/corten/dev.js", "/corten/on.js", "/corten/field.js"] {
+    for path in ["/corten/dev", "/corten/dev.js", "/corten/on.js", "/corten/field.js", "/corten/marks.js"] {
         let (status, _, _) = call_with(prod.clone(), "GET", path, None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }

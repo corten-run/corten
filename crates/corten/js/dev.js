@@ -4,6 +4,7 @@
 import { ready } from "corten";
 import { LISTED, field, formOf, why } from "./field.js";
 import { parseOn } from "./on.js";
+import { WHOLE_ONLY } from "./marks.js";
 /** @import { Arg } from "./on.js" */
 // Served without bundling: use the prototypes here too, without another dev-only module.
 const own = Element.prototype;
@@ -397,16 +398,19 @@ function fields(root) {
 
 // A page that says `<Corten handlers />` loads the handlers runtime, which has no navigation, form
 // submits, live fragments or part reads: its links and forms work as plain HTML, and the server
-// gives it the whole runtime when what it renders needs that. These warn of what has no plain HTML
-// to fall back to there that the server did not see (a script drew it, or raw HTML or an app's own
-// `Attrs` wrote it), and of a script that loads the whole runtime beside it, which then does
-// nothing.
-const HANDLERS = [...document.querySelectorAll('script[type="module"][src]')].some((script) =>
+// gives it the whole runtime when what it renders needs that. The handlers runtime hands the page
+// to the whole runtime when, as it starts, the page has a mark only that one acts on (marks.js),
+// which costs the page a second runtime; these say so, and warn of such a mark a script draws later,
+// which nothing then acts on, and of a script that loads the whole runtime beside the handlers
+// runtime, which runs nothing there.
+/** Whether this page says `<Corten handlers />`. */
+const SAYS_HANDLERS = [...document.querySelectorAll('script[type="module"][src]')].some((script) =>
   /^\/corten\/[^/]+\/handlers\.js$/.test(new URL(/** @type {HTMLScriptElement} */ (script).src).pathname),
 );
+/** Whether the handlers runtime runs it: these checks are linked to the runtime that loaded them. */
+const HANDLERS = new URL(import.meta.url).pathname === "/corten/handlers-dev.js";
 /** Each element reported once. @type {WeakSet<Element>} */
 const drawnWhole = new WeakSet();
-const WHOLE_ONLY = "corten-live,[data-corten-read-again],[data-corten-read-now]";
 
 /**
  * Warns of each `<corten-live>` or part to read again in or at `root` on a page that loads the
@@ -426,9 +430,12 @@ if (HANDLERS) {
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       if (!/^\/corten\/[^/]+\/corten\.js$/.test(new URL(entry.name).pathname)) continue;
-      console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}), which does nothing beside it: link the script with req.asset, which gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
+      console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}), which runs nothing beside it (its keep() and ready are the handlers runtime's): link the script with req.asset, which gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
     }
   }).observe({ type: "resource", buffered: true });
+} else {
+  const mark = SAYS_HANDLERS && document.querySelector(WHOLE_ONLY);
+  if (mark) console.warn(`corten: this page says <Corten handlers />, and the handlers runtime loaded the whole runtime as well and handed the page to it, a second request, as the page has ${labelOf(mark)}, which only the whole runtime acts on and the server did not see as it rendered the page (raw HTML, an app's own Attrs or a component's own attribute wrote it): render it with html!, which gives the page the whole runtime alone, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, mark);
 }
 /** @param {Element} root */
 function checkAll(root) {

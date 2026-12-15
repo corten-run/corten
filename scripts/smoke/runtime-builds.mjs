@@ -6,8 +6,12 @@ import { base, check, withPage } from "./helpers.mjs";
  * a module beside its script work, under the page's CSP, and it cannot reach the rest, which it
  * never fetches. Its links and forms, written with it or made by a script, do what the browser
  * does without the runtime: a whole page load or a document submit. A second build of the runtime
- * a script loads beside the first does nothing. A page with a form that says `<Corten />` gets the
- * whole runtime, which takes a form a script submits in the very turn it joins the page.
+ * a script loads beside the first runs nothing, and its `keep()` and `ready` are the first's. A
+ * mark only the whole runtime acts on that the server did not see (a component's own attribute,
+ * raw HTML) has the handlers runtime hand the page to the whole one, and an inline script that
+ * imports the handlers runtime on a page that loads the whole one works before or after it. A page
+ * with a form that says `<Corten />` gets the whole runtime, which takes a form a script submits in
+ * the very turn it joins the page.
  * @param {import("@playwright/test").Browser} browser
  */
 export async function runtimeBuilds(browser) {
@@ -59,16 +63,24 @@ export async function runtimeBuilds(browser) {
       reach.exports === "keep,ready" && reach.live,
       JSON.stringify(reach),
     );
-    // A script that loads the whole runtime as well: it does nothing beside the one already there.
+    // A script that loads the whole runtime as well: it runs nothing beside the one already there,
+    // and its keep() and ready are that one's.
     const second = await page.evaluate(async () => {
       const handlers = /** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src;
-      await import(handlers.replace(/handlers\.js$/, "corten.js"));
+      const whole = await import(handlers.replace(/handlers\.js$/, "corten.js"));
+      await whole.ready;
+      Object.assign(globalThis, { cortenOther: whole });
       const add = /** @type {HTMLButtonElement} */ (document.querySelector("main button"));
       add.click();
       await new Promise((resolve) => setTimeout(resolve, 50));
-      return { live: customElements.get("corten-live") === undefined, count: document.querySelector("output")?.textContent };
+      const count = /** @type {HTMLOutputElement} */ (document.querySelector("output"));
+      return { live: customElements.get("corten-live") === undefined, count: count.textContent, same: count.dataset.same };
     });
-    check("a second runtime a script loads beside it does nothing", second.live && second.count === "3", JSON.stringify(second));
+    check(
+      "a second runtime a script loads beside it runs nothing, and its keep() and ready are the first's",
+      second.live && second.count === "3" && second.same === "true",
+      JSON.stringify(second),
+    );
     check("the page's CSP allows its runtime and its scripts", problems.length === 0, problems.join("; "));
     // Its own link and form, and a form a script makes and submits as it joins the page, are the
     // browser's: a whole page load.
@@ -100,6 +112,7 @@ export async function runtimeBuilds(browser) {
     );
     check("a form a script submits there loads its answer as a page, as without the runtime", made === "document corten: -", made);
   });
+  await handedOver(browser);
   await withPage(browser, "whole runtime with a form", async (page) => {
     /** @type {string[]} */
     const scripts = [];
@@ -138,4 +151,91 @@ export async function runtimeBuilds(browser) {
     );
     check("neither runtime reports an error there, nor does the page's CSP", problems.length === 0, problems.join("; "));
   });
+}
+
+/**
+ * A mark only the whole runtime acts on that the server did not see as it rendered a page that
+ * says `<Corten handlers />` (a component's own `data-corten-read-again`, a `<corten-live>` written
+ * as raw HTML): the handlers runtime finds it as it starts and hands the page to the whole runtime,
+ * which acts on it, and the page's handlers keep working. And an inline script that imports the
+ * handlers runtime by its URL on a page given the whole runtime (a live fragment it draws), run after
+ * that runtime or before it:
+ * either way the whole runtime runs the page, and the script's `keep()` and `ready` are its.
+ * @param {import("@playwright/test").Browser} browser
+ */
+async function handedOver(browser) {
+  /**
+   * Opens `query` on the handlers page and waits for the page's own runtime's `ready`.
+   * @param {import("@playwright/test").Page} page @param {string} query
+   */
+  const open = async (page, query) => {
+    /** @type {string[]} */
+    const scripts = [];
+    /** @type {string[]} */
+    const problems = [];
+    page.on("request", (r) => r.resourceType() === "script" && scripts.push(new URL(r.url()).pathname));
+    page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
+    page.on("pageerror", (e) => problems.push(String(e).slice(0, 200)));
+    await page.goto(`${base}/smoke/handlers?${query}`);
+    await page.waitForFunction(() => customElements.get("corten-live") !== undefined, null, { timeout: 5000 }).catch(() => null);
+    const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers)\.js$/.test(path)).map((path) => path.split("/").pop());
+    return { runtimes: runtimes.sort().join(), problems };
+  };
+  /** @param {import("@playwright/test").Page} page */
+  const bumped = async (page) => {
+    await page.getByRole("button", { name: "Add" }).click();
+    await page.getByRole("button", { name: "Add" }).click();
+    await page.waitForFunction(() => document.querySelector("output")?.textContent === "2", null, { timeout: 5000 }).catch(() => null);
+    return page.evaluate(() => {
+      const count = /** @type {HTMLOutputElement} */ (document.querySelector("output"));
+      return { count: count.textContent, same: count.dataset.same ?? "-", rows: [...document.querySelectorAll("main li")].length };
+    });
+  };
+  await withPage(browser, "handed over: a component's own read-again mark", async (page) => {
+    const opened = await open(page, "again=true");
+    check(
+      "a handlers page with a component's own data-corten-read-again loads the whole runtime after the handlers one, which hands the page to it",
+      opened.runtimes === "corten.js,handlers.js",
+      opened.runtimes || "no runtime",
+    );
+    // Before the page is read again (in two seconds), which draws it anew.
+    await page.getByRole("button", { name: "Add" }).click();
+    const count = await page.locator("main output").first().textContent();
+    check("its handler runs there", count === "1", `${count}; ${opened.problems.join("; ")}`);
+    const read = await page.waitForRequest((r) => r.resourceType() === "fetch" && new URL(r.url()).searchParams.get("again") === "true", { timeout: 5000 }).catch(() => null);
+    check("the whole runtime reads the page again, as the mark asks", read !== null, read ? read.url() : "no read");
+    check("neither runtime reports an error there, nor does the page's CSP", opened.problems.length === 0, opened.problems.join("; "));
+  });
+  await withPage(browser, "handed over: raw <corten-live>", async (page) => {
+    const live = page.waitForRequest((r) => new URL(r.url()).pathname === "/live/trades", { timeout: 5000 }).catch(() => null);
+    const opened = await open(page, "live=true");
+    check(
+      "a handlers page with a <corten-live> written as raw HTML loads the whole runtime after the handlers one, which hands the page to it",
+      opened.runtimes === "corten.js,handlers.js",
+      opened.runtimes || "no runtime",
+    );
+    const streamed = await live;
+    check("the whole runtime opens the live fragment's stream", streamed !== null, streamed ? streamed.url() : "no stream");
+    const drawn = await bumped(page);
+    check("its handlers keep their state there", drawn.count === "2" && drawn.rows === 3, JSON.stringify(drawn));
+    check("neither runtime reports an error there, nor does the page's CSP", opened.problems.length === 0, opened.problems.join("; "));
+  });
+  for (const [order, query] of [["after", "whole=true&inline=true"], ["before", "whole=true&inline=true&first=true"]]) {
+    await withPage(browser, `inline script with the handlers runtime ${order} the whole one`, async (page) => {
+      const opened = await open(page, query);
+      await page.waitForFunction(() => document.documentElement.hasAttribute("data-other-ready"), null, { timeout: 5000 }).catch(() => null);
+      const state = await page.evaluate(() => ({
+        ready: document.documentElement.hasAttribute("data-other-ready"),
+        live: customElements.get("corten-live") !== undefined,
+      }));
+      check(
+        `an inline script that imports the handlers runtime ${order} the runtime of a page given the whole one leaves the page to the whole runtime, and its ready resolves`,
+        opened.runtimes === "corten.js,handlers.js" && state.live && state.ready,
+        `${opened.runtimes}; ${JSON.stringify(state)}`,
+      );
+      const drawn = await bumped(page);
+      check(`its keep() is the whole runtime's (${order})`, drawn.count === "2" && drawn.same === "true", JSON.stringify(drawn));
+      check(`neither runtime reports an error there, nor does the page's CSP (${order})`, opened.problems.length === 0, opened.problems.join("; "));
+    });
+  }
 }
