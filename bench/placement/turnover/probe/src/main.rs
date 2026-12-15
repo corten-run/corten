@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("multiworker unavailable: expected two server CPUs".into());
     }
     #[cfg(per_core_sockets)]
-    let app = App::new(url::router()).dev(false).per_core_sockets();
+    let app = App::new(url::router()).dev(false).per_core_sockets(true);
     #[cfg(not(per_core_sockets))]
     let app = App::new(url::router()).dev(false).per_core();
     eprintln!("ACCEPT {}", if cfg!(per_core_sockets) { "per_core_sockets" } else { "per_core" });
