@@ -14978,9 +14978,13 @@ rules something out.
     those names replaced by the module's URL: the runtime's own versioned URL, and the others
     relative to the script, since the assets' version is in its URL already. `App` does it once
     at startup for every module it serves (the components' scripts and any `.js` or `.mjs` in the
-    static directory), and `script::link` does it for an app that builds its files another way.
-    Only a specifier written as a string after `from`, `import` or `import(` is a name to replace;
-    one a script computes is not, and fails in the browser as a bare name does.
+    static directory; one at the top names its neighbours `./`), and `script::link` does it for an
+    app that builds its files another way. Only a specifier written as a string after `from`,
+    `import` or `import(` is a name to replace; one a script computes is not, and fails in the
+    browser as a bare name does, so `App` warns at startup about a served module that still names
+    one in a string. A page then has no inline script of Corten's unless the app's policy lets
+    scripts load from another host: such a page carries one, the `default` Trusted Types policy
+    that checks those URLs, allowed by its hash.
 
     The standard for naming modules this way is the import map (HTML, `<script type="importmap">`),
     which pages carried until this Choice. It does not fit because a browser reads an import map
@@ -15001,9 +15005,17 @@ rules something out.
     its name, a few bytes more in a file the browser caches for a release. Startup scans each
     module's text once (not measured; one pass over bytes the server already holds). A served
     script differs from its source where it names a module: a debugger shows the URL where the
-    source has the name. Code Corten does not serve (a layout's inline script under a nonce, a
-    console's) cannot import `corten` by name; it imports the runtime's URL,
-    `corten::runtime_path()`.
+    source has the name. Code Corten does not serve as an asset (a layout's inline script under a
+    nonce, JavaScript a handler or a relay answers, a console's) is not linked and cannot import
+    `corten` by name; it imports the runtime's URL, `corten::runtime_path()`. Corten's other
+    modules (`corten/keys`, `corten/read`) have no public URL for such code: it imports them
+    through a served script. During a rolling deploy, a script one version's page imports late
+    from the other version's server names the other version's runtime, so the page loads a second
+    runtime or gets a 404 for it, where the map had kept it on its own runtime; a navigation meets
+    the new shell key and loads the whole page, which leaves only late imports of an open page
+    while both versions answer (`assets.rs`, the module's documentation). The pages' shared state,
+    which every page render reads, loses the map's string: `size_of` 472 bytes to 448 on 64-bit,
+    with the default features and with all of them.
 
     Not chosen: keeping the map and naming its hash (the policy outside the app still refuses
     it); a nonce on the map (it makes every page's policy differ, so a cached page's would not
@@ -15015,14 +15027,16 @@ rules something out.
     114, 33 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
     markers; the hosted Request Cost plan on the same two, under callgrind, three windows a side:
     `page` 28,525 to 28,445 instructions a request, `page-browser` 209,265 to 206,142, 80 of 109
-    cases down, none up by more than 0.15% and no allocations up; js-framework-benchmark's CSP check, in Chrome
+    cases down, none up by more than 0.15% and no allocations up; `size_of` of the pages' shared
+    state on `248c6e9059` and `b1ac15a843`, on x86-64 Linux: 472 bytes and 448; js-framework-benchmark's CSP check, in Chrome
     159.0.8154.58 on 2026-12-15: the keyed Corten entry served this way loads, adds 1,000 rows and
     reports no violation, and the same entry with the import map reports one and adds none);
     platform (browsers
     resolve a relative or absolute module URL without a map; an import map with `src` is not
     supported); reasoned (only a string after `from`, `import` or `import(` names a module, which
     the scanner tells from a string, a comment, a template or a regular expression); value
-    (a strict policy passes, Values 1 and 2; no new format, [Rule 10](#rule-standard-formats)).
+    (a strict `script-src 'self'` passes for an app that loads no script from another host, Values
+    1 and 2; no new format, [Rule 10](#rule-standard-formats)).
 
     Revisit when: browsers load an external import map (`<script type="importmap" src>`), or a
     header can carry one, so a map is no inline script; then the standard fits again.

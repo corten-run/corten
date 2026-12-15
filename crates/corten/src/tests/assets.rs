@@ -1290,3 +1290,22 @@ async fn a_refused_write_s_error_page_names_the_app_s_static_files() {
     assert!(version.len() == 12 && version.bytes().all(|b| b.is_ascii_hexdigit()), "{href}: {page}");
     assert!(page.contains("<main>403</main>"), "{page}");
 }
+
+/// A served module that names one of Corten's modules in a string the linker did not take for an
+/// import (here a computed one) is named at startup: the browser would refuse it with no import
+/// map. A linked module, and a name only in a comment, say nothing.
+#[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
+#[test]
+fn startup_warns_about_a_module_that_still_names_corten_after_linking() {
+    use bytes::Bytes;
+    let lines = Lines(Default::default());
+    let _guard = log_to(&lines);
+    let files = vec![
+        ("linked.js".to_string(), Bytes::from_static(b"import \"corten/events\";\n// import \"corten\"\n")),
+        ("late.js".to_string(), Bytes::from_static(b"const name = \"corten/views\";\nexport const views = () => import(name);\n")),
+    ];
+    crate::assets::Assets::build_with(files, &[], &[], "/assets").unwrap();
+    let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("late.js still names \"corten/views\" in a string after its imports were linked"), "{logged}");
+    assert!(!logged.contains("linked.js"), "{logged}");
+}
