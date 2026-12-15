@@ -2,8 +2,8 @@
 # verify.sh <work dir> <out dir>: before anything is measured, every placement build.sh made
 # answers the workload's request as its side's unpadded binary does (the placement plan's first
 # point, CONTRIBUTING.md, Pull requests, item 2). run.sh runs it first.
-#   1. The base's unpadded binary is started twice and its answer's headers kept from each start
-#      (<out dir>/start-1.raw-headers, start-2.raw-headers), each answer taken by curl under
+#   1. The base's unpadded binary is started twice. Both starts must repeat the raw body
+#      (<out dir>/start-1.body, start-2.body), each answer taken by curl under
 #      answers.mjs, with the request turns.sh's comparison sends (Host and the plan's header lines,
 #      curl's own Accept and User-Agent left out), and of the plan's status, or it is no evidence
 #      and fails verify.sh: every header the
@@ -132,7 +132,7 @@ for s in 1 2; do
     until curl --disable --noproxy '*' -s --max-time 1 -o /dev/null http://127.0.0.1:18083/ </dev/null 3>&-; do
         i=$((i + 1)); [ $i -lt 100 ] || { echo "verify: nothing answers on 18083" >&2; exit 1; }; sleep 0.1 3>&-
     done
-    # SHA-256 of the headers (wire: the ordered headers and raw body digests).
+    # One seal per start, binding the headers and raw body at each position.
     if [ "$wire" = yes ]; then
         sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
     elif [ -n "${PLACEMENT_PLAN:-}" ]; then

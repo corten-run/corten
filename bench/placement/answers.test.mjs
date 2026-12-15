@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
-import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, sha256, turn } from "./answers.mjs";
+import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, replayStarts, sha256, turn } from "./answers.mjs";
 import { problems as maskProblems, starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
 import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
@@ -188,7 +188,14 @@ test("only different executable digests allow different shell keys for GET or a 
       const bytes = document(firstKey);
       assert.ok(diff.includes(sha256(request ? `${bytes.length}\n${bytes}`.repeat(2) : bytes)));
     }
-    assert.equal((await compared(ports, { dir, request, binaries: [a, b] })).outcome, "same");
+    const result = await compared(ports, { dir, request, binaries: [a, b] });
+    assert.equal(result.outcome, "same");
+    writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+    const replay = () => checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`,
+      "turns: plain", ["same"], request && wireProof(request), { status: 200 });
+    assert.equal(replay().outcome, "same");
+    writeFileSync(join(dir, request ? "A-again.2.body" : "A-again.body"), document(nextKey));
+    assert.throws(replay, /repeat seal/);
     const body = document(placeholder), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
     const digest = sha256(bytes).slice(0, 16);
     assert.equal(readFileSync(join(dir, "bodies.txt"), "utf8"), `body ${bytes.length} bytes as received, sha256 ${digest} A and ${digest} B\n`);
@@ -505,6 +512,52 @@ test("the final response is its block alone: a line inside it that reads like a 
   assert.ok(kept.startsWith("HTTP/1.1 200 OK\nage: <masked>\n") && kept.endsWith("\n\nAge: 9\n"), kept);
 });
 
+test("GET starts compare raw bodies at capture and replay, and seal both originals", LINUX, async t => {
+  const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua"), cli = join(here, "answers.mjs");
+  const w = { name: "plain", request: { path: "/page", headers: [] }, status: 200, mask: [] };
+  const run = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
+  writeFileSync(plan, JSON.stringify({ workloads: [w] }));
+  writeFileSync(script, requestScript(w.request));
+  const at = join(dir, "verify");
+  mkdirSync(at);
+  const start = async (i, body) => {
+    const s = await raw("HTTP/1.1 200 OK\r\n" + shell(firstKey), body);
+    t.after(s.close);
+    const prefix = join(at, `start-${i}`);
+    const args = [cli, "start-get", "verify", String(s.port), plan, w.name, script, prefix];
+    const sum = await new Promise((resolve, reject) => execFile(process.execPath, args, (e, out) => e ? reject(e) : resolve(out.trim())));
+    return [`${prefix}.raw-headers`, sum];
+  };
+  const a = await start(1, "\xff\0"), b = await start(2, "\xff\0"), c = await start(3, "\xfe\0");
+  const check = other => spawnSync(process.execPath, [cli, "starts-get", "verify", plan, w.name, script, ...a, ...other, run], { encoding: "utf8" });
+  const pass = check(b);
+  assert.equal(pass.status, 0, pass.stderr);
+  const replay = text => {
+    writeFileSync(join(at, "starts.txt"), text);
+    writeFileSync(join(dir, "verify.log"), text);
+    replayStarts(dir, w, null, run);
+  };
+  replay(pass.stdout);
+  const fail = check(c);
+  assert.equal(fail.status, 1, fail.stdout);
+  assert.match(fail.stderr, /two starts differ in their raw bodies/);
+  writeFileSync(join(at, "start-2.body"), Buffer.from([254, 0]));
+  assert.throws(() => replay(pass.stdout.replace(b[1] + "\n", c[1] + "\n")), /two starts differ in their raw bodies/);
+  writeFileSync(join(at, "start-1.body"), Buffer.from([254, 0]));
+  assert.throws(() => replay(pass.stdout), /its start recorded/);
+  assert.match(check(b).stderr, /its start recorded/);
+});
+
+function getSlot(prefix, raw) {
+  const file = `${prefix}.raw-headers`;
+  if (raw !== undefined) {
+    writeFileSync(file, raw);
+    writeFileSync(`${prefix}.body`, "");
+  }
+  const digest = ext => sha256(readFileSync(`${prefix}.${ext}`));
+  return [file, sha256(digest("raw-headers") + digest("body"))];
+}
+
 test("two GET starts require the same raw key or no key even without a mask", () => {
   const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua");
   const request = { path: "/page", headers: [] };
@@ -512,9 +565,7 @@ test("two GET starts require the same raw key or no key even without a mask", ()
   writeFileSync(script, requestScript(request));
   const check = (one, two) => {
     const slots = [one, two].flatMap((key, i) => {
-      const file = join(dir, `start-${i}.raw-headers`), raw = "HTTP/1.1 200 OK\r\n" + (key ? shell(key) : "") + "\r\n";
-      writeFileSync(file, raw);
-      return [file, sha256(raw)];
+      return getSlot(join(dir, `start-${i}`), "HTTP/1.1 200 OK\r\n" + (key ? shell(key) : "") + "\r\n");
     });
     return spawnSync(process.execPath, [join(here, "answers.mjs"), "starts-get", "verify", plan, "plain", script, ...slots], { encoding: "utf8" });
   };
@@ -539,7 +590,7 @@ test("GET startup refuses duplicate, malformed and folded shell headers at captu
     const capture = await new Promise(done => execFile(process.execPath, args, (e, out, err) => done({ status: e?.code ?? 0, err })));
     assert.equal(capture.status, 1);
     assert.match(capture.err, /corten-shell/);
-    const file = `${prefix}.raw-headers`, slot = [file, sha256(readFileSync(file))];
+    const slot = getSlot(prefix);
     const replay = spawnSync(process.execPath, [cli, "starts-get", "verify", plan, "plain", script, ...slot, ...slot], { encoding: "utf8" });
     assert.equal(replay.status, 1);
     assert.match(replay.stderr, /corten-shell/);
@@ -550,8 +601,8 @@ test("two starts' proof of the mask reads each start's final response alone: an 
   const dir = fresh(), mask = join(dir, "mask.json"), early = (n, last = "") => `HTTP/1.1 103 Early Hints\r\nAge: ${n}\r\n\r\nHTTP/1.1 200 OK\r\n${last}content-type: text/plain\r\n\r\n`;
   writeFileSync(mask, JSON.stringify([{ header: "age", range: [0, 3] }]));
   const starts = (one, two) => {
-    for (const [f, text] of [["start-1", one], ["start-2", two]]) { rmSync(join(dir, f), { force: true }); writeFileSync(join(dir, f), text); }
-    return spawnSync(process.execPath, [join(here, "answers.mjs"), "starts", "verify", mask, join(dir, "start-1"), sha256(one), join(dir, "start-2"), sha256(two)], { encoding: "utf8" });
+    const slots = [one, two].flatMap((raw, i) => getSlot(join(dir, `start-${i}`), raw));
+    return spawnSync(process.execPath, [join(here, "answers.mjs"), "starts", "verify", mask, ...slots], { encoding: "utf8" });
   };
   const no = starts(early(1), early(2));
   assert.equal(no.status, 1, no.stdout);
@@ -603,7 +654,7 @@ test("the final response's status is the answer's, an interim 1xx's header lines
   assert.ok(no.stderr.includes("verify: HTTP/1.1 503 Service Unavailable on "), no.stderr);
   const yes = await start(ok.port, "200", "start-ok");
   assert.equal(yes.status, 0, yes.stderr);
-  assert.equal(yes.stdout, `${sha256(readFileSync(join(dir, "start-ok.raw-headers")))}\n`);
+  assert.equal(yes.stdout, `${getSlot(join(dir, "start-ok"))[1]}\n`);
 });
 
 test("a diff that stalls is gone within its own bound after the timeout around answers.mjs has stopped it", LINUX, async (t) => {
@@ -673,7 +724,8 @@ test("a comparison takes every fact from the answers curl wrote, once each: the 
   assert.equal(bodies, `body 4 bytes as received, sha256 ${sha256("aaaa").slice(0, 16)} A and ${sha256("bbbb").slice(0, 16)} B\n`);
   assert.deepEqual(["A", "A-again", "B"].map((x) => readFileSync(join(dir, `${x}.body`), "utf8")), ["aaaa", "aaaa", "bbbb"]);
   assert.equal(sha256(readFileSync(join(dir, "handoff.json"))), r.seal);
-  assert.equal(readFileSync(join(dir, "handoff.json"), "utf8"), `${JSON.stringify({ outcome: "differ", diff: sha256(diff), bodies: sha256(bodies) })}\n`);
+  const repeat = [[sha256("aaaa")], [sha256("aaaa")]];
+  assert.equal(readFileSync(join(dir, "handoff.json"), "utf8"), `${JSON.stringify({ outcome: "differ", diff: sha256(diff), bodies: sha256(bodies), repeat })}\n`);
   assert.equal(Buffer.concat(said.map((x) => Buffer.from(x))).toString(), diff);
   // The difference is the system diff's, of the masked headers' files.
   assert.equal(diff.slice(0, diff.indexOf("bodies differ")), spawnSync("diff", [join(dir, "A.headers"), join(dir, "B.headers")], { encoding: "utf8" }).stdout);
@@ -778,6 +830,24 @@ function sealed({ outcome = "same", diff = "", bodies = `body 4 bytes as receive
   writeFileSync(join(dir, "handoff.json"), seal);
   return { dir, log: `answers: same\nturns: plain: handoff sha256 ${sha256(seal)}\n` };
 }
+
+test("replay checks the raw A and A-again bodies against each other and the handoff", () => {
+  const a = sha256("aaaa"), b = sha256("bbbb");
+  const verify = (repeat, first, again) => {
+    const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
+    writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
+    writeFileSync(join(s.dir, "A.body"), first);
+    writeFileSync(join(s.dir, "A-again.body"), again);
+    return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
+  };
+  assert.equal(verify(undefined, "aaaa", "bbbb").outcome, "same"); // Historical handoff.
+  assert.equal(verify([[a], [a]], "aaaa", "aaaa").outcome, "same");
+  assert.throws(() => verify([[a], [a]], "aaaa", "bbbb"), /repeat/);
+  assert.throws(() => verify([[a], [b]], "aaaa", "bbbb"), /repeat/);
+  assert.throws(() => verify([[a], [a]], "bbbb", "bbbb"), /repeat/);
+  for (const malformed of [null, [], [[a]], [[a], [a, b]]])
+    assert.throws(() => verify(malformed, "aaaa", "aaaa"), /repeat/);
+});
 
 test("a handoff binds the outcome, diff.txt and bodies.txt: a regular file put in place of any of them, or another outcome, is refused", () => {
   const ok = sealed(), one = "1".repeat(16);
@@ -893,10 +963,31 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
   }
 });
 
-test("a compared 304 workload's own capture produces a replayable empty-body seal", LINUX, async t => {
-  const s = await batchServer(t, socket => socket.end("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n"), REVALIDATE);
+test("replay checks the two sealed 304 keys, not Date or the other binary's key", () => {
+  const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
+  const verify = (key, repeat) => {
+    const heads = [firstKey, key, nextKey].map((k, i) =>
+      `HTTP/1.1 304 Not Modified\r\nDate: Mon, 14 Dec 2026 00:00:0${i} GMT\r\n${k ? shell(k) : ""}\r\n`);
+    const s = sealed({ bodies: `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`,
+      form: h => JSON.stringify({ ...h, wire, headers304: heads.map(sha256), repeat }) + "\n" });
+    for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
+    writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
+    return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
+  };
+  const pair = key => [[sha256(firstKey)], [sha256(key)]];
+  assert.equal(verify(nextKey, undefined).outcome, "same"); // Historical handoff.
+  assert.equal(verify(firstKey, pair(firstKey)).outcome, "same");
+  for (const key of [nextKey, ""]) {
+    assert.throws(() => verify(key, pair(firstKey)), /repeat/);
+    assert.throws(() => verify(key, pair(key)), /repeat/);
+  }
+});
+
+for (const key of ["", firstKey]) test(`a captured 304 seals the repeat ${key ? "with" : "without"} a shell key`, LINUX, async t => {
+  const s = await batchServer(t, socket => socket.end(`HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n${key ? shell(key) : ""}\r\n`), REVALIDATE);
   const dir = fresh(), ports = [s.port, s.port];
   const result = await compare({ dir, ports, request: REVALIDATE, status: 304, mask: [], say: () => {} });
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "handoff.json"))).repeat, [[sha256(key)], [sha256(key)]]);
   writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
   const h = checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`, "turns: plain", ["same"], wireProof(REVALIDATE), { status: 304 });
   assert.equal(h.bodies.bytes, 0);

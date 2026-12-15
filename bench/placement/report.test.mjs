@@ -896,9 +896,11 @@ test("new known GET reports require post-stop answer and mask seals but historic
   let starts;
   const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
-    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${hash(one)} ${hash(two)}\n`;
+    const sum = raw => hash(hash(raw) + hash("ok"));
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
     put(join("verify", "start-2.raw-headers"), head2);
+    for (const i of [1, 2]) put(join("verify", `start-${i}.body`), "ok");
     put(join("verify", "starts.txt"), starts(head1, head2));
     put("verify.log", starts(head1, head2));
     for (const s of r.schedule) {
@@ -941,6 +943,7 @@ test("new known GET reports require post-stop answer and mask seals but historic
   tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
   const maskProof = join("verify", "starts.txt");
   tamper(maskProof, "", "not the ordered mask proof");
+  tamper(join("verify", "start-2.body"), "no", "its start recorded");
   const headerFile = join("verify", "start-2.raw-headers");
   for (const [second, run, message] of [
     [head1, runId, "two starts"],

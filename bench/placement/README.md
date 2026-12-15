@@ -136,12 +136,18 @@ of one binary answer alike, `bodies.txt` uses the marker for the separate check 
 other placements: even when base and head are identical, the pads differ.
 
 Raw captures stay intact. At capture, A and A-again must have identical raw bodies
-and the same original key. Replay checks their sealed verdict, not that equality again.
-The key must stay fixed within each batch. Startup requires the same key or no key
-on both starts of one binary, even without a mask. The report rechecks this proof
-only for masked workloads with a wire or sealed GET proof.
-Ordinary GET starts bind only headers; wire starts also bind raw bodies by position.
-See [#3354 The placement kit's GET starts compare headers only, and replay trusts capture for A and A-again being equal](https://github.com/corten-run/corten/issues/3354).
+and the same original key. The key must stay fixed within each batch. New handoffs
+seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
+seal the two shell keys instead (the digest of empty bytes for an absent key).
+Replay checks that the digests agree and match the saved bodies or 304 headers.
+Older handoffs without `repeat` still rely on capture for that equality.
+
+Both starts of one binary must keep the same key or both omit it, and repeat the
+raw body at each position, even without a mask. For an ordinary GET the start seal
+hashes the two SHA-256s in order, headers then body. The report rechecks both starts
+only for masked workloads with a wire or sealed GET proof. Use the original kit
+for masked GET starts that sealed only the headers.
+
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
 
@@ -530,8 +536,9 @@ step is one of the commands above with its output in the pair's `log/`:
    it opens a port after that check, it is not seen. The start command must be, or exec, the
    server. `turns.sh` prints, after that stop, one line `turns: <workload>: handoff sha256
    <SHA-256>` naming `answers/handoff.json`, which `answers.mjs` wrote with the outcome (the
-   same, as expected, or differ) and the SHA-256s of `diff.txt` and `bodies.txt`, in one form
-   (those three keys in that order, as `JSON.stringify` writes them, and a newline), which is read
+   same, as expected, or differ), the SHA-256s of `diff.txt` and `bodies.txt`, the applicable
+   request and run bindings and the repeat digests, in one form
+   (fixed key order, as `JSON.stringify` writes it, and a newline), which is read
    only when its bytes are exactly that form again, so a key given twice is refused; the trend reads
    the outcome, the difference and the bodies line only from files whose bytes have those
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
@@ -573,8 +580,8 @@ step is one of the commands above with its output in the pair's `log/`:
    from the plan; the measured turns use those verified header lines. The report refuses changed
    saved headers, mask or status before reading counts. For a declared request, new seals
    bind the script, reply count, expected status and mask. For either kind with a mask,
-   replay checks both stopped starts' captured headers against their hashes, the planned
-   status and mask, and the matching record in this run's verification log. Historical known-GET runs
+   replay checks both stopped starts' captured headers and raw bodies against their seals,
+   the planned status and mask, and the matching record in this run's verification log. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
    their existing request-bound proof. These checks detect mismatched evidence; they are not
    signatures or evidence that a wholly rewritten results tree is genuine.
