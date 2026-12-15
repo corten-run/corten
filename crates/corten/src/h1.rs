@@ -1935,6 +1935,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             self.waited = false;
             *turn = 0;
         }
+        crate::time::pump();
         self.lend();
         self.begun = self.mark();
         // final_switch removed both framing fields from a tunnel. Use the same head-only
