@@ -266,6 +266,15 @@ jobs:
             done
             exec /test-out/itempage.test -test.v -test.count=1 -test.timeout=10m -test.paniconexit0
           '
+      # Topcoat's own Rust tests (matched profile, alerts, hosts) build in the app's toolchain
+      # stage; nothing else compiles them, so an unbuilt test would go unnoticed.
+      - name: Test the native Topcoat app
+        if: matrix.app == 'topcoat'
+        timeout-minutes: 20
+        run: |
+          docker build --target tools -t cb-catalog-topcoat-tests bench/fullstack/apps/topcoat
+          docker run --rm --cpus 2 --memory 4g --mount "type=bind,source=$PWD/bench/fullstack/apps/topcoat,target=/src,readonly" \
+            -e CARGO_TARGET_DIR=/tmp/target -w /src cb-catalog-topcoat-tests cargo test --locked
       - name: Test native FastAPI record boundaries
         if: matrix.app == 'fastapi'
         run: |
