@@ -865,6 +865,7 @@ impl Assets {
 
     /// The tag that loads the script module `name`, and whether it (or a module it imports)
     /// imports the typed events and the views.
+    #[cfg(any(debug_assertions, test))]
     pub(crate) fn module(&self, name: &str) -> Option<(&str, bool, bool)> {
         self.module_for(name, crate::script::Runtime::Whole)
     }
