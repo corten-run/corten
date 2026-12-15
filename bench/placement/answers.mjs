@@ -113,7 +113,7 @@ export function regularBytes(file) {
 
 // Only for the kit's text records. Response headers and bodies are raw bytes.
 export function recordText(file, bytes = regularBytes(file)) {
-  if (!isUtf8(bytes) || bytes.includes(0) || bytes.includes("\uFEFF")) refuse(`${file}: expected UTF-8 without a BOM or NUL`);
+  if (!isUtf8(bytes) || bytes.includes(0) || bytes.subarray(0, 3).equals(Buffer.from("\uFEFF"))) refuse(`${file}: expected UTF-8 without a BOM or NUL`);
   return bytes.toString("utf8");
 }
 
@@ -219,7 +219,11 @@ function checkedFinal(raw, body) {
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
 function startManifest(replies, status) {
   const keys = replies.map(({ raw, body }, i) => {
-    try { wireHeaderLines(raw); } catch (e) { refuse(`reply ${i + 1}: ${e.message}`); }
+    if (status === 304 && body.length) refuse(`reply ${i + 1}: start body must be empty for a 304`);
+    try {
+      if (status === 304) notModifiedLine(raw);
+      else wireHeaderLines(raw);
+    } catch (e) { refuse(`reply ${i + 1}: ${e.message}`); }
     const { key, code } = checkedFinal(raw, body);
     if (code !== String(status)) refuse(`reply ${i + 1} does not have the planned status ${status}`);
     return key;

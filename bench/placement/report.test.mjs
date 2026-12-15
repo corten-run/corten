@@ -544,15 +544,16 @@ test("a fixed-class retry requires the complete matching first run and records i
   results({ edit, refused: /needs its first run's results/ });
   const pass = results({ edit: fixed() });
   results({ edit, retryFrom: pass, refused: /A\/A must read "not resolved"/ });
-  const first = results({ edit: fixed(), change: unresolved });
+  const first = freshResults({ edit: fixed(), change: unresolved, runId: RUN });
   results({ edit: (p) => { edit(p); p.workloads[0].seed++; }, retryFrom: first, refused: /match the first run's plan and inputs/ });
-  const retry = results({ edit, retryFrom: first, change: unresolved, runId: "0f8fad5b-d9cb-469f-a165-70867728950f" });
+  const retry = freshResults({ edit, retryFrom: first, change: unresolved });
   const replay = report(retry);
   assert.equal(replay.exit, 0);
   assert.match(replay.md, /K = 35 is the retry size for PR class ordinary \(class K = 23\)/);
   const digest = spawnSync(process.execPath, [join(here, "report.mjs"), "--recompute-digest", first], { encoding: "utf8" });
   assert.equal(digest.status, 0, digest.stderr);
-  assert.deepEqual(replay.json.gated.retryAdmission, { run: RUN, report: digest.stdout.trim() });
+  assert.deepEqual(replay.json.gated.retryAdmission, { run: `sealed-v2-${RUN}`, report: digest.stdout.trim() });
+  assert.equal(recompute(retry).status, 0);
   results({ edit, retryFrom: retry, refused: /A\/A must read "not resolved"/ });
   rmSync(join(first, "change-plain", "p001", "placement.txt"));
   results({ edit, retryFrom: first, refused: /first run must be complete/ });
@@ -1142,8 +1143,10 @@ test("replay checks decoded sizing, phase and retry references and the saved rep
   refusedMarker(dir, file);
   save({ sized: { ...sized, from: [sized.from] } });
   refusedMarker(dir, file);
-  save({ phaseAdmission: { run: other } });
-  refusedMarker(dir, file);
+  for (const run of [other, RUN]) for (const field of ["phaseAdmission", "retryAdmission"]) {
+    save({ [field]: { run } });
+    refusedMarker(dir, file);
+  }
   save({});
   const json = report(dir).json;
   for (const fields of [{ run: sized.from }, { sized: { ...sized, from: other } }, { gated: { retryAdmission: { run: other } } }]) {
@@ -1296,7 +1299,38 @@ test("declarative replay checks the generated script and sealed batch count for 
   has(old.json.refused, "did not seal the declared wire request and reply count");
 });
 
-for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exact 304 report with ${version} seals requires original headers and successful raw turns`, () => {
+// Rebuild both start seals from the supplied captures, independently of the answer handoffs.
+function wireStartPair(put, runId, wire, headers, body = "") {
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  const sums = headers.map((raw, i) => {
+    const prefix = `verify/start-${i + 1}`;
+    const manifest = JSON.stringify([[Buffer.from(raw).toString("base64"), sha(body)]]) + "\n";
+    put(`${prefix}.raw-headers`, raw);
+    put(`${prefix}.body`, body);
+    put(`${prefix}.headers.json`, manifest);
+    return sha(manifest);
+  });
+  const starts = "two starts of base: every header the plan masks differs between them (none masked)\n" +
+    `starts ${runId} ${sha(JSON.stringify(wire))} sha256 ${sums.join(" ")}\n`;
+  put("verify/starts.txt", starts);
+  put("verify.log", starts);
+}
+
+for (const v2 of [false, true]) test(`v${v2 ? 2 : 1} declarative POST preserves interior U+FEFF through planning, report and digest`, () => {
+  const request = { method: "POST", path: "/post", headers: [], body: "pre\uFEFFpost" };
+  const wire = answerProof({ request, status: 200, mask: [] });
+  const raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
+  const { dir } = sealedGet(v2, false, undefined, {
+    edit: p => { p.workloads[0].request = request; },
+    touch: (res, put) => wireStartPair(put, readFileSync(join(res, "run-id"), "utf8").trim(), wire, [raw, raw], "ok"),
+  });
+  const replay = report(dir), digest = recompute(dir);
+  assert.deepEqual([replay.exit, digest.status], [0, 0], replay.md);
+  assert.deepEqual(replay.json.wire, wireProof(request));
+  assert.match(digest.stdout.trim(), /^[0-9a-f]{64}$/);
+});
+
+for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exact 304 report with ${version} seals requires original headers and successful raw turns`, async t => {
   const marked = version !== "legacy", v2 = version.startsWith("v2");
   const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
   const sha = b => createHash("sha256").update(b).digest("hex");
@@ -1323,18 +1357,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   const dir = results({ runId,
     edit: p => { Object.assign(p.workloads[0], { request, status: 304 }); },
     touch: (res, put, r) => {
-      if (v2) {
-        const manifest = JSON.stringify([[Buffer.from(rawHeaders).toString("base64"), sha("")]]) + "\n";
-        for (const i of [1, 2]) {
-          put(`verify/start-${i}.raw-headers`, rawHeaders);
-          put(`verify/start-${i}.body`, "");
-          put(`verify/start-${i}.headers.json`, manifest);
-        }
-        const starts = "two starts of base: every header the plan masks differs between them (none masked)\n" +
-          `starts ${runId} ${sha(JSON.stringify(wire))} sha256 ${sha(manifest)} ${sha(manifest)}\n`;
-        put("verify/starts.txt", starts);
-        put("verify.log", starts);
-      }
+      if (v2) wireStartPair(put, runId, wire, [rawHeaders, rawHeaders]);
       const bins = new Set();
       for (const { comparison, i } of r.schedule) {
         for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
@@ -1374,6 +1397,15 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
   if (v2) {
     assert.equal(recompute(dir).status, 0);
+    const put = (file, bytes) => writeFileSync(join(dir, file), bytes);
+    for (const [label, body, second, why] of [
+      ["identical nonempty bodies", "x", rawHeaders, "must be empty for a 304"],
+      ["second declares Content-Length: 1", "", rawHeaders.replace("ETag:", "Content-Length: 1\r\nETag:"), "nonzero representation length"],
+    ]) await t.test(`resealed 304 starts: ${label}`, () => {
+      wireStartPair(put, runId, wire, [rawHeaders, second], body);
+      refusedMarker(dir, why);
+    });
+    wireStartPair(put, runId, wire, [rawHeaders, rawHeaders]);
     for (const name of ["A", "A-again"]) {
       const file = join(p, "answers", `${name}.body`);
       writeFileSync(file, "x");
@@ -1711,6 +1743,22 @@ test("a dry run says what it is on its page and sizes nothing", () => {
 const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
 /** A plan in two parts: the workload's K is the pilot's to give. */
 const sized = (p) => { p.workloads[0].K = "pilot"; delete p.workloads[0].sizedFrom; };
+
+for (const version of ["bare", "v1"]) {
+  const legacy = options => version === "bare" ? results(options) : sealedGet(false, false, undefined, options).dir;
+  test(`a fresh plan refuses an eligible ${version} retry source before writing work`, () => {
+    const retryFrom = legacy({ edit: fixed(), change: c => c === "aa-plain" ? 0.03 : 0 });
+    assert.equal(report(retryFrom).json.gated.resolution, "not resolved");
+    assert.equal(recompute(retryFrom).status, 0);
+    results({ edit: p => { fixed()(p); p.workloads[0].retry = true; }, retryFrom, refused: /--retry-from.*sealed-v2/ });
+  });
+
+  test(`a fresh plan refuses an eligible ${version} phase source before writing work`, () => {
+    const phaseFrom = phaseSource(legacy);
+    results({ part: "pilot", edit: p => { balanced(p); p.workloads[0].phaseFrom = phaseHash(phaseFrom); },
+      phaseFrom, refused: /--phase-from.*sealed-v2/ });
+  });
+}
 
 test("a fresh plan refuses an eligible legacy sizing pilot before writing work", () => {
   const options = { part: "pilot", edit: sized, change: even() };

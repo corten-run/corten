@@ -145,8 +145,10 @@ The run ID selects the format. New runs use `sealed-v2-`: every verification
 and placement handoff needs this `repeat` proof, as do fresh trend prechecks
 and standalone verification. Replay checks the kit's structured run IDs, not
 words in headers, environment values or other free text. References to other
-parts must use the same generation. A fresh plan takes `--sized-from` only from
-a `sealed-v2-` run, even when a legacy pilot is eligible under its own rules.
+parts must use the same generation. A fresh plan takes `--sized-from`, `--phase-from`
+and `--retry-from` only from `sealed-v2-` runs, even when a legacy source is
+eligible under its own rules. Text records must be valid UTF-8 without a leading
+BOM or NUL bytes. A U+FEFF inside a JSON string is data, not a leading BOM.
 
 Legacy runs keep their original checks. Neither `sealed-v1-` nor bare IDs
 prove raw repeat equality on replay. A wholesale rewrite into legacy form
@@ -157,7 +159,9 @@ Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
 for every `sealed-v2-` workload. For older runs it rechecks captures only for masked
-workloads with a wire or sealed GET proof. The `sealed-v1-` GET seals cover headers only.
+workloads with a wire or sealed GET proof. When replay checks exact 304 starts,
+both bodies must be empty and each header block must pass the same check as at
+capture. The `sealed-v1-` GET seals cover headers only.
 
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
