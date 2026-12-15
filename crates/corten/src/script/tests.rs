@@ -2892,7 +2892,10 @@ fn link_replaces_only_a_string_that_names_a_module() {
         ("import('corten/views').then(f);", "import('./views.js').then(f);"),
         ("import(`corten`);", "import(`/rt.js`);"),
         // A property named `import` or `from` is no keyword.
-        ("a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";", "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";"),
+        (
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+        ),
         ("a\n  .import(\"corten\");", "a\n  .import(\"corten\");"),
         // A template with `${..}` is computed and stays as written; an import inside a template's
         // `${..}` is skipped with the template, and the startup warning names its string.
@@ -2900,7 +2903,10 @@ fn link_replaces_only_a_string_that_names_a_module() {
         ("const t = `${import(\"corten\")}`;", "const t = `${import(\"corten\")}`;"),
         // After `)` a `/` divides; after `}` it starts a regular expression.
         ("const q = (a) / 2, s = \"/\";\nimport \"corten\";", "const q = (a) / 2, s = \"/\";\nimport \"/rt.js\";"),
-        ("function f() {}\n/from \"corten\"/.test(s);\nimport \"corten\";", "function f() {}\n/from \"corten\"/.test(s);\nimport \"/rt.js\";"),
+        (
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"corten\";",
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"/rt.js\";",
+        ),
         ("if (ok) /\"corten\"/.test(s);\nimport \"corten\";", "if (ok) /\"corten\"/.test(s);\nimport \"/rt.js\";"),
         // A string left open ends at its line, so the next line's import is still read.
         ("const s = \"open\nimport \"corten\";", "const s = \"open\nimport \"/rt.js\";"),
