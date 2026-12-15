@@ -163,7 +163,8 @@ export function startFields(mask, first, second) {
     why.push("corten-shell changed between two starts of one binary");
   for (const m of mask) {
     const a = fieldValues(first, m.header), b = fieldValues(second, m.header);
-    if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
+    if (a.includes(null) || b.includes(null)) why.push(`${m.header}: malformed value in the final response`);
+    else if (a.length !== 1 || b.length !== 1) why.push(`${m.header}: two starts sent it ${a.length} and ${b.length} times; a masked value is one each start sends once`);
     else if (a[0] === b[0]) why.push(`${m.header}: two starts of one binary both sent "${a[0]}"; only a value that differs between starts is masked${m.range === undefined ? "" : ". The kit shows that by the two starts it makes and does not take it on the plan's word, so a header with a range that can differ between starts and did not in these two stops the run here. The plan's author can leave it out of the mask, when this workload always sends that value (a placement whose answers then differ in it fails), or ask on the pull request whether the rule lets a range stand on the plan's word, which this kit does not do"}`);
   }
   return why;

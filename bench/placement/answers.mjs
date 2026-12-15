@@ -45,7 +45,7 @@
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
 //       The compare modes take --binaries <A SHA-256> <B SHA-256> unless the digests
 //       come from --verification. Without a pair the shell keys compare raw.
-//       The compare modes and verified take an optional --verification <run, A digest,
+//       verified requires (and the compare modes accept) --verification <sealed-v2 run, A digest,
 //       padded binary name, B digest, as one space-separated argument> for an untimed verification.
 //   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv> [<worker CPUs> <placement>]
 //       appends the turn's two outputs, byte for byte, to the raw log and then, when they hold
@@ -236,8 +236,15 @@ function startManifest(replies, status) {
   return Buffer.from(JSON.stringify(slots) + "\n");
 }
 const startRecord = (wire, sums) => `wire starts ${wire.script} sha256 ${sums.join(" ")}`;
-export const runIdPattern = /^(?:(sealed-v[12])-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-export const validStartRun = (run) => runIdPattern.exec(run)?.[1] === "sealed-v2";
+export const runIdPattern = /^sealed-v2-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const validStartRun = (run) => typeof run === "string" && runIdPattern.test(run);
+const legacyHint = "run-id: this run predates sealed-v2; replay it with report.mjs --legacy for main's checks";
+export function v2Run(dir) {
+  const id = recordText(join(dir, "run-id"));
+  if (!id.startsWith("sealed-v2-")) refuse(legacyHint);
+  if (!id.endsWith("\n") || !validStartRun(id.slice(0, -1))) refuse("run-id is not a run's id");
+  return id.slice(0, -1);
+}
 const sealedStartRecord = (run, w, sums) => `starts ${run} ${sha256(JSON.stringify(answerProof(w)))} sha256 ${sums.join(" ")}`;
 
 // Fixed-width digests keep the header/body boundary in the one seal verify.sh saves.
@@ -370,11 +377,12 @@ const sealOf = ({ outcome, diff, bodies, wire, headers304, verification, placeme
 const validVerification = (v) => typeof v === "string" && /^sealed-v2-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
 const captureNames = ["A", "A-again", "B"];
 
-function parseHandoff(text) {
+function parseHandoff(seal) {
+  const text = decodeRecord("handoff.json", seal);
   let h;
   try { h = parseRecord(text, "handoff.json"); } catch { return null; }
   return h && [h.outcome, h.diff, h.bodies].every(v => typeof v === "string") &&
-    [h.diff, h.bodies].every(d => /^[0-9a-f]{64}$/.test(d)) && sealOf(h).equals(Buffer.from(text)) ? h : null;
+    [h.diff, h.bodies].every(d => /^[0-9a-f]{64}$/.test(d)) && sealOf(h).equals(seal) ? h : null;
 }
 
 /**
@@ -470,35 +478,7 @@ export async function compare({ dir, ports: [aport, bport], binaries, path, line
 
 const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9a-f]{16}) B$/;
 
-/**
- * What a comparison turns.sh made, and then stopped its servers after, left in dir, verified: the
- * line "<say>: handoff sha256 <hex>" it printed after that stop, once, in log (its output); the
- * handoff.json of that SHA-256, in the one form compare() writes (so no key twice, and nothing
- * else); diff.txt and bodies.txt of the SHA-256s it names; an outcome among allowed, with a
- * diff.txt empty for "same" and not for the others, and one body for "same". Returns
- * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
- * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
- */
-export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
-  const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
-  if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
-  if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
-  const seal = regularBytes(join(dir, "handoff.json"));
-  if (sha256(seal) !== said[0].slice(-64)) return `${join(dir, "handoff.json")} is not the handoff turns.sh said it sealed`;
-  const h = parseHandoff(recordText(join(dir, "handoff.json"), seal));
-  if (!h) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
-  if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
-  if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
-  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)
-    return wire?.get ? "the comparison did not seal the plan's GET inputs" :
-      wire?.settings ? "the comparison did not seal the declared wire inputs, status and mask" : "the comparison did not seal the declared wire request and reply count";
-  if (!allowed.includes(h.outcome)) return `the comparison sealed the outcome ${JSON.stringify(h.outcome)}, not ${allowed.join(" or ")}`;
-  const diff = regularBytes(join(dir, "diff.txt")), bodies = regularBytes(join(dir, "bodies.txt"));
-  if (sha256(diff) !== h.diff) return `${join(dir, "diff.txt")} is not the difference the comparison sealed`;
-  if (sha256(bodies) !== h.bodies) return `${join(dir, "bodies.txt")} is not the bodies line the comparison sealed`;
-  const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
-  if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
-  if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
+function checkRepeat(dir, h, wire, status) {
   if (h.repeat === undefined) return "the repeat proof does not match this run's seal version";
   // A bodyless 304 repeats its key, not its Date. Standalone verified can
   // omit the status; a saved 304 must still have the header proof.
@@ -533,6 +513,49 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   }
   if (is304) {
     if (count !== 1) return "a 304 requires a single reply";
+  }
+  return is304;
+}
+
+function check304(raw, wire, h, i) {
+  const { key } = checkedFinal(raw, Buffer.alloc(0), 304, wire?.replies);
+  if (i < 2 && sha256(key ?? "") !== h.repeat[i][0]) throw new Error("corten-shell key does not match the repeat seal");
+}
+
+// The receipt envelope is common. Each reader supplies its own exact seal
+// format, response checks and text decoder; no evidence selects the reader.
+/**
+ * What a comparison turns.sh made, and then stopped its servers after, left in dir, verified: the
+ * line "<say>: handoff sha256 <hex>" it printed after that stop, once, in log (its output); the
+ * handoff.json of that SHA-256, in the one form compare() writes (so no key twice, and nothing
+ * else); diff.txt and bodies.txt of the SHA-256s it names; an outcome among allowed, with a
+ * diff.txt empty for "same" and not for the others, and one body for "same". Returns
+ * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
+ * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
+ */
+function readHandoff({ parseHandoff, validVerification, checkRepeat, check304 }, dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
+  const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
+  if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
+  if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
+  const seal = regularBytes(join(dir, "handoff.json"));
+  if (sha256(seal) !== said[0].slice(-64)) return `${join(dir, "handoff.json")} is not the handoff turns.sh said it sealed`;
+  const h = parseHandoff(seal);
+  if (!h) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
+  if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
+  if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
+  if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)
+    return wire?.get ? "the comparison did not seal the plan's GET inputs" :
+      wire?.settings ? "the comparison did not seal the declared wire inputs, status and mask" : "the comparison did not seal the declared wire request and reply count";
+  if (!allowed.includes(h.outcome)) return `the comparison sealed the outcome ${JSON.stringify(h.outcome)}, not ${allowed.join(" or ")}`;
+  const diff = regularBytes(join(dir, "diff.txt")), bodies = regularBytes(join(dir, "bodies.txt"));
+  if (sha256(diff) !== h.diff) return `${join(dir, "diff.txt")} is not the difference the comparison sealed`;
+  if (sha256(bodies) !== h.bodies) return `${join(dir, "bodies.txt")} is not the bodies line the comparison sealed`;
+  const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
+  if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
+  if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
+  const is304 = checkRepeat(dir, h, wire, status);
+  if (typeof is304 === "string") return is304;
+  if (is304) {
     const empty = sha256(Buffer.alloc(0)).slice(0, 16);
     if (Number(m[1]) !== 0 || m[2] !== empty || m[3] !== empty) return "the 304 comparison did not seal two empty bodies";
     if (!Array.isArray(h.headers304) || h.headers304.length !== captureNames.length
@@ -540,31 +563,35 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
     for (const [i, name] of captureNames.entries()) {
       const raw = regularBytes(join(dir, `${name}.raw-headers`));
       if (sha256(raw) !== h.headers304[i]) return `${name}'s headers do not match the 304 seal`;
-      try {
-        const { key } = checkedFinal(raw, Buffer.alloc(0), 304, wire?.replies);
-        if (name !== "B" && sha256(key ?? "") !== h.repeat[i][0])
-          return `${name}'s corten-shell key does not match the repeat seal`;
-      } catch (e) { return `${name}: ${e.message}`; }
+      try { check304(raw, wire, h, i); } catch (e) { return `${name}: ${e.message}`; }
     }
   } else if (h.headers304 !== undefined) return "unexpected 304 header proof for this workload";
   return { outcome: h.outcome, diff, bodies: { line: m[0], bytes: Number(m[1]), a: m[2], b: m[3] } };
 }
 
-/** A saved comparison must have the same verdict as its post-stop handoff. */
-export function checkedVerdict(dir, log, say, allowed, wire, binding) {
-  const h = handoff(dir, log, say, allowed, wire, binding);
-  if (typeof h === "string") refuse(h);
-  if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
-  return h;
+export function answerReader(reader) {
+  const handoff = (...args) => readHandoff(reader, ...args);
+  /** A saved comparison must have the same verdict as its post-stop handoff. */
+  function checkedVerdict(dir, log, say, allowed, wire, binding) {
+    const h = handoff(dir, log, say, allowed, wire, binding);
+    if (typeof h === "string") refuse(h);
+    if (!regularBytes(join(dir, "verdict.txt")).equals(Buffer.from(`${VERDICT[h.outcome]}\n`))) refuse(`${join(dir, "verdict.txt")} is not the verdict of the outcome turns.sh sealed, ${h.outcome}`);
+    return h;
+  }
+
+  /** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
+  function checkedPlacement(dir, workload, wire, expected, identity, status) {
+    const h = checkedVerdict(dir, reader.recordText(join(dir, "confirmed.txt")),
+      `turns: ${workload}`, [expected ? "expected" : "same"], wire, { ...identity, status });
+    if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
+    return h;
+  }
+  return { handoff, checkedVerdict, checkedPlacement };
 }
 
-/** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
-export function checkedPlacement(dir, workload, wire, expected, identity, status) {
-  const h = checkedVerdict(dir, recordText(join(dir, "confirmed.txt")),
-    `turns: ${workload}`, [expected ? "expected" : "same"], wire, { ...identity, status });
-  if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
-  return h;
-}
+export const { handoff, checkedVerdict, checkedPlacement } = answerReader({
+  parseHandoff, validVerification, checkRepeat, check304, recordText,
+});
 
 /**
  * A recorded turn's perf and wrk output, as bytes: { requests, values } (each count as perf wrote
@@ -630,7 +657,7 @@ async function main([mode, say, ...a]) {
       binaries = a.splice(-3).slice(1);
     if (["compare", "compare-wire", "compare-get", "verified"].includes(mode) && a.at(-2) === "--verification") {
       verification = a.splice(-2)[1];
-      if (!validVerification(verification) || !validStartRun(verification.split(" ")[0])) refuse("invalid verification binary pair");
+      if (!validVerification(verification) || !validStartRun(verification.split(" ")[0])) refuse(`invalid verification binary pair; ${legacyHint}`);
     } else if (["compare", "compare-wire", "compare-get"].includes(mode) && a.at(-2) === "--placement") {
       placement = a.splice(-2)[1];
       if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");
@@ -699,10 +726,11 @@ async function main([mode, say, ...a]) {
       getStarts(mask, [[one, s1], [two, s2]], wanted);
       process.stdout.write(`${startLine(mask)}\n${run ? sealedStartRecord(run, get.w, [s1, s2]) + "\n" : ""}`);
     } else if (mode === "verified" && [3, 4, 6].includes(a.length)) {
+      if (!verification) refuse(`verified requires a sealed-v2 verification pair and repeat proof; ${legacyHint}`);
       const [dir, log, turns, ...plan] = a, workload = plan.length === 3 ? planned(...plan).w : null;
       const wanted = plan.length === 1 ? status(plan[0]) : workload?.status;
       const h = checkedVerdict(dir, recordText(log), turns, ["same", "expected"],
-        workload ? answerProof(workload) : null, { verification: verification ?? null, status: wanted });
+        workload ? answerProof(workload) : null, { verification, status: wanted });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
       const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

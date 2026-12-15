@@ -113,6 +113,13 @@ The tag's README records the archive's download location and SHA-256, as
 [Benchmark results](../../../CONTRIBUTING.md#benchmark-results) requires. The tags for
 2026-11-26 and 2026-12-03 predate this archive arrangement.
 
+Check the archive SHA-256 against the evidence tag before extraction and restore
+omitted probe inputs as the tag directs. On a copy of a pre-v2 part, use
+`node bench/placement/report.mjs --legacy <results dir>` or add
+`--recompute-digest` to check the digest without writing. This explicitly selects
+main's historical checks, not v2 guarantees. Use the original kit for a digest
+that predates a report format change. New trend runs accept only sealed-v2.
+
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
 | 2026-12-14 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | `plain` -9.06% to -8.00%, median -8.63%, K = 8, A/A resolved, answers differ as recorded; `unstaged` -9.27% to -8.80%, median -9.20%, K = 13, A/A resolved<br>Previous head (2026-12-10, [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f)): `plain` not read: answers differ from the previous head; `unstaged` -0.84% to +0.79%, median +0.06%, K = 11, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: not read: `plain` |

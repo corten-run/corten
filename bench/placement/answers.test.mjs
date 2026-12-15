@@ -1008,17 +1008,18 @@ function sealed({ outcome = "same", diff = "", bodies = `body 4 bytes as receive
   return { dir, log: `answers: same\nturns: plain: handoff sha256 ${sha256(seal)}\n` };
 }
 
+const verification = `sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e ${sha256("base")} base-p320 ${sha256("pad")}`;
 function verifyStandalone(dir, seal) {
   const log = join(dir, "turns.log");
   writeFileSync(log, "turns: plain: handoff sha256 " + seal + "\n");
   writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
-  return spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, log, "turns: plain"], { encoding: "utf8" });
+  return spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, log, "turns: plain", "--verification", verification], { encoding: "utf8" });
 }
 
 test("standalone verified requires one final status across all three captures without a plan", LINUX, async t => {
   const s = await raw("HTTP/1.1 200 OK\r\n");
   t.after(s.close);
-  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir });
+  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir, verification });
   assert.equal(verifyStandalone(dir, seal).status, 0);
   for (const name of ["A-again", "B", "A"]) {
     const file = join(dir, name + ".raw-headers"), saved = readFileSync(file, "latin1");
@@ -1034,7 +1035,7 @@ test("ordinary 304 transfer coding is checked on capture, comparison and standal
   const head = (version, coding) => "HTTP/" + version + " 304 Not Modified\r\nTransfer-Encoding: " + coding + "\r\n\r\n";
   const good = head("1.1", "chunked"), s = await responding(good);
   t.after(s.close);
-  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir, status: 304 });
+  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir, status: 304, verification });
   assert.equal(verifyStandalone(dir, seal).status, 0);
   const handoff = JSON.parse(readFileSync(join(dir, "handoff.json")));
   for (const bad of [head("1.0", "chunked"), head("1.1", "???")]) {
@@ -1052,7 +1053,7 @@ test("ordinary 304 transfer coding is checked on capture, comparison and standal
   }
 });
 
-test("standalone verified requires repeat even without a verification pair", () => {
+test("standalone verified requires a sealed-v2 pair", () => {
   const { dir, log } = sealed();
   const file = join(dir, "turns.log");
   writeFileSync(file, log);
@@ -1061,7 +1062,7 @@ test("standalone verified requires repeat even without a verification pair", () 
   writeFileSync(join(dir, "A-again.body"), "bbbb");
   const r = spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, file, "turns: plain"], { encoding: "utf8" });
   assert.equal(r.status, 1, r.stdout);
-  assert.match(r.stderr, /repeat/);
+  assert.match(r.stderr, /sealed-v2 verification pair/);
 });
 
 test("standalone verified cannot select legacy replay with an explicit v1 pair", () => {

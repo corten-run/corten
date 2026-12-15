@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordJson, regularBytes, validStartRun, workerCpus } from "./answers.mjs";
+import { recordJson, regularBytes, v2Run, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -254,10 +254,6 @@ export function dryRun(env) {
   return dry;
 }
 
-function requireFreshSource(flag, run) {
-  if (!validStartRun(run)) throw new Error(`${flag} requires a sealed-v2 run: a fresh run cannot reference a legacy run`);
-}
-
 async function main(argv) {
   const option = (name) => {
     const at = argv.indexOf(name);
@@ -303,10 +299,12 @@ async function main(argv) {
   if (w.retry && !dry && !retryFrom) throw new Error("a fixed-class retry needs its first run's results (--retry-from)");
   const src = named(w), list = src.list;
   let retryAdmission;
+  for (const [flag, source] of [["--retry-from", retryFrom], ["--phase-from", phaseFrom], ["--sized-from", sizedFrom]]) {
+    if (source) try { v2Run(source); } catch (e) { throw new Error(`${flag} requires a sealed-v2 run: ${e.message}`); }
+  }
   if (retryFrom) {
     const { admitRetry } = await import("./report.mjs");
     retryAdmission = admitRetry(retryFrom, plan, w, list.sha256);
-    requireFreshSource("--retry-from", retryAdmission.run);
     console.log(`fixed-class retry admission: first run ${retryAdmission.run}, report SHA-256 ${retryAdmission.report}`);
   }
   let admitted;
@@ -314,7 +312,6 @@ async function main(argv) {
     if (!w.phaseFrom || !phaseFrom) throw new Error("balancedPhase needs the ordinary pilot record's SHA-256 in phaseFrom and its results directory in --phase-from");
     const { admitPhase } = await import("./report.mjs");
     admitted = admitPhase(phaseFrom, plan, w, list);
-    requireFreshSource("--phase-from", admitted.run);
     console.log(`balanced-phase admission: ordinary pilot ${admitted.run}, record SHA-256 ${admitted.record}`);
   } else if (phaseFrom) throw new Error("--phase-from is only for a non-dry balanced-phase part");
   let K, sized = null;
@@ -323,7 +320,6 @@ async function main(argv) {
     sized = sizing(sizedFrom, w.K === "pilot" ? undefined : w.K, { balancedPhase: Boolean(w.balancedPhase) });
     console.log(sized.lines.join("\n"));
     if (sized.refused) throw new Error(`${sizedFrom} is not a run's results this kit reads`);
-    requireFreshSource("--sized-from", sized.run);
     if (sized.workload !== workload || sized.R !== plan.R) throw new Error(`${sizedFrom} holds workload ${sized.workload} at R = ${sized.R}, not ${workload} at R = ${plan.R}`);
     if (w.K === "pilot" && sized.plan !== sha) throw new Error(`${sizedFrom} was run under plan ${sized.plan}, not this plan file: the pilot and the gated run are two parts of one plan`);
     if (w.K === "pilot" && sized.inputs.sha256 !== list.sha256) throw new Error(`${sizedFrom} was run on inputs ${sized.inputs.sha256}, and this plan's are now ${list.sha256}: the probe, the request script or the expected answer changed since the pilot, and the two parts are one plan`);

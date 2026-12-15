@@ -1,6 +1,6 @@
 // report.mjs: one run's results as the page a pull request reports (CONTRIBUTING.md, Pull
 // requests, item 2: a workload read across placements):
-//   node report.mjs <results dir> > report.md      also writes report.json (never replaces it on refusal)
+//   node report.mjs [--legacy] <results dir> > report.md      also writes report.json (never replaces it on refusal)
 // Exit 0: every comparison of the part complete; 1: one or more without all their placements (no
 // bound); 2: refused, nothing read; anything else: report.mjs itself failed.
 //
@@ -42,8 +42,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import * as v2 from "./answers.mjs";
-import { Refusal, regularBytes, runIdPattern, turn, validStartRun } from "./answers.mjs";
-import * as legacy from "./legacy.mjs";
+import { Refusal, regularBytes, turn, validStartRun } from "./answers.mjs";
+import * as historical from "./legacy.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
@@ -99,70 +99,38 @@ function readPairs(bytes, workerCpus, dir, placement, reader) {
   });
 }
 
-function checkRunRecords(dir, runId, saved, binaries, schedule, reader, wire) {
+// Only v2 has these identity checks. Other parts have their own UUIDs.
+function checkRunRecords(dir, runId, saved) {
   const optional = file => {
-    try { return reader.recordText(join(dir, file)); }
+    try { return v2.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
   };
-  const generation = runIdPattern.exec(runId)[1];
-  const conflict = (file) => { throw new Error(`${generation ? "sealed" : "bare"} run ID conflicts with evidence in ${file}`); };
-  // References to a different part can have another UUID, not another generation.
+  const invalid = file => { throw new Refusal(`${file}: invalid sealed-v2 run identity`); };
   const references = (file, sized, phase, retry) => {
-    for (const [record, key] of [[sized, "from"], [phase, "run"], [retry, "run"]]) {
-      if (record == null) continue;
-      const id = record[key], match = typeof id === "string" && runIdPattern.exec(id);
-      if (!match || match[1] !== generation) conflict(file);
-    }
+    for (const [record, key] of [[sized, "from"], [phase, "run"], [retry, "run"]])
+      if (record != null && !validStartRun(record[key])) invalid(file);
   };
   references("plan/resolved.json", saved.sized, saved.phaseAdmission, saved.retryAdmission);
   const report = optional("report.json");
   if (report !== undefined) {
     let r;
-    try { r = reader.parseRecord(report, "report.json"); } catch { conflict("report.json"); }
-    // A refusal report has no run identity. Never use a saved report's figures.
-    if (!(r?.exit === 2 && Array.isArray(r.refused) && r.run === undefined) && r?.run !== runId) conflict("report.json");
+    try { r = v2.parseRecord(report, "report.json"); } catch { invalid("report.json"); }
+    if (!(r?.exit === 2 && Array.isArray(r.refused) && r.run === undefined) && r?.run !== runId) invalid("report.json");
     references("report.json", r.sized, r.phaseAdmission, r.gated?.retryAdmission);
   }
-
-  // run.sh ends the host description with the ID, and opens progress with it.
-  const host = optional("host.txt");
-  const progress = optional("progress.log");
-  // Recognize the label before parsing its separator. Old logs need no
-  // particular clock format, but a damaged run line is not free text.
-  for (const line of (host ?? "").split("\n"))
-    if (/^\s*run\b/.test(line) && /^\s*run[ \t]+(\S+)\s*$/.exec(line)?.[1] !== runId) conflict("host.txt");
-  for (const line of (progress ?? "").split("\n"))
-    if (/^\s*==\s*run\b/.test(line) && /^\s*==\s+run[ \t]+([^:\s]+)/.exec(line)?.[1] !== runId) conflict("progress.log");
-  if (reader === v2) {
-    if (host !== undefined) {
-      const lines = host.split("\n");
-      if (lines.pop() !== "") conflict("host.txt");
-      if (lines.at(-1) === "DRY RUN: read for nothing") lines.pop();
-      if (lines.pop() !== `run ${runId}`) conflict("host.txt");
-    }
-    if (progress !== undefined) {
-      const [first, ...rest] = progress.split("\n");
-      const prefix = `== run ${runId}: ${saved.part} ${saved.workload}, plan ${saved.plan}; verify start `;
-      if (!rest.length || !first.startsWith(prefix) || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(first.slice(prefix.length)) ||
-          rest.some(line => line.startsWith("==") && !line.startsWith("== turns start "))) conflict("progress.log");
-    }
+  const host = optional("host.txt"), progress = optional("progress.log");
+  if (host !== undefined) {
+    const lines = host.split("\n");
+    if (lines.pop() !== "") invalid("host.txt");
+    if (lines.at(-1) === "DRY RUN: read for nothing") lines.pop();
+    if (lines.pop() !== `run ${runId}` || lines.some(line => line.startsWith("run "))) invalid("host.txt");
   }
-
-  // Sealed handoffs are checked against the exact pair or placement below.
-  if (generation) return;
-  const check = (path) => {
-    const file = join(path, "answers", "handoff.json");
-    let seal;
-    try { seal = regularBytes(join(dir, file)); }
-    catch (e) { if (e.code === "ENOENT") return; throw e; }
-    const h = legacy.parseHandoff(seal);
-    if (!h || !["same", "expected", "differ"].includes(h.outcome) ||
-        h.verification !== undefined || h.placement !== undefined ||
-        (!wire && h.headers304 !== undefined) ||
-        (h.wire !== undefined && (!wire || !same(h.wire, wire)))) conflict(file);
-  };
-  for (const binary of binaries) check(join("verify", binary));
-  for (const { comparison, i } of schedule) check(join(comparison, placementName(i)));
+  if (progress !== undefined) {
+    const [first, ...rest] = progress.split("\n");
+    const prefix = `== run ${runId}: ${saved.part} ${saved.workload}, plan ${saved.plan}; verify start `;
+    if (!rest.length || !first.startsWith(prefix) || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(first.slice(prefix.length)) ||
+        rest.some(line => line.startsWith("==") && !line.startsWith("== turns start "))) invalid("progress.log");
+  }
 }
 
 // New exact-304 measurements retain the same raw log and CSV as other turns.
@@ -187,17 +155,21 @@ export function replay304Counts(raw, csv, R) {
 }
 
 /** A results directory as run.sh left it: { refused: [why] } or the run with its placements. */
-export function read(dir) {
+export function read(dir, { legacy = false } = {}) {
   const refused = [];
   const need = ["run-id", "schedule.txt", "sha256.txt", "host-id.txt", join("plan", "plan.json"), join("plan", "resolved.json"), join("plan", "request.lua"), join("verify", "verdicts.txt")];
   const missing = need.filter((f) => !existsSync(join(dir, f)));
   if (missing.length) return { refused: [`no ${missing.join(", ")} in the results: not a complete record of a run`] };
-  const id = legacy.recordText(join(dir, "run-id")), runId = id.trim();
-  if (!runIdPattern.test(runId) || (validStartRun(runId) && id !== runId + "\n"))
-    return { refused: ["run-id is not a run's id"] };
-  // Select once, before decoding any evidence. A missing artifact never selects a weaker reader.
-  const reader = validStartRun(runId) ? v2 : legacy;
-  const { recordText, recordJson, parseRecord, replayStarts, checkedPlacement } = reader;
+  const reader = legacy === true ? historical : v2;
+  const { recordText, recordJson, parseRecord, replayStarts, checkedPlacement, runIdPattern } = reader;
+  let runId;
+  if (reader === historical) {
+    runId = recordText(join(dir, "run-id")).trim();
+    if (!runIdPattern.test(runId)) return { refused: ["--legacy accepts only bare or sealed-v1 run IDs, never sealed-v2"] };
+    console.error("--legacy: using main's legacy checks (fe86a7594f), gaps included");
+  } else {
+    try { runId = v2.v2Run(dir); } catch (e) { return { refused: [e.message] }; }
+  }
   const text = (f) => recordText(join(dir, f));
   const bytes = regularBytes(join(dir, "plan", "plan.json")), planSha = createHash("sha256").update(bytes).digest("hex");
   let plan, saved;
@@ -205,7 +177,7 @@ export function read(dir) {
     plan = recordJson("plan/plan.json", bytes);
     saved = recordJson(join(dir, "plan", "resolved.json"));
   } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
-  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return { refused: ["invalid plan/resolved.json"] };
+  if (reader === v2 && (!saved || typeof saved !== "object" || Array.isArray(saved))) return { refused: ["invalid plan/resolved.json"] };
   const bad = problems(plan, { historical: true });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
@@ -219,7 +191,6 @@ export function read(dir) {
   if (list.sha256 !== saved.inputs) refused.push(`the results' probe, request script and expected answer are not the files plan.mjs resolved (inputs sha256 ${list.sha256}, resolved ${saved.inputs})`);
   const hostId = Object.fromEntries(text("host-id.txt").replace(/\n$/, "").split("\n").map((l) => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
   if (saved.sized && saved.sized.model !== hostId.model) refused.push(`K was checked from an A/A read on "${saved.sized.model}", and this run's host is "${hostId.model}": an A/A sizes a run on its own setup`);
-  // The placement records must name this same ID, so a missing sidecar cannot turn a new run into a legacy read.
   const markedAnswers = runId.startsWith("sealed-");
   const dry = saved.dry ?? null;
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
@@ -249,6 +220,7 @@ export function read(dir) {
   let wire, proof, expected;
   try {
     wire = checkScript(workload.request, script);
+    if (reader === v2 && wire && saved.status !== workload.status) throw new Error("resolved.json status differs from the planned status");
     if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
       regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
     proof = markedAnswers ? answerProof(workload) : wire;
@@ -290,7 +262,7 @@ export function read(dir) {
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
-  try { checkRunRecords(dir, runId, saved, used, r.schedule, reader, wire); }
+  try { if (reader === v2) checkRunRecords(dir, runId, saved); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
@@ -333,7 +305,7 @@ export function read(dir) {
       times.push(receipt);
       const costs = Object.fromEntries(Object.entries(MEASURES).map(([m, f]) => [m, [pairs.map((x) => f(x.base)), pairs.map((x) => f(x.head))]]));
       const stats = Object.fromEntries(Object.entries(costs).map(([m, cost]) => [m, placement(...cost)]));
-      placements.push({ i, seq, A, B, started, requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
+      placements.push({ i, seq, A, B, started, requests: pairs.reduce((s, x) => s + x.base.requests + x.head.requests, 0), stats, ...(balancedPhase || reader === v2 ? { costs } : {}), ...(capture ? { recordHashes: [hash(recordBytes), csvHash] } : {}) });
     }
     const observations = balancedPhase ? readBlocks(placements, K, why) : placements;
     results[c] = { complete: observations.length === K && why.length === 0, why, placements, observations };
@@ -380,11 +352,15 @@ function reading(r, m) {
  * pilot, or of a gated run for its A/A. With K, the check at that K itself; without, the smallest
  * K the pads allow at which it passes. ok: the A/A is eligible and the check passes at K.
  */
-export function sizing(dir, K, { balancedPhase } = {}) {
+export function sizing(dir, K, { balancedPhase, legacy } = {}) {
   const refuse = (why) => ({ ok: false, refused: true, lines: ["sizing: these results are refused:", ...why.map((x) => `  ${x}`)] });
   let run;
-  try { run = read(dir); } catch (e) { if (e.code !== "ENOTREG" && e.code !== "ELOOP" && !(e instanceof Refusal)) throw e; return refuse([e.message]); }
+  try { run = read(dir, { legacy }); } catch (e) { if (e.code !== "ENOTREG" && e.code !== "ELOOP" && !(e instanceof Refusal)) throw e; return refuse([e.message]); }
   if (run.refused) return refuse(run.refused);
+  return sizeRun(run, K, balancedPhase);
+}
+
+function sizeRun(run, K, balancedPhase) {
   if (balancedPhase !== undefined && Boolean(run.balancedPhase) !== balancedPhase) return { ok: false, refused: true, lines: ["sizing: the A/A used a different reading (individual placements versus balanced-phase blocks)"] };
   const c = run.comparisons[0], r = run.results[c], unit = run.balancedPhase ? "block" : "placement";
   const out = { ok: false, lines: [], K: null, workload: run.workload, R: run.R, plan: run.planSha, inputs: run.inputs, setup: run.setup, model: run.hostId.model, run: run.runId, models: null, counts: null };
@@ -418,8 +394,8 @@ const eligibilityLines = (el, complete, unit) => [
 ];
 const pilotMedians = (r) => r.observations.map((p) => [p.stats[GATE].median, p.stats[GATE].swapped]); // index order
 
-function ordinaryPilot(dir) {
-  const run = read(dir);
+function ordinaryPilot(dir, legacy) {
+  const run = read(dir, { legacy });
   if (run.refused) throw new Error(run.refused.join("; "));
   if (run.part !== "pilot" || run.balancedPhase || run.dry) throw new Error("the phase diagnostic needs an ordinary non-dry pilot");
   const pilot = run.results[run.comparisons[0]];
@@ -438,8 +414,8 @@ function checkedPhase(pilot) {
   return phaseEffect(pilot.placements.map(({ A, B, stats }) => ({ a: padPhase(A), b: padPhase(B), median: stats[GATE].median })));
 }
 
-export function admitPhase(dir, plan, w, inputs) {
-  const { run, pilot, record } = ordinaryPilot(dir);
+export function admitPhase(dir, plan, w, inputs, { legacy } = {}) {
+  const { run, pilot, record } = ordinaryPilot(dir, legacy);
   if (record !== w.phaseFrom) throw new Error(`ordinary pilot record SHA-256 ${record} does not match phaseFrom ${w.phaseFrom}`);
   if (run.workload !== w.name || run.R !== plan.R) throw new Error(`ordinary pilot has workload ${run.workload}, R = ${run.R}, not ${w.name}, R = ${plan.R}`);
   const prior = run.plan, p = prior.workloads.find((x) => x.name === w.name);
@@ -458,10 +434,10 @@ export function admitPhase(dir, plan, w, inputs) {
 
 const section = (s) => (s.archive ? `${s.archive}(${s.member})` : s.object);
 
-export function report(dir, { phaseFrom = null } = {}) {
+export function report(dir, { phaseFrom = null, legacy } = {}) {
   const refuse = (why) => ({ exit: 2, json: { exit: 2, refused: why }, md: ["# Refused: these results are not read", "", ...why.map((r) => `- ${r}`), ""].join("\n") });
   let run;
-  try { run = read(dir); }
+  try { run = read(dir, { legacy }); }
   catch (e) {
     if (e.code === "ENOTREG" || e.code === "ELOOP" || e instanceof Refusal) return refuse([e.message]);
     throw e;
@@ -472,7 +448,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   let admission = run.phaseAdmission;
   if (reverified) {
     if (!balancedPhase || dry) return refuse(["--phase-from is only for a non-dry balanced-phase replay"]);
-    try { admission = admitPhase(phaseFrom, plan, w, run.inputs); }
+    try { admission = admitPhase(phaseFrom, plan, w, run.inputs, { legacy }); }
     catch (e) { return refuse([`balanced-phase admission could not be re-verified: ${e.message}`]); }
     if (Object.keys(admission).some((k) => !same(admission[k], run.phaseAdmission[k]))) return refuse(["the replayed ordinary pilot does not match the saved admission"]);
   }
@@ -512,7 +488,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   if (part === "pilot") {
     const c = `pilot-${W}`, a = g[c].recorded, s = g[c].swapped;
     out.push("## The spread", "", `${results[c].observations.length} of ${K} ${unit}s read. ${balancedPhase ? "Block" : "Placement"} medians: median ${fmt(a.median)}, standard deviation ${width(a.sd)} (labels swapped ${width(s.sd)}), lowest ${fmt(a.min)}, highest ${fmt(a.max)}. A pilot is read only for this spread: its bounds (${fmt(a.bound)} as recorded, ${fmt(s.bound)} with the labels swapped) decide nothing.`, "");
-    const z = sizing(dir);
+    const z = sizeRun(run);
     out.push("## Sizing", "", ...z.lines.map((l) => `- ${l}`), "");
     json.pilot = { median: a.median, sd: a.sd, sdSwapped: s.sd, min: a.min, max: a.max, sizing: { ok: z.ok, K: z.K, models: z.models, counts: z.counts } };
   } else {
@@ -655,8 +631,8 @@ export function admitRetry(dir, plan, workload, inputSha) {
 
 const reportBytes = (json) => JSON.stringify(json, null, 1) + "\n";
 
-export function phaseDiagnostic(dir) {
-  const { run, pilot, record } = ordinaryPilot(dir);
+export function phaseDiagnostic(dir, { legacy } = {}) {
+  const { run, pilot, record } = ordinaryPilot(dir, legacy);
   const { counts, explained, followsPhase } = checkedPhase(pilot);
   return [
     `Line-phase diagnostic, ${run.workload}: run ${run.runId}, plan ${run.planSha}; eligible ordinary pilot, no K through ${K_MAX}`,
@@ -668,19 +644,22 @@ export function phaseDiagnostic(dir) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const args = process.argv.slice(2), diagnostic = args[0] === "--phase-diagnostic", recompute = args[0] === "--recompute-digest";
+  const args = process.argv.slice(2), legacy = args.includes("--legacy");
+  if (legacy) args.splice(args.indexOf("--legacy"), 1);
+  const diagnostic = args[0] === "--phase-diagnostic", recompute = args[0] === "--recompute-digest";
   if (diagnostic || recompute) args.shift();
   const phaseFrom = !diagnostic && !recompute && args.length === 3 && args[1] === "--phase-from" ? args.splice(1)[1] : null;
-  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs [--phase-diagnostic|--recompute-digest] <results dir>"); process.exit(3); }
+  if (args.length !== 1 || !existsSync(args[0]) || !statSync(args[0]).isDirectory()) { console.error("usage: node report.mjs [--legacy] <results dir> [--phase-from <ordinary pilot results dir>] | node report.mjs [--legacy] [--phase-diagnostic|--recompute-digest] <results dir>"); process.exit(3); }
   if (diagnostic) {
-    try { console.log(phaseDiagnostic(args[0])); } catch (e) { console.error(`phase diagnostic: ${e.message}`); process.exit(2); }
+    try { console.log(phaseDiagnostic(args[0], { legacy })); } catch (e) { console.error(`phase diagnostic: ${e.message}`); process.exit(2); }
     process.exit(0);
   }
   let r;
-  try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
+  try { r = report(args[0], { phaseFrom, legacy }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
   const bytes = reportBytes(r.json);
   if (recompute) {
     if (r.exit === 0) console.log(hash(bytes));
+    else console.error(r.md);
     process.exit(r.exit);
   }
   // A prior report is itself an identity witness. A failed replay must not

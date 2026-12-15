@@ -91,7 +91,7 @@ import { createHash } from "node:crypto";
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as path, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkedPlacement, handoff, recordJson, recordText, regularBytes, validStartRun } from "./answers.mjs";
+import { checkedPlacement, handoff, recordJson, regularBytes, v2Run } from "./answers.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { answerProof } from "./request.mjs";
@@ -615,8 +615,8 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     const evidence = (name, work, { json: report, digest }, K) => {
       if (!obj(report)) return `the ${name} part left no report`;
       const results = join(work, "results");
-      const id = recordText(join(results, "run-id")), run = id.slice(0, -1);
-      if (!id.endsWith("\n") || !validStartRun(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
+      const run = v2Run(results);
+      if (report.run !== run) return `the ${name} part's report does not name its saved run ID`;
       if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
       const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;

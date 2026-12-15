@@ -18,7 +18,7 @@ export function binaryDigests(dir, { recordText } = strict) {
     if (recordText === strict.recordText && !/^\S+ [0-9a-f]{64} \d+ bytes$/.test(line))
       throw new Error("malformed binary digest in sha256.txt");
     const [name, sha] = line.split(" ");
-    if (shas.has(name)) throw new Error(`duplicate binary name in sha256.txt: ${name}`);
+    if (recordText === strict.recordText && shas.has(name)) throw new Error(`duplicate binary name in sha256.txt: ${name}`);
     shas.set(name, sha);
   }
   return shas;

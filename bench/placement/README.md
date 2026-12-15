@@ -62,7 +62,7 @@ answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exa
 with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
 304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
 [`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
-incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
+incomplete accounting. Historical uncounted 304 plans are readable with `--legacy`, but do not
 establish the status of each timed reply. To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
@@ -101,10 +101,10 @@ ordered headers and raw bodies from both starts. Each start's manifest pairs eac
 block with its raw body's SHA-256. The manifest digests are in `verify/starts.txt` and
 `verify.log`. At each reply position the masked values must differ and the raw bodies must
 match across starts. Different positions may have different bodies. Use the original kit
-for older batches with header-only manifests. Earlier default GET results still
-use their saved verdicts; this does not re-prove their two-start mask check.
+for older batches with header-only manifests. For earlier default GET results, `report.mjs --legacy`
+uses their saved verdicts; this does not re-prove their two-start mask check.
 
-No saved result is rewritten. An archived run that used an opaque Lua script can still be
+Replay on a copy to preserve the original report. An archived run that used an opaque Lua script can still be
 inspected with its original kit, but this kit will not report it as qualified answer parity.
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
@@ -146,29 +146,25 @@ of A, A-again and B. Replay checks B's presence and framing, not its raw identit
 the repeat digests cover A and A-again only. Standalone
 304 comparisons seal all three header dumps too, even without a resolved plan.
 For a 304 with repeat proof, all three saved body files must exist and be empty.
-The run ID selects the format. New runs use `sealed-v2-`: every verification
-and placement handoff needs this `repeat` proof, as do fresh trend prechecks
-and standalone verification. Replay checks the kit's structured run IDs, not
-words in headers, environment values or other free text. References to other
-parts must use the same generation. A fresh plan takes `--sized-from`, `--phase-from`
-and `--retry-from` only from `sealed-v2-` runs, even when a legacy source is
-eligible under its own rules. Fresh plans and v2 text records require UTF-8
-without a leading BOM or NUL bytes and unique JSON keys. A U+FEFF inside a
-JSON string is data, not a leading BOM.
+**Threat model.** Default replay requires a `sealed-v2-` run ID and gives
+the v2 guarantees below. It never guesses the format from other files.
+Verification and placement handoffs require a repeat proof, as do trend
+prechecks and standalone verification. V2 checks the run ID (one final LF)
+and its records, rejects duplicate binary names, and requires v2 references
+for sizing, phase admission and retry. Fresh plans and v2 text records require
+UTF-8 without a leading BOM or NUL bytes and unique JSON keys.
 
-**Threat model.** Replay selects one reader from `run-id`, never from which
-files happen to remain. Apart from checking generation markers and run IDs
-against one another to detect downgrades, bare IDs and `sealed-v1-` replay
-as on [main at fe86a7594f](https://github.com/corten-run/corten/commit/fe86a7594ff4608433e8be10a6b515c72d15d45e),
-gaps included. Legacy run IDs are trimmed; v2 requires the exact ID and one LF.
-A retained handoff, start record or placement receipt must parse, even when
-the run ID is bare. Duplicate binary names in `sha256.txt` are refused.
-Only masked wire or sealed GET start captures are rechecked on legacy replay.
-A v1 GET seal covers headers alone. Legacy replay neither proves raw repeat
-equality nor applies v2's text, framing, final-response or switch checks,
-even when old captures are still present. Only v2 gives the guarantees below.
-A wholesale rewrite into legacy form is indistinguishable from an old run.
-The archive SHA-256 in the evidence tag binds a published run against such edits.
+For runs made before v2 (bare IDs and `sealed-v1-`), **the operator must
+explicitly choose** `node report.mjs --legacy <results dir>` or
+`node report.mjs --legacy --recompute-digest <results dir>`. The same
+option is `{ legacy: true }` for programmatic replay. This choice is visible
+on stderr, not in the report or digest. It gives only
+[main's checks at fe86a7594f](https://github.com/corten-run/corten/commit/fe86a7594ff4608433e8be10a6b515c72d15d45e),
+gaps included. A v1 GET seal covers headers alone. Legacy replay does not
+prove raw repeat equality or scan for evidence of a rewritten run ID.
+It refuses a v2 ID, but cannot authenticate a relabelled directory. Check
+the archive SHA-256 in the evidence tag: it binds the published run.
+Fresh plans never accept legacy sources, even with explicit opt-in.
 
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
@@ -271,7 +267,7 @@ incomplete run goes to the maintainer. The retry plan differs only by `retry: tr
 workload; its K is 1.5 times the class K, rounded up. Pass `--retry-from <first run results dir>`
 to `plan.mjs` for a non-dry retry. It replays the first run, checks that the plan and inputs match,
 and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
-checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
+checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>` (add `--legacy` for pre-v2 reports).
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
 Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
 
@@ -297,6 +293,7 @@ The kit checks the declared digest against the source plan, inputs, run and host
 placement receipts and counter CSVs. It checks matching setup, workload and R, eligibility,
 no K through 254 and a positive screen, and saves the admission with the result. To re-verify
 it, use `node report.mjs <balanced results dir> --phase-from <ordinary pilot results dir>`.
+For a pre-v2 diagnostic or replay, add `--legacy`; both parts must be pre-v2.
 Without the source, replay labels the admission as recorded at resolution and not re-verified
 (`phaseAdmission.reverified: false` in JSON). Trend does not run balanced blocks.
 Cite the pilot, its sizing refusal and diagnostic, and the approval in the declaration before
@@ -366,7 +363,8 @@ space outside the checkout.
    [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
    because a commit holds it (such as the probe's source) is listed with how to restore it.
    `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
-   same files. An incomplete or refused replay never replaces an existing
+   same files. For pre-v2 runs add `--legacy` and work on a copy.
+   An incomplete or refused replay never replaces an existing
    `report.json`: its run identity is evidence for the next read.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
@@ -406,7 +404,8 @@ number, as when it was sized from an earlier kit's A/A: `report.json` then has `
 and every reading on the page is followed by "K not checked by the kit", so the page never prints
 a bare pass for a K the kit did not check. Showing that such a K meets the sizing rule is the
 author's. `node size.mjs <results dir>/<comparison>` prints the chance that an A/A fails at each K
-under each model, for an A/A of this kit or of an earlier one.
+under each model for a complete v2 comparison. For older results use `size.mjs --legacy`
+(the original CSV-only check) or `pilot.mjs --legacy` for a historical pilot report.
 
 `DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements (6 blocks for a
 balanced-phase workload), 2 pairs per placement and 1 s turns (`DRY_K`, `DRY_R`, `DRY_TURN`),
@@ -627,10 +626,8 @@ step is one of the commands above with its output in the pair's `log/`:
    saved headers, mask or status before reading counts. For a declared request, new seals
    bind the script, reply count, expected status and mask. For either kind, even without a mask,
    replay checks both stopped starts' captured headers and raw bodies against their seals,
-   the planned status and mask, and the matching record in this run's verification log. Historical known-GET runs
-   with bare IDs still read their saved verdicts; historical declarative runs still require
-   their existing request-bound proof. Shortening placement receipts does not make a
-   sealed handoff valid for a bare ID.
+   the planned status and mask, and the matching record in this run's verification log. The trend never opts into legacy replay.
+   To inspect a historical part separately, use `report.mjs --legacy` on a copy.
 4. It recomputes each part's report from its saved evidence and checks it against the exact
    saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
    gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
@@ -757,7 +754,7 @@ for its eligibility and sizing checks. The shadow does not predict failures or d
 suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
 refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
 
-For gates that now get a shadow section, `report.mjs --recompute-digest` will not match stock
+For gates that now get a shadow section, `report.mjs --legacy --recompute-digest` will not match stock
 report digests published before the section was added. Use the original kit version to verify
 those digests.
 
@@ -879,7 +876,7 @@ results. `get.lua` and the generated request script are `wrk`'s Lua.
 The ordinary pad lists and the models still match the sizing kit's; `pads.mjs` now also generates
 balanced lists and `size.mjs` refuses to treat a block run as individual placements. These files keep
 what this kit does not use: `pads.mjs --check` and its header speak of that kit's `plan.env`, and
-`size.mjs --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
+`size.mjs --legacy --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
 files of those names under the tag `evidence/deadline-timer-2`; about a fifth of each is carried.
 
 ## Tests
@@ -986,17 +983,17 @@ probe, and nothing else.
 1. Under the tag `evidence/placement-kit-3`, by the kit at `556b23d53`: the selftest's seven
    cases, and a gated part built and turned at a K that `plan.mjs` sized from an A/A. It was
    not a dry run: K = 93, 186 placements of 4 recorded pairs and 2 s turns, declared in its plan
-   as a test of the kit and not a reading, ended `complete`. `node report.mjs` reads its
+   as a test of the kit and not a reading, ended `complete`. `node report.mjs --legacy` reads its
    results and prints the page kept there.
 2. Under `evidence/placement-kit-2`, by the kit at `2839ccda6`: a dry run of a pilot part and of
    a gated part, the selftest, a masked header with a range through `verify.sh` behind a
    stand-in, and one part that was not a dry run, a 30-placement A/A declared as a test of the
-   kit, from which the K of 93 above was sized. `node report.mjs` reads its three complete
+   kit, from which the K of 93 above was sized. `node report.mjs --legacy` reads its three complete
    results (`a-pilot`, `a-gated`, `t-pilot`) and refuses the fourth (`alike`), which ended
    `verify-failed`, as its plan was written to.
 3. Under `evidence/placement-kit`, by the kit at `88c4e26cd`: a dry run from before a run's
    results held the list of files the plan names by path. The `report.mjs` of that commit reads
-   its results, and this one refuses them, as it refuses any results without that list.
+   its results, and this one even with `--legacy` refuses them, as it refuses any results without that list.
 
 Apart from those tests, the kit has made four [trend runs](#the-trend) that read workloads.
 The first, kept under `evidence/trend-2026-11-26`, read `056aba61c` against `v0.2.0`. Both
