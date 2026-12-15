@@ -8646,8 +8646,7 @@ async fn a_planned_failure_without_compression_names_no_coding() {
     native.stop().await;
 }
 
-/// A long planned read and a planned write in an API, each on a route without compression beside
-/// one that keeps it.
+/// A long planned read in an API, on a route without compression beside one that keeps it.
 #[cfg(feature = "json")]
 #[crate::routes(api = LongUncodedApi)]
 mod long_uncoded_api {
@@ -8659,24 +8658,12 @@ mod long_uncoded_api {
 
     #[route("/long/coded", get = long_uncoded_read)]
     pub struct LongCoded;
-
-    #[route("/long/written", post = long_uncoded_write, without(compression))]
-    pub struct LongWritten;
-
-    #[route("/long/written-coded", post = long_uncoded_write)]
-    pub struct LongWrittenCoded;
 }
 
 /// A body long enough that the compression stage codes it.
 #[cfg(feature = "json")]
 async fn long_uncoded_read() -> crate::Json<String> {
     crate::Json("x".repeat(4096))
-}
-
-/// A JSON write the plan can answer.
-#[cfg(feature = "json")]
-async fn long_uncoded_write(crate::Json(n): crate::Json<i64>) -> crate::Json<i64> {
-    crate::Json(n + 1)
 }
 
 /// The plan answers a read on a route without compression uncoded, whatever the request offers,
@@ -8702,24 +8689,23 @@ async fn a_planned_read_without_compression_is_never_coded() {
     native.stop().await;
 }
 
-/// A write plan declines a request that offers a coding the stages would choose, so the stages
-/// can code the answer. A route without compression codes nothing: `Stages::planned` reads no offer
-/// for it, and its write is planned whatever the request offers, where the route beside it with
-/// the same offer takes the stages.
+/// `Stages::planned` reads no coding offer for a route without compression, which its plan would
+/// not use (the read test above passes either way, as the plan does not vary on the offer), where
+/// it reads the offer for the route beside it. A route without compression answers reads only, so
+/// no write plan can show the difference.
 #[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
-async fn a_planned_write_without_compression_is_planned_whatever_the_offer() {
-    use crate::app::PLANNED_WRITE_RUNS;
+async fn a_planned_read_without_compression_reads_no_offer() {
+    use crate::app::OFFERS_READ;
+    use crate::h1::head::PLANNED_WRITES;
     let native = Served::start(App::new(Routes::new()).dev(false).api(long_uncoded_api::api), true).await;
-    for (path, planned) in [("/long/written", 1), ("/long/written-coded", 0)] {
-        let req = format!(
-            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n41"
-        );
-        let before = PLANNED_WRITE_RUNS.get();
+    for (path, read) in [("/long/plain", 0), ("/long/coded", 1)] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n");
+        let (offers, planned) = (OFFERS_READ.get(), PLANNED_WRITES.get());
         let got = native.closed(&req).await;
-        assert_eq!(statuses(&got), [200], "{path}: {got}");
-        assert!(got.ends_with("42"), "{path}: {got}");
-        assert_eq!(PLANNED_WRITE_RUNS.get() - before, planned, "{path}: {got}");
+        assert_eq!(statuses(&got), [200], "{path}");
+        assert_eq!(PLANNED_WRITES.get() - planned, 1, "{path}: the read is planned");
+        assert_eq!(OFFERS_READ.get() - offers, read, "{path}");
     }
     native.stop().await;
 }

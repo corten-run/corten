@@ -4540,11 +4540,19 @@ impl Offered for Offer<false> {
     fn held(_: crate::router::Negotiated) {}
 }
 
+#[cfg(all(test, feature = "compress-rust"))]
+std::thread_local! {
+    /// Coding offers the planned stages read before their plan (`Offer::<true>::read`).
+    pub(crate) static OFFERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(feature = "compress-rust")]
 impl Offered for Offer<true> {
     type Held = Option<crate::compress::Accepts>;
     #[inline(always)]
     fn read(req: &Request) -> Self::Held {
+        #[cfg(test)]
+        OFFERS_READ.set(OFFERS_READ.get() + 1);
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]
