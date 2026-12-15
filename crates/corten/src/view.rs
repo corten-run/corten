@@ -2459,7 +2459,7 @@ impl<N: AsRef<str>, V: AttrValue> Attrs for Vec<(N, V)> {
 pub mod __private {
     use std::fmt::Display;
 
-    pub use crate::page::HandlersOnly;
+    pub use crate::page::{drew_whole, HandlersOnly};
 
     /// The `href={..}` of an `<a>` that `aria-label` or `aria-labelledby` names: a value that can
     /// write no href (`None`, `false`) would leave an element with no role, whose name assistive

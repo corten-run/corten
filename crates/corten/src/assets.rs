@@ -137,6 +137,11 @@ impl<'a> AssetUrl<'a> {
     }
 
     fn write(&self, out: &mut String) {
+        // A page's own module may import the whole runtime, so a page that links one gets it
+        // (docs/design.md#choice-runtime-per-page).
+        if self.path.ends_with(".js") || self.path.ends_with(".mjs") {
+            crate::page::drew_whole("a script module of its own (req.asset)");
+        }
         out.push_str(self.prefix);
         crate::view::Render::render(self.path, out);
     }
@@ -292,8 +297,7 @@ struct ModuleTag {
     /// It, or a module it imports, imports the views (`corten/views`).
     imports_views: bool,
     /// A name it, or a module it imports, imports from `corten` that the handlers runtime does not
-    /// export ([`crate::script::HANDLERS_EXPORTS`]). Read under `corten dev` only.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    /// export ([`crate::script::HANDLERS_EXPORTS`]): a page that loads it needs the whole runtime.
     beyond_handlers: Option<&'static str>,
 }
 
@@ -621,8 +625,9 @@ impl Assets {
         // script a strict `script-src 'self'` refuses: the runtime at its own versioned URL, the
         // others relative to the script, as their URLs carry the version these files make. That is
         // every module served, the static directory's own (`app.js`) as well as `scripts/`.
-        // Each module is served again under HANDLERS_DIR, linked to the handlers runtime. Its other
-        // links are relative, so they stay in that directory.
+        // Each module that imports `corten` is served again under HANDLERS_DIR, linked to the
+        // handlers runtime. Its other links are relative, so they stay in that directory, where
+        // every other file is the same file (`serve`).
         if let Some((url, _)) = sources.iter().find(|(url, _)| url.starts_with(HANDLERS_DIR)) {
             return Err(clash(format!(
                 "the static directory has {url}, under {HANDLERS_DIR}, where Corten serves the scripts linked to the handlers runtime"
@@ -647,8 +652,11 @@ impl Assets {
                         .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
                 })
             };
-            handlers.push((format!("{HANDLERS_DIR}{url}"), Bytes::from(link(crate::handlers_path()).into_bytes())));
             let linked = link(crate::runtime_path());
+            let for_handlers = link(crate::handlers_path());
+            if for_handlers != linked {
+                handlers.push((format!("{HANDLERS_DIR}{url}"), Bytes::from(for_handlers.into_bytes())));
+            }
             if linked != text {
                 *body = linked.into_bytes().into();
             }
@@ -874,8 +882,7 @@ impl Assets {
     }
 
     /// A name the script module `name`, or a module it imports, imports from `corten` that the
-    /// handlers runtime does not export, for `corten dev`'s check of a page that loads that runtime.
-    #[cfg(debug_assertions)]
+    /// handlers runtime does not export: a page that says `<Corten handlers />` and loads it gets the whole runtime.
     pub(crate) fn beyond_handlers(&self, name: &str) -> Option<&'static str> {
         let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name)).ok()?;
         self.module_tags[at].beyond_handlers
@@ -999,7 +1006,10 @@ impl Assets {
         url: Url,
         delivery: Delivery,
     ) -> Response {
-        let Some(file) = self.files.get(path) else {
+        // Under HANDLERS_DIR, a file with no copy of its own (a module that imports nothing from
+        // `corten`, or any other file) is the same file, so a copy's relative URLs work from there:
+        // `new URL("./x.wasm", import.meta.url)`, a JSON or CSS import, a relative fetch.
+        let Some(file) = self.files.get(path).or_else(|| self.files.get(path.strip_prefix(HANDLERS_DIR)?)) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
         #[cfg(feature = "compress-rust")]
@@ -2011,6 +2021,44 @@ mod tests {
                 assert_eq!(res.status(), StatusCode::OK);
             }
         });
+    }
+
+    /// Under `corten-handlers/`, a module that imports `corten` is its copy linked to the handlers
+    /// runtime, and every other file is the same file, so a copy's relative URLs work from there
+    /// (`new URL("./x.wasm", import.meta.url)`, a JSON or CSS import). Nothing else is there.
+    #[tokio::test]
+    async fn the_handlers_directory_serves_each_copy_and_the_same_files_beside_it() {
+        let root = dir(
+            "handlers-dir",
+            &[
+                ("scripts/lib/uses.js", "import { keep } from \"corten\";\nexport const k = keep;\n"),
+                ("scripts/lib/plain.js", "export const x = 1;\n"),
+                ("scripts/lib/x.wasm", "\0asm"),
+                ("data.json", "{\"a\":1}"),
+            ],
+        );
+        let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
+        assert!(assets.files.contains_key(&format!("{HANDLERS_DIR}scripts/lib/uses.js")));
+        assert!(!assets.files.keys().any(|path| path.starts_with(HANDLERS_DIR) && !path.ends_with("uses.js")), "one copy");
+        let app = crate::Router::from(assets.routes());
+        let get = |path: String| {
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(Request::get(&path).body(Body::empty()).unwrap()).await.unwrap();
+                let status = res.status();
+                (status, http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes())
+            }
+        };
+        let at = |path: &str| format!("{}{path}", assets.prefix);
+        let (status, body) = get(at(&format!("{HANDLERS_DIR}scripts/lib/uses.js"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains(crate::handlers_path()), "linked to the handlers runtime");
+        for path in ["scripts/lib/plain.js", "scripts/lib/x.wasm", "data.json"] {
+            let (status, body) = get(at(&format!("{HANDLERS_DIR}{path}"))).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(body, get(at(path)).await.1, "{path}: the same file");
+        }
+        assert_eq!(get(at(&format!("{HANDLERS_DIR}missing.js"))).await.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

@@ -832,10 +832,10 @@ pub mod prelude {
 /// (`npm run check` fails if it is stale), so the documented source costs the browser nothing.
 pub const RUNTIME_JS: &str = include_str!("../js/dist/corten.js");
 
-/// The runtime for a page that can reach only handlers and views ([`script::Runtime::Handlers`]):
+/// The runtime for a page that says `<Corten handlers />` ([`script::Runtime::Handlers`]):
 /// `js/handlers.js`, the same source as [`RUNTIME_JS`] built without navigation, form submits,
 /// patches, live fragments, feeds and part reads. Served at [`handlers_path`] in place of the
-/// whole runtime to the pages that cannot use the rest, decided as each page renders.
+/// whole runtime to such a page, unless what it renders needs the rest.
 pub const HANDLERS_JS: &str = include_str!("../js/dist/handlers.js");
 
 /// The reads of the parts a page waits for (`ReadAgain::now`): `js/part.js` minified by

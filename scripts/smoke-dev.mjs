@@ -28,13 +28,14 @@ try {
   await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 1));
   await page.waitForTimeout(300);
   check("the page stays while the server runs", await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1));
-  // A page that says <Corten handlers /> loads the handlers runtime, whose dev checks report a
-  // link a script draws there, which that runtime does nothing with.
+  // A page that says <Corten handlers /> loads the handlers runtime, whose dev checks warn of a
+  // <corten-live> a script draws there, which that runtime does nothing with, and not of a link,
+  // which works as plain HTML.
   {
     const single = await browser.newPage();
     /** @type {string[]} */
     const said = [];
-    single.on("console", (m) => m.type() === "error" && said.push(m.text()));
+    single.on("console", (m) => (m.type() === "warning" || m.type() === "error") && said.push(m.text()));
     await single.goto(`${base}/smoke/handlers`);
     await single.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
     const reported = single.waitForEvent("console", { predicate: (m) => m.text().startsWith("corten: this page says <Corten handlers />"), timeout: 10000 }).then(() => true, () => false);
@@ -43,11 +44,12 @@ try {
       link.href = "/";
       link.textContent = "Home";
       document.body.append(link);
+      document.body.append(document.createElement("corten-live"));
     });
-    check("dev mode reports a link a script draws on a page that loads the handlers runtime", (await reported) && said.length === 1, said.join("; "));
+    const warned = await reported;
+    check("dev mode warns of a <corten-live> a script draws on a page that loads the handlers runtime, and not of a link", warned && said.length === 1 && said[0].includes("drew") && said[0].includes("corten-live"), said.join("; "));
     await single.close();
-  }
-  // A control drawn with a value its own attributes refuse is reported, as the page loads and
+  }  // A control drawn with a value its own attributes refuse is reported, as the page loads and
   // when a patch draws one; a new form's blank required field, a refused one drawn again with what
   // was sent, a control in no form and one in a novalidate form are not (#850). Each report comes
   // in document order, so the last control's says every one before it is in.

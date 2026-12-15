@@ -937,10 +937,10 @@ handler never runs and its error is in the console again at each try.
 
 ## Pages that use only handlers
 
-A page with no link or form for the runtime to take over says so where Corten writes its tags,
-`<Corten handlers />`, and loads a smaller build of the runtime, `corten-handlers` (9,984 bytes,
-4,153 gzipped), in place of the whole one, and its scripts from `corten-handlers/` in the
-assets, where Corten serves each of them again linked to that runtime:
+A page whose scripts need only handlers says so where Corten writes its tags,
+`<Corten handlers />`, and loads a smaller build of the runtime, `corten-handlers` (10,083 bytes,
+4,197 gzipped), in place of the whole one, and its scripts from `corten-handlers/` in the
+assets, where Corten serves each script that imports `corten` again linked to that runtime:
 
 ```rust
 use corten::prelude::*;
@@ -950,40 +950,48 @@ fn Counter() -> impl Document {
     html! {
         <html lang="en">
             <head><title>"Count"</title><Corten handlers /></head>
-            <body><main><button type="button">"Add"</button></main></body>
+            <body><main>
+                <button type="button">"Add"</button>
+                <form method="get"><button>"Search"</button></form>
+            </main></body>
         </html>
     }
 }
 ```
 
-The handlers runtime has handlers, refs, `keep()`, the page's notice, the checks under
-`corten dev`, the client zone and the service worker. It has no navigation, form submits,
-patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from `corten`.
-Nothing loads on first use: a page has what it said it needs when it loads. A page that says
-`<Corten />` loads the whole runtime, as every page does unless it says otherwise.
+The handlers runtime has handlers, refs, `keep()`, views, typed events, the page's notice, the
+checks under `corten dev`, the client zone and the service worker. It has no navigation, form
+submits, patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
+`corten`. Nothing loads on first use: a page has what it said it needs when it loads. A page
+that says `<Corten />` loads the whole runtime, as every page does unless it says otherwise.
 
-What such a page holds is checked where it can be seen, and never as it is served:
+Links and forms on such a page work as plain HTML: a link loads a whole page and a form submits
+as a document, which the server answers as it answers a page without JavaScript, whether the
+page's markup wrote them or a script made them. A navigation from a page that loaded the whole
+runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
+has.
 
-1. `html!` refuses the document when its own markup has a `<form>`, an `<a>` or `<area>` with an
-   `href` or a spread (which may write one, as `req.nav` does), a `<corten-live>` or a
-   `data-corten-` attribute.
-2. Under `corten dev`, the page as rendered (what its components and expressions drew) has none
-   of those nor a part to read again (`ReadAgain`) or a layout read, and each script module its
-   handlers call, with those it imports, imports nothing from `corten` but `keep` and `ready`;
-   otherwise the page answers an error that names what it found.
-3. Under `corten dev`, the runtime's checks report in the console each link, form,
-   `<corten-live>` or part to read again a script draws on the page later, and a script on the
-   page that loads the whole runtime as well (one the page's own markup links from `scripts/`
-   rather than `corten-handlers/scripts/`).
+What has no plain HTML to fall back to needs the whole runtime, and gets it:
 
-A link or a form that reaches such a page anyway does what the browser does without the runtime:
-a whole page load, which the server answers as it answers a page without JavaScript. A
-navigation from a page that loaded the whole runtime swaps such a page in as any other: the whole
-runtime has everything the handlers runtime has.
+1. `html!` refuses the document when its own markup has a `<corten-live>`, a `data-corten-`
+   attribute or a spread (which may write one), and when `handlers` is given anything but
+   `handlers`, `handlers={true}` or `handlers={false}`.
+2. A page that says `<Corten handlers />` and draws, through its components and expressions, a
+   `<corten-live>`, a part or page to read again (`ReadAgain`), a layout read's place, or a script
+   module of its own (`req.asset`), or whose handlers call a script module that, with those it
+   imports, imports more from `corten` than `keep` and `ready`, loads the whole runtime. Nothing
+   is scanned: the page notes each as it renders it. Under `corten dev`, the server logs a
+   warning naming what it found.
+3. Under `corten dev`, the runtime's checks warn in the console of each `<corten-live>` or part to
+   read again a script draws on the page later, and of a script on the page that loads the whole
+   runtime as well (one written into the page by hand, such as an inline script importing
+   `corten::runtime_path()`). A second runtime on a page does nothing: the first to load runs.
 
-The CSP of such a page allows its import map in place of the whole runtime's (the two differ only
-in `corten`'s URL), made at startup, so neither page's policy grows. Both builds are precached by
-the service worker (`Pwa`).
+A module under `corten-handlers/` that has no copy of its own (one that imports nothing from
+`corten`, and any other file beside a script, such as a `.wasm`, JSON or CSS file it loads by a
+relative URL) is the same file as the one outside it, so a script's relative URLs work there.
+The service worker (`Pwa`) precaches both runtimes but not the copies under `corten-handlers/`,
+which it caches as a page first fetches them.
 ## Events anywhere on the page
 
 A screen's shortcuts act wherever focus is: on the page's background after a click, after a

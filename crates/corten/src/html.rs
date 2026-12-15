@@ -3,8 +3,6 @@
 #[cfg(any(debug_assertions, test))]
 mod scan;
 #[cfg(any(debug_assertions, test))]
-pub(crate) mod tag;
-#[cfg(any(debug_assertions, test))]
 use scan::{lone_lt, raw_text_end, script_end, Mode, Token, Tokens};
 #[cfg(debug_assertions)]
 pub(crate) use scan::{Event, Markup};

@@ -165,8 +165,8 @@ pub mod url {
     }
 
     /// A page that says `<Corten handlers />`, with a script that imports only `keep` from
-    /// `corten`, so it loads the handlers runtime (`corten::script::Runtime`); `form` draws a page
-    /// with a form, which loads the whole one.
+    /// `corten`, so it loads the handlers runtime (`corten::script::Runtime`), and a link and a form
+    /// that work as plain HTML there; `form` draws a page that says `<Corten />`, with a form.
     #[route("/smoke/handlers", get = handlers_page)]
     pub struct HandlersPage {
         pub form: Option<bool>,
@@ -376,15 +376,38 @@ pub const COMPONENTS: &[corten::Component] = &[
     SharedRefsPage,
     shared_ref_scope::COMPONENT,
     HandlersOnly,
+    HandlersRow,
+    handlers_twice::COMPONENT,
 ];
 
 #[derive(Id)]
 struct HandlersCountId;
 
-/// A count a handler keeps (`keep()`), in a document that says it loads the handlers runtime.
+/// A count a handler bumped, said to the page around it.
+#[corten::script::event]
+pub struct HandlersBumped {
+    /// The count after the bump.
+    pub n: u32,
+}
+
+/// A row for each bump, made from the view in the page's template.
+#[component(view)]
+pub(crate) fn HandlersRow(n: u32) -> impl Render {
+    html! { <li key={n}>{n}</li> }
+}
+
+script!(mod handlers_twice = "handlers_twice.js");
+
+/// A count a handler keeps (`keep()`), with a row per bump from a view (`corten/views`), a typed
+/// event the page hears (`corten/events`) and a module beside the script, in a document that says
+/// it loads the handlers runtime. Its link and its form work as plain HTML: a whole page load and a
+/// document submit.
 #[component(js)]
-fn HandlersOnly() -> impl Document {
+pub(crate) fn HandlersOnly() -> impl Document {
     let count = refs();
+    let list = refs();
+    let row = refs();
+    let heard = refs();
     html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -393,9 +416,14 @@ fn HandlersOnly() -> impl Document {
                 <Corten handlers />
             </head>
             <body>
-                <main>
-                    <button type="button" on:click={js::bump(count)}>"Add"</button>
+                <main on:HandlersBumped={js::heard(event, heard)}>
+                    <button type="button" on:click={js::bump(count, list, row)}>"Add"</button>
                     <output id={HandlersCountId} ref={count}>"0"</output>
+                    <output ref={heard} aria-label="Heard">"0"</output>
+                    <ul ref={list}><HandlersRow n={0} /></ul>
+                    <template ref={row}><HandlersRow n={0} /></template>
+                    <a href={url::HandlersPage { form: Some(false) }}>"Again"</a>
+                    <form method="get"><button name="form" value="false">"Send"</button></form>
                 </main>
             </body>
         </html>

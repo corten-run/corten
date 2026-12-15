@@ -2639,9 +2639,9 @@ async fn a_page_whose_handlers_call_an_unserved_module_fails_in_debug_builds() {
 script::script!(mod feed = "feed.js");
 
 /// A page loads the handlers runtime when its document says `<Corten handlers />`, and the whole
-/// runtime when it says `<Corten />`, whatever it holds: nothing is looked for as it is served.
-/// The handlers page has `corten` mapped to that runtime and its import map allowed by the CSP
-/// made for it; the whole page is as every page was. A swap names no runtime.
+/// runtime when it says `<Corten />`. The handlers page loads its scripts from the copies linked
+/// to that runtime, with the CSP every page has; the whole page is as every page was. A swap
+/// names no runtime.
 #[tokio::test]
 async fn a_page_loads_the_runtime_its_document_says() {
     use crate::body::Body;
@@ -2746,11 +2746,24 @@ fn with_form() -> impl Render {
     }
 }
 
-/// Under `corten dev`, a page that says `<Corten handlers />` and draws, through a component or
-/// an expression, what only the whole runtime acts on, or loads a module that imports more from
-/// `corten` (`subscribe`), answers an error that names it. A release build looks for none of it.
+/// A part read later, as `ReadAgain::now` writes one: its route needs a patch handler, which this
+/// test has no use for.
+struct Waiting;
+
+impl Render for Waiting {
+    fn render(&self, out: &mut String) {
+        crate::script::uses(crate::script::PART_MODULE);
+        out.push_str(r#"<template data-corten-read-now data-from="/"></template>"#);
+    }
+}
+
+/// A page that says `<Corten handlers />` keeps that runtime with a link or a form, which work as
+/// plain HTML, and gets the whole runtime when it draws what has none to fall back to: a
+/// `<corten-live>`, a part read later, a page to read again, a script module of its own
+/// (`req.asset`), or a module its handlers call that imports more from `corten` (`subscribe`).
+/// So does a release build: nothing is looked for but what the render already holds.
 #[tokio::test]
-async fn corten_dev_refuses_a_handlers_page_that_reaches_the_whole_runtime() {
+async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_acts_on() {
     use crate::body::Body;
     use crate::router::{get, Table};
     use http::Request;
@@ -2769,27 +2782,62 @@ async fn corten_dev_refuses_a_handlers_page_that_reaches_the_whole_runtime() {
         .route("/tally", single!(html! { <Tally /> }))
         .route("/link", single!(linked()))
         .route("/form", single!(with_form()))
-        .route("/feed", single!(html! { <p on:click={feed::follow()}>"x"</p> }));
+        .route("/feed", single!(html! { <p on:click={feed::follow()}>"x"</p> }))
+        .route("/live", single!(live()))
+        .route("/part", single!(waiting()))
+        .route("/again", single!(again()))
+        .route("/asset", single!(own_module()));
     let components = [Tally, feed::COMPONENT];
     let fetch = |uri: &'static str, dev: bool| {
         let app = crate::App::new(Routes::from(routes.clone())).components(&components).dev(dev).router();
         async move {
             let res = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
-            let status = res.status();
-            (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+            assert_eq!(res.status(), http::StatusCode::OK, "{uri}");
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
         }
     };
-    assert_eq!(fetch("/tally", true).await.0, http::StatusCode::OK);
-    for (uri, said) in [("/link", "a link"), ("/form", "form"), ("/feed", "imports subscribe from corten")] {
-        let (status, body) = fetch(uri, true).await;
-        assert_eq!(status, http::StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
-        assert!(body.contains("Corten handlers") && body.contains(said), "{uri}: {body}");
+    let loads = |body: &str, runtime: crate::script::Runtime| {
+        body.contains(&format!(r#"<script type="module" src="{}">"#, runtime.path()))
+    };
+    for dev in [false, true] {
+        for uri in ["/tally", "/link", "/form"] {
+            let body = fetch(uri, dev).await;
+            assert!(loads(&body, crate::script::Runtime::Handlers), "{uri}: {body}");
+        }
+        for uri in ["/feed", "/live", "/part", "/again", "/asset"] {
+            let body = fetch(uri, dev).await;
+            assert!(loads(&body, crate::script::Runtime::Whole) && !body.contains(crate::handlers_path()), "{uri}: {body}");
+            assert!(!body.contains(crate::assets::HANDLERS_DIR), "{uri}: its scripts are the whole runtime's: {body}");
+        }
     }
-    for uri in ["/link", "/form", "/feed"] {
-        assert_eq!(fetch(uri, false).await.0, http::StatusCode::OK, "{uri}: a release build looks for nothing");
+}
+fn live() -> impl Render {
+    html! {
+        <Tally />
+        <corten-live src={Live}></corten-live>
     }
 }
 
+fn waiting() -> impl Render {
+    html! {
+        <Tally />
+        <p>{Waiting}</p>
+    }
+}
+
+fn again() -> impl Render {
+    html! {
+        <Tally />
+        {crate::page::ReadAgain { after: std::time::Duration::from_secs(2) }}
+    }
+}
+
+fn own_module() -> impl Render {
+    html! {
+        <Tally />
+        <script type="module" src={crate::assets::AssetUrl::unserved("app.js")}></script>
+    }
+}
 /// The names each script imports from `corten`, which the macros read when the crate compiles,
 /// and the first the handlers runtime does not export.
 #[test]

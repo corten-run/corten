@@ -396,36 +396,38 @@ function fields(root) {
 }
 
 // A page that says `<Corten handlers />` loads the handlers runtime, which has no navigation, form
-// submits, live fragments or part reads: the server checks what it renders, and this what its
-// scripts draw later.
-const HANDLERS = document.querySelector('script[type="module"][src$="/handlers.js"]') !== null;
+// submits, live fragments or part reads: its links and forms work as plain HTML, and the server
+// gives it the whole runtime when what it renders needs that. These warn of what a script draws
+// there later that has no plain HTML to fall back to, and of a script that loads the whole runtime
+// beside it, which then does nothing.
+const HANDLERS = [...document.querySelectorAll('script[type="module"][src]')].some((script) =>
+  /^\/corten\/[^/]+\/handlers\.js$/.test(new URL(/** @type {HTMLScriptElement} */ (script).src).pathname),
+);
 /** Each element reported once. @type {WeakSet<Element>} */
 const drawnWhole = new WeakSet();
-const WHOLE_ONLY = "form,a[href],area[href],corten-live,[data-corten-read-again],[data-corten-read-now]";
+const WHOLE_ONLY = "corten-live,[data-corten-read-again],[data-corten-read-now]";
 
 /**
- * Reports each link, form, `<corten-live>` or part to read again drawn in or at `root` on a page
- * that loads the handlers runtime, which does nothing with it.
+ * Warns of each `<corten-live>` or part to read again drawn in or at `root` on a page that loads
+ * the handlers runtime, which does nothing with it.
  * @param {Element} root
  */
 function wholeOnly(root) {
   for (const el of within(root, WHOLE_ONLY)) {
-    if (drawnWhole.has(el)) continue;
+    if (drawnWhole.has(el) || el.closest("noscript")) continue;
     drawnWhole.add(el);
-    console.error(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script drew ${labelOf(el)}, which only the whole runtime acts on: write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
+    console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script drew ${labelOf(el)}, which only the whole runtime acts on: render it with the page, which then loads the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
   }
 }
 
-// And a script of the page's own linked to the whole runtime, which would load it beside the other.
 if (HANDLERS) {
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       if (!/^\/corten\/[^/]+\/corten\.js$/.test(new URL(entry.name).pathname)) continue;
-      console.error(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}): load the scripts Corten links to the handlers runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
+      console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}), which does nothing beside it: link the script with req.asset, which gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
     }
   }).observe({ type: "resource", buffered: true });
 }
-
 /** @param {Element} root */
 function checkAll(root) {
   check(root);
@@ -455,9 +457,8 @@ ready.then(() =>
       subtree: true,
       attributes: true,
       // `open` for a dialog closed after it was drawn (a <details> toggling it reruns the checks
-      // too), `hidden` for one a script shows, `href` for a link a script makes on a page that
-      // loads the handlers runtime.
-      attributeFilter: ["value", "min", "max", "step", "role", "aria-live", "open", "hidden", "href"],
+      // too), `hidden` for one a script shows.
+      attributeFilter: ["value", "min", "max", "step", "role", "aria-live", "open", "hidden"],
     });
   }),
 );
