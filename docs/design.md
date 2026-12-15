@@ -14405,8 +14405,9 @@ rules something out.
     use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
     its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
     processes nor a listener per worker from an app that serves HTTPS. The connection permit
-    is acquired before accept and can be used on any address. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. Each worker answers from its own
+    is acquired before accept and can be used on any address. There is one app, not an app per
+    loop: one set of routes and handlers, kept-answer store, set of app tasks and shutdown. Each
+    worker answers from its own
     copy of the router's table (`Router::for_worker`): the routes' paths and planned reads and
     writes are copied, because every answer writes a reference count on them, and a count every
     core writes moves its cache line between the cores on each request; the handlers, stages and
@@ -14414,10 +14415,10 @@ rules something out.
     (4,096 connections, 16 requests deep), the shared table answered 8.50 million requests a
     second at 4.31 CPU microseconds each, and the copies 16.93 million at 1.91 (measured, means
     of three alternated rounds; in separate `perf stat` runs, user cycles a request fell from
-    about 9,500 to 1,700). Revisit
-    if an answer stops writing a count on what the router holds, or a worker's copy grows past
-    the table's own size. The header/send clock starts before
-    the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    about 9,500 to 1,700). The copies cost memory for each worker: the route table's entries and
+    path tree, and each planned read's or write's plan and fixed fields (its encoded header block
+    and header map). The entry's resident memory after the baseline profile was 96 MiB with them
+    and 94 without (one round each). The header/send clock starts before the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
     is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
     accepts rather than reject an otherwise working listener. A blocked worker can hold or be
@@ -14533,9 +14534,12 @@ rules something out.
     requests, limits throughput with this setting. Revisit the accept batch when a matched
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
-    latency without worsening admission or turnover.
+    latency without worsening admission or turnover. Revisit the workers' copies of the route
+    table if an answer stops writing a count on what the router holds, or an app's table is
+    large enough that a copy for each worker matters.
 
-    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    Last checked: 2026-12-15, the three alternated pipelined rounds of the workers' route copies
+    above; 2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.
