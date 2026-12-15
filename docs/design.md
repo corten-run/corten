@@ -14998,8 +14998,9 @@ rules something out.
     (89 bytes for a map naming only the runtime, so 143 an uncompressed page and 86 a zstd one),
     which a page no longer writes or compresses: 80 instructions fewer an uncompressed page and
     3,123 fewer (1.5%) a zstd one. A script that imports a module carries its URL in place of
-    its name, a few bytes more in a file the browser caches for a release. Startup scans each
-    module's text once (not measured; one pass over bytes the server already holds). A served
+    its name, a few bytes more in a file the browser caches for a release. Startup links each
+    module's text once for each build of the runtime ([Choice 86](#choice-runtime-per-page)
+    measures the second pass with card-market's startup). A served
     script differs from its source where it names a module: a debugger shows the URL where the
     source has the name. Code Corten does not serve (a layout's inline script under a nonce, a
     console's) cannot import `corten` by name; it imports the runtime's URL,
@@ -15031,41 +15032,56 @@ rules something out.
     WebKit and card-market's and ui-gallery's, all with no import map.
 
 86. <a id="choice-runtime-per-page"></a>**A page says it loads a smaller build of the runtime,
-    with handlers and views alone: `<Corten handlers />`. Nothing is looked for as it is served,
-    and nothing loads on first use.**
+    with handlers and views alone: `<Corten handlers />`. Its links and forms work as plain
+    HTML, and what has no such fallback gives the page the whole runtime as it renders, with
+    nothing scanned.**
     `npm run build:js` builds the runtime twice from one source: `dist/corten.js`, and
     `dist/handlers.js` with a build constant that drops navigation, form submits, patches,
     `<corten-live>`, feeds, part reads, prefetch and scroll keeping. The handlers build exports
     `keep` and `ready` only. A document whose `<head>` says `<Corten handlers />` loads it;
-    `<Corten />` loads the whole runtime, as every page did. The choice is the app's, as the rest
-    of its configuration is, and it is checked where it can be seen. `html!` refuses such a
-    document whose own markup has a `<form>`, an `<a>` or `<area>` with an `href` or a spread
-    (which may write one, as `req.nav` does), a `<corten-live>` or a `data-corten-` attribute
-    (a `compile_fail` doctest on `Corten`). Under `corten dev` the server checks what the compiler
-    cannot see: the page as rendered (a form, a link, a `<corten-live>`, a part to read again,
-    read as the HTML tokenizer reads a tag, templates included), a layout read's place or a part
-    read, and the names each script module the page loads, with those it imports, imports from
-    `corten` (read as the crate compiles); such a page answers an error naming the first. The
-    runtime's dev checks report each link, form, `<corten-live>` or part a script draws on such a
-    page later, and a script on it that loads the whole runtime too. A release build looks for
-    none of it: `<Corten handlers />` sets a flag beside where `<Corten />` already records its
-    place, and the page picks tags made at startup. Scripts import Corten's modules by URL
-    ([Choice 85](#choice-modules-by-url)), so a module's URL names the runtime it links to:
-    `App` serves every module twice, as written for the whole runtime and again under
-    `corten-handlers/` linked to the handlers runtime, whose relative links stay in that
-    directory, and such a page loads `handlers.js` and its modules from there. The CSP, the
-    answer's headers and a kept answer are the same as any page's. A navigation swap names no
-    runtime: the document keeps the one it loaded, and only the whole runtime navigates. Both
-    builds are served immutable, and a `Pwa` precaches both runtimes but not the second copy of
-    the scripts, which only such a page loads.
+    `<Corten />` loads the whole runtime, as every page did.
 
+    A link or a form needs nothing of the runtime to work: without it a link loads a whole page
+    and a form submits as a document, which the server answers as it answers a browser without
+    JavaScript, and a form a script submits on such a page goes the same way (the watchlist smoke
+    checks both). So a handlers page keeps its links and forms, written in its markup or made by
+    a script, and they work as plain HTML. What has no plain HTML to fall back to is a
+    `<corten-live>`, a part or page to read again, a layout read's place, and a script that
+    imports more from `corten` than `keep` and `ready`. `html!` refuses the first two where it can
+    see them, in the document's own markup (a `<corten-live>`, a `data-corten-` attribute, or a
+    spread, which may write one; `compile_fail` doctests on `Corten`). What it cannot see, the page
+    notes as it renders: `<corten-live>` drawn by `html!`, `ReadAgain` and its forms, a script
+    module of the app's own linked with `req.asset`, beside the layout places and the modules the
+    render already collects, and a script module whose imports reach past the handlers build (its
+    names from `corten`, read when the crate compiles, with those of the modules it imports, kept
+    on its tag at startup). A page that says `<Corten handlers />` and has any of these gets the
+    whole runtime, in a release build too: a few comparisons on what the render already holds.
+    Under `corten dev` the server logs a warning naming what it found, and the runtime's dev
+    checks warn of a `<corten-live>` or part a script draws later and of a script that loads the
+    whole runtime beside the handlers one. A second build on a page does nothing: the first to
+    load marks the page, and the other adds no listener, observer or element.
+
+    Scripts import Corten's modules by URL ([Choice 85](#choice-modules-by-url)), so a module's
+    URL names the runtime it links to: `App` serves each module that imports `corten` again under
+    `corten-handlers/`, linked to the handlers runtime, and serves every other file there as the
+    same file, so a copy's relative URLs (a sibling module, `new URL("./x.wasm", import.meta.url)`,
+    a JSON or CSS import) resolve. Such a page loads `handlers.js` and its modules from there. The
+    CSP, the answer's headers and a kept answer are the same as any page's. A navigation swap
+    names no runtime: the document keeps the one it loaded, and only the whole runtime navigates.
+    Both builds are served immutable; a `Pwa` precaches both runtimes, but not the copies, which it
+    caches as a page first fetches them (whether an app has a handlers page is not known at
+    startup, since the page says it as it renders).
     Two earlier prototypes split the runtime and loaded the rest later.
     [#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294)
     loaded it on first use and missed a form a script submitted in the same turn;
     [#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)
     kept forms ready but cost a page that used both parts another request and 1,507 bytes, and its
     first patch 1.30 ms instead of 0.20. A declared build avoids both: nothing is deferred, and a
-    page that says it needs nothing else gets nothing else. Not chosen: deciding as each page
+    page that says it needs nothing else gets nothing else. Not chosen: refusing links and forms
+    on such a page (an earlier version of this choice), which work as plain HTML, so the refusal
+    kept pages from the smaller build for nothing, and what a component drew could be checked only
+    under `corten dev`, leaving a release build to serve a page its runtime could not run;
+    deciding as each page
     renders by scanning its markup and its scripts' words (a first version of this choice), which
     cost every rendered page 11% more instructions and the default error page 24% (`router_cost`,
     against a counted budget of 0.5%) to help only pages with no link or form, none of which the
@@ -15073,24 +15089,40 @@ rules something out.
     attribute (`html!` cannot see a route, so the compiler could check nothing); an app setting
     (one page with a link would need the whole runtime for all).
 
-    Stands on: measured (`dist/handlers.js` 9,984 bytes, 4,153 gzip, 3,718 Brotli 11, against
-    the whole runtime's 49,122, 17,877 and 16,147, at `47506a213b`); measured (the keyed
-    js-framework-benchmark entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB
-    uncompressed and 19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB
-    with the handlers runtime, one run each, the same bytes as its server counts them, 58,847 and
-    19,634 bytes against 19,658 and 7,197); measured (instructions a request, callgrind, at `89018c88bd` against `93311ca59a`, which serves scripts by URL with no import map: by the request-cost probe on a kept connection, `page` 28,445 to 28,462 and `page-browser` 206,108 to 206,140; by `router_cost` in process, the default error page 19,504 to 19,522, a rendered page 20,797 to 20,821 and a kept one 14,778 to 14,500, and the same page saying `<Corten handlers />` 20,823 rendered and 14,500 kept); measured (the watchlist
+    Stands on: measured (`dist/handlers.js` 10,088 bytes, 4,196 gzip, 3,757 Brotli 11, against
+    the whole runtime's 49,277, 17,897 and 16,218, at `ef3c34321e`; the guard against a second
+    build costs each about 40 bytes with Brotli); measured (the keyed js-framework-benchmark
+    entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB uncompressed and
+    19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB with the
+    handlers runtime, one run each, the same bytes as its server counts them, 58,847 and 19,634
+    bytes against 19,658 and 7,197); measured (instructions a request, callgrind, three runs a
+    side within 0.2 of each other, at `cf5d23e1b5` against `93311ca59a`, which serves scripts by
+    URL with no import map: by `router_cost` in process, the default error page 19,504 to 19,538,
+    a rendered page 20,797 to 20,850 and the same page saying `<Corten handlers />` 20,889; a
+    kept page 14,778 to 14,500 either way, where the kept path does no less work, so the drop is
+    code layout and reads as unchanged; by the request-cost probe on a kept connection, `page` 28,445 to
+    28,480, `page-public` 33,281 to 33,326 and `page-browser` 206,106 to 206,121, all under the
+    0.5% budget); measured (`size_of` on x86-64: a module's tags
+    56 to 88 bytes, `Assets` 352 to 408 and the app's shared state 448 to 472, one each per app
+    and per module, none per request); measured (card-market in release, 20 alternating starts a
+    side: spawn to first answer, median 6.30 ms (5.71 to 18.48) before and 6.23 ms (5.85 to
+    24.92) after, and resident memory two seconds idle, median 8,928 KB (8,792 to 9,064) and
+    8,964 KB (8,776 to 9,132): the runs vary more than the builds differ); measured (the watchlist
     smoke's handlers page loads only `handlers.js`, whose `corten` module has only `keep` and
-    `ready` and no `<corten-live>`, and a form a script adds and submits there is sent by the
-    browser as a document request; a page with a form loads `corten.js` and sends that form as a
-    patch in the same turn, in Chromium, Firefox and WebKit, on `89018c88bd`); value (fewer bytes
-    for the pages that need fewer features, Values 1, at no cost to the pages that do not say so).
-
+    `ready` and no `<corten-live>`; its handler keeps state, draws rows from a view, says a typed
+    event the page hears and imports a module beside its script from `corten-handlers/`; its
+    link, its form and a form a script adds load as documents; a second runtime a script loads
+    there does nothing, nor does the handlers build loaded beside the whole one; a page with a
+    form that says `<Corten />` sends a form a script submits as a patch in the same turn; in
+    Chromium, Firefox and WebKit, on `ef3c34321e`, and the dev smoke's warning of a
+    `<corten-live>` a script draws there); value (fewer bytes for the pages that need fewer
+    features, Values 1, at no cost to the pages that do not say so).
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `89018c88bd`, sizes, request cost and the smoke tests;
-    2026-12-15 at `6ab6a7d699`, the jsfb entry.
+    Last checked: 2026-12-15 at `cf5d23e1b5`, request cost, startup and memory; at `ef3c34321e`,
+    sizes and the smoke tests; 2026-12-15 at `6ab6a7d699`, the jsfb entry.
 
 ## Rules
 

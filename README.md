@@ -210,12 +210,12 @@ and JSDoc from its call. The script stays plain JavaScript.
   same turn
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294),
   [#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)).
-  Instead a page with no link or form says so, `<Corten handlers />`, and gets
+  Instead a page whose scripts need only handlers says so, `<Corten handlers />`, and gets
   [a build with handlers and views alone](docs/guide/scripts.md#pages-that-use-only-handlers)
-  (3,718 bytes against 16,147 with Brotli 11, at `47506a213b`, which takes the keyed
-  js-framework-benchmark entry from 19.2 KB to 7.0 KB compressed); the compiler and `corten dev`
-  check the page for what only the whole runtime acts on, and nothing is looked for as it is
-  served ([Choice](docs/design.md#choice-runtime-per-page)).
+  (3,757 bytes against 16,218 with Brotli 11, at `ef3c34321e`, which takes the keyed
+  js-framework-benchmark entry from 19.2 KB to 7.0 KB compressed); its links and forms work as
+  plain HTML, and a page that draws what has no such fallback gets the whole runtime, noted as it
+  renders with nothing scanned ([Choice](docs/design.md#choice-runtime-per-page)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it
   ([Requests and forms](docs/guide/requests-and-forms.md)).
