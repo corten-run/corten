@@ -265,12 +265,33 @@ const scrollOf = (el, side) => Reflect.get(elementOwn, side, el);
  */
 const queryAll = (root, selector) => (root instanceof Element ? elementOwn.querySelectorAll.call(root, selector) : root.querySelectorAll(selector));
 
-/** Each element's parsed `data-on`, until the attribute changes. @type {WeakMap<Element, { source: string, list: Binding[] }>} */
+/**
+ * Each element's parsed `data-on`, until the attribute changes, for a text with a JSON object or
+ * array argument: the handler gets that value itself, so each element keeps its own.
+ * @type {WeakMap<Element, { source: string, list: Binding[] }>}
+ */
 const parsed = new WeakMap();
+
+/**
+ * The parse of each `data-on` text with no such argument, shared by every element that carries
+ * it: nothing in it reaches a handler that could change it, so rows cloned from one template hold
+ * no parse of their own. Emptied when full, so texts that each carry a row's own values do not
+ * pile up.
+ * @type {Map<string, Binding[]>}
+ */
+const shared = new Map();
+
+/** Texts `shared` holds before it is emptied. */
+const SHARED_TEXTS = 512;
+
+/** Whether an argument, or one in its group, is a JSON object or array. @param {Arg} arg @returns {boolean} */
+const ownValue = (arg) => (arg.kind === "v" ? typeof arg.value === "object" && arg.value !== null : arg.kind === "{" && arg.fields.some(([, part]) => ownValue(part)));
 
 /** @param {Element} el */
 function bindings(el) {
   const source = attrOf(el, "data-on") ?? "";
+  const common = shared.get(source);
+  if (common) return common;
   let entry = parsed.get(el);
   if (!entry || entry.source !== source) {
     entry = { source, list: parseOn(source) };
@@ -281,6 +302,12 @@ function bindings(el) {
       if (b.args.some(takes("~"))) extra.push(FIELD);
       if (extra.length) needs.set(b, [b.module, ...extra]);
       if (b.type === PROGRESS) load(UPLOAD);
+    }
+    if (!entry.list.some((b) => b.args.some(ownValue))) {
+      if (shared.size >= SHARED_TEXTS) shared.clear();
+      shared.set(source, entry.list);
+      parsed.delete(el);
+      return entry.list;
     }
     parsed.set(el, entry);
   }
