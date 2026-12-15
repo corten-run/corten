@@ -25,7 +25,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { recordJson } from "./answers.mjs";
 import { failRateNormal, failRateResample, failRateSmoothed, fromWithin, gauss, kNeeded, mean, median, rng, sd } from "./model.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -41,7 +40,7 @@ const pct = (x, d = 2) => (x == null || !Number.isFinite(x) ? "-" : (100 * x).to
  */
 export function readPilot(dir) {
   const resolved = join(dir, "..", "plan", "resolved.json");
-  if (existsSync(resolved) && recordJson(resolved).balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
+  if (existsSync(resolved) && JSON.parse(readFileSync(resolved, "utf8")).balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
   const out = [];
   out.skipped = [];
   for (const p of readdirSync(dir).filter((d) => /^p\d+$/.test(d)).sort()) {

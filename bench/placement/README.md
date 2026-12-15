@@ -149,13 +149,20 @@ and standalone verification. Replay checks the kit's structured run IDs, not
 words in headers, environment values or other free text. References to other
 parts must use the same generation. A fresh plan takes `--sized-from`, `--phase-from`
 and `--retry-from` only from `sealed-v2-` runs, even when a legacy source is
-eligible under its own rules. Text records must be valid UTF-8 without a leading
-BOM or NUL bytes. A U+FEFF inside a JSON string is data, not a leading BOM.
+eligible under its own rules. Fresh plans and v2 text records require UTF-8
+without a leading BOM or NUL bytes and unique JSON keys. A U+FEFF inside a
+JSON string is data, not a leading BOM.
 
-Legacy runs keep their original checks. Neither `sealed-v1-` nor bare IDs
-prove raw repeat equality on replay. A wholesale rewrite into legacy form
-cannot be distinguished from an old run by reading its files. The archive
-SHA-256 recorded in the evidence tag binds a published run against such edits.
+**Threat model.** Replay selects one reader from `run-id`, never from which
+files happen to remain. Apart from checking generation markers and run IDs
+against one another to detect downgrades, bare IDs and `sealed-v1-` replay
+as on [main at fe86a7594f](https://github.com/corten-run/corten/commit/fe86a7594ff4608433e8be10a6b515c72d15d45e),
+gaps included. Only masked wire or sealed GET starts are rechecked there.
+A v1 GET seal covers headers alone. Legacy replay neither proves raw repeat
+equality nor applies v2's text, framing, final-response or switch checks,
+even when old captures are still present. Only v2 gives the guarantees below.
+A wholesale rewrite into legacy form is indistinguishable from an old run.
+The archive SHA-256 in the evidence tag binds a published run against such edits.
 
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
@@ -165,21 +172,19 @@ three answers in each GET handoff need one complete HTTP/1.0 or HTTP/1.1 final r
 the planned status. Each block, interim or final, can use either version and must
 end in its own CRLF blank line. A status line can end at the three digits or
 have a space followed by an optional reason phrase. A GET's 101 ends the HTTP
-blocks. Other 1xx responses must be followed by another complete block.
+blocks. For compatibility with real upgrades the kit accepts one
+`Content-Length: 0` on a GET 101, never a nonzero length or transfer coding.
+That zero does not frame the switched bytes. Other 1xx responses must be
+followed by another complete block.
 Folded fields, conflicting framing and duplicate lengths refuse the answer.
 Ordinary GETs may be close-delimited. Only HTTP/1.1 permits chunked responses,
 and only a chunked GET may have trailer fields after the block. Curl saves its body
 decoded; where a length is given it must match the saved bytes. A 204 has no
 body or framing. An ordinary GET's 304 has no body, but may describe the
 representation's length. The stricter framing rule above applies to exact 304s.
-For older runs the report rechecks the start proof only for masked workloads
-with a wire or sealed GET proof. For a 101 it also checks retained start and
-handoff captures for another HTTP response, without requiring a body seal.
-When replay checks exact 304 starts,
-both bodies must be empty and each header block must pass the same check as at
-capture. The `sealed-v1-` GET seals cover headers only: a complete final
-block does not have to prove body framing (for example, a 204 with
-`Content-Length: 0` still replays).
+Both exact 304 starts must have empty bodies and pass the capture checks.
+Every v2 handoff requires both the raw headers and the body file for every
+reply of A, A-again and B, even when the body is empty.
 
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
@@ -833,10 +838,10 @@ those digests.
     the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
     `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
     The declarative request form refuses these connection headers and requires a final status
-    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
-    and the bytes that follow. Another HTTP response block after the 101 is refused,
-    including a second HTTP/1.x status line at the start of the bytes curl saves as
-    the body. Otherwise those bytes are opaque: v2 compares them between starts
+    that allows HTTP content, so it rejects 101. Curl can record status 101
+    and the bytes that follow. Fresh capture and v2 replay refuse another HTTP
+    response block after the 101, even inside the switched stream, and a second
+    HTTP/1.x status line at the start of the saved body. Otherwise those bytes are opaque: v2 compares them between starts
     and between A and A-again, but does not validate WebSocket frames. It does not prove
     one connection per request under load. `wrk` supplies no count of
     requests per actual connection. In the measured trial with `wrk` 4.1.0 and the

@@ -45,7 +45,7 @@ export function problems(mask) {
 
 // curl -D writes complete CRLF blocks, then just the trailer fields (no
 // second blank line). Never use an interim block as an answer at EOF.
-export function finalBlock(headers, { status, body, wire = false, headersOnly = false } = {}) {
+export function finalBlock(headers, { status, body, wire = false } = {}) {
   const lines = headers.split("\r\n");
   if (lines.pop() !== "") throw new Refusal("missing final blank line or incomplete trailer (expected CRLF)");
   if (lines.some(line => /[\r\n]/.test(line))) throw new Refusal("header lines must end in CRLF");
@@ -61,21 +61,21 @@ export function finalBlock(headers, { status, body, wire = false, headersOnly = 
     const lengths = fieldValues(fields, "content-length");
     const codings = fieldValues(fields, "transfer-encoding");
     if (code.startsWith("1")) {
-      if (wire || lengths.length || codings.length)
+      // Tolerate a single zero on curl upgrades. It never frames the switched stream.
+      if (wire || codings.length || (lengths.length && (code !== "101" || lengths.length !== 1 || lengths[0] !== "0")))
         throw new Refusal("unexpected switch, wire interim response or framing on an interim response");
       if (code !== "101") {
         at = end + 1;
         continue;
       }
-      // A switch ends HTTP. curl can put a second status line in -o rather
-      // than -D. Otherwise keep the switched bytes opaque, including NULs.
-      if (body && /^HTTP\/1\.[01] \d{3}[ \r\n]/.test(body.toString("latin1", 0, 13)))
+      // curl can put the next response in -o rather than -D, even after
+      // switched bytes. Reject a leading status or a complete embedded block.
+      const stream = body?.toString("latin1") ?? "";
+      if (/^HTTP\/1\.[01] \d{3}[ \r\n]/.test(stream) ||
+          /HTTP\/1\.[01] \d{3}(?: [^\r\n]*)?\r\n(?:[^\r\n]+\r\n)*\r\n/.test(stream))
         throw new Refusal("unexpected HTTP response after a switch");
     }
     if (status !== undefined && code !== String(status)) throw new Refusal("the final response does not have the planned status " + status);
-    // A v1 GET start proved the final header fields, not body framing
-    // (even a 204 with Content-Length: 0). Still require a terminal block.
-    if (headersOnly && end + 1 === lines.length) return { line, code, fields, lines, at, end };
     if (lengths.length > 1 || (lengths.length && (!/^\d+$/.test(lengths[0]) || codings.length)))
       throw new Refusal("invalid or duplicate Content-Length or conflicting transfer coding");
     if (code === "204" || code === "304") {
@@ -89,7 +89,7 @@ export function finalBlock(headers, { status, body, wire = false, headersOnly = 
       if (wire && !lengths.length) throw new Refusal("each reply must have one Content-Length and no transfer coding");
       if (codings.length && (wire || minor === "0" || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
         throw new Refusal("unsupported GET transfer coding");
-      if (body && lengths.length && Number(lengths[0]) !== body.length)
+      if (code !== "101" && body && lengths.length && Number(lengths[0]) !== body.length)
         throw new Refusal("Content-Length does not match the body");
     }
     if (end + 1 < lines.length) {

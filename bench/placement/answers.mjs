@@ -64,7 +64,7 @@ import { decodeRecord, parseRecord, Refusal } from "./records.mjs";
 import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireReply, wireStatusProblem } from "./request.mjs";
 
 /** A failure this module says as it is, with no stack. */
-export { Refusal };
+export { decodeRecord, parseRecord, Refusal };
 const refuse = (why) => { throw new Refusal(why); };
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -119,20 +119,10 @@ export function recordJson(file, bytes) {
   return parseRecord(recordText(file, bytes), file);
 }
 
-export function optionalRecord(file) {
-  try { return recordText(file); }
-  catch (e) { if (e.code !== "ENOENT") throw e; }
-}
-
-// Older GET seals don't require the switched stream to be retained. If
-// present, it still cannot start another HTTP response. Never decode it.
-function retainedSwitch(prefix, raw) {
-  const optional = file => {
-    try { return regularBytes(file); }
-    catch (e) { if (e.code !== "ENOENT") throw e; }
-  };
-  const headers = raw ?? optional(prefix + ".raw-headers");
-  if (headers) return checkedFinal(headers, optional(prefix + ".body"), 101);
+export function placementLines(bytes) {
+  const lines = recordText("placement.txt", bytes).split("\n");
+  if (lines.pop() !== "") throw new Error("placement.txt lacks its final newline");
+  return lines;
 }
 
 /** Creates file, which must not be there in any form (on Linux a link, dangling or not, included), and returns its descriptor, open to read and write. */
@@ -214,8 +204,8 @@ export async function capture(port, path, lines, prefix, { bound = 15000 } = {})
 // Reserve a same-length marker outside the key alphabet. A literal occurrence
 // could otherwise compare equal to a key the kit replaced.
 const shellPlaceholder = "{corten-shell-1}";
-function checkedFinal(raw, body, status, headersOnly = false) {
-  const block = finalBlock(raw.toString("latin1"), { body, status, headersOnly });
+function checkedFinal(raw, body, status) {
+  const block = finalBlock(raw.toString("latin1"), { body, status });
   if (body?.includes(shellPlaceholder) || block.line.includes(shellPlaceholder) ||
       block.fields.some(field => field.value.includes(shellPlaceholder)))
     refuse(`raw final headers or body contain the reserved shell placeholder ${shellPlaceholder}`);
@@ -254,19 +244,18 @@ function getStartDigest(raw, body) {
   return sha256(sha256(raw) + sha256(body));
 }
 
-function getStarts(mask, captures, status, headersOnly = false) {
+function getStarts(mask, captures, status) {
   const bad = problems(mask);
   if (bad.length) refuse(`the plan's mask is not usable: ${bad.join("; ")}`);
   const [x, y] = captures.map(([file, sum]) => {
     if (!file.endsWith(".raw-headers")) refuse("expected a GET start's .raw-headers file");
     const raw = regularBytes(file);
-    const prefix = file.slice(0, -".raw-headers".length);
-    const body = headersOnly ? undefined : regularBytes(prefix + ".body");
-    if ((headersOnly ? sha256(raw) : getStartDigest(raw, body)) !== sum) refuse(`${file} does not match what its start recorded`);
-    const { fields } = headersOnly && status === 101 ? retainedSwitch(prefix, raw) : checkedFinal(raw, body, status, headersOnly);
+    const body = regularBytes(file.slice(0, -".raw-headers".length) + ".body");
+    if (getStartDigest(raw, body) !== sum) refuse(`${file} does not match what its start recorded`);
+    const { fields } = checkedFinal(raw, body, status);
     return { fields, body };
   });
-  if (!headersOnly && !x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
+  if (!x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
   const why = startFields(mask, x.fields, y.fields);
   if (why.length) refuse(why.join("; "));
 }
@@ -293,38 +282,18 @@ function wireStarts(w, wire, captures) {
   }
 }
 
-// verify.sh writes the same proof to starts.txt and the beginning of verify.log.
-function startProof(text, w, wire, run, file) {
-  const line = startLine(w.mask) + "\n";
-  if (!run && !wire) {
-    if (text !== line) refuse(`bare run ID conflicts with evidence in ${file}`);
-    return;
-  }
-  const sums = / sha256 ([a-f0-9]{64}) ([a-f0-9]{64})\n$/.exec(text)?.slice(1);
-  const proof = sums && (run ? sealedStartRecord(run, w, sums) : startRecord(wire, sums));
-  if (!proof || text !== line + proof + "\n") refuse(`${file} is not the ordered mask proof for this request`);
-  return sums;
-}
-
-/** Legacy reports that skip the captures still check identities in retained start records. */
-export function replayStarts(dir, w, wire, run, { checkCaptures = true } = {}) {
+/** Recheck both starts for every v2 workload, including an empty mask. */
+export function replayStarts(dir, w, wire, run) {
   const at = join(dir, "verify");
-  const saved = optionalRecord(join(at, "starts.txt"));
-  const log = optionalRecord(join(dir, "verify.log"));
-  if (checkCaptures && saved === undefined) refuse("missing verify/starts.txt");
-  const sums = saved === undefined ? null : startProof(saved, w, wire, run, "verify/starts.txt");
-  if (log !== undefined || checkCaptures) {
-    const logged = log?.replace(/\nverify: \d+ placements answer as their unpadded binary\n$/, "\n");
-    if (saved === undefined) startProof(logged, w, wire, run, "verify.log");
-    else if (logged !== saved) refuse(`verify.log does not confirm the saved two-start mask proof for this ${run ? "sealed" : "bare"} run ID`);
-  }
-  if (!checkCaptures) {
-    if (!wire && w.status === 101) for (const i of [1, 2]) retainedSwitch(join(at, "start-" + i));
-    return;
-  }
+  const saved = recordText(join(at, "starts.txt"));
+  const sums = / sha256 ([a-f0-9]{64}) ([a-f0-9]{64})\n$/.exec(saved)?.slice(1);
+  if (!validStartRun(run) || !sums || saved !== startLine(w.mask) + "\n" + sealedStartRecord(run, w, sums) + "\n")
+    refuse("verify/starts.txt is not the ordered mask proof for this request");
+  const log = recordText(join(dir, "verify.log")).replace(/\nverify: \d+ placements answer as their unpadded binary\n$/, "\n");
+  if (log !== saved) refuse("verify.log does not confirm the saved two-start mask proof for this sealed run ID");
   const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
   if (wire) wireStarts(w, wire, captures);
-  else getStarts(w.mask, captures, w.status, run?.startsWith("sealed-v1-"));
+  else getStarts(w.mask, captures, w.status);
 }
 
 // A relink changes the executable hash in the key. Match page.rs's exact bytes
@@ -392,10 +361,10 @@ export const VERDICT = { same: "answers: same", expected: "answers: differ only 
 
 /** The one form of a handoff: these keys in this order, as JSON.stringify writes them, and a newline. */
 const sealOf = ({ outcome, diff, bodies, wire, headers304, verification, placement, repeat }) => Buffer.from(`${JSON.stringify({ outcome, diff, bodies, wire, headers304, verification, placement, repeat })}\n`);
-const validVerification = (v) => typeof v === "string" && /^sealed-v[12]-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
+const validVerification = (v) => typeof v === "string" && /^sealed-v2-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
 const captureNames = ["A", "A-again", "B"];
 
-export function parseHandoff(text) {
+function parseHandoff(text) {
   let h;
   try { h = parseRecord(text, "handoff.json"); } catch { return null; }
   return h && [h.outcome, h.diff, h.bodies].every(v => typeof v === "string") &&
@@ -504,7 +473,7 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, run = verification?.split(" ")[0], status, fresh = false } = {}) {
+export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
   if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
@@ -524,48 +493,38 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
   if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
   if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
-  // The trend precheck and standalone verify.sh can run before there is a run ID.
-  if (fresh && h.repeat === undefined) return "a fresh comparison requires a repeat proof";
-  // For replay the expected verification pair or placement picks the format.
-  if (run && run.startsWith("sealed-v2-") !== (h.repeat !== undefined))
-    return "the repeat proof does not match this run's seal version";
+  if (h.repeat === undefined) return "the repeat proof does not match this run's seal version";
   // A bodyless 304 repeats its key, not its Date. Standalone verified can
   // omit the status; a saved 304 must still have the header proof.
   const count = wire?.replies ?? 1;
   const is304 = status === undefined ? h.headers304 !== undefined : status === 304;
-  if (status === 101 && h.repeat === undefined) {
-    if (wire?.replies) return "unexpected wire switch";
-    for (const name of captureNames) retainedSwitch(join(dir, name));
-  }
-  if (h.repeat !== undefined) {
-    if (!Array.isArray(h.repeat) || h.repeat.length !== 2 ||
-        h.repeat.some(row => !Array.isArray(row) || row.length !== count))
-      return "the comparison did not seal both repeat answers";
-    const [first, again] = h.repeat;
-    if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
-    const keys = new Map();
-    for (const name of captureNames) {
-      for (const [i, digest] of first.entries()) {
-        const prefix = replyFile(join(dir, name), count, i), file = prefix + ".body";
-        const body = regularBytes(file);
-        if (is304) {
-          if (body.length) return `${file} must be empty for a 304`;
-          continue; // Check the sealed headers and repeated keys below.
-        }
-        if (name !== "B" && sha256(body) !== digest) return `${file} does not match the repeat seal`;
-        try {
-          const raw = regularBytes(prefix + ".raw-headers");
-          if (wire?.replies) wireReply(raw, body);
-          const { code, key } = checkedFinal(raw, body, status);
-          if (code === "304") return "missing 304 header proof";
-          const side = name === "B" ? "B" : "A";
-          if (keys.has(side) && keys.get(side) !== key) return "corten-shell changed between replies of " + side;
-          keys.set(side, key);
-        } catch (e) { return name + ": " + e.message; }
+  if (!Array.isArray(h.repeat) || h.repeat.length !== 2 ||
+      h.repeat.some(row => !Array.isArray(row) || row.length !== count))
+    return "the comparison did not seal both repeat answers";
+  const [first, again] = h.repeat;
+  if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
+  const keys = new Map();
+  for (const name of captureNames) {
+    for (const [i, digest] of first.entries()) {
+      const prefix = replyFile(join(dir, name), count, i), file = prefix + ".body";
+      const body = regularBytes(file);
+      if (is304) {
+        if (body.length) return `${file} must be empty for a 304`;
+        continue; // Check the sealed headers and repeated keys below.
       }
+      if (name !== "B" && sha256(body) !== digest) return `${file} does not match the repeat seal`;
+      try {
+        const raw = regularBytes(prefix + ".raw-headers");
+        if (wire?.replies) wireReply(raw, body);
+        const { code, key } = checkedFinal(raw, body, status);
+        if (code === "304") return "missing 304 header proof";
+        const side = name === "B" ? "B" : "A";
+        if (keys.has(side) && keys.get(side) !== key) return "corten-shell changed between replies of " + side;
+        keys.set(side, key);
+      } catch (e) { return name + ": " + e.message; }
     }
   }
-  if (is304 && (wire?.replies || h.repeat !== undefined)) {
+  if (is304) {
     if (count !== 1) return "a 304 requires a single reply";
     const empty = sha256(Buffer.alloc(0)).slice(0, 16);
     if (Number(m[1]) !== 0 || m[2] !== empty || m[3] !== empty) return "the 304 comparison did not seal two empty bodies";
@@ -577,7 +536,7 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
       try {
         if (wire?.replies) notModifiedLine(raw);
         const { key } = checkedFinal(raw, undefined, 304);
-        if (h.repeat !== undefined && name !== "B" && sha256(key ?? "") !== h.repeat[i][0])
+        if (name !== "B" && sha256(key ?? "") !== h.repeat[i][0])
           return `${name}'s corten-shell key does not match the repeat seal`;
       } catch (e) { return `${name}: ${e.message}`; }
     }
@@ -736,7 +695,7 @@ async function main([mode, say, ...a]) {
       const [dir, log, turns, ...plan] = a, workload = plan.length === 3 ? planned(...plan).w : null;
       const wanted = plan.length === 1 ? status(plan[0]) : workload?.status;
       const h = checkedVerdict(dir, recordText(log), turns, ["same", "expected"],
-        workload ? answerProof(workload) : null, { verification: verification ?? null, status: wanted, fresh: true });
+        workload ? answerProof(workload) : null, { verification: verification ?? null, status: wanted });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
       const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

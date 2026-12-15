@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { decodeRecord, parseRecord } from "./records.mjs";
+import * as strict from "./records.mjs";
 
 export function workers(dir, cpus, served) {
   const tasks = join(dir, "task");
@@ -34,7 +34,7 @@ export function workers(dir, cpus, served) {
   return { cpus, workers: seen };
 }
 
-export function checkTurn(bytes, cpus, slot, requests) {
+export function checkTurn(bytes, cpus, slot, requests, { decodeRecord, parseRecord } = strict) {
   const lines = decodeRecord(slot, bytes).split("\n");
   if (lines.length !== 4 || lines[3]) throw new Error("missing two-worker observations");
   if (lines[0] !== slot) throw new Error("worker observations belong to another turn");

@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cases } from "../request-cost/requests.mjs";
+import * as legacy from "./legacy.mjs";
 import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, replayStarts, sha256, turn } from "./answers.mjs";
 import { finalBlock, problems as maskProblems, starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
@@ -642,11 +643,16 @@ test("a switch ends the HTTP blocks, even when curl puts a second response in th
   const head = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
   const hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
   assert.equal(finalBlock(hints + head, { status: 101 }).code, "101");
+  const framed = line => head.replace("\r\n\r\n", "\r\n" + line + "\r\n\r\n");
+  assert.equal(finalBlock(framed("Content-Length: 0"), { body: Buffer.of(0x88, 2, 3, 232) }).code, "101");
+  for (const field of ["Content-Length: 1", "Content-Length: 0\r\nContent-Length: 0", "Transfer-Encoding: chunked"])
+    assert.throws(() => finalBlock(framed(field)), /framing/);
   assert.throws(() => finalBlock(head, { wire: true }), /switch/);
   assert.throws(() => finalBlock(head, { status: 200 }), /planned status/);
   for (const extra of [head, hints, "HTTP/1.0 200\r\n\r\n"]) {
     assert.throws(() => finalBlock(head + extra), Refusal);
     assert.throws(() => comparisonBytes(Buffer.from(head), Buffer.from(extra), []), /switch/);
+    assert.throws(() => finalBlock(head, { body: Buffer.concat([Buffer.of(0x88, 2, 3, 232), Buffer.from(extra)]) }), /switch/);
   }
 });
 
@@ -1023,16 +1029,16 @@ test("standalone verified cannot select legacy replay with an explicit v1 pair",
 
 test("replay checks the raw A and A-again bodies against each other and the handoff", () => {
   const a = sha256("aaaa"), b = sha256("bbbb");
-  const verify = (repeat, first, again) => {
+  const verify = (repeat, first, again, check = checkedVerdict) => {
     const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     writeFileSync(join(s.dir, "A.body"), first);
     writeFileSync(join(s.dir, "A-again.body"), again);
     writeFileSync(join(s.dir, "B.body"), first);
     for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\n\r\n");
-    return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
+    return check(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
   };
-  assert.equal(verify(undefined, "aaaa", "bbbb").outcome, "same"); // Historical handoff.
+  assert.equal(verify(undefined, "aaaa", "bbbb", legacy.checkedVerdict).outcome, "same"); // Historical handoff.
   assert.equal(verify([[a], [a]], "aaaa", "aaaa").outcome, "same");
   assert.throws(() => verify([[a], [a]], "aaaa", "bbbb"), /repeat/);
   assert.throws(() => verify([[a], [b]], "aaaa", "bbbb"), /repeat/);
@@ -1042,6 +1048,7 @@ test("replay checks the raw A and A-again bodies against each other and the hand
 });
 
 test("a handoff binds the outcome, diff.txt and bodies.txt: a regular file put in place of any of them, or another outcome, is refused", () => {
+  const { handoff } = legacy;
   const ok = sealed(), one = "1".repeat(16);
   assert.deepEqual(handoff(ok.dir, ok.log, "turns: plain", ["same"]), { outcome: "same", diff: Buffer.alloc(0), bodies: { line: `body 4 bytes as received, sha256 ${one} A and ${one} B`, bytes: 4, a: one, b: one } });
   const has = (r, word) => { assert.equal(typeof r, "string", JSON.stringify(r)); assert.ok(r.includes(word), r); };
@@ -1151,7 +1158,7 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
       form: h => `${JSON.stringify({ ...h, wire, headers304 })}\n` });
     for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.raw-headers`), name === "B" ? head : good);
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
-    const verify = () => checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
+    const verify = () => legacy.checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
     if (error) assert.throws(verify, error);
     else assert.equal(verify().bodies.bytes, 0);
   }
@@ -1164,12 +1171,12 @@ test("omitting the standalone status cannot turn a 304 into an empty-body repeat
     writeFileSync(join(s.dir, name + ".body"), "");
     writeFileSync(join(s.dir, name + ".raw-headers"), "HTTP/1.0 304 Not Modified\r\n" + shell(firstKey) + "\r\n");
   }
-  assert.match(handoff(s.dir, s.log, "turns: plain", ["same"], null, { fresh: true }), /missing 304 header proof/);
+  assert.match(handoff(s.dir, s.log, "turns: plain", ["same"], null), /missing 304 header proof/);
 });
 
 for (const wire of [null, wireProof(REVALIDATE)]) test("replay checks both 304 keys independently of Date and B: " + (wire ? "wire" : "standalone"), () => {
   const empty = sha256("").slice(0, 16);
-  const verify = (key, repeat) => {
+  const verify = (key, repeat, check = checkedVerdict) => {
     const heads = [firstKey, key, nextKey].map((k, i) =>
       `HTTP/1.1 304 Not Modified\r\nDate: Mon, 14 Dec 2026 00:00:0${i} GMT\r\n${k ? shell(k) : ""}\r\n`);
     const s = sealed({ bodies: `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`,
@@ -1177,10 +1184,10 @@ for (const wire of [null, wireProof(REVALIDATE)]) test("replay checks both 304 k
     for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
     if (repeat) for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.body`), "");
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
-    return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
+    return check(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
   };
   const pair = key => [[sha256(firstKey)], [sha256(key)]];
-  if (wire) assert.equal(verify(nextKey, undefined).outcome, "same"); // Historical handoff.
+  if (wire) assert.equal(verify(nextKey, undefined, legacy.checkedVerdict).outcome, "same"); // Historical handoff.
   assert.equal(verify(firstKey, pair(firstKey)).outcome, "same");
   for (const key of [nextKey, ""]) {
     assert.throws(() => verify(key, pair(firstKey)), /repeat/);
