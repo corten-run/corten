@@ -2087,6 +2087,108 @@ async fn per_core_sockets_give_waiting_connections_their_handshake_at_shutdown()
     check_waiting_connections_answered::<true>(true).await;
 }
 
+/// A connection taken at shutdown that sends nothing does not hold up the others taken with it:
+/// each of those is told of the shutdown once it has begun its request, so it is answered at once
+/// with `Connection: close` and closed; the silent one is told at the shutdown's grace and closed,
+/// and shutdown ends then, not at the drain's longest bound.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_sockets_tell_a_silent_taken_connection_at_the_grace() {
+    use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        sync::oneshot,
+        time::timeout,
+    };
+
+    let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
+    let listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (started, mut began) = tokio::sync::mpsc::unbounded_channel();
+    let released = Arc::new(AtomicBool::new(false));
+    let routes = Table::new().route("/", get(|| async { "answered" })).route(
+        "/block",
+        get({
+            let released = released.clone();
+            move || {
+                let (started, released) = (started.clone(), released.clone());
+                async move {
+                    let _ = started.send(std::thread::current().name().unwrap().to_owned());
+                    while !released.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    "released"
+                }
+            }
+        }),
+    );
+    let (grace, most) = (Duration::from_secs(2), Duration::from_secs(10));
+    let (stop, stopped) = oneshot::channel();
+    let handles = pool.handles.clone();
+    let server = tokio::spawn(serve_per_core(
+        listeners,
+        plain,
+        App::new(Routes::from(routes)).router(),
+        Connections {
+            drain: Drain { grace, most, each: false },
+            sockets: Some(true),
+            header_timeout: None,
+            ..Connections::default()
+        },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Ok(handles),
+        prepare_owned_tcp,
+    ));
+    async fn ask(mut client: TcpStream, request: &'static [u8]) -> (String, Instant) {
+        client.write_all(request).await.unwrap();
+        let mut got = String::new();
+        client.read_to_string(&mut got).await.expect("not reset");
+        (got, Instant::now())
+    }
+    let mut blockers = Vec::new();
+    let mut blocked = std::collections::BTreeSet::new();
+    while blocked.len() < 2 {
+        assert!(blockers.len() < 64, "both workers took a blocking request");
+        let client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+        blockers.push(tokio::spawn(ask(client, b"GET /block HTTP/1.1\r\nhost: localhost\r\n\r\n")));
+        if let Ok(worker) = timeout(Duration::from_millis(200), began.recv()).await {
+            blocked.insert(worker.unwrap());
+        }
+    }
+    // Waiting in the two queues: one that sends nothing, and eight that ask.
+    let mut silent = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+    let mut asking = Vec::new();
+    for _ in 0..8 {
+        let client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+        asking.push(tokio::spawn(ask(client, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")));
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let stopping = Instant::now();
+    stop.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    released.store(true, Ordering::Release);
+    for client in asking {
+        let (got, at) = timeout(PER_CORE_WAIT, client).await.unwrap().unwrap();
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered"), "{got:?}");
+        assert!(got.to_ascii_lowercase().contains("\r\nconnection: close\r\n"), "{got:?}");
+        assert!(at - stopping < grace / 2, "answered {:?} after shutdown began, not at once", at - stopping);
+    }
+    let mut rest = Vec::new();
+    timeout(grace * 2, silent.read_to_end(&mut rest)).await.expect("the silent connection is closed at the grace").unwrap();
+    let closed = stopping.elapsed();
+    assert!(rest.is_empty() && closed >= grace - Duration::from_millis(200), "closed {closed:?} after shutdown began");
+    timeout(grace, server).await.expect("shutdown ends at the grace").unwrap();
+    assert!(stopping.elapsed() < grace + Duration::from_secs(1), "shutdown took {:?}", stopping.elapsed());
+    for blocker in blockers {
+        let _ = timeout(PER_CORE_WAIT, blocker).await;
+    }
+}
+
 /// On a listener supplied (`SUPPLIED`) or opened as `serve` opens its own.
 #[cfg(target_os = "linux")]
 async fn check_waiting_connections_answered<const SUPPLIED: bool>(handshake: bool) {
