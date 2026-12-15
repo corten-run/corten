@@ -35,8 +35,9 @@ include the raw checks, logs and sample streams. The original archive itself is 
 
 Each admitted adapter completed 8 profiles in 3 rotated passes: pages in
 en-US, fr-FR, de-DE and locale-neutral JSON once per source/pass, using memory and uncached HTTP
-sources. Warmup 10s, phases 15s, fixed load 150 req/s, then 64 and 256 users; identity
-encoding, one app core/1 GiB on CPU 1, upstream CPUs 2-3, generator CPUs 4-7.
+sources. r20 used a 10s warmup and 15s phases (current rounds use 30s and 60s, below),
+fixed load 150 req/s, then 64 and 256 users; identity encoding, one app core/1 GiB on CPU 1,
+upstream CPUs 2-3, generator CPUs 4-7.
 The saved runner interval was 73.34 minutes (2026-11-12T15:39:48.785Z to 2026-11-12T16:53:08.923Z),
 not launch-to-deletion time. No request failures, dropped iterations or app stops were recorded.
 

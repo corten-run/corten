@@ -222,6 +222,8 @@ test("the default measured window leaves cycle headroom for the r128 fixture pac
   const fixtureCycleMs = 2500; // r128's fastest sustained 16-cycle window took more than 40 seconds.
   const cyclesToFillWindow = Math.ceil(duration * 1000 / fixtureCycleMs);
   assert.equal(duration, 120);
+  // The exact arguments bench/remote.mjs gives Mixed Production.
+  assert.equal(parseArgs(["w1", "--build", "--measure"]).warmup, 30, "the same 30 s warmup as the other timed groups");
   assert.ok(maxCycles > cyclesToFillWindow, `fixture needs ${cyclesToFillWindow} cycles; cap is ${maxCycles}`);
   assert.ok(maxCycles <= 128);
   assert.equal(parseArgs([...official, "--max-cycles", "16"]).maxCycles, 16);
