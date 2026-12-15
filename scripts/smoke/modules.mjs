@@ -156,25 +156,26 @@ export async function modules(browser, live, page) {
     );
   }
 
-  // A module at the top of the static directory (static/linked.js) that imports corten/events
-  // and corten/views gets them by URL, with no import map: the same modules the page's own
-  // scripts import, not a bare name the browser refuses.
+  // A module at the top of the static directory (static/linked.js) that imports corten/views and
+  // corten gets them by URL, with no import map: the same modules the page's own scripts import,
+  // not a bare name the browser refuses (a bare `views.js` is one).
   const linked = await page.evaluate(async () => {
     const scripts = new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href);
+    const runtimeUrl = [...document.querySelectorAll('script[type="module"]')].map((s) => /** @type {HTMLScriptElement} */ (s).src).find((src) => /\/corten\/[^/]+\/corten\.js$/.test(src));
     try {
       const top = await import(new URL("../linked.js", scripts).href);
       const views = await import(new URL("../views.js", scripts).href);
-      const events = await import(new URL("../events.js", scripts).href);
+      const runtime = await import(runtimeUrl ?? "");
       const same = (/** @type {Record<string, unknown>} */ a, /** @type {Record<string, unknown>} */ b) =>
         Object.keys(b).length > 0 && Object.keys(b).every((name) => a[name] === b[name]);
-      return { views: same(top.views, views), events: same(top.events, events), error: "" };
+      return { views: same(top.views, views), runtime: same(top.runtime, runtime), error: "" };
     } catch (error) {
-      return { views: false, events: false, error: String(error) };
+      return { views: false, runtime: false, error: String(error) };
     }
   });
   check(
-    "a module at the top of the static directory imports corten/events and corten/views by URL, the page's own modules",
-    linked.views && linked.events,
+    "a module at the top of the static directory imports corten/views and corten by URL, the page's own modules",
+    linked.views && linked.runtime,
     JSON.stringify(linked),
   );
 
