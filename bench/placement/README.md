@@ -142,7 +142,9 @@ seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
 The run ID sets the rule for every verification and placement handoff. A
 `sealed-v2-` run requires `repeat` in each one. A historical `sealed-v1-` run
-refuses that field and still relies on capture for that equality.
+refuses that field and still relies on capture for that equality. The trend's
+initial comparison and a standalone verification require `repeat` even before
+there is a run ID. The trend accepts only newly sealed v2 pilots and gated runs.
 
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
@@ -585,7 +587,10 @@ step is one of the commands above with its output in the pair's `log/`:
    replay checks both stopped starts' captured headers and raw bodies against their seals,
    the planned status and mask, and the matching record in this run's verification log. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
-   their existing request-bound proof. These checks detect mismatched evidence; they are not
+   their existing request-bound proof. A bare ID conflicts with a sealed run in the
+   start or run logs, or a verification or placement handoff carrying a sealed-run
+   binding or repeat proof, even if the placement receipts have been shortened.
+   These checks detect mismatched evidence; they are not
    signatures or evidence that a wholly rewritten results tree is genuine.
 4. It recomputes each part's report from its saved evidence and checks it against the exact
    saved `report.json` bytes before using the figures. It refuses non-regular evidence files and

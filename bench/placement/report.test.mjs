@@ -889,7 +889,7 @@ one change-plain 1 "$RES/p001" 1
   }
 });
 
-for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own verification, placement and mask seals`, () => {
+function sealedGet(v2) {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v${v2 ? 2 : 1}-${RUN}`, body = v2 ? "hello world!" : undefined;
   const bins = new Set();
@@ -928,6 +928,11 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
       put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", body));
     }
   } });
+  return { dir, at, runId, bins, hash, headers, head1, head2, firstReceipt, starts };
+}
+
+for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own verification, placement and mask seals`, () => {
+  const { dir, at, runId, bins, hash, headers, head1, head2, firstReceipt, starts } = sealedGet(v2);
   const marked = report(dir);
   assert.equal(marked.exit, 0, marked.md);
   assert.match(marked.md, /Replay checked the original two-start GET mask proof/);
@@ -1051,9 +1056,14 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
   const id = join(dir, "run-id");
   writeFileSync(id, `${RUN}\n`);
   const downgraded = report(dir);
-  assert.equal(downgraded.exit, 1);
-  has(downgraded.json.problems["change-plain"], `placement.txt line 4 is "run ${runId}", not "run ${RUN}"`);
+  assert.equal(downgraded.exit, 2);
+  has(downgraded.json.refused, "bare run ID");
   writeFileSync(id, `${runId}\n`);
+  put(receiptFile, receipt.replace(runId, RUN));
+  const mismatchId = report(dir);
+  assert.equal(mismatchId.exit, 1);
+  has(mismatchId.json.problems["change-plain"], `placement.txt line 4 is "run ${RUN}", not "run ${runId}"`);
+  put(receiptFile, receipt);
   writeFileSync(verdict, "answers: same\n");
   rmSync(join(dir, at, "confirmed.txt"));
   const missing = report(dir);
@@ -1062,6 +1072,59 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
   writeFileSync(id, `sealed-v3-${RUN}\n`);
   has(report(dir).json.refused, "run-id is not a run's id");
   assert.equal(report(results()).exit, 0);
+});
+
+test("a bare run ID and eight-line receipts cannot hide a sealed GET run", () => {
+  const { dir, runId, at } = sealedGet(true);
+  const original = report(dir);
+  assert.equal(original.exit, 0, original.md);
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  put(join(at, "A-again.body"), "other answer");
+  put("run-id", RUN + "\n");
+  const { schedule } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
+  for (const { comparison, i } of schedule) {
+    const file = join(comparison, `p${String(i).padStart(3, "0")}`, "placement.txt");
+    const receipt = readFileSync(join(dir, file), "utf8");
+    put(file, receipt.replace(runId, RUN).replace(/^(answers|counts) sha256 .+\n/gm, ""));
+  }
+  const r = report(dir);
+  assert.equal(r.exit, 2, r.json.gated?.reading);
+  has(r.json.refused, "bare run ID");
+});
+
+test("each sealed marker alone contradicts a historical bare GET, but its old handoffs do not", () => {
+  const dir = results();
+  const before = report(dir);
+  assert.equal(before.exit, 0, before.md);
+  const { P } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
+  const verify = join("verify", `base-p${P.at(-1)}`, "answers", "handoff.json");
+  const placed = join("change-plain", "p005", "answers", "handoff.json");
+  const old = { outcome: "same", diff: "1".repeat(64), bodies: "2".repeat(64) };
+  const handoff = fields => JSON.stringify({ ...old, ...fields }) + "\n";
+  const put = (file, value) => {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), value);
+  };
+  for (const file of [verify, placed]) put(file, handoff({}));
+  const starts = "two starts of base: every header the plan masks differs between them (none masked)\n";
+  put("verify/starts.txt", starts);
+  assert.deepEqual(report(dir), before);
+  const id = `sealed-v1-${RUN}`;
+  for (const [file, marker] of [
+    ["verify/starts.txt", starts + `starts ${id} `], ["verify.log", `starts ${id} `],
+    ["host.txt", `run ${id}\n`], ["progress.log", `== run ${id}: gated plain\n`],
+    [verify, handoff({ verification: `${id} ${old.diff} base-p${P.at(-1)} ${old.bodies}` })],
+    [placed, handoff({ placement: old.diff })], [placed, handoff({ wire: answerProof(EXAMPLE.workloads[0]) })],
+    [placed, handoff({ repeat: [[old.diff], [old.diff]] })],
+  ]) {
+    const previous = existsSync(join(dir, file)) ? readFileSync(join(dir, file)) : null;
+    put(file, marker);
+    const r = report(dir);
+    assert.equal(r.exit, 2, file);
+    has(r.json.refused, "bare run ID");
+    if (previous) put(file, previous); else rmSync(join(dir, file));
+  }
+  assert.deepEqual(report(dir), before);
 });
 
 test("declarative replay checks the generated script and sealed batch count for both stages", () => {

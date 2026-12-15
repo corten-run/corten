@@ -831,6 +831,18 @@ function sealed({ outcome = "same", diff = "", bodies = `body 4 bytes as receive
   return { dir, log: `answers: same\nturns: plain: handoff sha256 ${sha256(seal)}\n` };
 }
 
+test("standalone verified requires repeat even without a verification pair", () => {
+  const { dir, log } = sealed();
+  const file = join(dir, "turns.log");
+  writeFileSync(file, log);
+  writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+  writeFileSync(join(dir, "A.body"), "aaaa");
+  writeFileSync(join(dir, "A-again.body"), "bbbb");
+  const r = spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, file, "turns: plain"], { encoding: "utf8" });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /repeat/);
+});
+
 test("replay checks the raw A and A-again bodies against each other and the handoff", () => {
   const a = sha256("aaaa"), b = sha256("bbbb");
   const verify = (repeat, first, again) => {

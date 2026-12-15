@@ -99,6 +99,29 @@ function readPairs(bytes, workerCpus, dir, placement) {
 
 const runIdPattern = /^(?:sealed-v[12]-)?[0-9a-f-]{36}$/;
 
+// Bare-ID GET runs can have handoffs and starts.txt, but never a run-bound
+// start, a verification pair, a placement binding or a planned GET proof.
+function checkBareRun(dir, binaries, schedule) {
+  const optional = (file) => {
+    try { return regularBytes(join(dir, file)).toString("utf8"); }
+    catch (e) { if (e.code !== "ENOENT") throw e; }
+  };
+  const conflict = (file) => { throw new Error(`bare run ID conflicts with sealed evidence in ${file}`); };
+  for (const file of ["verify/starts.txt", "verify.log", "host.txt", "progress.log"]) {
+    if (/^(?:starts|run|== run) sealed-/m.test(optional(file) ?? "")) conflict(file);
+  }
+  const check = (path) => {
+    const file = join(path, "answers", "handoff.json");
+    const bytes = optional(file);
+    if (bytes === undefined) return;
+    const h = JSON.parse(bytes);
+    if (h.verification !== undefined || h.placement !== undefined || h.repeat !== undefined ||
+        h.wire?.get !== undefined || h.wire?.settings !== undefined) conflict(file);
+  };
+  for (const binary of binaries) check(join("verify", binary));
+  for (const { comparison, i } of schedule) check(join(comparison, placementName(i)));
+}
+
 // New exact-304 measurements retain the same raw log and CSV as other turns.
 // Re-derive the CSV from the expected one warm pair and every counted turn.
 export function replay304Counts(raw, csv, R) {
@@ -216,6 +239,8 @@ export function read(dir) {
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
+  if (!markedAnswers) try { checkBareRun(dir, used, r.schedule); }
+  catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }

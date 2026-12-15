@@ -449,7 +449,7 @@ const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, run = verification?.split(" ")[0], status } = {}) {
+export function handoff(dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, run = verification?.split(" ")[0], status, fresh = false } = {}) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
   if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
@@ -470,8 +470,9 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
   if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
   if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
-  // The expected verification pair or placement receipt picks the format, not
-  // the handoff. Standalone comparisons have no run ID.
+  // The trend precheck and standalone verify.sh can run before there is a run ID.
+  if (fresh && !run && h.repeat === undefined) return "a fresh comparison requires a repeat proof";
+  // For replay the expected verification pair or placement picks the format.
   if (run && run.startsWith("sealed-v2-") !== (h.repeat !== undefined))
     return "the repeat proof does not match this run's seal version";
   // A bodyless 304 repeats its key, not its Date.
@@ -658,7 +659,7 @@ async function main([mode, say, ...a]) {
     } else if (mode === "verified" && (a.length === 3 || a.length === 6)) {
       const [dir, log, turns, ...plan] = a, workload = plan.length ? planned(...plan).w : null;
       const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"],
-        workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status });
+        workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status, fresh: true });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
       const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

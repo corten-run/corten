@@ -36,8 +36,8 @@ const PASSES = "pass: no rise of +2.00% shown";
 const result = (release, previous = "not compared: no previous row") => `Release: ${release}<br>Previous head: ${previous}`;
 
 /** A gated part's report.json as far as the trend reads it: what it says it is of, and the change's lower bound, bound and median with its A/A. */
-const RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
-const GATED_RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950f";
+const RUN = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
+const GATED_RUN = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950f";
 const report = (w, lower, bound, { resolution = "resolved", aa = [0.004, 0.002], K = 69, sized = { K, from: RUN }, dry = false, exit = 0, complete = exit === 0, part = "gated", plan = SHA, base = BASE, head = HEAD } = {}) => ({
   exit, part, workload: w, plan, base, head, dry, K, sized, run: GATED_RUN, complete: { [`aa-${w}`]: complete, [`change-${w}`]: complete },
   gated: { resolution, aaBound: aa[0], aaBoundSwapped: aa[1] },
@@ -318,10 +318,16 @@ function headers304(dir, status) {
   return Array(3).fill(sha256(headers));
 }
 
+function repeatAnswers(dir, status) {
+  const body = status === 304 ? "" : "same reply";
+  for (const name of ["A", "A-again"]) writeFileSync(join(dir, `${name}.body`), body);
+  return [[sha256(body)], [sha256(body)]];
+}
+
 function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire, status) {
   mkdirSync(dir, { recursive: true });
   const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies),
-    wire, headers304: headers304(dir, status), verification, placement })}\n`;
+    wire, headers304: headers304(dir, status), verification, placement, repeat: repeatAnswers(dir, status) })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -483,7 +489,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       if (undiffed[w] === "dir") mkdirSync(join(given, "diff.txt")); else if (!undiffed[w]) writeFileSync(join(given, "diff.txt"), found);
       // As answers.mjs seals the comparison, and turns.sh then names the seal after its stop.
       const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(body),
-        wire: answerProof(workload), headers304: headers304(given, workload.status) };
+        wire: answerProof(workload), headers304: headers304(given, workload.status), repeat: repeatAnswers(given, workload.status) };
       const handoff = forms[w] ? forms[w](sealing) : `${JSON.stringify(sealing)}\n`;
       writeFileSync(join(given, "handoff.json"), handoff);
       if (swapped[w]?.at) writeFileSync(join(given, swapped[w].at), swapped[w].text);
@@ -1067,6 +1073,17 @@ test("what the check before any turn left is read as its handoff sealed it: a re
   for (const differ of [[], ["plain"]]) {
     const r = command({ reports: PASS, differ });
     assert.ok(r.line.includes(differ.length ? `${PLAIN}, answers differ as recorded;` : `${PLAIN};`), r.line);
+  }
+});
+
+test("the pre-pilot comparison cannot drop repeat and reseal a changed A-again", () => {
+  const swapped = { plain: { at: "A-again.body", text: "other data" } };
+  const omit = ({ repeat, ...rest }) => JSON.stringify(rest) + "\n";
+  for (const forms of [{}, { plain: omit }]) {
+    const r = compactCommand({ differ: [], swapped, forms });
+    assert.equal(r.exit, 3, r.line);
+    assert.match(r.line, /`plain` not read: .*repeat/);
+    assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
   }
 });
 

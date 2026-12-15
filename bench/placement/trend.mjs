@@ -573,7 +573,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
     const workload = t.plan.workloads.find((x) => x.name === w);
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status, fresh: true });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
@@ -616,7 +616,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
       if (!obj(report)) return `the ${name} part left no report`;
       const results = join(work, "results");
       const run = regular(join(results, "run-id")).trim();
-      if (!/^sealed-v[12]-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
+      if (!/^sealed-v2-[0-9a-f-]{36}$/.test(run) || report.run !== run) return `the ${name} part's report does not name its saved run ID`;
       if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
       const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
       if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
