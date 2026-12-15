@@ -39,7 +39,7 @@ export async function runtimeBuilds(browser) {
       reach.exports === "keep,ready" && reach.live,
       JSON.stringify(reach),
     );
-    check("the page's CSP allows its import map and runtime", problems.length === 0, problems.join("; "));
+    check("the page's CSP allows its runtime and its scripts", problems.length === 0, problems.join("; "));
     // A form a script makes and submits as it joins the page is the browser's: a whole page load.
     const sent = page.waitForRequest((r) => new URL(r.url()).searchParams.has("sent"), { timeout: 5000 }).catch(() => null);
     await page.evaluate(() => {

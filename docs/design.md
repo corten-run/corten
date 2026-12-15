@@ -15071,23 +15071,23 @@ rules something out.
     (one page with a link would need the whole runtime for all).
 
     Stands on: measured (`dist/handlers.js` 9,984 bytes, 4,153 gzip, 3,718 Brotli 11, against
-    the whole runtime's 49,122, 17,877 and 16,147, at `ef95e475e9`); measured (the keyed
+    the whole runtime's 49,122, 17,877 and 16,147, at `47506a213b`); measured (the keyed
     js-framework-benchmark entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB
     uncompressed and 19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB
     with the handlers runtime, one run each, the same bytes as its server counts them, 58,847 and
-    19,634 bytes against 19,658 and 7,197); measured (instructions a request, callgrind, against `248c6e9059`: by the request-cost probe on a kept connection, `page` 28,525 to 28,492 and `page-browser` 209,266 to 209,132; by `router_cost` in process, the default error page 19,567 to 19,539, a rendered page 20,861 to 20,875 and a kept one 14,778 to 14,508, and the same page saying `<Corten handlers />` 20,880 rendered and 14,568 kept, at `74d661c183`); measured (the watchlist
+    19,634 bytes against 19,658 and 7,197); measured (instructions a request, callgrind, at `89018c88bd` against `93311ca59a`, which serves scripts by URL with no import map: by the request-cost probe on a kept connection, `page` 28,445 to 28,462 and `page-browser` 206,108 to 206,140; by `router_cost` in process, the default error page 19,504 to 19,522, a rendered page 20,797 to 20,821 and a kept one 14,778 to 14,500, and the same page saying `<Corten handlers />` 20,823 rendered and 14,500 kept); measured (the watchlist
     smoke's handlers page loads only `handlers.js`, whose `corten` module has only `keep` and
     `ready` and no `<corten-live>`, and a form a script adds and submits there is sent by the
     browser as a document request; a page with a form loads `corten.js` and sends that form as a
-    patch in the same turn, in Chromium, Firefox and WebKit, on `74d661c183`); value (fewer bytes
+    patch in the same turn, in Chromium, Firefox and WebKit, on `89018c88bd`); value (fewer bytes
     for the pages that need fewer features, Values 1, at no cost to the pages that do not say so).
 
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `74d661c183`, sizes, request cost, the smoke tests and the jsfb
-    entry.
+    Last checked: 2026-12-15 at `89018c88bd`, sizes, request cost and the smoke tests; at
+    `6ab6a7d699`, the jsfb entry.
 
 ## Rules
 
