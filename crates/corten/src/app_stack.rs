@@ -270,13 +270,8 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
-        if without.is_empty() {
-            let plans = self.plans(wire.as_ref(), None);
-            (Arc::new(At::<S, false, ()> { layer, scope, wire, without: () }), plans)
-        } else {
-            let ordinary = Arc::new(At::<S, false, crate::stage::Words> { layer, scope, wire: wire.clone(), without });
-            (ordinary.clone(), self.plans(wire.as_ref(), Some(ordinary)))
-        }
+        let plans = self.plans(wire.as_ref());
+        (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }
 
     /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
@@ -287,9 +282,8 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// counts none, and on a stack that keeps every layer: a route that names words answers reads
     /// only. The deadline and compression slots say what the plan does of each: a route without
     /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
-    /// declines takes that future with the same scope; `named` is that future for a stack that
-    /// names words, which such a read is handed to (`PlannedWords`).
-    fn plans(&self, wire: Option<&Deferral>, named: Option<Arc<At<S, false, crate::stage::Words>>>) -> Option<ReadPlans> {
+    /// declines takes that future with the same scope and words.
+    fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
         // step always runs, the compiler then builds no planned stage (`At<S, true>`) for the app.
         let Some(Middleware(steps)) = &self.middleware else {
@@ -323,15 +317,12 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: match named {
-                None => Arc::new(At::<S, true, ()> {
-                    layer: layer.clone(),
-                    scope: Some(scope.clone()),
-                    wire: wire.cloned(),
-                    without: (),
-                }),
-                Some(ordinary) => Arc::new(super::PlannedWords { ordinary }),
-            },
+            stages: Arc::new(At::<S, true> {
+                layer: layer.clone(),
+                scope: Some(scope.clone()),
+                wire: wire.cloned(),
+                without: self.without,
+            }),
         })
     }
 }

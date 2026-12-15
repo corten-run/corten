@@ -924,14 +924,9 @@ pub(crate) struct Unrepeatable;
 /// request counted 55 instructions more (`bench/request-cost`, `page-browser`, at `dd17a6e8c`),
 /// which is why [`untagged`] is kept in line.
 ///
-/// `said` is the route's words ([`crate::stage::Said`]): a `304` to a route without compression
+/// `said` is the route's words ([`crate::stage::Words`]): a `304` to a route without compression
 /// names no coding in `Vary`, as its `200` does not.
-pub(crate) async fn tag<W: crate::stage::Said>(
-    res: Response,
-    has: &[HeaderValue],
-    given: Option<&BesideATag>,
-    said: W,
-) -> Response {
+pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>, said: crate::stage::Words) -> Response {
     let known_opt_out = given.and_then(|lines| lines.0);
     let ready = known_opt_out.is_some();
     if res.status() != StatusCode::OK
@@ -970,7 +965,7 @@ pub(crate) async fn tag<W: crate::stage::Said>(
         let _ = said;
         #[cfg(feature = "compress-rust")]
         if !_opted_out
-            && !said.words().has(crate::stage::Words::COMPRESSION)
+            && !said.has(crate::stage::Words::COMPRESSION)
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
             crate::compress::vary(&mut parts.headers);

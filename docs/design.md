@@ -3044,12 +3044,14 @@ rules something out.
     for a value that keeps every stage. Which of those a route takes is still decided where its
     handler is bound, by its path and its handler's types. Starting an app stops if a value
     keeps other than every stage, those less a route's words, or none. A request to a route that
-    names nothing reads none of it: each shape is a future of its own over the steps it shares
-    with the others, since one more value read in the lane costs it half its budget (Last checked,
-    the lane's block under `hsts`), and the future of a stack with every stage holds no words to
-    read. A stack that names words is not free of that read: its future branches on its words'
-    bits where each named stage is, which costs its route a few instructions beside what the stage
-    it skips would have. A route that names nothing answers as before.
+    names nothing does not read which shape it has: each shape is a future of its own over the
+    steps it shares with the others, since one more value read in the lane costs it half its
+    budget (Last checked, the lane's block under `hsts`). The stage future does read the stack's
+    words, a byte its value holds, where each stage a word can empty is, on every staged request
+    (`Words::NONE` for a route that names nothing): a stage future of its own for the stacks that
+    name words was one more copy of the whole future for every app type, more than the release
+    build of Corten's own tests could hold on a hosted runner ([Router layers](router-layers.md)
+    step 5). A route that names nothing answers as before.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now

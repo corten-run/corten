@@ -1412,10 +1412,10 @@ Smallest first, each pull request reviewable and readable alone.
    guarantee 8's empty stack cannot be named. As built: a route's words reach its stack value
    before its shape is chosen (`Stack::of` resolves one value for each scope and set of words a
    route names, with those slots emptied before any block is made); the stage future (`At`)
-   skips each empty slot's work where the stage runs, with the words as a type: `()` for a value
-   that keeps every stage, which holds nothing, so that future reads no word and is the one it
-   was, and the words themselves for a named value, each read where it is used rather than held
-   across an await; the two startup
+   skips each empty slot's work where the stage runs, reading the value's words (a byte,
+   `Words::NONE` for a value that keeps every stage) where each is used rather than holding them
+   across an await, so one future serves every stack of an app (a second, for the stacks that
+   name words, was one more copy of the whole future for every app type: below); the two startup
    assertions now refuse a value that keeps other than every stage less a route's words; and a
    route without `allowed_origins` reads its plan through its own value, where step 4's gate by
    scope gave no route of an API that names origins a plan. A planned write is made only for a

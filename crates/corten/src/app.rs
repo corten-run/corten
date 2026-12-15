@@ -3787,15 +3787,17 @@ impl NotPages {
 }
 
 /// The app's stages for the routes of one scope, given to each of their entries; with none, for
-/// a request that finds its scope by its path ([`Scopes::at`]). `W` is `()` for a stack that keeps
-/// every stage ([`crate::stage::Said`]).
-struct At<S, const PLANNED: bool, W> {
+/// a request that finds its scope by its path ([`Scopes::at`]).
+struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
     wire: Option<crate::security::Deferral>,
     /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
-    /// and for one whose request finds its scope by its path.
-    without: W,
+    /// and for one whose request finds its scope by its path. One future reads them for every
+    /// stack, each where its stage is: a future of its own for stacks that name words was one
+    /// more copy of the whole future for every app type, which took the release build of Corten's
+    /// own tests past what a hosted runner holds.
+    without: crate::stage::Words,
 }
 
 /// A scope and answer type with no response reader after the handler. Only the private native service
@@ -4434,39 +4436,10 @@ impl Offered for Offer<true> {
     }
 }
 
-/// The planned stages of a stack that names words: the plan, and on a read it declines the same
-/// stack's ordinary stage future, which negotiates the offer again. A stage future of its own here
-/// would be a fourth copy of the whole future for every app type, which took the release build of
-/// Corten's own tests past what a hosted runner holds: an app builds three, the stack with every
-/// stage planned and not, and the named stacks' one.
-struct PlannedWords<S> {
-    ordinary: Arc<At<S, false, crate::stage::Words>>,
-}
-
-impl<S: Steps> crate::router::Stages for PlannedWords<S>
-where
-    Offer<true>: Offered,
-{
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // Without `compress-rust` the offer is `()`: there is none to read.
-        #[cfg_attr(not(feature = "compress-rust"), allow(clippy::let_unit_value))]
-        let offered = if self.ordinary.without.has(crate::stage::Words::COMPRESSION) {
-            <Offer<true> as Offered>::none()
-        } else {
-            <Offer<true> as Offered>::read(&req)
-        };
-        let route = match route.planned(&req, crate::h1::names(), <Offer<true> as Offered>::coded(offered)) {
-            Ok(answer) => return answer(req, <Offer<true> as Offered>::planned(offered)),
-            Err(ordinary) => ordinary.unwrap_or(route),
-        };
-        self.ordinary.clone().run(req, route)
-    }
-}
-
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps, const PLANNED: bool, W: crate::stage::Said> crate::router::Stages for At<S, PLANNED, W>
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
 where
     Offer<PLANNED>: Offered,
 {
@@ -4476,7 +4449,7 @@ where
         // list that the connection found as it read the head declines the read before the plan
         // reads a field, whatever coding it offers.
         // A route that says `without(compression)` reads no offer and codes no answer.
-        let uncoded = self.without.words().has(crate::stage::Words::COMPRESSION);
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
         let route = if PLANNED {
             match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
@@ -4496,7 +4469,7 @@ where
             // await is a field of every request's future.
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress-rust")]
-            let coding = if self.without.words().has(crate::stage::Words::COMPRESSION) {
+            let coding = if self.without.has(crate::stage::Words::COMPRESSION) {
                 crate::compress::Accepts::only(None)
             } else {
                 <Offer<PLANNED> as Offered>::coding(offered, pending.get())
@@ -4505,7 +4478,7 @@ where
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress-rust"))]
             let accepts_coding =
-                !self.without.words().has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
+                !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
                 asset,
@@ -4513,10 +4486,10 @@ where
                 given,
             } = self
                 .layer
-                .secure::<PLANNED, W>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
+                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if self.without.words().has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+            let res = if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
                 res
             } else {
                 crate::compress::finish(res, coding, asset, given)
@@ -4597,7 +4570,7 @@ fn staged<S: Steps>(
         (route, stages.clone() as Arc<dyn crate::router::Stages>)
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
-    let by_path = Arc::new(At::<S, false, ()> { layer: layer.clone(), scope: None, wire: None, without: () });
+    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
     Router::new(table, connect, Some(by_path), policies, |path, words| {
         let scope = scopes.of_route(path)?;
         let (_, _, stages, plan) = each
@@ -4762,17 +4735,16 @@ impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
     // Keep one security future per stage dispatcher so each can inline its only call.
-    async fn secure<const PLANNED: bool, W: crate::stage::Said>(
+    async fn secure<const PLANNED: bool>(
         &self,
         mut pending: Inbound<'_>,
         route: Route,
         accepts_coding: bool,
         scope: Option<&Scope>,
         wire: Option<&crate::security::Deferral>,
-        said: W,
+        said: crate::stage::Words,
     ) -> Secured {
-        // A stack that keeps every stage reads no word (`said` is `()`): each check below is then
-        // compiled out. Each reads the word where it is used: a local held across the await below
+        // Each check reads the route's words where it is used: a local held across the await below
         // would be a field of every request's future.
         use crate::stage::Words;
         let req = pending.get();
@@ -4804,8 +4776,8 @@ impl<S: Steps> Layer<S> {
         // its own CSP but sends the area's referrer policy.
         let (csp, shell) = (&*scope.csp, scope.shell);
         // A route that says `without(deadline)` has none, and its connection keeps none.
-        let deadline = if said.words().has(Words::DEADLINE) { None } else { scope.deadline };
-        if self.bounds && !said.words().has(Words::DEADLINE) {
+        let deadline = if said.has(Words::DEADLINE) { None } else { scope.deadline };
+        if self.bounds && !said.has(Words::DEADLINE) {
             crate::client::answering(deadline);
         }
         // The body limit, the same way, carried by the request's signal.
@@ -4813,7 +4785,7 @@ impl<S: Steps> Layer<S> {
         // A route that says `without(allowed_origins)` reads none of the API's: it answers no
         // preflight and sends no `Access-Control-Allow-Origin`.
         let cors = {
-            let crossing = mount.filter(|_| !said.words().has(Words::ALLOWED_ORIGINS));
+            let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
             let cors =
                 crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
@@ -4839,7 +4811,7 @@ impl<S: Steps> Layer<S> {
                     (refused, vary)
                 }
                 // A route without the error page is refused as it fails: with the refusal as made.
-                None if !said.words().has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
+                None if !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
                     let asked = Asked::new(req, &self.shared, &mut page, &watch.0);
@@ -4883,7 +4855,7 @@ impl<S: Steps> Layer<S> {
         // A route without compression codes nothing, but a browser's offer still asks for the tag
         // it revalidates with: the tag follows the request, not the coding.
         let has = if !own && mount.is_none() {
-            let offered = if !said.words().has(Words::COMPRESSION) {
+            let offered = if !said.has(Words::COMPRESSION) {
                 accepts_coding
             } else {
                 #[cfg(feature = "compress-rust")]
@@ -4945,7 +4917,7 @@ impl<S: Steps> Layer<S> {
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
         let res =
-            page::render_errors::<S, PLANNED, W>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page, said).await;
+            page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page, said).await;
         drop(ends);
         // What a `Req` the route made with another signal was marked with, by work its handler
         // moved it to, reaches the stages' signal before it is read below.
@@ -5036,7 +5008,7 @@ impl<S: Steps> Layer<S> {
             }
         }
         // CORS adds no line that blocks coding.
-        if let Some(mount) = mount.filter(|_| !said.words().has(Words::ALLOWED_ORIGINS)) {
+        if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {
             mount.cors(cors, &mut res);
         }
         Secured {

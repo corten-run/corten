@@ -4214,7 +4214,7 @@ pub(crate) struct AsIs;
 /// `errors` is false for a route that says `without(error_pages)`, outside an API: its answer,
 /// a failure too, goes out as its handler made it, with the floor's `500` for a panic.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool, W: crate::stage::Said>(
+pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool>(
     shared: &'s Arc<Shared>,
     mut pending: Inbound<'r>,
     next: Next<'n, S>,
@@ -4222,9 +4222,9 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     signal: &'g crate::Signal,
     api: Option<&'m crate::api::Mount>,
     page: &'p mut RequestPage,
-    said: W,
-) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED, W> {
-    let errors = !said.words().has(crate::stage::Words::ERROR_PAGES);
+    said: crate::stage::Words,
+) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED> {
+    let errors = !said.has(crate::stage::Words::ERROR_PAGES);
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
@@ -4246,7 +4246,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
         late = !shared.layout_reads.is_empty();
         signal.mark_whole(late);
     }
-    errors_rendered::<S, PLANNED, W>(shared, pending, next, deadline, signal, api, page, late, said)
+    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late, said)
 }
 
 /// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
@@ -4267,7 +4267,7 @@ fn without_the_page(mut res: Response) -> Response {
 
 // Like the enclosing security future, keep a single caller per specialization for inlining.
 #[allow(clippy::too_many_arguments)]
-async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool, W: crate::stage::Said>(
+async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     shared: &Arc<Shared>,
     mut pending: Inbound<'_>,
     next: Next<'_, S>,
@@ -4276,7 +4276,7 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool, W: crate::st
     api: Option<&crate::api::Mount>,
     page: &mut RequestPage,
     late: bool,
-    said: W,
+    said: crate::stage::Words,
 ) -> Response {
     // `without(error_pages)` is read where it is used, not held: a local held across an await is a
     // field of every request's future.
@@ -4288,20 +4288,20 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool, W: crate::st
         let _release = ReleasesEarlyHeads(signal);
         let answer: std::pin::Pin<Box<dyn Future<Output = Response> + Send + '_>> = Box::pin(async move {
             crate::layout::LateWrite::stage(pending.get(), deadline);
-            let dispatch = |pending| within_late::<S, PLANNED, W>(pending, next, deadline, signal);
+            let dispatch = |pending| within_late::<S, PLANNED>(pending, next, deadline, signal);
             page_or_error(shared, pending, dispatch, deadline, signal, page).await
         });
         return answer.await;
     }
-    let dispatch = |pending| within_deadline::<S, PLANNED, W>(pending, next, deadline);
+    let dispatch = |pending| within_deadline::<S, PLANNED>(pending, next, deadline);
     // A route without the error page (`late` is false for it) sends its answer as made, on the
     // JSON path's await: a branch of its own would add a state to every request's future.
-    if json || said.words().has(Words::ERROR_PAGES) {
+    if json || said.has(Words::ERROR_PAGES) {
         let res = run(pending, dispatch, deadline, Some(signal), &page.target).await;
         let status = res.status();
         return if !(status.is_client_error() || status.is_server_error()) {
             res
-        } else if !said.words().has(Words::ERROR_PAGES) || res.extensions().get::<crate::answer::Answered>().is_some() {
+        } else if !said.has(Words::ERROR_PAGES) || res.extensions().get::<crate::answer::Answered>().is_some() {
             // A JSON route's failure is JSON with the app's page or without it: the word takes
             // the page alone.
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
@@ -4711,9 +4711,7 @@ macro_rules! until_deadline {
     }};
 }
 
-// `W` is unused: it keeps one caller for each copy, so each is inlined into its caller.
-#[allow(clippy::extra_unused_type_parameters)]
-async fn within_deadline<S: crate::app::Steps, const PLANNED: bool, W>(
+async fn within_deadline<S: crate::app::Steps, const PLANNED: bool>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
@@ -4733,8 +4731,7 @@ pub(crate) async fn within<F: Future<Output = Response>>(
 pub(crate) struct Late(Waited);
 
 /// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
-#[allow(clippy::extra_unused_type_parameters)] // `W`: as `within_deadline`'s.
-async fn within_late<S: crate::app::Steps, const PLANNED: bool, W>(
+async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     limit: Option<std::time::Duration>,

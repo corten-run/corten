@@ -657,27 +657,6 @@ impl<T: WithoutErrorPages, E> WithoutErrorPages for Result<T, E> {}
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Words(u8);
 
-/// The words a stack's stage future reads: `()` for one that keeps every stage, which holds
-/// nothing, so that future reads no word and is the one it was before words; `Words` for a
-/// route's that names some.
-pub(crate) trait Said: Copy + Send + Sync + 'static {
-    fn words(self) -> Words;
-}
-
-impl Said for () {
-    #[inline(always)]
-    fn words(self) -> Words {
-        Words::NONE
-    }
-}
-
-impl Said for Words {
-    #[inline(always)]
-    fn words(self) -> Words {
-        self
-    }
-}
-
 impl Words {
     pub(crate) const NONE: Words = Words(0);
     pub(crate) const DEADLINE: u8 = 1;
