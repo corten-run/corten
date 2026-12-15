@@ -1061,6 +1061,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if wrote == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
+            crate::exp::wrote();
             self.unflushed = true;
             self.gone += wrote as u64;
             let of_out = wrote.min(rest.len());

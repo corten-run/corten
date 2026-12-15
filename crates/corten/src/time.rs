@@ -52,8 +52,42 @@ pub fn sleep(duration: Duration) -> Sleep {
 /// Waits until `deadline`. See [`sleep`].
 #[track_caller]
 pub fn sleep_until(deadline: Instant) -> Sleep {
+    let state = if worker::here() && !crate::exp::internal_tokio() {
+        State::New { deadline }
+    } else {
+        State::Tokio { sleep: tokio::time::sleep_until(deadline) }
+    };
+    Sleep { state }
+}
+
+/// EXPERIMENT: the worker's own whatever `CORTEN_EXP_INTERNAL` says.
+pub(crate) fn sleep_own(duration: Duration) -> Sleep {
+    let deadline = after(duration);
     let state = if worker::here() { State::New { deadline } } else { State::Tokio { sleep: tokio::time::sleep_until(deadline) } };
     Sleep { state }
+}
+
+/// EXPERIMENT: a timeout on `sleep_own`.
+pub(crate) fn timeout_own<F: Future>(duration: Duration, future: F) -> Timeout<F> {
+    Timeout { future, sleep: sleep_own(duration) }
+}
+
+/// EXPERIMENT: the park hooks' work, for `crate::exp`'s hooks.
+pub(crate) fn end_due() {
+    #[cfg(target_os = "linux")]
+    worker::end_due();
+}
+
+/// EXPERIMENT: sets the worker's timer for Tokio's next millisecond.
+pub(crate) fn tick_arm() {
+    #[cfg(target_os = "linux")]
+    worker::tick_arm();
+}
+
+/// EXPERIMENT: where Tokio's clock on this worker starts, just after its runtime is built.
+pub(crate) fn set_origin() {
+    #[cfg(target_os = "linux")]
+    worker::ORIGIN.set(Some(std::time::Instant::now()));
 }
 
 /// Runs `future` for at most `duration`: its output, or [`Elapsed`] if the time ran out first.
@@ -307,6 +341,34 @@ mod worker {
     thread_local! {
         static ON_WORKER: Cell<bool> = const { Cell::new(false) };
         static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
+        pub(super) static ORIGIN: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    /// EXPERIMENT: sets the timer for Tokio's next millisecond on this worker, starting the queue.
+    pub(super) fn tick_arm() {
+        let Some(origin) = ORIGIN.get() else { return };
+        let _ = QUEUE.try_with(|queue| {
+            let Ok(mut queue) = queue.try_borrow_mut() else { return };
+            if queue.is_none() {
+                if tokio::runtime::Handle::try_current().is_err() {
+                    return;
+                }
+                match Queue::start() {
+                    Ok(started) => *queue = Some(started),
+                    Err(_) => return,
+                }
+            }
+            let Some(queue) = queue.as_mut() else { return };
+            let now = Instant::now();
+            let ms = u64::try_from(now.saturating_duration_since(origin).as_millis()).unwrap_or(u64::MAX - 1) + 1;
+            let at = origin + Duration::from_millis(ms) + Duration::from_micros(20);
+            if queue.armed.is_some_and(|armed| armed <= at && armed > now) {
+                return;
+            }
+            if set(queue.timer.get_ref(), at - now).is_ok() {
+                queue.armed = Some(at);
+            }
+        });
     }
 
     #[cfg(test)]
@@ -529,7 +591,7 @@ mod worker {
         /// Sets the timer for `next`, or for one grain from `now` if `next` is sooner, unless it
         /// is already set for no later than that and still to go off.
         fn arm(&mut self, next: Instant, now: Instant) {
-            let at = next.max(now + GRAIN);
+            let at = next.max(now + crate::exp::grain(GRAIN));
             if self.armed.is_some_and(|armed| armed <= at && armed > now) {
                 return;
             }
