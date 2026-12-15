@@ -1086,6 +1086,51 @@ function refusedMarker(dir, file) {
   has(r.json.refused, file);
 }
 
+for (const generation of ["bare", "sealed-v1", "sealed-v2"]) {
+  for (const [variant, marker] of [
+    ["double space", (label, id) => `${label}  ${id}`],
+    ["BOM", (label, id) => `\uFEFF${label} ${id}`],
+    ["tab", (label, id) => `${label}\t${id}`],
+    ["middle of line", (label, id) => `before ${label} ${id} after`],
+  ]) test(`${generation} replay and digest refuse a conflicting marker: ${variant}`, () => {
+    const other = `sealed-v${generation === "sealed-v2" ? 1 : 2}-${RUN}`;
+    const { dir, at } = generation === "bare" ? { dir: results() } : sealedGet(generation === "sealed-v2", false);
+    if (generation === "sealed-v1") {
+      writeFileSync(join(dir, at, "A.body"), "hello world!");
+      writeFileSync(join(dir, at, "A-again.body"), "hello world?");
+    }
+    assert.equal(report(dir).exit, 0);
+    for (const [file, label] of [["verify/starts.txt", "starts"], ["verify.log", "starts"], ["host.txt", "run"], ["progress.log", "== run"]]) {
+      const path = join(dir, file);
+      const prior = existsSync(path) ? readFileSync(path) : null;
+      writeFileSync(path, marker(label, other) + "\n");
+      refusedMarker(dir, file);
+      if (prior) writeFileSync(path, prior); else rmSync(path);
+    }
+  });
+}
+
+test("replay and digest scan even unlabeled tokens and refuse unknown or broken records", () => {
+  const { dir, runId, firstReceipt, bins, at } = sealedGet(true, false);
+  const other = runId.replace("v2", "v1");
+  const inject = (file, bytes) => {
+    const path = join(dir, file);
+    const prior = existsSync(path) ? readFileSync(path) : null;
+    writeFileSync(path, bytes);
+    refusedMarker(dir, file);
+    if (prior) writeFileSync(path, prior); else rmSync(path);
+  };
+  for (const marker of [other, "sealed-v23", "sealed-vX-" + RUN, runId + "0", "== run\tunknown", "starts  "]) {
+    inject("progress.log", `== run ${runId}: gated plain\n\0prefix ${marker}\n`);
+  }
+  for (const file of ["report.json", "report.md", "plan/resolved.json", firstReceipt,
+    join("verify", [...bins][0], "answers", "handoff.json"), join(at, "handoff.json")]) {
+    const path = join(dir, file);
+    const prior = existsSync(path) ? readFileSync(path, "utf8") : "{}";
+    inject(file, file.endsWith(".json") ? JSON.stringify({ ...JSON.parse(prior), note: `prefix${other}` }) : prior + other);
+  }
+});
+
 for (const v2 of [false, true]) test(`unmasked sealed GET v${v2 ? 2 : 1} refuses each conflicting run marker on replay and digest recomputation`, () => {
   const { dir, at, runId, head1, head2, starts } = sealedGet(v2, false);
   const other = `sealed-v${v2 ? 1 : 2}-${RUN}`;
@@ -1512,7 +1557,7 @@ test("replay labels the saved admission and rejects a pilot citing itself", () =
   assert.match(offline.md, /Admission as recorded at resolution \(not re-verified by this replay\)/);
   assert.doesNotMatch(offline.md, /Admission checked/);
   save({ run: `sealed-v1-${a.run}` });
-  assert.equal(report(dir).exit, 0);
+  refusedMarker(dir, "plan/resolved.json");
   for (const fields of [{ run: RUN }, { plan: saved.plan }]) {
     save(fields);
     const self = report(dir);

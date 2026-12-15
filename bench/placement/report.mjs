@@ -97,36 +97,53 @@ function readPairs(bytes, workerCpus, dir, placement) {
   });
 }
 
-const runIdPattern = /^(?:sealed-v[12]-)?[0-9a-f-]{36}$/;
+const runIdPattern = /^(?:(sealed-v[12])-)?[0-9a-f-]{36}$/;
 
 // Even an unmasked workload can retain run IDs outside the placement receipts.
 function checkRunMarkers(dir, runId, binaries, schedule) {
-  const optional = (file) => {
-    try { return regularBytes(join(dir, file)).toString("utf8"); }
+  const generation = runIdPattern.exec(runId)?.[1];
+  const conflict = (file) => { throw new Error(`${generation ? "sealed" : "bare"} run ID conflicts with evidence in ${file}`); };
+  // Look for the reserved prefix anywhere in the bytes, independently of
+  // record syntax. A truncated, unknown or extended token is not an absent ID.
+  const scan = (file, references = false) => {
+    let text;
+    try { text = regularBytes(join(dir, file)).toString("utf8"); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
-  };
-  const sealed = runId.startsWith("sealed-");
-  const conflict = (file) => { throw new Error(`${sealed ? "sealed" : "bare"} run ID conflicts with evidence in ${file}`); };
-  for (const file of ["verify/starts.txt", "verify.log", "host.txt", "progress.log"]) {
-    const text = optional(file) ?? "";
-    for (const [, kind, id] of text.matchAll(/^(starts|run|== run) ([^:\s]+)/gm)) {
-      if (id !== runId || (kind === "starts" && !sealed)) conflict(file);
+    if (text === undefined) return;
+    for (const [id] of text.matchAll(/sealed-[\w-]*/gi)) {
+      if (!generation || runIdPattern.exec(id)?.[1] !== generation || (!references && id !== runId)) conflict(file);
     }
-    if (sealed && /^wire starts /m.test(text)) conflict(file);
+    return text;
+  };
+  // Sizing, phase and retry references can name a different UUID.
+  for (const file of ["plan/resolved.json", "report.json", "report.md"]) scan(file, true);
+  for (const file of ["verify/starts.txt", "verify.log", "host.txt", "progress.log"]) {
+    const text = scan(file) ?? "";
+    // Bare IDs and damaged records may have no sealed prefix. Exclude the
+    // kit's prose, not an entire line that could also contain a marker.
+    const records = text.replace(/two starts of base:|placements to run|nothing is run again/g, "");
+    for (const [, kind, id] of records.matchAll(/\b(wire\s+starts|starts|run)\b[^\S\r\n]*([^:\s]*)/g)) {
+      if (kind.startsWith("wire")) {
+        if (generation || !/^[0-9a-f]{64}$/.test(id)) conflict(file);
+      } else if (id !== runId || (kind === "starts" && !generation)) conflict(file);
+    }
   }
   // Sealed runs check each handoff against its exact verification pair or
   // placement below. Bare runs predate those bindings and the repeat proof.
-  if (sealed) return;
   const check = (path) => {
     const file = join(path, "answers", "handoff.json");
-    const bytes = optional(file);
-    if (bytes === undefined) return;
+    const bytes = scan(file);
+    if (generation || bytes === undefined) return;
     const h = JSON.parse(bytes);
     if (h.verification !== undefined || h.placement !== undefined || h.repeat !== undefined ||
         h.wire?.get !== undefined || h.wire?.settings !== undefined) conflict(file);
   };
   for (const binary of binaries) check(join("verify", binary));
-  for (const { comparison, i } of schedule) check(join(comparison, placementName(i)));
+  for (const { comparison, i } of schedule) {
+    const path = join(comparison, placementName(i));
+    scan(join(path, "placement.txt"));
+    check(path);
+  }
 }
 
 // New exact-304 measurements retain the same raw log and CSV as other turns.

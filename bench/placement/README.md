@@ -144,7 +144,12 @@ The run ID sets the rule for every verification and placement handoff. A
 `sealed-v2-` run requires `repeat` in each one. A historical `sealed-v1-` run
 refuses that field and still relies on capture for that equality. Even without
 a mask, every run ID retained in `verify/starts.txt`, `verify.log`, `host.txt`
-or `progress.log` must match `run-id`. The trend's
+or `progress.log` must match `run-id`. Replay scans the entire contents of
+those files, the handoffs, placement receipts, resolved plan and saved reports
+for sealed IDs, regardless of the surrounding text. A reference to another
+part can have a different UUID but must use the same generation. A bare run
+cannot contain a sealed ID. Unknown or malformed markers refuse the read.
+The trend's
 initial comparison and a standalone verification require `repeat` even before
 there is a run ID. The trend accepts only newly sealed v2 pilots and gated runs.
 
