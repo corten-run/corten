@@ -2426,7 +2426,7 @@ mod tests {
             for kind in ["text/plain", "text/event-stream"] {
                 let buffered = || answer(kind, Body::from(payload.clone()));
                 let full = finish(buffered(), negotiate(&accept("gzip")), None, None);
-                let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
+                let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None, ()).await;
                 assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
                 assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
                 assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
@@ -2447,7 +2447,7 @@ mod tests {
             let scope = crate::cache::BesideATag::of(h);
             assert!(scope.holds());
             h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-            let res = crate::cache::tag(res, has, known.then_some(&scope)).await;
+            let res = crate::cache::tag(res, has, known.then_some(&scope), ()).await;
             finish(res, negotiate(&accept("gzip")), None, None)
         }
 

@@ -7,7 +7,9 @@
 //!
 //! 1. `deadline`: no deadline ends the handler. For a handler that answers at once, or one in
 //!    an API whose clients keep their own timeout.
-//! 2. `error_pages`: a failure goes out as the handler made it, not as the app's error page.
+//! 2. `error_pages`: a failure goes out as the handler made it, not as the app's error page: a
+//!    JSON route's as its problem JSON, one with no body with its status in plain text, and a
+//!    cross-site write's refusal in plain text.
 //!    Outside an API only: an API's JSON for a failure is the floor's, which no word removes.
 //! 3. `compression`: the answer is never coded, and the request's `Accept-Encoding` is not read.
 //! 4. `allowed_origins`: the API's allowed origins are not read for this route, so it answers no

@@ -56,6 +56,25 @@ mod words_pages {
 
     #[route("/boom-plain", get = words_boom, without(error_pages))]
     pub struct BoomPlain;
+
+    #[route("/long-plain", get = words_long, without(compression))]
+    pub struct LongPlain;
+
+    #[route("/figure", get = words_figure)]
+    pub struct Figure;
+
+    #[route("/figure-plain", get = words_figure, without(error_pages))]
+    pub struct FigurePlain;
+}
+
+/// A JSON route's failure.
+#[cfg(feature = "json")]
+async fn words_figure() -> crate::JsonResult<u32> {
+    Err(crate::Error::not_found().into())
+}
+#[cfg(not(feature = "json"))]
+async fn words_figure() -> &'static str {
+    "figure"
 }
 
 /// A failure: the error's own plain text without the error page, the app's page with it.
@@ -194,6 +213,21 @@ fn a_route_without_other_words_under_middleware_starts() {
 }
 
 // Guarantee 9: the limits an unstaged route has.
+
+#[test]
+#[should_panic(expected = "says without(allowed_origins) in an API that allows no other origin")]
+fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
+    let _ = App::new(Routes::new()).api(words_api::api).router();
+}
+
+/// `Methods::__without` is public for the macro, which never names a word outside its scope; one
+/// built by hand that does is refused when the app starts, not served with an empty slot.
+#[test]
+#[should_panic(expected = "names a word its scope does not have")]
+fn a_word_named_by_hand_outside_its_scope_does_not_start() {
+    let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
+    let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
+}
 
 #[crate::routes(area = WordsShop)]
 mod words_shop {
@@ -490,4 +524,70 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
     let found = impls_of(&["Answer"]);
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(found, listed, "an answer added without a row in docs/router-layers.md (Answers), or a row without its answer");
+}
+
+/// A page without compression codes nothing, but a browser that offers a coding still asks for the
+/// tag it revalidates with: the page keeps its `ETag`, and its `304` names no coding in `Vary`.
+#[tokio::test]
+async fn a_page_without_compression_keeps_its_tag_and_its_304_names_no_coding() {
+    let router = words_app();
+    let offer = ("accept-encoding", "gzip, br");
+    let (status, headers, body) = words_call(&router, "GET", "/long-plain", &[offer]).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 2048));
+    assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+    let tag = headers.get("etag").unwrap_or_else(|| panic!("the page keeps its tag: {headers:?}")).to_str().unwrap().to_owned();
+    let (status, headers, _) = words_call(&router, "GET", "/long-plain", &[offer, ("if-none-match", &tag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "{headers:?}");
+    let vary = headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_ascii_lowercase()).collect::<Vec<_>>();
+    assert!(!vary.iter().any(|v| v.contains("accept-encoding")), "{vary:?}");
+}
+
+/// `without(error_pages)` takes the app's page and nothing else: a JSON route's failure is the same
+/// problem JSON with the page or without it.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_route_without_the_error_page_keeps_its_json_failure() {
+    let router = words_app();
+    let html = [("accept", "text/html")];
+    let kept = words_call(&router, "GET", "/figure", &html).await;
+    let plain = words_call(&router, "GET", "/figure-plain", &html).await;
+    assert_eq!(plain.0, StatusCode::NOT_FOUND);
+    assert_eq!(plain.1["content-type"], "application/problem+json", "{:?}", plain.1);
+    assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
+}
+
+/// A failure Corten makes with no body, here the router's `501` for a method no route has, says its
+/// status in plain text without the page, as an `Error` does, rather than going out empty.
+#[tokio::test]
+async fn a_method_no_route_has_says_its_status_without_the_error_page() {
+    let router = words_app();
+    let html = [("accept", "text/html")];
+    let (status, headers, body) = words_call(&router, "POST", "/gone-plain", &html).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
+    let (status, _, body) = words_call(&router, "POST", "/gone", &html).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
+}
+
+/// A cross-site write refused before the handler is refused as made on a route without the error
+/// page, as its other failures are, not drawn in the app's page.
+#[tokio::test]
+async fn a_cross_site_write_to_a_route_without_the_error_page_is_refused_as_made() {
+    let router = words_app();
+    let cross = [
+        ("accept", "text/html"),
+        ("origin", "https://elsewhere.example"),
+        ("sec-fetch-site", "cross-site"),
+        ("content-type", "application/x-www-form-urlencoded"),
+    ];
+    let (status, headers, body) = words_call(&router, "POST", "/gone-plain", &cross).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        headers["content-type"].to_str().unwrap().starts_with("text/plain") && !body.contains("<html"),
+        "{headers:?}: {body}"
+    );
+    let (status, _, body) = words_call(&router, "POST", "/gone", &cross).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
 }

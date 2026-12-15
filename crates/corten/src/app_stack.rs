@@ -215,6 +215,12 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     ) -> Self {
         use crate::stage::Words;
         let mount = scope.mount.as_ref();
+        // `Methods::__without` is public for the macro, which names each word only in its scope:
+        // held here too, so a stack never empties a slot its scope does not have.
+        assert!(
+            !without.has(if mount.is_some() { Words::ERROR_PAGES } else { Words::ALLOWED_ORIGINS }),
+            "corten: a route names a word its scope does not have: error_pages outside an API, allowed_origins in one"
+        );
         let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
             .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_empty()) });
         // The API's allowed origins add their lines per request, so its answers have no fixed
@@ -263,14 +269,14 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         );
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
-        let plans = self.plans(wire.as_ref());
         let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
-        let stages: Arc<dyn crate::router::Stages> = if without.is_empty() {
-            Arc::new(At::<S, false, ()> { layer, scope, wire, without: () })
+        if without.is_empty() {
+            let plans = self.plans(wire.as_ref(), None);
+            (Arc::new(At::<S, false, ()> { layer, scope, wire, without: () }), plans)
         } else {
-            Arc::new(At::<S, false, crate::stage::Words> { layer, scope, wire, without })
-        };
-        (stages, plans)
+            let ordinary = Arc::new(At::<S, false, crate::stage::Words> { layer, scope, wire: wire.clone(), without });
+            (ordinary.clone(), self.plans(wire.as_ref(), Some(ordinary)))
+        }
     }
 
     /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
@@ -281,8 +287,9 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// counts none, and on a stack that keeps every layer: a route that names words answers reads
     /// only. The deadline and compression slots say what the plan does of each: a route without
     /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
-    /// declines takes that future with the same scope.
-    fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
+    /// declines takes that future with the same scope; `named` is that future for a stack that
+    /// names words, which such a read is handed to (`PlannedWords`).
+    fn plans(&self, wire: Option<&Deferral>, named: Option<Arc<At<S, false, crate::stage::Words>>>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
         // step always runs, the compiler then builds no planned stage (`At<S, true>`) for the app.
         let Some(Middleware(steps)) = &self.middleware else {
@@ -316,13 +323,14 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: {
-                let (layer, scope, wire, without) = (layer.clone(), Some(scope.clone()), wire.cloned(), self.without);
-                if without.is_empty() {
-                    Arc::new(At::<S, true, ()> { layer, scope, wire, without: () })
-                } else {
-                    Arc::new(At::<S, true, crate::stage::Words> { layer, scope, wire, without })
-                }
+            stages: match named {
+                None => Arc::new(At::<S, true, ()> {
+                    layer: layer.clone(),
+                    scope: Some(scope.clone()),
+                    wire: wire.cloned(),
+                    without: (),
+                }),
+                Some(ordinary) => Arc::new(super::PlannedWords { ordinary }),
             },
         })
     }

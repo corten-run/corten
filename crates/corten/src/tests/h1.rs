@@ -8566,3 +8566,42 @@ async fn the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_disca
     assert!(tokio::time::timeout(Duration::from_millis(200), serving).await.is_err(), "the answer still waits");
     assert_eq!(read.load(SeqCst), 31_232 + 24_576);
 }
+
+/// A route without compression in an API that allows no other origin: its read is planned.
+#[cfg(feature = "json")]
+#[crate::routes(api = UncodedApi)]
+mod uncoded_api {
+    #[route("/uncoded")]
+    pub struct UncodedApi;
+
+    #[route("/uncoded/{id}", get = uncoded_read, without(compression))]
+    pub struct UncodedRead {
+        pub id: u32,
+    }
+}
+
+#[cfg(feature = "json")]
+async fn uncoded_read(crate::Params(at): crate::Params<uncoded_api::UncodedRead>) -> crate::Json<u32> {
+    crate::Json(at.id)
+}
+
+/// The failure a planned read answers on Corten's own connection (a path that does not parse) names
+/// no coding on a route without compression, as its answers do not.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_planned_failure_without_compression_names_no_coding() {
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(App::new(Routes::new()).dev(false).api(uncoded_api::api), true).await;
+    for (id, status) in [("7", 200), ("x", 400)] {
+        let req =
+            format!("GET /uncoded/{id} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\nConnection: close\r\n\r\n");
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&req).await;
+        assert_eq!(statuses(&got), [status], "{got}");
+        // A planned write counts an answer, not a failure the plan answers.
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200), "the read is planned: {got}");
+        let head = got.to_ascii_lowercase();
+        assert!(!head.contains("accept-encoding") && !head.contains("content-encoding"), "{got}");
+    }
+    native.stop().await;
+}

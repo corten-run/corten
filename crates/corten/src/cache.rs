@@ -923,7 +923,15 @@ pub(crate) struct Unrepeatable;
 /// argument the search's lookup of `Cache-Control` was a call again and a compressed page's
 /// request counted 55 instructions more (`bench/request-cost`, `page-browser`, at `dd17a6e8c`),
 /// which is why [`untagged`] is kept in line.
-pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>) -> Response {
+///
+/// `said` is the route's words ([`crate::stage::Said`]): a `304` to a route without compression
+/// names no coding in `Vary`, as its `200` does not.
+pub(crate) async fn tag<W: crate::stage::Said>(
+    res: Response,
+    has: &[HeaderValue],
+    given: Option<&BesideATag>,
+    said: W,
+) -> Response {
     let known_opt_out = given.and_then(|lines| lines.0);
     let ready = known_opt_out.is_some();
     if res.status() != StatusCode::OK
@@ -958,8 +966,11 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
+        #[cfg(not(feature = "compress-rust"))]
+        let _ = said;
         #[cfg(feature = "compress-rust")]
         if !_opted_out
+            && !said.words().has(crate::stage::Words::COMPRESSION)
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
             crate::compress::vary(&mut parts.headers);

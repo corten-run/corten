@@ -4249,6 +4249,22 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     errors_rendered::<S, PLANNED, W>(shared, pending, next, deadline, signal, api, page, late, said)
 }
 
+/// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
+/// but not empty: one with no body (the router's `501` for a method no route has, a bare status)
+/// says its status in plain text, as an `Error` does without the page. A relayed one, or one sent
+/// as it is, is left alone.
+#[cold]
+fn without_the_page(mut res: Response) -> Response {
+    let made = res.extensions().get::<crate::answer::Relayed>().is_none() && res.extensions().get::<AsIs>().is_none();
+    if made && res.body().is_known_empty() {
+        let reason = res.status().canonical_reason().unwrap_or("Error");
+        res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::response::TEXT));
+        res.headers_mut().remove(header::CONTENT_LENGTH);
+        *res.body_mut() = Body::from(reason);
+    }
+    res
+}
+
 // Like the enclosing security future, keep a single caller per specialization for inlining.
 #[allow(clippy::too_many_arguments)]
 async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool, W: crate::stage::Said>(
@@ -4283,10 +4299,14 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool, W: crate::st
     if json || said.words().has(Words::ERROR_PAGES) {
         let res = run(pending, dispatch, deadline, Some(signal), &page.target).await;
         let status = res.status();
-        return if !said.words().has(Words::ERROR_PAGES) && (status.is_client_error() || status.is_server_error()) {
+        return if !(status.is_client_error() || status.is_server_error()) {
+            res
+        } else if !said.words().has(Words::ERROR_PAGES) || res.extensions().get::<crate::answer::Answered>().is_some() {
+            // A JSON route's failure is JSON with the app's page or without it: the word takes
+            // the page alone.
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
         } else {
-            res
+            without_the_page(res)
         };
     }
     if shared.layout_reads.is_empty() || mode.swaps() {

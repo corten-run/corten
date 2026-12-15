@@ -123,8 +123,10 @@ pub trait Answer: IntoResponse + Sized {
     /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
     /// a document (its deadline and its error page), a live stream or a feed (which end with the
     /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
-    /// `error_pages` does not compile with such an answer. True wherever [`Answer::PAGE`] is; an
-    /// answer type of the app's own that wraps another forwards it, as it forwards `PAGE`:
+    /// `error_pages` does not compile with such an answer. True unless an answer says otherwise:
+    /// Corten's plain answers (text, a status, JSON, a file) say false, and an answer type of the
+    /// app's own keeps the stages unless it says false or forwards the answer it wraps, as it
+    /// forwards `PAGE`:
     ///
     /// ```
     /// use corten::{answer::Format, http::{IntoResponse, Response}, Answer, AnyAnswer};
@@ -163,7 +165,7 @@ pub trait Answer: IntoResponse + Sized {
     /// }
     /// # fn main() { let _ = App::new(url::router()).router(); }
     /// ```
-    const KEEPS_STAGES: bool = Self::PAGE;
+    const KEEPS_STAGES: bool = true;
     /// The answer is one whole body that only the handler's inputs decide (JSON, text, a file): what the
     /// app keeps for a [`Public`] route from 1,024 bytes, as it keeps a page
     /// ([`crate::kept`]). Not a public API:
@@ -282,6 +284,7 @@ pub trait Answer: IntoResponse + Sized {
     /// impl<A: Answer> Answer for Logged<A> {
     ///     const FORMAT: Format = A::FORMAT;
     ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     ///     type Inputs = A::Inputs;
     ///     type Rows = A::Rows;
     ///     type Kind = A::Kind;
@@ -304,6 +307,7 @@ pub trait Answer: IntoResponse + Sized {
     /// impl<A: Answer> Answer for Logged<A> {
     ///     const FORMAT: Format = A::FORMAT;
     ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     ///     type Inputs = A::Inputs;
     ///     type Rows = A::Rows;
     ///     type Kind = AnyAnswer;
@@ -1364,6 +1368,7 @@ impl DerefMut for JsonResponse {
 
 #[cfg(feature = "json")]
 impl Answer for JsonResponse {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Json;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
@@ -1504,6 +1509,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
+    const KEEPS_STAGES: bool = false;
     const READ: sealed::Read = if T::__KEPT.0 { sealed::Read::Json } else { sealed::Read::Ordinary };
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
@@ -1523,6 +1529,7 @@ impl<A: Answer> Answer for Result<A, Error> {
 }
 
 impl Answer for &'static str {
+    const KEEPS_STAGES: bool = false;
     const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
@@ -1532,6 +1539,7 @@ impl Answer for &'static str {
 }
 
 impl Answer for String {
+    const KEEPS_STAGES: bool = false;
     const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
@@ -1550,6 +1558,7 @@ impl Answer for String {
 /// its next submit is the same submission: a write with a `SubmitKey` that must also work without
 /// JavaScript answers with a page or a redirect instead.
 impl Answer for StatusCode {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Html;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
@@ -1927,6 +1936,7 @@ impl IntoResponse for Media {
 }
 
 impl Answer for Media {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
