@@ -1,2 +1,0 @@
-- A `HEAD` answer, or a `304` that carries a body, with a `Content-Length` that is not a number is now refused on HTTP/1.1 too; equal lengths there are sent once; and on HTTP/1.1 the empty `500` that replaces an informational answer says `connection: close`.
-  [#2622 Decide whether answer heads that match hyper but confuse strict clients are tightened on both HTTP/1.1 connections](https://github.com/corten-run/corten/issues/2622)

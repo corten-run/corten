@@ -1,1 +1,0 @@
-- [Caching](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching): a personal answer's `Cache-Control` is read and replaced through one lookup, and a page sent as a client navigation writes its `private` policy with one allocation instead of growing it. Responses are unchanged.
