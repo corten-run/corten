@@ -987,7 +987,11 @@ test("release comparisons normalize only build markers proved by each side's pag
   for (const alter of [
     // A hash left in script-src, or the map's tag left in the page, is not the change.
     (text) => text.replace("script-src 'self';", "script-src 'self' 'sha256-left';"),
-    (text) => text.replace("<script type=\"module\"", '<script type="importmap">{"imports":{}}</script><script type="module"'),
+    (text) => {
+      const tag = '<script type="importmap">{"imports":{}}</script>';
+      return text.replace("<script type=\"module\"", `${tag}<script type="module"`)
+        .replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + tag.length}`);
+    },
   ]) {
     const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
       const changed = alter(text);

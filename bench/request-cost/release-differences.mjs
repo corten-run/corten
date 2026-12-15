@@ -284,9 +284,13 @@ export function verifyDeclaredDifference(name, base, head, markers) {
           once(body.latin1Slice(), `name="${field}" value="${value}"`, `name="${field}" value="prefill"`);
       };
       if (normalize(base, before) === normalize(head, after)) return;
+      // Normalizing keeps each side's framed length, less an import map it took out.
+      const framed = (bytes, marks, value) => {
+        const mapped = marks.hash ? `<script type="importmap">{"imports":{"corten":"${marks.asset}"}}</script>`.length : 0;
+        return normalize(normalizedReleaseAnswer(name, bytes, marks), value, parts(bytes)[1].length - mapped);
+      };
       const [a, b] = markers();
-      assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
-        normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+      assert.equal(framed(base, a, before), framed(head, b, after));
     } else if (name === "cookie-path") {
       const normalize = (bytes, value) => {
         const [head, body] = parts(bytes);
