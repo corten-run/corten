@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -1384,20 +1384,17 @@ sends an empty `500` and closes instead. Protocol handoff is available only when
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
 wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
 Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
-per worker, plus two per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. Each worker normally
-accepts from a TCP listening socket of its own on each address: Corten sets `SO_REUSEPORT` on
-the socket it was given and opens one more on the same address for each other worker, and the
-system spreads new connections over them, so even one HTTPS listener can use all of them. With
-`App::max_connections`, every worker accepts from the one socket instead, because a worker takes
-its permit before it accepts. If Corten cannot open those sockets, workers accept from the one
-socket and Corten logs a warning. With a Unix socket, a custom listener or a TCP descriptor that
-cannot be duplicated or registered, workers take turns accepting instead. `SO_REUSEPORT` lets
-another socket of the same user that also sets it bind the address and be given some of its
-connections; a socket without it is still refused. If workers run out of descriptors while accepting, each can log
+per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
+cannot start, Corten logs a warning and serves on the calling runtime. With fewer than 32
+workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
+them. With 32 or more, each accepts from a socket of its own on each address
+([below](#a-listening-socket-for-each-worker)). With a Unix
+socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
+take turns accepting instead. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
 handlers spawn stay on its worker. For each server, a worker yields after at most eight
-consecutive accepts without waiting, giving connections already on the worker a chance to run.
+consecutive accepts without waiting (64 from a socket of its own), giving connections already
+on the worker a chance to run.
 Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
 for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
@@ -1412,8 +1409,7 @@ for work Corten should track through shutdown, or [`App::task`](#tasks) for work
 The option changes no HTTP or security headers.
 
 Use nonblocking handlers. A long computation or a blocking call stops the worker's other
-connections and accepts, including those of other servers. A blocked worker with a socket of its
-own also holds the new connections the system gave to that socket until it yields. When workers take turns accepting,
+connections and accepts, including those of other servers. When workers take turns accepting,
 one blocked worker can stop all new accepts for a server: it can hold the pending accept or be
 next in line for it. Even with duplicated TCP listeners, an idle accept takes a permit from
 `max_connections` before any connection opens. If a worker blocks while holding the last permit,
@@ -1422,8 +1418,7 @@ other workers cannot accept even if the server has no open connections.
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
 it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
-Corten only drops its own descriptors and stops the sockets it opened beside them, so a
-supervisor can keep using its copy, which keeps `SO_REUSEPORT`. A blocked worker
+Corten only drops its own descriptors, so a supervisor can keep using its copy. A blocked worker
 can leave its copy listening and the accept queue open until it yields. During shutdown, the
 caller waits for workers until the greater of the server's own shutdown grace and longest
 request deadline, plus 100 ms to collect the workers' close counts. This does not extend the
@@ -1434,6 +1429,43 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
+### A listening socket for each worker
+
+When every worker waits on one listening socket, each new connection wakes them all and they
+contend for the socket's lock. That cost grows with the number of workers, so from 32 workers
+`per_core()` gives each a TCP listening socket of its own on each address instead: Corten sets
+`SO_REUSEPORT` on the socket you give it, or on the one `serve` opened, and opens one more on the
+same address for each other worker, and Linux spreads new connections over them by a hash of
+each connection's addresses. Budget two descriptors per worker per listening address.
+`App::per_core_sockets(true)` does this at any number of workers, and
+`App::per_core_sockets(false)` keeps the one socket at any number.
+
+On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten requests, on a
+64-CPU machine), sockets of their own served 7-13% more requests than one socket with 32
+workers, and three to five times as many with 48 or 56, where workers on one socket spent
+89-117 µs of CPU a request. With 8 to 24 workers both served within about 3% of each other, and one
+socket's p99 latency was three to six times shorter. Sockets of their own cost:
+
+1. The share is uneven. Connections go by hash, not to a worker that is free, so a connection
+   can wait for a busy worker while another is idle.
+2. A blocked worker holds the connections hashed to its socket, about one in N of the new
+   connections for N workers, until it yields, besides its open ones.
+3. When the server stops, Corten takes the connections waiting in the sockets it opened and
+   answers them as the shutdown allows, then closes those sockets; one that arrives in between
+   is reset unless the system moves it (`sysctl net.ipv4.tcp_migrate_req=1`). A supervisor or
+   a replacement server that keeps the listener you supplied gets only those waiting in that
+   one. With one socket, every waiting connection stays in your listener for it.
+4. Another process of the same user can bind the address with `SO_REUSEPORT` and be given some
+   of its connections. A socket without it, or of another user, is still refused.
+
+The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
+is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
+backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. With `App::max_connections`, every worker accepts from the
+one socket, because a worker takes its permit before it accepts. Where Linux refuses the
+sockets, as for a systemd socket created as root for a service that runs as another user, or a
+port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
+`SO_REUSEPORT` setting back and every worker accepts from your listener.
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
 Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
 Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
