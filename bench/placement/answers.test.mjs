@@ -680,7 +680,10 @@ test("GET startup refuses duplicate, malformed and folded shell headers at captu
     const args = [cli, "start-get", "verify", String(s.port), plan, "plain", script, prefix];
     const capture = await new Promise(done => execFile(process.execPath, args, (e, out, err) => done({ status: e?.code ?? 0, err })));
     assert.equal(capture.status, 1);
-    const reason = fields.includes("extra") ? /folded header/ : /corten-shell/;
+    // Some curl versions unfold before writing -D. In that case the saved
+    // shell value itself is invalid; the reader must reject the same bytes.
+    const saved = readFileSync(prefix + ".raw-headers", "latin1");
+    const reason = /\r\n[ \t]/.test(saved) ? /folded header/ : /corten-shell/;
     assert.match(capture.err, reason);
     const slot = getSlot(prefix);
     const replay = spawnSync(process.execPath, [cli, "starts-get", "verify", plan, "plain", script, ...slot, ...slot], { encoding: "utf8" });
