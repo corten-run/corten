@@ -1096,8 +1096,9 @@ impl std::fmt::Debug for Router {
 }
 
 struct Dispatch {
-    /// Shared with the per-core workers' copies ([`Router::for_worker`]).
-    paths: Arc<matchit::Router<usize>>,
+    /// Held here, not behind a pointer, so the one router of an app without per-core workers reads
+    /// its tree directly; each worker's copy ([`Router::for_worker`]) has its own.
+    paths: matchit::Router<usize>,
     routes: Vec<Entry>,
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
@@ -1106,8 +1107,8 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
-    /// Shared with the per-core workers' copies, as `paths` is.
-    policies: Arc<crate::security::WirePolicies>,
+    /// Held here, as `paths` is.
+    policies: crate::security::WirePolicies,
 }
 
 /// A path's handlers, ready to answer.
@@ -1320,7 +1321,6 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let (paths, policies) = (Arc::new(paths), Arc::new(policies));
         let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
@@ -1407,9 +1407,9 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
-    /// [`Router::for_worker`]: the same table, with each entry's own copy, and one copy of each
-    /// plan for all of them. The paths' tree and the policies no request writes a count on are
-    /// shared.
+    /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
+    /// for all of them, and its own paths' tree and policies, which no request writes a count on
+    /// but which the router reads in place.
     fn for_worker(&self) -> Dispatch {
         let mut plans = crate::app::WorkerPlans::default();
         Dispatch {
@@ -1992,7 +1992,6 @@ mod tests {
                 assert!(!Arc::ptr_eq(&theirs.path, &ours.path));
                 assert_eq!(theirs.path, ours.path);
             }
-            assert!(Arc::ptr_eq(&theirs.paths, &ours.paths) && Arc::ptr_eq(&theirs.policies, &ours.policies), "shared");
         }
     }
 

@@ -306,11 +306,11 @@ fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Re
     if COMPACT {
         // A map a request on this thread gave back with a compact answer's room, or one with
         // none, which this header gives that room ([`COMPACT_HEADERS`]). The map it replaces is
-        // let go only with no room, as in `room_for_app_headers`; one with room is dropped.
-        let old = std::mem::replace(headers, crate::h1::head::compact_headers());
-        if old.capacity() == 0 {
-            std::mem::forget(old);
-        }
+        // the one `Response::new` just made, `HeaderMap::new()`, which allocates nothing, so
+        // letting it go frees nothing in any build. Checking that here, on every compact answer,
+        // cost 14 instructions a request (Request Cost's `pipeline` and `unstaged`).
+        debug_assert_eq!(headers.capacity(), 0);
+        std::mem::forget(std::mem::replace(headers, crate::h1::head::compact_headers()));
     } else {
         room_for_app_headers(headers);
     }
