@@ -693,6 +693,15 @@ pub fn view_of(
                         // after the user typed) and the attribute (what a form reset goes back to).
                         (Some(prop), ..) => format!("{prop}({at}, {value});"),
                         (None, Target::Text, _) => format!("text({at}, {value});"),
+                        // `fill` (`many`) leaves an element with no class attribute alone when the
+                        // switch is off, which is most rows of a new list: a toggle reads the class
+                        // list first.
+                        (None, Target::Class(token), _) if many => format!(
+                            "if ({value} || {}) {{ const e = {at}; const c = {}; if (!c.toggle({token:?}, {value}) && !c.length) {}; }}",
+                            attr_call(&at, &h.tag, "hasAttribute", "\"class\""),
+                            classes("e", &h.tag),
+                            attr_call("e", &h.tag, "removeAttribute", "\"class\"")
+                        ),
                         // The server leaves out an empty class attribute, so clearing the last
                         // class removes it too: the page matches a fresh render.
                         (None, Target::Class(token), _) => format!(

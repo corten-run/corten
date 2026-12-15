@@ -2212,7 +2212,9 @@ fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
     let set =
         r#"{ const e = this.el; const c = e.classList; if (!c.toggle("danger", v) && !c.length) e.removeAttribute("class"); }"#;
     assert!(view.js.contains(set), "{}", view.js);
-    assert!(view.js.contains(r#"if (!c.toggle("danger", data.selected) && !c.length)"#), "{}", view.js);
+    // `fill` skips an element with no class attribute when the switch is off.
+    let fill = r#"if (data.selected || el.hasAttribute("class")) { const e = el; const c = e.classList; if (!c.toggle("danger", data.selected) && !c.length) e.removeAttribute("class"); }"#;
+    assert!(view.js.contains(fill), "{}", view.js);
     assert_eq!(
         Choice { id: 1, selected: true, other: "cell", warm: true }.to_html(),
         r#"<tr data-key="1" class="danger"><td class="cell">1</td><td class="cell"></td></tr>"#
