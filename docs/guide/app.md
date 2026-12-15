@@ -1426,6 +1426,7 @@ keep pool I/O local, initialize a pool on each worker as its handlers first need
 your **total** database connection budget rather than giving each worker the full pool. A busy
 worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
 for that trade ([design Choice 79](../design.md#choice-per-core)).
+
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
 it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
@@ -1467,11 +1468,11 @@ their own cost:
 3. When the server stops, Corten takes the connections waiting in each socket it opened (and,
    under `serve`, in the socket it bound) and closes that socket at once; one that arrives in
    between is reset unless the system moves it (`sysctl net.ipv4.tcp_migrate_req=1`). Each
-   connection taken has its handshake and its first request read before it hears of the
-   shutdown, for up to the shutdown grace, then is answered as the drain allows; one that sends
-   nothing in the grace is closed. A supervisor or a replacement server that keeps the listener
-   you supplied gets only those waiting in that one. With one socket, every connection waiting
-   in a listener you supplied stays there for it.
+   connection taken hears of the shutdown on its own once it has had its handshake and begun its
+   request, which is then answered with `Connection: close`; one that sends nothing is closed at
+   the shutdown grace, without holding up the others. A supervisor or a replacement server that
+   keeps the listener you supplied gets only those waiting in that one. With one socket, every
+   connection waiting in a listener you supplied stays there for it.
 4. Another process of the same user can bind the address with `SO_REUSEPORT` and be given some
    of its connections. A socket without it, or of another user, is still refused.
 
@@ -1483,7 +1484,6 @@ one socket, because a worker takes its permit before it accepts. Where Linux ref
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
 `SO_REUSEPORT` setting back and every worker accepts from your listener.
-
 
 ## The request path
 

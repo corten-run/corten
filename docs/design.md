@@ -14517,10 +14517,14 @@ rules something out.
     that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
     socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
     the socket it bound), without waiting, just before it closes that socket, and serves them
-    under the shutdown's drain. Each is told of the shutdown only once it has had its step (a
-    TLS handshake) and read once after it, or ended, or the grace has passed, the time a
-    connection with no request is given: told at once, a connection still in its handshake
-    ended unanswered, and over TLS that was every one of them. One that arrives between the
+    under the shutdown's drain. Each is told of the shutdown on its own, once it has had its
+    step (a TLS handshake) and its client's first byte after it, or has ended, or the grace has
+    passed, the time a connection with no request is given: told at once, a connection still in
+    its handshake ended unanswered, and over TLS that was every one of them; told all together
+    once all had read, one silent client kept the rest on keep-alive answers until the grace.
+    Its first read takes one byte and the next waits a turn, so it hears with its request begun:
+    one that has read nothing closes when told, and one told only after its answer was written
+    would have answered without `Connection: close`. One that arrives between the
     taking and the close is reset, and cancellation resets all of them. With one socket shared
     by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
     its connections. A supervisor or a replacement server gets only those
@@ -14718,7 +14722,10 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, at `bd30910b44`, the tests that connections taken from the workers'
+    Last checked: 2026-12-15, at `40ed27d875`, the test that a taken connection that sends
+    nothing is closed at the grace while the others taken with it are answered at once with
+    `Connection: close` (it fails with the earlier tell of all of them together, without the
+    grace and without the first read's waiting turn). 2026-12-15, at `bd30910b44`, the tests that connections taken from the workers'
     sockets at shutdown get a handshake-like step and their request answered (they were reset
     when told two yields after being taken), that `serve`'s own socket is emptied too (it fails
     without), that a worker takes 64 ready connections in a row from a queue of its own and
