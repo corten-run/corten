@@ -15164,7 +15164,9 @@ rules something out.
 
     Last checked: 2026-12-15, at `2c9feb1f82`, the watchlist's smoke in Chromium, Firefox and
     WebKit, a module at the top of its static directory included, and at `b1ac15a843` (the same
-    server code) card-market's and ui-gallery's, all with no import map.
+    server code) card-market's and ui-gallery's, all with no import map; 2026-12-15, at
+    `9b6eeb59f7`, every example's again, the watchlist's with a second runtime on the page, which
+    does nothing.
 
 ## Rules
 
