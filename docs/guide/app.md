@@ -27,7 +27,7 @@ not remove that requirement.
 | Static files | component scripts and the components' stylesheets (one file, plus one per area that lists components and one per set of areas that list the same components) at content-hashed, immutable URLs; each script loaded by the pages whose handlers use it | `.assets(Static)`: `static/`, compiled into the program by `corten::assets::embed!` (a constant per file, `req.asset(Static::STYLE_CSS)`) and served the same way ([below](#static-files)); `/favicon.ico` answers the directory's `favicon.ico`, else its `favicon.svg`, cached a day, unless a route of the app's matches the path; `.components(&[..])`, `Area::components(&[..])` ([styles](styles.md#areas)) |
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
-| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
+| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with `corten::time`'s intervals ([below](#on-a-schedule)) |
 | Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
@@ -754,7 +754,7 @@ process, a periodic flush) is a task of the app's, an async function of a `Signa
 
 ```rust,ignore
 async fn refresh(quotas: Quotas, signal: Signal) {
-    let mut every = tokio::time::interval(Duration::from_secs(120));
+    let mut every = corten::time::interval(Duration::from_secs(120));
     every.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -778,7 +778,7 @@ its slow awaits against `signal.aborted()` and returns at the first, where its w
 Corten does not race the whole step for it: a step dropped mid-write leaves half a write, and only
 the step knows where it can stop. A task still running at the end of the grace is ended anyway.
 With `MissedTickBehavior::Skip` a run that took longer than the interval is followed by one late
-run, and then the interval's marks again: tokio's default, `Burst`, runs once for each mark
+run, and then the interval's marks again: the default, `Burst` (Tokio's too), runs once for each mark
 missed, back to back.
 
 `serve` starts the tasks once it listens; `app.test()` and `app.router()` start none, so a test of the app does
@@ -1019,13 +1019,13 @@ Limits, which are the app's to handle:
 1. The interval keeps time on the monotonic clock, which a change of the wall clock does not move
    and some systems stop while asleep (a laptop): after such a jump its marks are off the clock's
    until the interval is made again from `next_mark` (when a tick comes a period late, say).
-2. The next run's time, for a status page, is worked out the same way; tokio's interval does not
+2. The next run's time, for a status page, is worked out the same way; the interval does not
    say.
 3. UTC marks are the same local marks only in zones a whole number of hours from UTC. A wall time in
    a zone with daylight saving time (daily at 03:30 where the server is) takes a time-zone library
    (jiff, chrono-tz).
 
-Corten has no scheduler of its own: a task and tokio's intervals are the one way.
+Corten has no scheduler of its own: a task and `corten::time`'s intervals are the one way.
 
 ## Health
 
@@ -3405,25 +3405,25 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // added to this `select!` does not restart. A ping or the idle close that waits past SLOW
         // (10 s, say) for the client to take it ends the socket; the other sends here wait up to
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
-        let mut heard = tokio::time::Instant::now();
-        let mut ping = tokio::time::interval_at(heard + PING, PING);
+        let mut heard = corten::time::Instant::now();
+        let mut ping = corten::time::interval_at(heard + PING, PING);
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
-                    heard = tokio::time::Instant::now();
+                    heard = corten::time::Instant::now();
                     message
                 }
                 _ = ping.tick() => {
-                    let sent = tokio::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
+                    let sent = corten::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
                     if !matches!(sent.await, Ok(Ok(()))) {
                         break;
                     }
                     continue;
                 }
-                () = tokio::time::sleep_until(heard + IDLE) => {
+                () = corten::time::sleep_until(heard + IDLE) => {
                     // Idle: say goodbye as going away (1001), with the reason.
                     let idle = CloseFrame { code: CloseCode::Away, reason: "no answer to pings".into() };
-                    let _ = tokio::time::timeout(SLOW, socket.close(Some(idle))).await;
+                    let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
                 _ = signal.aborted() => {
@@ -3846,7 +3846,7 @@ async fn hello(listener: std::net::TcpListener, signal: Signal) {
                 // Out of file descriptors, say: logged, and tried again after a pause.
                 Err(error) => {
                     tracing::warn!("hello: accept failed: {error}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    corten::time::sleep(Duration::from_millis(100)).await;
                 }
             },
         }
