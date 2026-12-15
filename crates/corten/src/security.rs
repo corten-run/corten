@@ -157,7 +157,7 @@ pub struct Policy {
     hosts: Option<Vec<String>>,
     /// The proxies whose `X-Forwarded-For` [`crate::ClientIp`] follows.
     proxies: Vec<crate::client::Network>,
-    /// Whether the security headers go out ([`Policy::without_headers`]).
+    /// Whether the security headers go out ([`Policy::without_security_headers`]).
     send_headers: bool,
     /// Whether an answer that says nothing of caching gets `private, no-cache`
     /// ([`Policy::without_default_cache_control`]).
@@ -434,20 +434,64 @@ impl Policy {
 
     /// Sends none of the security headers the policy adds to an answer: no
     /// `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
-    /// `Cross-Origin-Opener-Policy`, `Permissions-Policy` or `Reporting-Endpoints`
-    /// (`Strict-Transport-Security` still goes out under [`Policy::hsts`], which asks for it by
-    /// name). The checks on requests stay: the host check, the same-origin check on a write and
-    /// the proxies [`crate::ClientIp`] follows. A route that says `unstaged` keeps the `nosniff`
-    /// and `sandbox` lines it always has.
+    /// `Cross-Origin-Opener-Policy`, `Permissions-Policy` or `Reporting-Endpoints`. Two stay:
+    /// `Strict-Transport-Security` under [`Policy::hsts`], which asks for it by name, and the
+    /// `nosniff` and `sandbox` lines a route that says `unstaged` always has. The checks on
+    /// requests stay too: the host check, the same-origin check on a write and the proxies
+    /// [`crate::ClientIp`] follows.
     ///
-    /// A browser then gets none of the protections those lines give a page: script it was not
-    /// meant to run is not blocked, another site may frame it, and the opener of a window it
-    /// opens keeps a reference to it. It is for an app no browser loads as a page (a service
-    /// that answers other programs, a benchmark), or one behind a proxy that adds lines of its
-    /// own. An area's sources ([`crate::Area::policy`]) are then not sent either.
-    pub fn without_headers(mut self) -> Self {
+    /// It applies to the whole app: no area, API or route can turn the lines back on, or turn
+    /// them off for itself alone. A browser that loads one of the app's answers as a page then
+    /// loses what those lines gave it:
+    ///
+    /// 1. The CSP: script the page was not meant to run is no longer blocked, and Trusted Types
+    ///    is not enforced, so script may write markup from a string.
+    /// 2. Framing protection: another site may show the page in a frame.
+    /// 3. `nosniff`: a browser may read an answer as a type other than the one it says.
+    /// 4. `Cross-Origin-Opener-Policy`: a window the page opens, or one that opened it, keeps a
+    ///    reference to it across origins.
+    ///
+    /// It also drops the referrer policy and the denied features. It is for an app no browser
+    /// loads as a page (a service that answers other programs, a benchmark), or one behind a proxy
+    /// that adds lines of its own. An area's sources ([`crate::Area::policy`]) and the other
+    /// settings that only shape these lines ([`Policy::report_to`], [`Policy::report_only`],
+    /// [`Policy::allow_feature`], [`Policy::frame_ancestors`]) then have no effect, and a debug
+    /// build warns when the app starts with any of them set.
+    pub fn without_security_headers(mut self) -> Self {
         self.send_headers = false;
         self
+    }
+
+    /// Whether an answer that says nothing of caching gets `private, no-cache`
+    /// ([`Policy::without_default_cache_control`]).
+    #[inline]
+    pub(crate) fn cache_default(&self) -> bool {
+        self.cache_default
+    }
+
+    /// Whether the security headers go out ([`Policy::without_security_headers`]).
+    #[cfg(test)]
+    pub(crate) fn sends_security_headers(&self) -> bool {
+        self.send_headers
+    }
+
+    /// The settings made that only shape the security headers, when the policy sends none
+    /// ([`Policy::without_security_headers`]). `areas`: whether an area adds sources.
+    #[cfg(debug_assertions)]
+    pub(crate) fn unsent_settings(&self, areas: bool) -> Vec<&'static str> {
+        if self.send_headers {
+            return Vec::new();
+        }
+        [
+            (self.reporting.is_some(), "report_to"),
+            (self.report_only, "report_only"),
+            (self.sources.features != 0, "allow_feature"),
+            (!self.sources.ancestors.is_empty(), "frame_ancestors"),
+            (areas, "an area's sources (Area::policy)"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
     }
 
     /// Sends an answer that says nothing of caching with no `Cache-Control` in place of
@@ -455,7 +499,10 @@ impl Policy {
     /// cookie, carries the request's nonce, drew a form's submit key, or something read a
     /// [`crate::Caller`] for it) is still `private, no-cache`, and an answer that says how it is
     /// cached ([`crate::Public`], [`crate::NoStore`], a header of its own) goes out as it always
-    /// does.
+    /// does. So are the answers Corten makes itself and never shares: a host check's refusal, a
+    /// CORS preflight's answer, a write the same-origin check turns away, and its own failures
+    /// (an API's `404` for a URL it has no route for, for example). It applies to the whole app;
+    /// no area, API or route can choose otherwise for itself.
     ///
     /// The request's credentials no longer decide it: an answer to a request with a cookie or
     /// `Authorization` that reads neither goes out with no `Cache-Control` too. A shared cache may
@@ -1456,6 +1503,15 @@ impl Deferral {
     }
 }
 
+/// Whether `res` is marked as one visitor's: it drew a form's submit key
+/// ([`crate::cache::Unrepeatable`]) or is never to be shared ([`crate::cache::Unshared`]).
+#[cold]
+#[inline(never)]
+fn own_visitor_s(res: &Response) -> bool {
+    let marks = res.extensions();
+    marks.get::<crate::cache::Unrepeatable>().is_some() || marks.get::<crate::cache::Unshared>().is_some()
+}
+
 impl Wire {
     pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
         let mut wire = Vec::new();
@@ -1490,6 +1546,11 @@ impl Wire {
     /// give such an answer under `csp`, made once here, not a second list of them. `None` where
     /// one of them is a line the writer does not take from compiled bytes.
     pub(crate) fn document(applied: &Applied, csp: &Csp, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        // The writer puts the run before `Cache-Control`; with no default line there is nothing
+        // to place it by, and the stages give such a document its lines.
+        if !applied.cache_default() {
+            return None;
+        }
         let mut res =
             crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
         res.headers_mut().insert(crate::page::SHELL_HEADER, HeaderValue::from_static("0"));
@@ -1707,7 +1768,7 @@ impl Applied {
         }
     }
 
-    /// [`Applied::headers`] under [`Policy::without_headers`]: only `Strict-Transport-Security`,
+    /// [`Applied::headers`] under [`Policy::without_security_headers`]: only `Strict-Transport-Security`,
     /// where the policy also says [`Policy::hsts`].
     #[cold]
     #[inline(never)]
@@ -1715,13 +1776,6 @@ impl Applied {
         if self.hsts {
             res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HSTS);
         }
-    }
-
-    /// Whether an answer that says nothing of caching gets `private, no-cache`
-    /// ([`Policy::without_default_cache_control`]).
-    #[inline]
-    pub(crate) fn cache_default(&self) -> bool {
-        self.cache_default
     }
 
     /// The lines [`Applied::headers`] and [`crate::cache::settle`] give an answer that brings none
@@ -1786,6 +1840,12 @@ impl Applied {
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
         if crate::cache::Typed::marked(res) {
+            return false;
+        }
+        // Without a default `Cache-Control` the scope's lines have none, so an answer that is one
+        // visitor's (a caller read, a submit key drawn, marked never shared) goes to the stages,
+        // which make it private.
+        if !self.cache_default && (caller || own_visitor_s(res)) {
             return false;
         }
         if let Some(slot) = nonce {

@@ -2167,6 +2167,11 @@ impl<M: Middleware> App<M> {
         shared.https_only = policy.sends_hsts();
         let area_sources: Vec<_> =
             self.areas.iter().filter(|area| !area.sources.is_empty()).map(|area| (area.prefix, &area.sources)).collect();
+        // Settings that only shape the security headers, on an app that sends none.
+        #[cfg(debug_assertions)]
+        for setting in policy.unsent_settings(!area_sources.is_empty()) {
+            tracing::warn!("corten: the policy sets {setting} but says without_security_headers, so it has no effect");
+        }
         let policy = Applied::new(policy, &shared.import_map, &area_sources);
 
         // The routes of the APIs and areas: each is under its prefix, which the compiler checked.
@@ -4851,8 +4856,8 @@ impl<S: Steps> Layer<S> {
         // other has each inserted.
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
         // Without a default `Cache-Control` the scope's lines have none, and an answer that read a
-        // caller needs `private`: the stages settle it.
-        let ready = (!caller || self.policy.cache_default())
+        // caller or drew a submit key needs `private`: the stages settle it.
+        let ready = (!(caller || drew_key) || self.policy.cache_default())
             && self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
