@@ -519,6 +519,14 @@ mod worker {
     /// When the steps every worker's timer goes off on are counted from.
     static START: OnceLock<Instant> = OnceLock::new();
 
+    // Experiment only: the step and the busy grain from the environment, in microseconds.
+    static EXP_STEP: OnceLock<Duration> = OnceLock::new();
+    static EXP_BUSY: OnceLock<Duration> = OnceLock::new();
+
+    fn knob(cell: &'static OnceLock<Duration>, name: &str, default: Duration) -> Duration {
+        *cell.get_or_init(|| std::env::var(name).ok().and_then(|us| us.parse().ok()).map_or(default, Duration::from_micros))
+    }
+
     pub(super) fn here() -> bool {
         ON_WORKER.get()
     }
@@ -837,7 +845,7 @@ mod worker {
 
         /// The first step at or after `at`.
         fn step_after(&self, at: Instant) -> Instant {
-            let step = STEP.as_nanos() as u64;
+            let step = knob(&EXP_STEP, "CORTEN_EXP_STEP_US", STEP).as_nanos() as u64;
             let since = u64::try_from(at.saturating_duration_since(self.start).as_nanos()).unwrap_or(u64::MAX - step);
             self.start + Duration::from_nanos(since.div_ceil(step) * step)
         }
@@ -980,7 +988,10 @@ mod worker {
                         // The timer went off and no park hook ended its waits: the worker is busy,
                         // and checks its I/O only between runs of tasks. It is set no sooner than
                         // `BUSY` ahead until the worker next parks.
-                        let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + BUSY)));
+                        let next = queue
+                            .heap
+                            .first()
+                            .map(|&(next, _)| queue.step_after(next.max(now + knob(&EXP_BUSY, "CORTEN_EXP_BUSY_US", BUSY))));
                         queue.set_for(next, now);
                     } else if queue.armed.is_none() {
                         // Gone off with nothing due (the waits it was set for were dropped).
