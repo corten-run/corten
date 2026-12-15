@@ -34,7 +34,7 @@ browser, with the seams between them checked by the compiler.
 
 ## Status
 
-Corten is 0.4: usable and tested, on Rust 1.89 or later, and built for
+Corten is 0.5: usable and tested, on Rust 1.89 or later, and built for
 [Chase Sets](https://chasesets.com). It is pre-1.0: the API will change before 1.0, and any minor
 version may break it; [CHANGELOG.md](CHANGELOG.md) lists what changed. Security fixes go to the
 newest release ([SECURITY.md](SECURITY.md)).
