@@ -937,35 +937,50 @@ handler never runs and its error is in the console again at each try.
 
 ## Pages that use only handlers
 
-A page that can reach only handlers, refs, `keep()` and views loads a smaller build of the
-runtime, `corten-handlers` (9,975 bytes, 4,148 gzipped), in place of the whole one, and its import
-map maps `corten` there. Corten decides as each page renders, from what it can read before the page
-leaves (`corten::script::Runtime`):
+A page with no link or form for the runtime to take over says so where Corten writes its tags,
+`<Corten handlers />`, and loads a smaller build of the runtime, `corten-handlers` (9,975 bytes,
+4,148 gzipped), in place of the whole one; its import map maps `corten` there:
 
-1. the page's markup, templates included, has no form, no link (`<a>` or `<area>` with an
-   `href`), no `<corten-live>`, no part to read again and no script or refresh of its own;
-2. no part of it is drawn later (a part waiting to be read, a layout read's place);
-3. each script module its handlers call, with those it imports, imports nothing from `corten`
-   but `keep` and `ready` (read when the crate compiles), and its code names nothing that can
-   make a form, a link, a navigation, a live fragment or markup from a string (`form`, `submit`,
-   `href`, `location`, `navigation`, `innerHTML`, `createElement("a")` and the like,
-   `corten::script::script_needs_whole`).
+```rust
+use corten::prelude::*;
 
-Any other page loads the whole runtime, as every page did before. Nothing loads on first use: a
-page has everything it can reach when it loads. The handlers runtime has handlers, refs,
-`keep()`, the page's notice, the checks under `corten dev`, the client zone and the service
-worker; it has no navigation, form submits, patches, live fragments, feeds or part reads. The
-check reads words, so a script that only looks as if it could make a link (a `row.href` on its
-own data) costs its pages the smaller build, never a behavior. Were a script to reach past it
-anyway (a link built from a string the check cannot read), the link or form does what the
-browser does without the runtime: a whole page load, which the server answers as it answers a
-page without JavaScript. A navigation from a page that loaded the whole runtime swaps such a page
-in as any other: the whole runtime has everything the handlers runtime has.
+#[component]
+fn Counter() -> impl Document {
+    html! {
+        <html lang="en">
+            <head><title>"Count"</title><Corten handlers /></head>
+            <body><main><button type="button">"Add"</button></main></body>
+        </html>
+    }
+}
+```
+
+The handlers runtime has handlers, refs, `keep()`, the page's notice, the checks under
+`corten dev`, the client zone and the service worker. It has no navigation, form submits,
+patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from `corten`.
+Nothing loads on first use: a page has what it said it needs when it loads. A page that says
+`<Corten />` loads the whole runtime, as every page does unless it says otherwise.
+
+What such a page holds is checked where it can be seen, and never as it is served:
+
+1. `html!` refuses the document when its own markup has a `<form>`, an `<a>` or `<area>` with an
+   `href` or a spread (which may write one, as `req.nav` does), a `<corten-live>` or a
+   `data-corten-` attribute.
+2. Under `corten dev`, the page as rendered (what its components and expressions drew) has none
+   of those nor a part to read again (`ReadAgain`) or a layout read, and each script module its
+   handlers call, with those it imports, imports nothing from `corten` but `keep` and `ready`;
+   otherwise the page answers an error that names what it found.
+3. Under `corten dev`, the runtime's checks report in the console each link, form,
+   `<corten-live>` or part to read again a script draws on the page later.
+
+A link or a form that reaches such a page anyway does what the browser does without the runtime:
+a whole page load, which the server answers as it answers a page without JavaScript. A
+navigation from a page that loaded the whole runtime swaps such a page in as any other: the whole
+runtime has everything the handlers runtime has.
 
 The CSP of such a page allows its import map in place of the whole runtime's (the two differ only
-in `corten`'s URL), so neither page's policy grows. Both builds are precached by the service
-worker (`Pwa`).
-
+in `corten`'s URL), made at startup, so neither page's policy grows. Both builds are precached by
+the service worker (`Pwa`).
 ## Events anywhere on the page
 
 A screen's shortcuts act wherever focus is: on the page's background after a click, after a

@@ -2781,6 +2781,12 @@ impl Gen {
 
     /// `Path { prop: value, .., children }`: a component built from its tag.
     fn component(&self, path: &TokenStream, props: &[Prop], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
+        // `<Corten handlers />`: `<Corten />`, saying the page loads the handlers runtime.
+        if is_corten(path) && says_handlers(props) {
+            let mut corten = path.clone();
+            corten.extend([TokenTree::Group(Group::new(Delimiter::Brace, TokenStream::new()))]);
+            return q("::corten::view::__private::HandlersOnly(__A0)", &[corten]);
+        }
         let mut fields = TokenStream::new();
         for Prop { field, value } in props {
             // Only a view's own closure has something to borrow from: the props of the one
@@ -3294,6 +3300,63 @@ fn is_corten(path: &TokenStream) -> bool {
     path == "Corten" || path.ends_with(":: Corten")
 }
 
+/// Whether a `<Corten />` says `handlers`: checked by `check_document` in a document.
+fn says_handlers(props: &[Prop]) -> bool {
+    props.iter().any(|prop| prop.field.to_string() == "handlers")
+}
+
+/// What in markup written as it is only the whole runtime acts on, said for an error, for a
+/// document that says `<Corten handlers />`: a `<form>`, a link (an `<a>` or `<area>` with an
+/// `href`, or with a spread that may write one, as `req.nav` does), a `<corten-live>`, or a
+/// `data-corten-` attribute. What components and expressions draw is checked under `corten dev`.
+fn whole_only(nodes: &[Node]) -> Option<String> {
+    for node in nodes {
+        match node {
+            Node::Element { name, attrs, children } => {
+                let name = name.to_ascii_lowercase();
+                let attr_named = |test: &dyn Fn(&str) -> bool| {
+                    attrs.iter().any(|attr| match attr {
+                        Attr::Bare(n) | Attr::Static(n, _) | Attr::Expr(n, _) => test(&n.to_ascii_lowercase()),
+                        _ => false,
+                    })
+                };
+                if name == "form" {
+                    return Some("a <form>".into());
+                }
+                if name == "corten-live" {
+                    return Some("a <corten-live>".into());
+                }
+                if name == "a" || name == "area" {
+                    if attr_named(&|n| n == "href" || n.ends_with(":href")) {
+                        return Some(format!("a link (<{name}> with an href)"));
+                    }
+                    if attrs.iter().any(|attr| matches!(attr, Attr::Spread(_))) {
+                        return Some(format!("an <{name}> with a spread, which may write its href"));
+                    }
+                }
+                if attr_named(&|n| n.starts_with("data-corten-")) {
+                    return Some(format!("a data-corten- attribute on <{name}>"));
+                }
+                if let Some(found) = whole_only(children) {
+                    return Some(found);
+                }
+            }
+            Node::Component { children: Some(children), .. } => {
+                if let Some(found) = whole_only(children) {
+                    return Some(found);
+                }
+            }
+            Node::Block { bodies, .. } => {
+                if let Some(found) = bodies.iter().find_map(|body| whole_only(body)) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// True when the markup is a document: `<!DOCTYPE html>` (optional) and `<html>`.
 fn is_document(nodes: &[Node]) -> bool {
     let mut roots = nodes.iter().filter(|n| !matches!(n, Node::Let(_)));
@@ -3328,9 +3391,27 @@ fn check_document(nodes: &[Node]) -> Result<(), Error> {
     if titles != 1 {
         return fail("a document's <head> holds one <title>: <title>{title}</title>");
     }
-    let cortens = head.iter().filter(|n| matches!(n, Node::Component { path, .. } if is_corten(path))).count();
-    if cortens != 1 {
+    let cortens: Vec<&[Prop]> = head
+        .iter()
+        .filter_map(|n| match n {
+            Node::Component { path, props, .. } if is_corten(path) => Some(props.as_slice()),
+            _ => None,
+        })
+        .collect();
+    let [props] = cortens.as_slice() else {
         return fail("a document's <head> holds <Corten /> once, where Corten writes the runtime and the page's scripts");
+    };
+    match props {
+        [] => {}
+        [Prop { field, value }] if field.to_string() == "handlers" => {
+            if value.to_string() != "true" {
+                return fail("<Corten handlers /> is said as written, so the compiler can check the page for it: a page that may need the whole runtime writes <Corten />");
+            }
+            if let Some(found) = whole_only(children) {
+                return fail(&format!("this page says <Corten handlers />, which loads the handlers runtime, and it has {found}, which only the whole runtime acts on: write <Corten />, or leave it out (docs/design.md#choice-runtime-per-page)"));
+            }
+        }
+        _ => return fail("<Corten /> takes one option, handlers: <Corten handlers /> loads the handlers runtime"),
     }
     fn mains(nodes: &[Node], in_block: bool, found: &mut usize) -> Result<(), &'static str> {
         for node in nodes {

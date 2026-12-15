@@ -2626,13 +2626,12 @@ async fn a_page_whose_handlers_call_an_unserved_module_fails_in_debug_builds() {
 
 script::script!(mod feed = "feed.js");
 
-/// Each page loads the build of the runtime it can use, decided as it renders: one whose markup
-/// and handler modules reach only handlers and views gets the handlers runtime, with `corten`
-/// mapped to it and its import map allowed by the CSP; a link, a form, or a module that imports
-/// more from `corten` (`subscribe`) gets the whole runtime, as every page did. A swap is unchanged:
-/// only the whole runtime swaps pages in.
+/// A page loads the handlers runtime when its document says `<Corten handlers />`, and the whole
+/// runtime when it says `<Corten />`, whatever it holds: nothing is looked for as it is served.
+/// The handlers page has `corten` mapped to that runtime and its import map allowed by the CSP
+/// made for it; the whole page is as every page was. A swap names no runtime.
 #[tokio::test]
-async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
+async fn a_page_loads_the_runtime_its_document_says() {
     use crate::body::Body;
     use crate::router::{get, Table};
     use crate::script::Runtime;
@@ -2640,48 +2639,14 @@ async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    /// A layout with no link of its own, as a single-screen app's.
-    #[component]
-    fn Bare(req: &crate::Req, children: impl Render) -> impl crate::Document {
-        html! {
-            <!DOCTYPE html>
-            <html lang={req.lang()}>
-                <head>
-                    <meta charset="utf-8">
-                    <title>"Page"</title>
-                    <Corten />
-                </head>
-                <body><main>{children}</main></body>
-            </html>
-        }
+    async fn single(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: html! { <Tally /> } })
     }
-    fn linked() -> impl Render {
-        html! {
-            <Tally />
-            <a href="https://example.com/">"Elsewhere"</a>
-        }
+    async fn whole(req: crate::Req) -> crate::HtmlResult {
+        req.page(Bare { req: &req, children: html! { <Tally /> } })
     }
-    fn with_form() -> impl Render {
-        html! {
-            <Tally />
-            <form method="post"><button>"Go"</button></form>
-        }
-    }
-    macro_rules! page {
-        ($view:expr) => {
-            get(|req: crate::Req| async move {
-                let page: crate::HtmlResult = req.page(Bare { req: &req, children: $view });
-                page
-            })
-        };
-    }
-    let routes = Table::new()
-        .route("/tally", page!(html! { <Tally /> }))
-        .route("/plain", page!(html! { <p>"Text"</p> }))
-        .route("/link", page!(linked()))
-        .route("/form", page!(with_form()))
-        .route("/feed", page!(html! { <p on:click={feed::follow()}>"x"</p> }));
-    let components = [Tally, feed::COMPONENT];
+    let routes = Table::new().route("/tally", get(single)).route("/whole", get(whole));
+    let components = [Tally];
     let fetch = |uri: &'static str, nav: bool| {
         let app = crate::App::new(Routes::from(routes.clone())).components(&components).router();
         async move {
@@ -2697,13 +2662,7 @@ async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
     };
     let map_of =
         |body: &str| body.split(r#"<script type="importmap">"#).nth(1).unwrap().split("</script>").next().unwrap().to_string();
-    for (uri, runtime) in [
-        ("/tally", Runtime::Handlers),
-        ("/plain", Runtime::Handlers),
-        ("/link", Runtime::Whole),
-        ("/form", Runtime::Whole),
-        ("/feed", Runtime::Whole),
-    ] {
+    for (uri, runtime) in [("/tally", Runtime::Handlers), ("/whole", Runtime::Whole)] {
         let (csp, body) = fetch(uri, false).await;
         let (loads, other) = match runtime {
             Runtime::Handlers => (crate::handlers_path(), crate::runtime_path()),
@@ -2717,7 +2676,7 @@ async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
         let other_map = map.replace(loads, other);
         assert!(!csp.contains(&crate::security::hash_source(&other_map)), "{uri}: and not the other one: {csp}");
     }
-    // A swap names no runtime: the document it is drawn into loaded the whole one.
+    // A swap names no runtime: the document it is drawn into keeps the one it loaded.
     let (_, swap) = fetch("/tally", true).await;
     assert!(!swap.contains("/corten/"), "{swap}");
     // Both builds are served, versioned and cached for good.
@@ -2729,16 +2688,105 @@ async fn a_page_loads_the_runtime_its_markup_and_modules_can_reach() {
     }
 }
 
-/// Which build a page needs is read from its markup and from the names each script imports from
-/// `corten`, which the macros read when the crate compiles.
+/// A layout that says `<Corten handlers />`, with no link of its own, as a single-screen app's.
+#[component]
+fn Single<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+/// The same layout, loading the whole runtime.
+#[component]
+fn Bare<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+fn linked() -> impl Render {
+    html! {
+        <Tally />
+        <a href="https://example.com/">"Elsewhere"</a>
+    }
+}
+
+fn with_form() -> impl Render {
+    html! {
+        <Tally />
+        <form method="post"><button>"Go"</button></form>
+    }
+}
+
+/// Under `corten dev`, a page that says `<Corten handlers />` and draws, through a component or
+/// an expression, what only the whole runtime acts on, or loads a module that imports more from
+/// `corten` (`subscribe`), answers an error that names it. A release build looks for none of it.
+#[tokio::test]
+async fn corten_dev_refuses_a_handlers_page_that_reaches_the_whole_runtime() {
+    use crate::body::Body;
+    use crate::router::{get, Table};
+    use http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    macro_rules! single {
+        ($view:expr) => {
+            get(|req: crate::Req| async move {
+                let page: crate::HtmlResult = req.page(Single { req: &req, children: $view });
+                page
+            })
+        };
+    }
+    let routes = Table::new()
+        .route("/tally", single!(html! { <Tally /> }))
+        .route("/link", single!(linked()))
+        .route("/form", single!(with_form()))
+        .route("/feed", single!(html! { <p on:click={feed::follow()}>"x"</p> }));
+    let components = [Tally, feed::COMPONENT];
+    let fetch = |uri: &'static str, dev: bool| {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).dev(dev).router();
+        async move {
+            let res = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+            let status = res.status();
+            (status, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+    };
+    assert_eq!(fetch("/tally", true).await.0, http::StatusCode::OK);
+    for (uri, said) in [("/link", "a link"), ("/form", "form"), ("/feed", "imports subscribe from corten")] {
+        let (status, body) = fetch(uri, true).await;
+        assert_eq!(status, http::StatusCode::INTERNAL_SERVER_ERROR, "{uri}: {body}");
+        assert!(body.contains("Corten handlers") && body.contains(said), "{uri}: {body}");
+    }
+    for uri in ["/link", "/form", "/feed"] {
+        assert_eq!(fetch(uri, false).await.0, http::StatusCode::OK, "{uri}: a release build looks for nothing");
+    }
+}
+
+/// The names each script imports from `corten`, which the macros read when the crate compiles,
+/// and the first the handlers runtime does not export.
 #[test]
 fn a_script_says_what_it_imports_from_corten() {
-    use crate::script::Runtime;
     assert_eq!(Tally.script.unwrap().from_corten, ["keep"]);
     assert_eq!(feed::COMPONENT.script.unwrap().from_corten, ["subscribe"]);
     assert_eq!(shared::COMPONENT.script.unwrap().from_corten, [] as [&str; 0]);
-    assert_eq!(Runtime::of("<p>x</p>", &[Tally.script.unwrap()]), Runtime::Handlers);
-    assert_eq!(Runtime::of("<p>x</p>", &[feed::COMPONENT.script.unwrap()]), Runtime::Whole);
+    assert_eq!(crate::script::beyond_handlers(Tally.script.unwrap().from_corten), None);
+    assert_eq!(crate::script::beyond_handlers(feed::COMPONENT.script.unwrap().from_corten), Some("subscribe"));
 }
 
 #[test]

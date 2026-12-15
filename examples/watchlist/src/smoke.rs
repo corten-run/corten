@@ -9,8 +9,8 @@
 //! classes (`corten/views`) whose holes are in a form, past one and a form's whole text, beside
 //! controls named after the members their paths read, a nav whose entry is current at an older
 //! address of its page, one whose entry names an older address holding a raw NUL, navs whose
-//! entries lead off the site, and a page with handlers only, which loads the handlers runtime, and
-//! the same page with a form, which loads the whole runtime.
+//! entries lead off the site, and a page that says it loads the handlers runtime, with a page with
+//! a form that loads the whole one.
 use std::sync::OnceLock;
 
 use corten::{
@@ -164,9 +164,9 @@ pub mod url {
         pub name: &'a str,
     }
 
-    /// A page that can reach only handlers: no link, form or live part in its markup, and a
-    /// script that imports only `keep` from `corten`. It loads the handlers runtime
-    /// (`corten::script::Runtime`); `form` draws the same page with a form, which loads the whole one.
+    /// A page that says `<Corten handlers />`, with a script that imports only `keep` from
+    /// `corten`, so it loads the handlers runtime (`corten::script::Runtime`); `form` draws a page
+    /// with a form, which loads the whole one.
     #[route("/smoke/handlers", get = handlers_page)]
     pub struct HandlersPage {
         pub form: Option<bool>,
@@ -381,25 +381,40 @@ pub const COMPONENTS: &[corten::Component] = &[
 #[derive(Id)]
 struct HandlersCountId;
 
-/// A count a handler keeps (`keep()`), in a document with no link of its layout's; with `form`,
-/// a form beside it.
+/// A count a handler keeps (`keep()`), in a document that says it loads the handlers runtime.
 #[component(js)]
-fn HandlersOnly(form: bool) -> impl Document {
+fn HandlersOnly() -> impl Document {
     let count = refs();
     html! {
         <!DOCTYPE html>
         <html lang="en">
             <head>
                 <title>"Handlers only"</title>
-                <Corten />
+                <Corten handlers />
             </head>
             <body>
                 <main>
                     <button type="button" on:click={js::bump(count)}>"Add"</button>
                     <output id={HandlersCountId} ref={count}>"0"</output>
-                    if form {
-                        <form method="get"><button name="sent" value="1">"Send"</button></form>
-                    }
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// A form, in a document that loads the whole runtime.
+#[component]
+fn WithForm() -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"With a form"</title>
+                <Corten />
+            </head>
+            <body>
+                <main>
+                    <form method="get"><button name="sent" value="1">"Send"</button></form>
                 </main>
             </body>
         </html>
@@ -407,7 +422,7 @@ fn HandlersOnly(form: bool) -> impl Document {
 }
 
 async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
-    req.page(HandlersOnly { form: page.form.unwrap_or(false) })
+    if page.form.unwrap_or(false) { req.page(WithForm {}) } else { req.page(HandlersOnly {}) }
 }
 
 #[derive(Id)]

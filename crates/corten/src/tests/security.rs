@@ -1220,16 +1220,10 @@ async fn an_area_adds_to_the_policy_of_its_pages_only() {
         home_shell != card_shell && card_shell != week_shell && home_shell != week_shell,
         "{home_shell} {card_shell} {week_shell}"
     );
-    // An unknown URL in the area is answered under its policy, as its pages are. Its error page
-    // has no link, so it loads the handlers runtime, whose import map its policy allows in place
-    // of the whole runtime's.
-    let map = |runtime| crate::security::hash_source(&crate::import_map(runtime, None, None, &[]));
-    let (whole_map, handlers_map) = (map(crate::script::Runtime::Whole), map(crate::script::Runtime::Handlers));
+    // An unknown URL in the area is answered under its policy, as its pages are.
     let res = router.clone().oneshot(Request::get("/pay/nothing").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    let missing = res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-    assert!(missing.contains(&handlers_map) && !missing.contains(&whole_map), "{missing}");
-    assert_eq!(missing.replace(&handlers_map, &whole_map), card);
+    assert_eq!(res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap(), card);
     // A write another site sent to the area is refused under the area's policy too.
     let cross = Request::post("/pay/card").header("sec-fetch-site", "cross-site").body(Body::empty()).unwrap();
     let res = router.clone().oneshot(cross).await.unwrap();
@@ -2881,7 +2875,7 @@ async fn a_native_page_s_policy_is_the_public_routers_even_through_an_outer_laye
 /// as it was.
 #[test]
 fn only_a_page_s_own_document_defers_its_lines() {
-    use crate::security::{Applied, NonceSlot, StyleBlock, Wire, WirePolicies};
+    use crate::security::{Applied, Documents, NonceSlot, StyleBlock, Wire, WirePolicies};
     let page = || {
         let mut res = crate::page::html_response(
             StatusCode::OK,
@@ -2897,6 +2891,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
     for (name, policy, _) in lines_policies() {
         let applied = Applied::new(policy, "", &[]);
         let run = Wire::document(&applied, &applied.csp, &mut policies).expect(name);
+        let runs = Documents { whole: run, handlers: None };
         let slot = NonceSlot::new(7, false);
         // The lines are the two stages' own, in their order.
         let mut each = page();
@@ -2912,7 +2907,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert_eq!(policies.get(run).as_bytes(), added, "{name}");
         let mut res = page();
         res.headers_mut().insert(header::CONTENT_LANGUAGE, http::HeaderValue::from_static("fr"));
-        assert!(applied.defer_document(&mut res, Some(&slot), run), "{name}");
+        assert!(applied.defer_document(&mut res, Some(&slot), runs), "{name}");
         assert_eq!(res.body().policy(), Some(run), "{name}");
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
         let taken = NonceSlot::new(7, false);
@@ -2948,7 +2943,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         ];
         let mut check = |said: &str, res: &mut Response, nonce: Option<&NonceSlot>| {
             let (lines, marks) = (lines_of(res.headers()), res.extensions().len());
-            assert!(!applied.defer_document(res, nonce, run), "{name}: {said}");
+            assert!(!applied.defer_document(res, nonce, runs), "{name}: {said}");
             assert_eq!(lines_of(res.headers()), lines, "{name}: {said}");
             assert_eq!(res.extensions().len(), marks, "{name}: {said}");
             assert!(res.body().policy().is_none(), "{name}: {said}");
@@ -2961,6 +2956,9 @@ fn only_a_page_s_own_document_defers_its_lines() {
         }
         check("no nonce slot", &mut page(), None);
         check("a nonce taken", &mut page(), Some(&taken));
+        let handlers = NonceSlot::new(7, false);
+        handlers.set_handlers();
+        check("the handlers runtime, with no lines made for it", &mut page(), Some(&handlers));
     }
     assert!(refused > 100, "{refused}");
 }

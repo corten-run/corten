@@ -395,12 +395,34 @@ function fields(root) {
   }
 }
 
+// A page that says `<Corten handlers />` loads the handlers runtime, which has no navigation, form
+// submits, live fragments or part reads: the server checks what it renders, and this what its
+// scripts draw later.
+const HANDLERS = document.querySelector('script[type="module"][src$="/handlers.js"]') !== null;
+/** Each element reported once. @type {WeakSet<Element>} */
+const drawnWhole = new WeakSet();
+const WHOLE_ONLY = "form,a[href],area[href],corten-live,[data-corten-read-again],[data-corten-read-now]";
+
+/**
+ * Reports each link, form, `<corten-live>` or part to read again drawn in or at `root` on a page
+ * that loads the handlers runtime, which does nothing with it.
+ * @param {Element} root
+ */
+function wholeOnly(root) {
+  for (const el of within(root, WHOLE_ONLY)) {
+    if (drawnWhole.has(el)) continue;
+    drawnWhole.add(el);
+    console.error(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script drew ${labelOf(el)}, which only the whole runtime acts on: write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
+  }
+}
+
 /** @param {Element} root */
 function checkAll(root) {
   check(root);
   nested(root);
   inPlace(root);
   fields(root);
+  if (HANDLERS) wholeOnly(root);
 }
 
 // The page once its handlers have connected (a task after `ready`, as a script's
@@ -423,8 +445,9 @@ ready.then(() =>
       subtree: true,
       attributes: true,
       // `open` for a dialog closed after it was drawn (a <details> toggling it reruns the checks
-      // too), `hidden` for one a script shows.
-      attributeFilter: ["value", "min", "max", "step", "role", "aria-live", "open", "hidden"],
+      // too), `hidden` for one a script shows, `href` for a link a script makes on a page that
+      // loads the handlers runtime.
+      attributeFilter: ["value", "min", "max", "step", "role", "aria-live", "open", "hidden", "href"],
     });
   }),
 );

@@ -27,6 +27,25 @@ try {
   await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 1));
   await page.waitForTimeout(300);
   check("the page stays while the server runs", await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1));
+  // A page that says <Corten handlers /> loads the handlers runtime, whose dev checks report a
+  // link a script draws there, which that runtime does nothing with.
+  {
+    const single = await browser.newPage();
+    /** @type {string[]} */
+    const said = [];
+    single.on("console", (m) => m.type() === "error" && said.push(m.text()));
+    await single.goto(`${base}/smoke/handlers`);
+    await single.evaluate(() => import("corten").then((corten) => corten.ready));
+    const reported = single.waitForEvent("console", { predicate: (m) => m.text().startsWith("corten: this page says <Corten handlers />"), timeout: 10000 }).then(() => true, () => false);
+    await single.evaluate(() => {
+      const link = document.createElement("a");
+      link.href = "/";
+      link.textContent = "Home";
+      document.body.append(link);
+    });
+    check("dev mode reports a link a script draws on a page that loads the handlers runtime", (await reported) && said.length === 1, said.join("; "));
+    await single.close();
+  }
   // A control drawn with a value its own attributes refuse is reported, as the page loads and
   // when a patch draws one; a new form's blank required field, a refused one drawn again with what
   // was sent, a control in no form and one in a novalidate form are not (#850). Each report comes

@@ -1,11 +1,11 @@
 import { base, check, withPage } from "./helpers.mjs";
 
 /**
- * Which build of the runtime a page loads (`corten::script::Runtime`). A page whose markup and
- * scripts reach only handlers gets the handlers runtime: its handlers and `keep()` work, under the
- * page's CSP, and it cannot reach the rest, which it never fetches. A link or a form a script makes
- * there does what the browser does without the runtime, a whole page load, rather than being
- * missed by a runtime that loads late. The same page with a form gets the whole runtime, which
+ * Which build of the runtime a page loads (`corten::script::Runtime`). A page that says
+ * `<Corten handlers />` gets the handlers runtime: its handlers and `keep()` work, under the page's
+ * CSP, and it cannot reach the rest, which it never fetches. A link or a form a script makes there
+ * does what the browser does without the runtime, a whole page load, rather than being missed by a
+ * runtime that loads late. A page with a form says `<Corten />` and gets the whole runtime, which
  * takes a form a script submits in the very turn it joins the page.
  * @param {import("@playwright/test").Browser} browser
  */
@@ -22,7 +22,7 @@ export async function runtimeBuilds(browser) {
     await page.evaluate(() => import("corten").then((corten) => corten.ready));
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers|part)\.js$/.test(path));
     check(
-      "a page that reaches only handlers loads the handlers runtime and nothing of the rest",
+      "a page that says <Corten handlers /> loads the handlers runtime and nothing of the rest",
       runtimes.length === 1 && runtimes[0].endsWith("/handlers.js"),
       runtimes.join() || "no runtime",
     );
@@ -66,7 +66,7 @@ export async function runtimeBuilds(browser) {
     await page.goto(`${base}/smoke/handlers?form=true`);
     await page.evaluate(() => import("corten").then((corten) => corten.ready));
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers)\.js$/.test(path));
-    check("the same page with a form loads the whole runtime", runtimes.length === 1 && runtimes[0].endsWith("/corten.js"), runtimes.join() || "no runtime");
+    check("a page with a form loads the whole runtime", runtimes.length === 1 && runtimes[0].endsWith("/corten.js"), runtimes.join() || "no runtime");
     // The form #3294's lazy load missed: one a script makes and submits in the same turn.
     const sent = page.waitForRequest((r) => new URL(r.url()).searchParams.has("sent"), { timeout: 5000 }).catch(() => null);
     await page.evaluate(() => {

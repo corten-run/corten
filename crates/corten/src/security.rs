@@ -91,7 +91,16 @@ impl<S: Send + Sync> FromRequestParts<S> for Nonce {
 /// has one; it also carries what the page's area policy adds to its shell key, found with its CSP,
 /// and whether that CSP lets scripts load from other origins ([`Sources::script_loads`]).
 #[derive(Clone, Default)]
-pub(crate) struct NonceSlot(Arc<OnceLock<Nonce>>, pub(crate) u64, pub(crate) bool);
+pub(crate) struct NonceSlot(Arc<Slot>, pub(crate) u64, pub(crate) bool);
+
+/// What the request's page sets as it renders, for the headers its answer gets.
+#[derive(Default)]
+pub(crate) struct Slot {
+    nonce: OnceLock<Nonce>,
+    /// The page loads the handlers runtime (`<Corten handlers />`), so its CSP is the one made for
+    /// that runtime's import map ([`Csp::for_handlers`]).
+    handlers: std::sync::atomic::AtomicBool,
+}
 
 impl NonceSlot {
     /// A page's slot, with what its area's policy adds to its shell key (0 for the app's), and
@@ -101,11 +110,23 @@ impl NonceSlot {
     }
 
     pub fn get(&self) -> &Nonce {
-        self.0.get_or_init(Nonce::generate)
+        self.0.nonce.get_or_init(Nonce::generate)
     }
 
     pub fn taken(&self) -> Option<&Nonce> {
-        self.0.get()
+        self.0.nonce.get()
+    }
+
+    /// The request's page loads the handlers runtime: said by the page as it renders, and by a
+    /// kept answer of one as it is given again.
+    pub fn set_handlers(&self) {
+        self.0.handlers.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the request's page loads the handlers runtime.
+    #[inline]
+    pub fn handlers(&self) -> bool {
+        self.0.handlers.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -966,13 +987,6 @@ impl Sources {
 #[derive(Clone, Debug)]
 pub(crate) struct StyleBlock(pub String);
 
-/// Set on a page by [`crate::Req::page`] when it loads the handlers runtime
-/// ([`crate::script::Runtime::Handlers`]): its import map maps `corten` there, so
-/// [`Applied::headers`] allows that map's hash in place of the whole runtime's. Every other page's
-/// CSP is as it was, with no second hash.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct HandlersRuntime;
-
 /// Where a page's style block's hash goes in a CSP: after `style-src 'self'`, which every policy
 /// writes (`csp_with`).
 const STYLE_AT: &str = "style-src 'self'";
@@ -1123,8 +1137,8 @@ pub(crate) struct Applied {
 pub(crate) struct Csp {
     parts: Vec<String>,
     without_nonce: HeaderValue,
-    /// The same policy for a page that loads the handlers runtime ([`HandlersRuntime`]), made once
-    /// here: its import map maps `corten` there, so it allows that map's hash in place of this
+    /// The same policy for a page that loads the handlers runtime ([`NonceSlot::handlers`]), made
+    /// once here: its import map maps `corten` there, so it allows that map's hash in place of this
     /// one's. None in that policy itself.
     handlers: Option<Box<Csp>>,
     /// Where a style block's hash is written: the end of `style-src 'self'` in `without_nonce`,
@@ -1226,10 +1240,15 @@ impl Csp {
         HeaderValue::try_from(text).ok()
     }
 
-    /// The policy of a page that loads the handlers runtime ([`HandlersRuntime`]): this one, with
-    /// that page's import map allowed in place of the whole runtime's.
-    fn for_handlers(&self) -> &Csp {
+    /// The policy of a page that loads the handlers runtime ([`NonceSlot::handlers`]): this one,
+    /// with that page's import map allowed in place of the whole runtime's.
+    pub(crate) fn for_handlers(&self) -> &Csp {
         self.handlers.as_deref().unwrap_or(self)
+    }
+
+    /// Whether it has a policy of its own for the handlers runtime ([`Csp::for_handlers`]).
+    pub(crate) fn has_handlers(&self) -> bool {
+        self.handlers.is_some()
     }
 }
 
@@ -1417,7 +1436,17 @@ pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 #[derive(Clone)]
 pub(crate) enum Deferral {
     Api(Wire),
-    Document(PolicyIndex),
+    /// A document's lines, and those of a document that loads the handlers runtime
+    /// ([`Csp::for_handlers`]) when the scope's policy has one.
+    Document(Documents),
+}
+
+/// A page scope's compiled document lines: under its CSP, and under the same CSP made for the
+/// handlers runtime's import map.
+#[derive(Clone, Copy)]
+pub(crate) struct Documents {
+    pub(crate) whole: PolicyIndex,
+    pub(crate) handlers: Option<PolicyIndex>,
 }
 
 impl Deferral {
@@ -1430,9 +1459,9 @@ impl Deferral {
     }
 
     #[inline]
-    pub(crate) fn document(&self) -> Option<PolicyIndex> {
+    pub(crate) fn document(&self) -> Option<Documents> {
         match self {
-            Deferral::Document(run) => Some(*run),
+            Deferral::Document(runs) => Some(*runs),
             Deferral::Api(_) => None,
         }
     }
@@ -1618,8 +1647,7 @@ impl Applied {
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
         // A page that loads the handlers runtime has its import map allowed in place of the whole
         // runtime's: the same policy, made for it at startup.
-        let csp =
-            if nonce.is_some() && res.extensions_mut().remove::<HandlersRuntime>().is_some() { csp.for_handlers() } else { csp };
+        let csp = if nonce.is_some_and(NonceSlot::handlers) { csp.for_handlers() } else { csp };
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
         let headers = res.headers_mut();
@@ -1747,10 +1775,7 @@ impl Applied {
             return false;
         }
         if let Some(slot) = nonce {
-            if slot.taken().is_some()
-                || res.extensions().get::<StyleBlock>().is_some()
-                || res.extensions().get::<HandlersRuntime>().is_some()
-            {
+            if slot.taken().is_some() || slot.handlers() || res.extensions().get::<StyleBlock>().is_some() {
                 return false;
             }
             // What `document` adds to: a document, and a worker's script.
@@ -1790,10 +1815,20 @@ impl Applied {
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
     /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
-    /// not. The caller refuses a marked answer first, as this does.
+    /// not. The caller refuses a marked answer first, as this does. A document that loads the
+    /// handlers runtime takes the lines made for it ([`Documents::handlers`]).
     #[inline(never)]
-    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
-        if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
+    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, runs: Documents) -> bool {
+        let Some(slot) = nonce.filter(|slot| slot.taken().is_none()) else { return false };
+        let run = if slot.handlers() {
+            match runs.handlers {
+                Some(run) => run,
+                None => return false,
+            }
+        } else {
+            runs.whole
+        };
+        if !res.extensions().is_empty() {
             return false;
         }
         let mut fields = res.headers().iter();

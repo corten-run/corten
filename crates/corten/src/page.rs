@@ -1638,8 +1638,6 @@ pub(crate) struct Shared {
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
-    /// Those tags have markup only the whole runtime acts on, so every page loads it.
-    pub head_extra_needs_whole: bool,
     /// The application build and the client code, assets and head shared by its pages.
     pub key_base: u64,
     /// The PWA's offline page path; Corten answers it when the app has no route for it.
@@ -1748,7 +1746,6 @@ impl Shared {
         let import_map = map(crate::script::Runtime::Whole);
         // It differs only in the runtime's URL, which the runtime's version (hashed below) names.
         let handlers_map = map(crate::script::Runtime::Handlers);
-        let head_extra_needs_whole = crate::script::markup_needs_whole(&head_extra);
         let mut hasher = std::hash::DefaultHasher::new();
         // No discriminator or substitute value: replicas that cannot read
         // their executable must still agree on the pre-build key.
@@ -1768,7 +1765,6 @@ impl Shared {
             import_map,
             handlers_map,
             head_extra,
-            head_extra_needs_whole,
             key_base: hasher.finish(),
             offline: None,
             locales: None,
@@ -2487,9 +2483,15 @@ impl Req {
             let (modules, vars) = crate::style::collect_vars(|| self.render_into(Parted(doc, part), &mut out, true));
             (modules?, vars, crate::layout::Places::default())
         };
-        let Some(at) = HEAD_AT.take() else {
+        let Some(Head { at, runtime }) = HEAD_AT.take() else {
             return Err(Error::corten("corten: the document's <head> has no <Corten />"));
         };
+        // A swap keeps the runtime the document loaded with.
+        let handlers = !swap && runtime == crate::script::Runtime::Handlers;
+        #[cfg(debug_assertions)]
+        if handlers && self.shared.dev {
+            self.reaches_only_handlers(&out, &modules, &places)?;
+        }
         #[cfg(debug_assertions)]
         if self.shared.dev && !swap {
             unruled_vars(&out, &vars)?;
@@ -2498,13 +2500,11 @@ impl Req {
         let mut digits = [0; 16];
         let key = crate::ascii::hex(self.key(crate::view::SHELL.get()), &mut digits);
         let mut tags = String::new();
-        let mut runtime = crate::script::Runtime::Whole;
         if swap {
             self.section_links(&mut tags);
             self.swap_preloads(&modules, &mut tags);
         } else {
             tags.reserve(1024 + vars.len());
-            runtime = self.runtime(&out, &modules, &places);
             self.head_tags(&modules, key, runtime, &mut tags);
             // After every stylesheet the page links, so its values win a tie as an inline style would.
             if !vars.is_empty() {
@@ -2557,9 +2557,11 @@ impl Req {
         if !vars.is_empty() {
             res.extensions_mut().insert(crate::security::StyleBlock(crate::security::hash_source(&vars)));
         }
-        // Its import map is the handlers runtime's, which its CSP allows in place of the other.
-        if runtime == crate::script::Runtime::Handlers {
-            res.extensions_mut().insert(crate::security::HandlersRuntime);
+        // Its import map is the handlers runtime's, which the CSP made for it allows.
+        if handlers {
+            if let Some(slot) = &self.nonce {
+                slot.set_handlers();
+            }
         }
         // A form's submit key is new on every render, so this body's tag would never match.
         if drawing.drew() {
@@ -3091,24 +3093,34 @@ impl Req {
         }
     }
 
-    /// The build of the runtime a whole document `html` loads (docs/design.md#choice-runtime-per-page):
-    /// the handlers runtime when nothing on it can reach the rest. Its markup, whole before the
-    /// head is written, has nothing only the whole runtime acts on, nor do the app's head tags;
-    /// each module its handlers call, with those it imports, runs on it; and no part of it is
-    /// drawn later (a part read, a layout read's place), which could bring what does.
-    fn runtime(&self, html: &str, modules: &[&'static str], places: &crate::layout::Places) -> crate::script::Runtime {
-        use crate::script::Runtime;
-        let on_handlers =
-            |name: &&str| *name != crate::script::PART_MODULE && self.shared.assets.as_ref().is_some_and(|a| a.on_handlers(name));
-        if self.shared.head_extra_needs_whole
-            || !places.slots.is_empty()
-            || !modules.iter().all(on_handlers)
-            || crate::script::markup_needs_whole(html)
-        {
-            Runtime::Whole
-        } else {
-            Runtime::Handlers
+    /// Under `corten dev`, what `html!` cannot see of a document that says `<Corten handlers />`
+    /// (docs/design.md#choice-runtime-per-page): what its components and expressions drew
+    /// (`html`, whole before the head is written), a layout read's place or a part read, and each
+    /// script module its handlers call, with those it imports. An error names the first thing only
+    /// the whole runtime acts on; a release build looks for none of it.
+    #[cfg(debug_assertions)]
+    fn reaches_only_handlers(&self, html: &str, modules: &[&'static str], places: &crate::layout::Places) -> Result<(), Error> {
+        const SAYS: &str = "corten: this page says <Corten handlers />, so it loads the handlers runtime";
+        if let Some(what) = crate::script::needs_whole(html) {
+            return Err(Error::corten(format!(
+                "{SAYS}, and it draws {what}, which only the whole runtime acts on: write <Corten /> (docs/design.md#choice-runtime-per-page)"
+            )));
         }
+        if !places.slots.is_empty() || modules.contains(&crate::script::PART_MODULE) {
+            return Err(Error::corten(format!(
+                "{SAYS}, and it draws a part read later, which only the whole runtime reads: write <Corten /> (docs/design.md#choice-runtime-per-page)"
+            )));
+        }
+        let assets = self.shared.assets.as_deref();
+        if let Some((module, name)) =
+            modules.iter().find_map(|name| assets.and_then(|a| a.beyond_handlers(name)).map(|n| (*name, n)))
+        {
+            return Err(Error::corten(format!(
+                "{SAYS}, and its script module {module} imports {name} from corten, which only the whole runtime exports (the handlers runtime exports {}): write <Corten /> (docs/design.md#choice-runtime-per-page)",
+                crate::script::HANDLERS_EXPORTS.join(", ")
+            )));
+        }
+        Ok(())
     }
 
     /// The tags Corten needs in `<head>` after the page's own: script settings, the shell key,
@@ -4785,20 +4797,83 @@ fn waited_until<T>(
 }
 
 thread_local! {
-    /// Where `<Corten />` was written in the document being rendered.
-    static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Where `<Corten />` was written in the document being rendered, and whether it said
+    /// `handlers`.
+    static HEAD_AT: Cell<Option<Head>> = const { Cell::new(None) };
+}
+
+/// What `<Corten />` said of the document being rendered.
+#[derive(Clone, Copy)]
+struct Head {
+    at: usize,
+    runtime: crate::script::Runtime,
 }
 
 /// Where Corten writes its tags in a document's `<head>`: the import map, the runtime, the
 /// page's script modules, the app's configured tags (manifest, theme color) and the key that
 /// tells the runtime whether the page around `<main>` is current. A document holds it once, after
 /// its `<title>`: `<head>..<title>{title}</title>{head}<Corten /></head>`.
+///
+/// `<Corten handlers />` loads the handlers runtime ([`crate::script::Runtime::Handlers`]) in
+/// place of the whole one: a page whose script modules use handlers, refs, `keep()` and views
+/// only, with no link or form for the runtime to take over, no `<corten-live>` and no part read
+/// again (docs/design.md#choice-runtime-per-page). The page says so, and nothing is looked for as
+/// it is served. Its own markup is checked when it compiles:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Counter() -> impl Document {
+///     html! {
+///         <html lang="en">
+///             <head><title>"Count"</title><Corten handlers /></head>
+///             <body><main><button type="button">"Add"</button></main></body>
+///         </html>
+///     }
+/// }
+/// ```
+///
+/// A form, a link (`<a>` or `<area>` with an `href`, or a spread that may write one) or a
+/// `<corten-live>` in it is refused:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Save() -> impl Document {
+///     html! {
+///         <html lang="en">
+///             <head><title>"Save"</title><Corten handlers /></head>
+///             <body><main><form method="post"><button>"Save"</button></form></main></body>
+///         </html>
+///     }
+/// }
+/// ```
+///
+/// What it draws through components and expressions, and what its script modules import, are
+/// checked under `corten dev`: such a page answers an error naming what needs the whole runtime,
+/// and the runtime's dev checks report each link, form, `<corten-live>` or part a script draws
+/// there.
 pub struct Corten;
 
 impl Render for Corten {
     #[inline]
     fn render(&self, out: &mut String) {
-        HEAD_AT.set(Some(out.len()));
+        HEAD_AT.set(Some(Head { at: out.len(), runtime: crate::script::Runtime::Whole }));
+    }
+}
+
+/// `<Corten handlers />`, as `html!` writes it: `<Corten />`, saying the page loads the handlers
+/// runtime.
+#[doc(hidden)]
+pub struct HandlersOnly<C>(pub C);
+
+impl<C: Render> Render for HandlersOnly<C> {
+    #[inline]
+    fn render(&self, out: &mut String) {
+        self.0.render(out);
+        HEAD_AT.set(HEAD_AT.get().map(|head| Head { runtime: crate::script::Runtime::Handlers, ..head }));
     }
 }
 
