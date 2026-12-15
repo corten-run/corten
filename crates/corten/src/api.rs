@@ -277,6 +277,7 @@ impl<P: Prefix> Api<P> {
     ) -> Self {
         crate::route::mounted_with::<R, _, _>(&methods);
         self.place::<R>();
+        self.unstaged.named::<R, _>(&methods.0, Some(P::PREFIX));
         self.routes = crate::route::written::<R, ()>(self.routes, methods.0);
         if let Some(companion) = methods.2 {
             self.companions.push((companion.0)(R::PATH));

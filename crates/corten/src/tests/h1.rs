@@ -8566,3 +8566,82 @@ async fn the_most_read_behind_a_given_up_upload_is_its_first_reads_and_the_disca
     assert!(tokio::time::timeout(Duration::from_millis(200), serving).await.is_err(), "the answer still waits");
     assert_eq!(read.load(SeqCst), 31_232 + 24_576);
 }
+
+/// A route without compression in an API that allows no other origin: its read is planned.
+#[cfg(feature = "json")]
+#[crate::routes(api = UncodedApi)]
+mod uncoded_api {
+    #[route("/uncoded")]
+    pub struct UncodedApi;
+
+    #[route("/uncoded/{id}", get = uncoded_read, without(compression))]
+    pub struct UncodedRead {
+        pub id: u32,
+    }
+}
+
+#[cfg(feature = "json")]
+async fn uncoded_read(crate::Params(at): crate::Params<uncoded_api::UncodedRead>) -> crate::Json<u32> {
+    crate::Json(at.id)
+}
+
+/// A route without the deadline beside one that keeps it, in an API that sets one: both reads are
+/// planned on Corten's own connection.
+#[cfg(feature = "json")]
+#[crate::routes(api = UntimedApi)]
+mod untimed_api {
+    #[route("/untimed")]
+    pub struct UntimedApi;
+
+    #[route("/untimed/long", get = untimed_read, without(deadline))]
+    pub struct UntimedLong;
+
+    #[route("/untimed/kept", get = untimed_read)]
+    pub struct UntimedKept;
+}
+
+/// A read that takes longer than its API's deadline.
+#[cfg(feature = "json")]
+async fn untimed_read() -> crate::Json<u32> {
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    crate::Json(7)
+}
+
+/// A planned read on a route without the deadline outlives its API's deadline on Corten's own
+/// connection (`PlannedRead::UNTIMED`), where the route beside it is held to it.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_planned_read_without_the_deadline_outlives_its_api_s_deadline() {
+    use crate::h1::head::PLANNED_WRITES;
+    let app = App::new(Routes::new()).dev(false).api(|api| untimed_api::api(api.deadline(std::time::Duration::from_millis(30))));
+    let native = Served::start(app, true).await;
+    for (path, status) in [("/untimed/long", 200), ("/untimed/kept", 503)] {
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).await;
+        assert_eq!(statuses(&got), [status], "{path}: {got}");
+        // A planned write counts an answer, not a failure the plan answers.
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200), "{path}: the read is planned: {got}");
+    }
+    native.stop().await;
+}
+
+/// The failure a planned read answers on Corten's own connection (a path that does not parse) names
+/// no coding on a route without compression, as its answers do not.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_planned_failure_without_compression_names_no_coding() {
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(App::new(Routes::new()).dev(false).api(uncoded_api::api), true).await;
+    for (id, status) in [("7", 200), ("x", 400)] {
+        let req =
+            format!("GET /uncoded/{id} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\nConnection: close\r\n\r\n");
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&req).await;
+        assert_eq!(statuses(&got), [status], "{got}");
+        // A planned write counts an answer, not a failure the plan answers.
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200), "the read is planned: {got}");
+        let head = got.to_ascii_lowercase();
+        assert!(!head.contains("accept-encoding") && !head.contains("content-encoding"), "{got}");
+    }
+    native.stop().await;
+}

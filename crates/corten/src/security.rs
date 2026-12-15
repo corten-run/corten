@@ -159,6 +159,11 @@ pub struct Policy {
     hosts: Option<Vec<String>>,
     /// The proxies whose `X-Forwarded-For` [`crate::ClientIp`] follows.
     proxies: Vec<crate::client::Network>,
+    /// Whether the security headers go out ([`Policy::without_security_headers`]).
+    send_headers: bool,
+    /// Whether an answer that says nothing of caching gets `private, no-cache`
+    /// ([`Policy::without_default_cache_control`]).
+    cache_default: bool,
 }
 
 impl Default for Policy {
@@ -178,6 +183,8 @@ impl Policy {
             reporting: None,
             hosts: Some(Vec::new()),
             proxies: Vec::new(),
+            send_headers: true,
+            cache_default: true,
         }
     }
 
@@ -424,6 +431,108 @@ impl Policy {
     /// enforced policy a relayed upstream brought.
     pub fn report_only(mut self) -> Self {
         self.report_only = true;
+        self
+    }
+
+    /// Sends none of the security headers the policy adds to an answer: no
+    /// `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+    /// `Cross-Origin-Opener-Policy`, `Permissions-Policy` or `Reporting-Endpoints`. Two stay:
+    /// `Strict-Transport-Security` under [`Policy::hsts`], which asks for it by name, and the
+    /// `nosniff` and `sandbox` lines a route that says `unstaged` always has. The checks on
+    /// requests stay too: the host check, the same-origin check on a write and the proxies
+    /// [`crate::ClientIp`] follows.
+    ///
+    /// It applies to the whole app: no area, API or route can turn the lines back on, or turn
+    /// them off for itself alone. A browser that loads one of the app's answers as a page then
+    /// loses what those lines gave it:
+    ///
+    /// 1. The CSP: script the page was not meant to run is no longer blocked, and Trusted Types
+    ///    is not enforced, so script may write markup from a string.
+    /// 2. Framing protection: another site may show the page in a frame.
+    /// 3. `nosniff`: a browser may read an answer as a type other than the one it says.
+    /// 4. `Cross-Origin-Opener-Policy`: a window the page opens, or one that opened it, keeps a
+    ///    reference to it across origins.
+    ///
+    /// It also drops the referrer policy and the denied features. It is for an app no browser
+    /// loads as a page (a service that answers other programs, a benchmark), or one behind a proxy
+    /// that adds lines of its own. Every setting that only shapes these lines then has no effect:
+    /// the sources ([`Policy::script_src`], [`Policy::style_src`], [`Policy::img_src`],
+    /// [`Policy::connect_src`], [`Policy::frame_src`], [`Policy::font_src`],
+    /// [`Policy::form_action`], [`Policy::frame_ancestors`]), [`Policy::allow_style_attributes`],
+    /// [`Policy::trusted_types_policy`], [`Policy::allow_feature`], [`Policy::allow_popups`],
+    /// [`Policy::allow_cross_origin_opener`], [`Policy::referrer`], [`Policy::report_to`],
+    /// [`Policy::report_only`] and an area's sources ([`crate::Area::policy`]). A debug build
+    /// warns when the app starts with any of them set, and no longer holds a form's redirect to
+    /// its page's `form-action`, which no browser is then sent.
+    pub fn without_security_headers(mut self) -> Self {
+        self.send_headers = false;
+        self
+    }
+
+    /// Whether an answer that says nothing of caching gets `private, no-cache`
+    /// ([`Policy::without_default_cache_control`]).
+    #[inline]
+    pub(crate) fn cache_default(&self) -> bool {
+        self.cache_default
+    }
+
+    /// Whether the security headers go out ([`Policy::without_security_headers`]).
+    #[cfg(test)]
+    pub(crate) fn sends_security_headers(&self) -> bool {
+        self.send_headers
+    }
+
+    /// The settings made that only shape the security headers, when the policy sends none
+    /// ([`Policy::without_security_headers`]). `areas`: whether an area adds sources.
+    #[cfg(debug_assertions)]
+    pub(crate) fn unsent_settings(&self, areas: bool) -> Vec<&'static str> {
+        if self.send_headers {
+            return Vec::new();
+        }
+        let (sources, default) = (&self.sources, Sources { img: vec!["data:".into(), "https:".into()], ..Sources::default() });
+        [
+            (!sources.script.is_empty(), "script_src"),
+            (!sources.style.is_empty(), "style_src"),
+            (sources.img != default.img, "img_src"),
+            (!sources.connect.is_empty(), "connect_src"),
+            (!sources.frame.is_empty(), "frame_src"),
+            (!sources.font.is_empty(), "font_src"),
+            (!sources.form_action.is_empty(), "form_action"),
+            (!sources.ancestors.is_empty(), "frame_ancestors"),
+            (sources.style_attributes, "allow_style_attributes"),
+            (!sources.trusted_types.is_empty(), "trusted_types_policy"),
+            (sources.features != 0, "allow_feature"),
+            (sources.opener == Opener::AllowPopups, "allow_popups"),
+            (sources.opener == Opener::Unsafe, "allow_cross_origin_opener"),
+            (sources.referrer != default.referrer, "referrer"),
+            (self.reporting.is_some(), "report_to"),
+            (self.report_only, "report_only"),
+            (areas, "an area's sources (Area::policy)"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
+    }
+
+    /// Sends an answer that says nothing of caching with no `Cache-Control` in place of
+    /// `private, no-cache` ([`crate::cache`]). One Corten knows is one visitor's (it sets a
+    /// cookie, carries the request's nonce, drew a form's submit key, or something read a
+    /// [`crate::Caller`] for it) is still `private, no-cache`, and so are the answers Corten makes
+    /// itself and never shares: a host check's refusal, a CORS preflight's answer, a write the
+    /// same-origin check turns away, and its own failures (an API's `404` for a URL it has no
+    /// route for, for example). An answer that says how it is cached ([`crate::Public`],
+    /// [`crate::NoStore`], a header of its own) goes out as it always does. It applies to the
+    /// whole app; no area, API or route can choose otherwise for itself.
+    ///
+    /// The request's credentials no longer decide it: an answer to a request with a cookie or
+    /// `Authorization` for which nothing read a [`crate::Caller`] goes out with no
+    /// `Cache-Control` too. A shared cache may
+    /// keep the one to a cookie and hand it to anyone (RFC 9111 lets one store an answer with no
+    /// `Cache-Control` to a request with a cookie); it keeps none to `Authorization` without a
+    /// line that allows it (RFC 9111, section 3.5). It is for an app that serves no one signed
+    /// in, or whose every answer is the same for everyone.
+    pub fn without_default_cache_control(mut self) -> Self {
+        self.cache_default = false;
         self
     }
 
@@ -1416,6 +1525,18 @@ impl Deferral {
     }
 }
 
+/// Whether `res` is marked as one visitor's: it drew a form's submit key
+/// ([`crate::cache::Unrepeatable`]), is never to be shared ([`crate::cache::Unshared`]), or another
+/// Corten app settled it as one visitor's ([`crate::cache::Personal`]).
+#[cold]
+#[inline(never)]
+fn own_visitor_s(res: &Response) -> bool {
+    let marks = res.extensions();
+    marks.get::<crate::cache::Unrepeatable>().is_some()
+        || marks.get::<crate::cache::Unshared>().is_some()
+        || marks.get::<crate::cache::Personal>().is_some()
+}
+
 impl Wire {
     pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
         let mut wire = Vec::new();
@@ -1450,6 +1571,11 @@ impl Wire {
     /// give such an answer under `csp`, made once here, not a second list of them. `None` where
     /// one of them is a line the writer does not take from compiled bytes.
     pub(crate) fn document(applied: &Applied, csp: &Csp, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        // The writer puts the run before `Cache-Control`; with no default line there is nothing
+        // to place it by, and the stages give such a document its lines.
+        if !applied.cache_default() {
+            return None;
+        }
         let mut res =
             crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
         res.headers_mut().insert(crate::page::SHELL_HEADER, HeaderValue::from_static("0"));
@@ -1543,9 +1669,10 @@ impl Applied {
     /// headers are kept; the page and its policy are worked out for a redirect to another address.
     #[cfg(debug_assertions)]
     pub(crate) fn form_check(&self, req: &Request, origin: &mut Origin<'_>, action: bool) -> Option<FormCheck> {
-        // A report-only policy stops nothing: the browser reports the redirect and follows it. A
+        // A report-only policy stops nothing: the browser reports the redirect and follows it, and
+        // with no security headers it is sent no `form-action` to hold the redirect to. A
         // form sends only GET and POST, and a GET form cannot be told from a link.
-        if self.report_only || *req.method() != Method::POST {
+        if self.report_only || !self.send_headers || *req.method() != Method::POST {
             return None;
         }
         let headers = req.headers();
@@ -1595,6 +1722,10 @@ impl Applied {
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
+        if !self.send_headers {
+            self.headers_off(res);
+            return;
+        }
         let headers = res.headers_mut();
         // Room for the headers below and `Cache-Control` (`Vary` from compression is appended to an
         // existing one, or added): the map grows at most once, and not at all when a page reserved
@@ -1662,6 +1793,16 @@ impl Applied {
         }
     }
 
+    /// [`Applied::headers`] under [`Policy::without_security_headers`]: only `Strict-Transport-Security`,
+    /// where the policy also says [`Policy::hsts`].
+    #[cold]
+    #[inline(never)]
+    fn headers_off(&self, res: &mut Response) {
+        if self.hsts {
+            res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HSTS);
+        }
+    }
+
     /// The lines [`Applied::headers`] and [`crate::cache::settle`] give an answer that brings none
     /// of them and asks for nothing of its own (no nonce, no style block), made once for a scope:
     /// `csp` is the scope's and `page` whether its answers can be pages (not an API's). Those two
@@ -1671,7 +1812,7 @@ impl Applied {
         let slot = page.then(NonceSlot::default);
         self.headers(&mut res, slot.as_ref(), csp, false);
         let seen = crate::cache::Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
-        crate::cache::settle(&mut res, seen, "");
+        crate::cache::settle(&mut res, seen, "", self.cache_default);
         res.into_parts().0.headers
     }
 
@@ -1717,6 +1858,12 @@ impl Applied {
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
         if crate::cache::Typed::marked(res) {
+            return false;
+        }
+        // Without a default `Cache-Control` the scope's lines have none, so an answer that is one
+        // visitor's (a caller read, a submit key drawn, marked never shared or personal) goes to
+        // the stages, which make it private.
+        if !self.cache_default && (caller || own_visitor_s(res)) {
             return false;
         }
         if let Some(slot) = nonce {
@@ -1783,7 +1930,7 @@ impl Applied {
     /// reports go. Read by it and by [`Applied::ready`], which leaves it the answers it adds to.
     #[inline]
     fn adds_to_documents(&self, csp: &Csp) -> bool {
-        csp.permissions.is_some() || self.reporting.is_some()
+        self.send_headers && (csp.permissions.is_some() || self.reporting.is_some())
     }
 
     /// `Permissions-Policy` ([`Feature`]) on a document, an HTML or XML answer that is not one the

@@ -387,14 +387,26 @@ fn sets_cookie(headers: &HeaderMap) -> bool {
 /// [`Cache`] answer asked for as anything but its full document also lose the caching headers a
 /// CDN reads first ([`CDN_CACHING`]), whatever its `Cache-Control` says, and a `NoStore` one goes
 /// out `private, no-store` whatever a middleware made of its header.
-pub(crate) fn settle(res: &mut Response, seen: Seen, path: &str) {
-    settle_drawn(res, seen, path, false);
+pub(crate) fn settle(res: &mut Response, seen: Seen, path: &str, cache_default: bool) {
+    settle_drawn(res, seen, path, false, cache_default);
+}
+
+/// Under [`crate::security::Policy::without_default_cache_control`]: whether `res` says nothing of
+/// caching and is no visitor's (`personal`: a caller was read or it has the nonce), so it goes out
+/// with no `Cache-Control`.
+#[cold]
+#[inline(never)]
+fn unmarked_open(res: &Response, personal: bool) -> bool {
+    !personal && !res.headers().contains_key(header::CACHE_CONTROL) && !sets_cookie(res.headers())
 }
 
 /// [`settle`], for the stages, which know from their signal whether the answer drew a form's new
 /// submit key (`drew_key`) and have marked it so ([`unrepeatable`]): one that did is not looked
-/// up for the mark again.
-pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key: bool) {
+/// up for the mark again. `cache_default`: whether an answer that says nothing of caching and is
+/// no visitor's gets `private, no-cache` (`false` under
+/// [`crate::security::Policy::without_default_cache_control`]), an argument rather than a field of
+/// [`Seen`], which every staged request builds.
+pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key: bool, cache_default: bool) {
     // An answer marked as no handler's own ([`Unshared`]): never shared, whatever it says and
     // whatever status it goes out with. The usual answer has no extensions, so this is a null check.
     if res.extensions().get::<Unshared>().is_some() {
@@ -430,6 +442,9 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // For a partial (below), whether any reader could find a `no-store` in its header
     // (`no-store=1`, beside `must-understand`), read with the rest rather than looked up again.
     let mut mentioned = false;
+    if !cache_default && typed.is_none() && !drew_key && unmarked_open(res, caller || seen.nonce) {
+        return;
+    }
     match res.headers_mut().entry(header::CACHE_CONTROL) {
         header::Entry::Vacant(entry) => {
             entry.insert(PRIVATE);
@@ -925,7 +940,10 @@ pub(crate) struct Unrepeatable;
 /// argument the search's lookup of `Cache-Control` was a call again and a compressed page's
 /// request counted 55 instructions more (`bench/request-cost`, `page-browser`, at `dd17a6e8c`),
 /// which is why [`untagged`] is kept in line.
-pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>) -> Response {
+///
+/// `said` is the route's words ([`crate::stage::Words`]): a `304` to a route without compression
+/// names no coding in `Vary`, as its `200` does not.
+pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>, said: crate::stage::Words) -> Response {
     let known_opt_out = given.and_then(|lines| lines.0);
     let ready = known_opt_out.is_some();
     if res.status() != StatusCode::OK
@@ -960,8 +978,11 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
+        #[cfg(not(feature = "compress-rust"))]
+        let _ = said;
         #[cfg(feature = "compress-rust")]
         if !_opted_out
+            && !said.has(crate::stage::Words::COMPRESSION)
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
             crate::compress::vary(&mut parts.headers);
@@ -1589,7 +1610,7 @@ mod tests {
         if cookie {
             res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
         }
-        settle(&mut res, seen, "/x");
+        settle(&mut res, seen, "/x", true);
         res.headers()[header::CACHE_CONTROL].to_str().unwrap().to_string()
     }
 
@@ -1604,7 +1625,7 @@ mod tests {
             if cookie {
                 res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
             }
-            settle(&mut res, seen, "/x");
+            settle(&mut res, seen, "/x", true);
             let vary = res.headers().get(header::VARY).map(|v| v.to_str().unwrap().to_string());
             (res.headers()[header::CACHE_CONTROL].to_str().unwrap().to_string(), vary)
         };
@@ -1705,7 +1726,7 @@ mod tests {
             for line in lines {
                 res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
             }
-            settle(&mut res, seen, "/x");
+            settle(&mut res, seen, "/x", true);
             let lines: Vec<_> =
                 res.headers().get_all(header::CACHE_CONTROL).iter().map(|v| v.to_str().unwrap().to_string()).collect();
             lines.join(" | ")
@@ -1744,7 +1765,7 @@ mod tests {
         let send = |seen: Seen| {
             let cache = Cache::public(Duration::from_secs(60)).shared(Duration::from_secs(86_400));
             let mut res = (cache, "x").into_response();
-            settle(&mut res, seen, "/x");
+            settle(&mut res, seen, "/x", true);
             res.headers()[header::CACHE_CONTROL].to_str().unwrap().to_string()
         };
         assert_eq!(send(seen()), "public, max-age=60, s-maxage=86400");
@@ -1752,7 +1773,7 @@ mod tests {
         let stale =
             Cache::public(Duration::from_secs(60)).shared(Duration::from_secs(600)).stale_if_error(Duration::from_secs(3600));
         let mut res = (stale, "x").into_response();
-        settle(&mut res, Seen { partial: true, ..seen() }, "/x");
+        settle(&mut res, Seen { partial: true, ..seen() }, "/x", true);
         assert_eq!(
             res.headers()[header::CACHE_CONTROL],
             "private, max-age=60, stale-if-error=3600",
@@ -1767,7 +1788,7 @@ mod tests {
     fn a_response_that_keeps_a_lifetime_varies_on_the_cookie() {
         let vary = |seen: Seen| {
             let mut res = (Cache::public(Duration::from_secs(60)), "x").into_response();
-            settle(&mut res, seen, "/x");
+            settle(&mut res, seen, "/x", true);
             res.headers().get_all(header::VARY).iter().any(|v| v == "cookie")
         };
         assert!(vary(seen()) && vary(Seen { partial: true, ..seen() }));

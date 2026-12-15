@@ -1980,6 +1980,7 @@ async fn an_area_or_an_answer_makes_the_referrer_policy_stricter_only() {
 paths! {
     LinesClosed = "/closed",
     ClosedCaller = "/closed/caller",
+    ClosedUncoded = "/closed/uncoded",
     LinesOpen = "/open",
     LinesArea = "/walled",
     LinesWalled = "/walled/api",
@@ -2101,6 +2102,12 @@ fn lines_answer(kind: &str) -> Response {
         "html" => ([("content-type", "text/html; charset=utf-8")], "<!doctype html><title>A</title>").into_response(),
         "nothing" => ().into_response(),
         "unshared-bare" => crate::cache::unshared(Response::new(Body::empty())),
+        // What another Corten app settled as one visitor's, relayed by a middleware here.
+        "personal-bare" => {
+            let mut res = Response::new(Body::empty());
+            res.extensions_mut().insert(crate::cache::Personal);
+            res
+        }
         "no-content" => StatusCode::NO_CONTENT.into_response(),
         "teapot" => (StatusCode::IM_A_TEAPOT, "short and stout").into_response(),
         "two" => own("x-own", "1"),
@@ -2245,6 +2252,9 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .api::<LinesClosed>(|api| {
             api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named).post(|body: crate::http::Bytes| async { body })))
                 .route::<ClosedCaller>(crate::Methods::reads(get(|Caller(viewer): Caller<Viewer>| async move { viewer.0 })))
+                // The long answer on a route without compression (`__without(4)`, as the macro
+                // writes it): never coded, so an offer leaves it to the deferred block.
+                .route::<ClosedUncoded>(crate::Methods::reads(get(|| async { lines_answer("long") })).__without(4))
         })
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
@@ -2298,6 +2308,10 @@ fn lines_policies() -> Vec<(&'static str, crate::security::Policy, bool)> {
         // No feature to deny, and still a line of a document's own.
         ("every feature allowed, and a report endpoint", allowed().report_to(&reports), false),
         ("a referrer policy and popups", Policy::new().referrer(Referrer::SameOrigin).allow_popups(), false),
+        ("without security headers", Policy::new().without_security_headers(), false),
+        ("without security headers, HSTS kept", Policy::new().without_security_headers().hsts(), false),
+        ("without the default Cache-Control", Policy::new().without_default_cache_control(), false),
+        ("without either, HSTS kept", Policy::new().without_security_headers().without_default_cache_control().hsts(), false),
     ]
 }
 
@@ -2316,11 +2330,12 @@ fn lines_of(headers: &http::HeaderMap) -> Vec<(String, Vec<u8>)> {
 fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
     use crate::cache::Seen;
     use crate::security::{Applied, NonceSlot, Sources};
-    let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
     let (mut given, mut left) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
         let applied = Applied::new(policy, &[("/walled", &area)]);
+        let cache_default = applied.cache_default();
+        let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
         let (walled, _) = applied.csp_for("/walled/text");
         assert!(!Arc::ptr_eq(&walled, &applied.csp), "{name}: the area has a policy of its own");
         let scopes = [
@@ -2339,7 +2354,10 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
                 let (mut one, mut each) = (lines_answer(kind), lines_answer(kind));
                 let said = format!("{name}, {scope}: {kind}, nonce taken {taken}, the runtime's {swap}");
-                if !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
+                // Without a default `Cache-Control`, the app leaves an answer that read a caller
+                // to the stages, which make it private.
+                let skipped = !cache_default && seen.caller;
+                if skipped || !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
                     assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}: left as it was");
                     left += 1;
                     return false;
@@ -2351,7 +2369,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                     applied.document(&mut each, csp, swap);
                 }
                 let caller = seen.caller;
-                crate::cache::settle(&mut each, seen, "/a/path");
+                crate::cache::settle_drawn(&mut each, seen, "/a/path", false, cache_default);
                 assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}");
                 let personal = |res: &Response| res.extensions().get::<crate::cache::Personal>().is_some();
                 assert_eq!(personal(&one), personal(&each), "{said}, caller {caller}: Personal mark");
@@ -2361,6 +2379,9 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                         assert!(answer.extensions().get::<crate::cache::Unshared>().is_some(), "{said}: keep Unshared");
                     }
                 }
+                if kind == "personal-bare" {
+                    assert!(personal(&one) && personal(&each), "{said}: keep the Personal mark");
+                }
                 assert_eq!(one.extensions().len(), each.extensions().len(), "{said}: what is left on it");
                 // Room is left for one more line (`Vary`, where the answer is compressed), as the
                 // stages leave it, so the map does not grow again for it.
@@ -2368,26 +2389,42 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 given += 1;
                 true
             };
-            for kind in LINES_KINDS.into_iter().chain(["unshared-bare"]) {
+            for kind in LINES_KINDS.into_iter().chain(["unshared-bare", "personal-bare"]) {
                 for (taken, swap) in [(false, false), (false, true), (true, false), (true, true)] {
                     let personal = Seen { credentials: true, caller: true, partial: true, nonce: false, dev: true };
                     let was = ready(kind, taken, swap, anyone());
-                    assert_eq!(ready(kind, taken, swap, personal), was, "{name}, {scope}: {kind}, whoever asked");
+                    let personal_given = ready(kind, taken, swap, personal);
+                    // A caller's answer goes to the stages without a default.
+                    assert_eq!(personal_given, was && cache_default, "{name}, {scope}: {kind}, whoever asked");
                 }
             }
             // The answers the pass is for are given their lines, so it cannot quietly stop.
-            for kind in
-                ["text", "created", "missing", "failed", "long", "json", "png", "nothing", "teapot", "keyed", "unshared-bare"]
-            {
-                assert!(ready(kind, false, false, anyone()), "{name}, {scope}: {kind}");
+            for kind in [
+                "text",
+                "created",
+                "missing",
+                "failed",
+                "long",
+                "json",
+                "png",
+                "nothing",
+                "teapot",
+                "keyed",
+                "unshared-bare",
+                "personal-bare",
+            ] {
+                // Without a default `Cache-Control`, an answer marked as one visitor's (a drawn
+                // submit key, never shared, personal) goes to the stages.
+                let given = cache_default || !matches!(kind, "keyed" | "unshared-bare" | "personal-bare");
+                assert_eq!(ready(kind, false, false, anyone()), given, "{name}, {scope}: {kind}");
                 // A page's request that took its nonce names it in the policy.
-                assert_eq!(ready(kind, true, false, anyone()), !page, "{name}, {scope}: {kind}, its nonce taken");
+                assert_eq!(ready(kind, true, false, anyone()), !page && given, "{name}, {scope}: {kind}, its nonce taken");
             }
             for kind in ["two", "no-store", "vary", "policy", "cookie", "alone", "relayed", "bare-no-store", "bare-public"] {
                 assert!(!ready(kind, false, false, anyone()), "{name}, {scope}: {kind}");
             }
             // A document gets lines of its own after the policy's, unless the policy has none for it.
-            let plain = name == "every feature allowed";
+            let plain = name == "every feature allowed" || !applied.sends_security_headers();
             assert_eq!(ready("html", false, false, anyone()), !page || plain, "{name}, {scope}: a document");
             assert_eq!(ready("style", false, false, anyone()), !page, "{name}, {scope}: a style block");
         }
@@ -2502,6 +2539,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let nested = "GET /walled/api/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    let uncoded = "GET /closed/uncoded HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
     let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
     // An upgrade the route does not take: the deferred answer passes the connection's switch
@@ -2520,6 +2558,8 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
         ("alternating scopes", format!("{first11}{nested}{}", get("/closed/text")), &[200, 200, 200], 3),
         ("coding offer", coding.into(), ok, 0),
+        // A route without compression reads no offer: its answer takes the block, as if none came.
+        ("coding offer, route without compression", uncoded.into(), ok, 1),
         ("CORS scope", get("/open/text"), ok, 0),
         ("HEAD", head.into(), ok, 0),
         ("header of its own", get("/closed/no-referrer"), ok, 0),
@@ -2654,9 +2694,12 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
     let (mut deferred_total, mut compared) = (0, 0);
     for (name, policy, dev) in lines_policies() {
         // `corten dev` defers nothing. A handler's HTML with its type alone is given its lines in
-        // one pass where the policy has no line of a document's own.
-        let page = usize::from(!dev);
-        let alone = usize::from(!dev && name != "every feature allowed");
+        // one pass where the policy has no line of a document's own. A policy with no default
+        // `Cache-Control` leaves the native writer nothing, and so does one that sends no security
+        // headers, unless it keeps HSTS; and with none, a handler's document has no line of its own.
+        let sends = policy.cache_default() && (policy.sends_security_headers() || policy.sends_hsts());
+        let page = usize::from(!dev && sends);
+        let alone = usize::from(!dev && sends && policy.sends_security_headers() && name != "every feature allowed");
         let ok: &[u16] = &[200];
         let cases: Vec<(&str, String, Option<&[u16]>, usize)> = vec![
             ("page", get("/", ""), Some(ok), page),
@@ -2887,7 +2930,13 @@ fn only_a_page_s_own_document_defers_its_lines() {
     let mut refused = 0;
     for (name, policy, _) in lines_policies() {
         let applied = Applied::new(policy, &[]);
-        let run = Wire::document(&applied, &applied.csp, &mut policies).expect(name);
+        // A policy with no default `Cache-Control`, or one that sends no security headers and no
+        // HSTS, leaves a document no run of lines to defer.
+        let Some(run) = Wire::document(&applied, &applied.csp, &mut policies) else {
+            let none = !applied.sends_security_headers() && !applied.sends_hsts();
+            assert!(none || !applied.cache_default(), "{name}: a run of lines to defer");
+            continue;
+        };
         let slot = NonceSlot::new(7, false);
         // The lines are the two stages' own, in their order.
         let mut each = page();
@@ -2960,6 +3009,18 @@ fn only_a_page_s_own_document_defers_its_lines() {
 /// its body. The request's nonce, where one was taken, is blanked in both.
 type LinesSent = (StatusCode, Vec<(String, Vec<u8>)>, Vec<u8>);
 
+/// An answer's lines as compared: under a policy that opts out of the security headers or the
+/// default `Cache-Control` (`opted_out`), a `304` in name order. It drops its type with
+/// `HeaderMap::remove`, which moves the map's last line into that place; with no default line
+/// last, the line the test's middleware adds (and the comparison leaves out) changes which line
+/// moves, and nothing else differs. Under every other policy the order is compared as sent.
+fn in_order(mut sent: LinesSent, opted_out: bool) -> (StatusCode, Vec<(String, Vec<u8>)>) {
+    if opted_out && sent.0 == StatusCode::NOT_MODIFIED {
+        sent.1.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    (sent.0, sent.1)
+}
+
 async fn lines_sent(router: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> LinesSent {
     let mut req = Request::builder().method(method).uri(path);
     for (name, value) in headers {
@@ -2969,10 +3030,19 @@ async fn lines_sent(router: &Router, method: &str, path: &str, headers: &[(&str,
     let (parts, body) = res.into_parts();
     let mut body = body.collect().await.unwrap().to_bytes().to_vec();
     let mut lines = lines_of(&parts.headers);
-    let nonce = lines.iter().find_map(|(_, value)| {
-        let at = value.windows(7).position(|window| window == b"'nonce-")? + 7;
-        Some(value.get(at..at + 32)?.to_vec())
-    });
+    let nonce = lines
+        .iter()
+        .find_map(|(_, value)| {
+            let at = value.windows(7).position(|window| window == b"'nonce-")? + 7;
+            Some(value.get(at..at + 32)?.to_vec())
+        })
+        // With no CSP to name it (`Policy::without_security_headers`), the body does: an attribute
+        // (`nonce="…"`) or a handler's text (`nonce …`).
+        .or_else(|| {
+            let at = body.windows(6).position(|window| window == b"nonce=" || window == b"nonce ")? + 6;
+            let at = at + usize::from(body.get(at) == Some(&b'"'));
+            Some(body.get(at..at + 32)?.to_vec())
+        });
     if let Some(nonce) = nonce {
         let blank = |bytes: &mut Vec<u8>| {
             let mut from = 0;
@@ -3047,6 +3117,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     };
     let (mut compared, mut marked) = (0, 0);
     for (policy, made, dev) in lines_policies() {
+        let opted_out = !made.sends_security_headers() || !made.cache_default();
         let app = lines_app(made, dev).middleware(OneMore).router();
         for path in &paths {
             for (method, headers) in LINES_REQUESTS {
@@ -3061,7 +3132,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
                 let drawn = path == "/keyed";
                 let body = |sent: &LinesSent| if drawn { sent.2.len().to_string().into_bytes() } else { sent.2.clone() };
                 assert_eq!(body(&one_sent), body(&each_sent), "{said}");
-                assert_eq!((one_sent.0, &one_sent.1), (each_sent.0, &each_sent.1), "{said}");
+                assert_eq!(in_order(one_sent.clone(), opted_out), in_order(each_sent, opted_out), "{said}");
                 compared += 1;
                 // The same request again, by the tag it was given.
                 let Some((_, tag)) = one_sent.1.iter().find(|(name, _)| name == "etag") else { continue };
@@ -3071,7 +3142,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
                 let (_, one_again) = less(lines_sent(&app, method, path, &again).await);
                 again.push(("x-each", "1"));
                 let (_, each_again) = less(lines_sent(&app, method, path, &again).await);
-                assert_eq!(one_again, each_again, "{said}, asked again with its tag");
+                assert_eq!(in_order(one_again, opted_out), in_order(each_again, opted_out), "{said}, asked again with its tag");
                 compared += 1;
             }
         }
@@ -3129,7 +3200,7 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
 /// sent and its body. `given` is what its scope's lines say of a tag when it was given them in
 /// one pass, so `None` has every line of it searched.
 async fn tag_sent(res: Response, has: &[http::HeaderValue], given: Option<crate::cache::BesideATag>) -> LinesSent {
-    let (parts, body) = crate::cache::tag(res, has, given.as_ref()).await.into_parts();
+    let (parts, body) = crate::cache::tag(res, has, given.as_ref(), crate::stage::Words::NONE).await.into_parts();
     (parts.status, lines_of(&parts.headers), body.collect().await.unwrap().to_bytes().to_vec())
 }
 
@@ -3176,9 +3247,11 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                 for caller in [false, true] {
                     let slot = page.then(|| NonceSlot::new(7, false));
                     // The answer as the pass leaves it, or none when the pass leaves it alone.
+                    // Without a default `Cache-Control` the app leaves a caller's answer to the stages.
                     let one = || {
                         let mut res = lines_answer(kind);
-                        applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None).then_some(res)
+                        let skipped = caller && !applied.cache_default();
+                        (!skipped && applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None)).then_some(res)
                     };
                     // The same answer with each line inserted by the stages.
                     let each = || {
@@ -3187,8 +3260,9 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                         if page {
                             applied.document(&mut res, csp, false);
                         }
+                        let cache_default = applied.cache_default();
                         let seen = Seen { credentials: false, caller, partial: false, nonce: false, dev: false };
-                        crate::cache::settle(&mut res, seen, "/a/path");
+                        crate::cache::settle_drawn(&mut res, seen, "/a/path", false, cache_default);
                         res
                     };
                     let Some(first) = one() else { continue };
@@ -3291,4 +3365,129 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     assert!(BesideATag::of(&more).holds());
     let sent = one("nothing", &more);
     assert_eq!(sent.headers().iter().collect::<Vec<_>>(), more.iter().collect::<Vec<_>>());
+}
+
+/// The settings a debug build warns about on an app that sends no security headers.
+#[cfg(debug_assertions)]
+#[test]
+fn settings_that_shape_no_header_are_named_when_the_headers_are_off() {
+    use crate::security::{Feature, Policy, Referrer};
+    let reports = crate::http::Uri::from_static("https://reports.example/csp");
+    let shaped = || {
+        Policy::new()
+            .script_src("https://js.example")
+            .style_src("https://css.example")
+            .img_src("https://img.example")
+            .connect_src("https://api.example")
+            .frame_src("https://pay.example")
+            .font_src("https://fonts.example")
+            .form_action("https://pay.example")
+            .frame_ancestors("https://partner.example")
+            .allow_style_attributes()
+            .trusted_types_policy("sanitizer")
+            .allow_feature(Feature::Geolocation)
+            .allow_popups()
+            .referrer(Referrer::NoReferrer)
+            .report_to(&reports)
+            .report_only()
+    };
+    let named = [
+        "script_src",
+        "style_src",
+        "img_src",
+        "connect_src",
+        "frame_src",
+        "font_src",
+        "form_action",
+        "frame_ancestors",
+        "allow_style_attributes",
+        "trusted_types_policy",
+        "allow_feature",
+        "allow_popups",
+        "referrer",
+        "report_to",
+        "report_only",
+        "an area's sources (Area::policy)",
+    ];
+    assert!(shaped().unsent_settings(true).is_empty(), "the headers go out");
+    assert_eq!(shaped().without_security_headers().unsent_settings(true), named);
+    let opener = Policy::new().allow_cross_origin_opener().without_security_headers();
+    assert_eq!(opener.unsent_settings(false), ["allow_cross_origin_opener"]);
+    // The settings that stay: HSTS, the hosts, the proxies and the origins a write may come from.
+    let kept = Policy::new().hsts().host("shop.example").proxy("10.0.0.0/8").allow_origin("https://admin.example");
+    assert!(kept.without_security_headers().unsent_settings(false).is_empty());
+}
+
+/// `Policy::without_security_headers` and `without_default_cache_control`: a page, an API's JSON
+/// and the API's `404` carry no security line, and the first two no `Cache-Control`; Corten's own
+/// `404`, a write the same-origin check refuses and an answer that sets a cookie
+/// or draws a form's submit key is still `private, no-cache`; under `hsts` that line stays. The default app keeps every line.
+#[tokio::test]
+async fn a_policy_without_security_headers_or_default_caching_sends_only_the_answer_s_own_lines() {
+    use crate::security::Policy;
+    let app = |policy: Policy| {
+        let routes = Table::new()
+            .route("/", get(|req: Req| async move { req.test_page("Home", html! { <p>"home"</p> }) }))
+            .route("/cookie", get(|| async { ([(header::SET_COOKIE, "a=1; Path=/")], "set") }))
+            .route("/keyed", get(|| async { crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html() }));
+        App::new(Routes::from(routes))
+            .policy(policy)
+            .api::<ApiRoot>(|api| {
+                // JSON without the `json` feature, so the test runs in every build.
+                api.route::<ApiRates>(crate::Methods::reads(get(|| async {
+                    ([("content-type", "application/json")], r#"{"rate":1}"#)
+                })))
+            })
+            .router()
+    };
+    const SECURITY: [&str; 7] = [
+        "content-security-policy",
+        "x-content-type-options",
+        "x-frame-options",
+        "referrer-policy",
+        "cross-origin-opener-policy",
+        "permissions-policy",
+        "strict-transport-security",
+    ];
+    let send = |router: crate::Router, uri: &'static str, accept: &'static str| async move {
+        let req = Request::get(uri).header("accept", accept).body(Body::empty()).unwrap();
+        router.oneshot(req).await.unwrap()
+    };
+    let bare = app(Policy::new().without_security_headers().without_default_cache_control());
+    for (uri, accept) in [("/", "text/html"), ("/api/rates", "application/json"), ("/api/missing", "application/json")] {
+        let res = send(bare.clone(), uri, accept).await;
+        for name in SECURITY {
+            assert!(!res.headers().contains_key(name), "{uri}: {name} in {:?}", res.headers());
+        }
+        // Corten's own failure (the API's `404`) is never shared, so it stays private.
+        let cache = res.headers().get(header::CACHE_CONTROL);
+        if uri == "/api/missing" {
+            assert_eq!(cache.unwrap(), "private, no-cache", "{uri}");
+        } else {
+            assert!(cache.is_none(), "{uri}: {:?}", res.headers());
+        }
+        assert!(res.headers().contains_key(header::CONTENT_TYPE), "{uri}");
+    }
+    let res = send(bare.clone(), "/cookie", "text/plain").await;
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache", "it sets a cookie");
+    // A body that drew a form's submit key is this visitor's alone, though it sets no line.
+    let res = send(bare.clone(), "/keyed", "text/plain").await;
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache", "it drew a submit key");
+    // A write the same-origin check turns away keeps its own private line.
+    let req = Request::post("/api/rates").header("origin", "https://elsewhere.example").body(Body::empty()).unwrap();
+    let res = bare.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert!(res.headers()[header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{:?}", res.headers());
+    let hsts = app(Policy::new().without_security_headers().hsts());
+    let res = send(hsts, "/api/rates", "application/json").await;
+    assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+    assert!(!res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache", "the default stays without the word");
+    let default = app(Policy::new());
+    for (uri, accept) in [("/", "text/html"), ("/api/rates", "application/json")] {
+        let res = send(default.clone(), uri, accept).await;
+        for name in ["content-security-policy", "x-content-type-options", "cross-origin-opener-policy", "cache-control"] {
+            assert!(res.headers().contains_key(name), "{uri}: {name}");
+        }
+    }
 }
