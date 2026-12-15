@@ -7,7 +7,7 @@ require (
 	github.com/bojanz/currency v1.5.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/nicksnyder/go-i18n/v2 v2.7.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/text v0.45.0
 )
 
