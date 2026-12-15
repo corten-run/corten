@@ -585,7 +585,9 @@ async fn planned_json_failures_match_the_stages_under(policy: Option<crate::secu
         let native = router.clone().oneshot(req()).await.unwrap();
         assert_eq!(native.status(), expected, "{label}");
         assert_eq!(eager.status(), expected, "{label}");
-        assert!(policy.is_some() || native.extensions().get::<crate::cache::Unshared>().is_some());
+        // Corten's own failure, under every policy: never shared.
+        assert!(native.extensions().get::<crate::cache::Unshared>().is_some(), "{label}: {path}");
+        assert!(native.headers()[header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{label}: {path}");
         assert_eq!(
             native.extensions().get::<crate::cache::Unshared>().is_some(),
             eager.extensions().get::<crate::cache::Unshared>().is_some(),
@@ -2199,6 +2201,7 @@ async fn planned_json_write_failures_match_the_stages() {
             assert_eq!(eager.status(), expected, "{said}");
             assert_eq!(native.status(), expected, "{said}");
             assert_eq!(native.headers(), eager.headers(), "{said}");
+            assert!(native.headers()[header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{said}");
         }
     }
 }
