@@ -2237,7 +2237,8 @@ fn a_views_class_switch_is_the_sheets_class_on_the_server_and_in_the_page() {
     }
     let view = ShadowedChoice.view.unwrap();
     assert!(view.js.contains(r#"this.el.classList.contains("shadowed-choice__hot")"#), "{}", view.js);
-    assert!(view.js.contains(r#"c.toggle("shadowed-choice__hot", data.hot)"#), "{}", view.js);
+    assert!(view.js.contains(r#"const on = !!data.hot; if (on || e.hasAttribute("class"))"#), "{}", view.js);
+    assert!(view.js.contains(r#"c.toggle("shadowed-choice__hot", on)"#), "{}", view.js);
     assert_eq!(ShadowedChoice { id: 1, hot: true }.to_html(), r#"<li data-key="1" class="shadowed-choice__hot">1</li>"#);
     assert_eq!(ShadowedChoice { id: 1, hot: false }.to_html(), r#"<li data-key="1">1</li>"#);
 }
