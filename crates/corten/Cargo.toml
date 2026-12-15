@@ -83,6 +83,11 @@ zstd = { version = "0.14", default-features = false, optional = true }
 # from its rule.
 jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "tzdb-bundle-always"], optional = true }
 
+# corten::uring (PROTOTYPE): a per-core worker's connections through an io_uring.
+[target.'cfg(target_os = "linux")'.dependencies]
+io-uring = { version = "0.7.17", optional = true }
+libc = { version = "0.2", optional = true }
+
 # corten-macros has no dependencies. Everything else is opt-in except `log`.
 [features]
 default = ["log"]
@@ -111,6 +116,8 @@ agent = ["types"]
 # App::zoned_dates dates written in it while Corten renders the request's answer (jiff and its
 # bundled tz database).
 zones = ["dep:jiff"]
+# corten::uring (PROTOTYPE, Linux): per-core connections read and written through an io_uring.
+io-uring = ["dep:io-uring", "dep:libc"]
 
 # docs.rs documents every module, including the opt-in ones.
 [package.metadata.docs.rs]

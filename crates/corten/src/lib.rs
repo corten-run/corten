@@ -550,6 +550,8 @@ pub mod testing;
 #[cfg(feature = "types")]
 pub mod types;
 pub mod upgrade;
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+pub mod uring;
 pub mod view;
 mod watch;
 
