@@ -283,3 +283,31 @@ fn on_a_worker_an_interval_ticks_after_each_due_time_on_the_workers_queue() {
     // interval is next polled.
     assert_eq!(queued, (5, 0));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_worker_ends_a_wait_whose_timer_went_off_before_another_was_queued() {
+    let ended = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            // A task that always has more to do: the worker never waits for I/O, so its park
+            // hooks never run and only the backstop ends waits.
+            let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let spinning = busy.clone();
+            tokio::spawn(async move {
+                while spinning.load(SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let due = tokio::spawn(sleep(Duration::from_millis(5)));
+            tokio::task::yield_now().await;
+            // The timer goes off while the worker cannot look; then a later wait is queued.
+            std::thread::sleep(Duration::from_millis(20));
+            let mut later = pin!(sleep(Duration::from_secs(3600)));
+            assert!(poll_with(later.as_mut(), &Waker::noop().clone()).is_pending());
+            let ended = tokio::time::timeout(LATE, due).await.is_ok();
+            busy.store(false, SeqCst);
+            ended
+        })
+    });
+    assert!(ended, "the due wait ended though the worker was busy");
+}

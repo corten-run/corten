@@ -627,10 +627,13 @@ mod worker {
         }
 
         /// Sets the timer for `next`, or for one grain from `now` if `next` is sooner, unless it
-        /// is already set for no later than that and still to go off.
+        /// is already set for no later than that, or has gone off and its waits have not been
+        /// ended yet: setting it then would clear the readiness the worker has not read, and
+        /// the backstop would not wake. Whatever ends those waits sets it again.
         fn arm(&mut self, next: Instant, now: Instant) {
             let at = next.max(now + GRAIN);
-            if self.armed.is_some_and(|armed| armed <= at && armed > now) {
+            // `at` is after `now`, so a timer that has gone off is set no later.
+            if self.armed.is_some_and(|armed| armed <= at) {
                 return;
             }
             match set(self.timer.get_ref(), at - now) {
