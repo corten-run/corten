@@ -128,7 +128,7 @@ pub trait IntoResponse {
     /// The response.
     fn into_response(self) -> Response;
 
-    /// Whether this conversion uses the map supplied to `into_compact_response`.
+    /// Whether this conversion answers with a small map from `into_compact_response`.
     #[doc(hidden)]
     #[inline]
     fn uses_compact_headers() -> bool
@@ -157,8 +157,8 @@ pub trait IntoResponse {
     }
 }
 
-/// Only an unstaged handler can select a small map or supply a cleared ordinary one.
-pub struct CompactHeaders(pub(crate) Option<Box<HeaderMap>>);
+/// Only an unstaged handler can select a small map.
+pub struct CompactHeaders(pub(crate) ());
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
 /// (`[(name, value)]`, a `HeaderMap`) or extensions.
@@ -290,20 +290,37 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 /// `body` as a response with `content_type`.
 #[inline]
 pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
-    typed_with::<false>(body, content_type)
+    typed_value::<false>(body, HeaderValue::from_static(content_type))
 }
 
+/// [`typed`] with the content type's value already made, with no room for `App`'s headers
+/// where `COMPACT`. A body type's own value is made as it compiles (`bodies!`): made here,
+/// `HeaderValue::from_static` would check each of its bytes in every answer that does not inline
+/// the call.
 #[inline]
-fn typed_with<const COMPACT: bool>(body: Body, content_type: &'static str) -> Response {
+fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
     if !COMPACT {
-        *headers = HeaderMap::with_capacity(APP_HEADERS);
+        room_for_app_headers(headers);
     }
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_TYPE, content_type);
     res
+}
+
+/// Gives a new answer's map room for the headers `App` adds ([`APP_HEADERS`]): a map a request on
+/// this thread gave back, or a new one (`crate::h1::head::answer_headers`).
+#[inline]
+pub(crate) fn room_for_app_headers(headers: &mut HeaderMap) {
+    let old = std::mem::replace(headers, crate::h1::head::answer_headers());
+    // `Response::new`'s map has no room, and `HeaderMap::new` does not allocate: it is let go
+    // rather than dropped, an out-of-line call that would free nothing. A map with room is
+    // dropped as any other.
+    if old.capacity() == 0 {
+        std::mem::forget(old);
+    }
 }
 
 /// The room a text, bytes or JSON answer's header map starts with: what an answer leaves the app
@@ -338,19 +355,12 @@ macro_rules! bodies {
 
             #[inline]
             fn into_response(self) -> Response {
-                typed(Body::from(self), $content_type)
+                typed_value::<false>(Body::from(self), const { HeaderValue::from_static($content_type) })
             }
 
             #[inline]
-            fn into_compact_response(self, headers: CompactHeaders) -> Response {
-                if let Some(map) = headers.0 {
-                    let mut res = Response::new(Body::from(self));
-                    *res.headers_mut() = *map;
-                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static($content_type));
-                    res
-                } else {
-                    typed_with::<true>(Body::from(self), $content_type)
-                }
+            fn into_compact_response(self, _: CompactHeaders) -> Response {
+                typed_value::<true>(Body::from(self), const { HeaderValue::from_static($content_type) })
             }
         }
     )*};

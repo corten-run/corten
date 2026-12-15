@@ -357,7 +357,7 @@ impl<T: ToJson> IntoResponse for Json<T> {
     fn into_response(self) -> Response {
         let mut res = self.0.__into_response().0;
         // Room for the headers `App` adds too, so the map is allocated once.
-        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
+        crate::response::room_for_app_headers(res.headers_mut());
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::api::JSON));
         res
     }
@@ -1468,7 +1468,7 @@ impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
         json_body(req.headers().get(header::CONTENT_TYPE))?;
-        let bytes = crate::extract::whole(req.into_body(), limit).await?;
+        let bytes = crate::extract::whole(crate::extract::into_body(req), limit).await?;
         parse_body(&bytes)
     }
 

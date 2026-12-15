@@ -372,15 +372,21 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
 /// is a header map to fill, emptied by the answer before.
 /// `body` receives the framing only when the head declares a nonempty body.
+///
+/// The target and each field's value share the head's bytes. The last of them (the last field's
+/// value, or the target of a head with none) is given the head's own handle, cut to its bytes,
+/// rather than another: one count on the shared bytes fewer to take, and one fewer to give back
+/// when the head is dropped. An empty last value is the static empty value instead, as
+/// [`Bytes::slice`] makes it, so a value the app keeps does not keep the head's bytes.
 pub(crate) fn build(
-    bytes: &Bytes,
+    mut bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
-    let target = bytes.slice(target.0..target.1);
+    let target = if indices.is_empty() { cut(&mut bytes, target.0, target.1) } else { bytes.slice(target.0..target.1) };
     // The length is already checked. For origin-form, use the same parser as Uri without
     // moving a whole Uri through its general constructor. Leave its one-byte cases to it.
     let uri = if target.len() > 1 && target[0] == b'/' {
@@ -401,11 +407,15 @@ pub(crate) fn build(
     // What a planned read makes of the names, as each is read, so the plan need not read them
     // again (`Head::names`, `super::names`).
     let mut names = PlannedRead::READ;
+    // Where the last field's value ends: no other field's does, so the loop knows the last by it.
+    debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
+    let last = indices.last().map_or(0, |&(.., end)| end);
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end], &mut names)?;
+        let value = if value_end == last { cut(&mut bytes, value, value_end) } else { bytes.slice(value..value_end) };
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
-        let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
+        let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
         match name {
             header::TRANSFER_ENCODING => {
                 if !http11 {
@@ -474,8 +484,25 @@ pub(crate) fn build(
         parts.extensions.insert(OwnHttp10);
         Version::HTTP_10
     };
-    parts.headers = headers;
+    // The map `Request::new` made holds nothing and has no room: `HeaderMap::new` does not
+    // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
+    debug_assert_eq!(parts.headers.capacity(), 0);
+    std::mem::forget(std::mem::replace(&mut parts.headers, headers));
     Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
+}
+
+/// `bytes[start..end]` in `bytes`'s own handle, which is left empty: the same view of the shared
+/// bytes that [`Bytes::slice`] makes, without taking another count on them. An empty range is
+/// the static empty value, as `Bytes::slice` gives, and `bytes` is left as it was.
+#[inline(always)]
+fn cut(bytes: &mut Bytes, start: usize, end: usize) -> Bytes {
+    if start == end {
+        return Bytes::new();
+    }
+    let mut own = std::mem::take(bytes);
+    own.truncate(end);
+    bytes::Buf::advance(&mut own, start);
+    own
 }
 
 #[cold]
@@ -534,10 +561,70 @@ pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
     KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
 }
 
+std::thread_local! {
+    /// An empty header map with an answer's room ([`crate::response::APP_HEADERS`]) that a
+    /// request's extractors gave back, for the next answer made on this thread: a staged route's
+    /// request map was freed as its answer's was allocated, while the connection decodes the next
+    /// request in the answer's. A map with no room when none is kept.
+    static SPARE_HEADERS: std::cell::RefCell<HeaderMap> = std::cell::RefCell::new(HeaderMap::new());
+}
+
+/// Gives back what a request's extractors have read once nothing reads it again: its extension
+/// map ([`give_back_extensions`]) and, emptied, a header map with exactly an answer's room, the
+/// thread's next [`answer_headers`]. A map with other room is freed, as it was before.
+#[inline]
+pub(crate) fn give_back(parts: http::request::Parts) {
+    let http::request::Parts { headers, extensions, .. } = parts;
+    give_back_extensions(extensions);
+    give_back_headers(headers);
+}
+
+/// Keeps a request's header map, emptied, as the thread's next [`answer_headers`] when it has
+/// exactly an answer's room and the thread keeps none yet. A map that is not kept is freed, as it
+/// was before, without being emptied first: an answer that takes none (a redirect, a page) leaves
+/// the thread's map for a later one.
+#[inline]
+pub(crate) fn give_back_headers(mut headers: HeaderMap) {
+    if headers.capacity() == crate::response::APP_HEADERS {
+        let _ = SPARE_HEADERS.try_with(|spare| {
+            let mut spare = spare.borrow_mut();
+            if spare.capacity() == 0 {
+                headers.clear();
+                // The map in its place has no room: no table to free.
+                std::mem::forget(std::mem::replace(&mut *spare, headers));
+                #[cfg(test)]
+                KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
+            }
+        });
+    }
+}
+
+/// An empty header map with room for the headers `App` adds to an answer
+/// ([`crate::response::APP_HEADERS`]): the one a request on this thread gave back ([`give_back`]),
+/// or a new one. Either has the same room, so an answer is made the same from either.
+#[inline]
+pub(crate) fn answer_headers() -> HeaderMap {
+    let spare = SPARE_HEADERS.try_with(|spare| std::mem::take(&mut *spare.borrow_mut())).unwrap_or_default();
+    if spare.capacity() == crate::response::APP_HEADERS {
+        #[cfg(test)]
+        TAKEN_HEADERS.with(|taken| taken.set(taken.get() + 1));
+        spare
+    } else {
+        // None was given back: the cell's empty map has no room, so no table to free.
+        debug_assert_eq!(spare.capacity(), 0);
+        std::mem::forget(spare);
+        HeaderMap::with_capacity(crate::response::APP_HEADERS)
+    }
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// How many extension maps this thread has kept for its next request.
     pub(crate) static KEPT_EXTENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many header maps this thread has kept for its next answer.
+    pub(crate) static KEPT_HEADERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many answers made on this thread took a kept header map.
+    pub(crate) static TAKEN_HEADERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -813,7 +900,12 @@ impl Output<'_> {
             number(out, length);
             out.extend_from_slice(b"\r\n");
         }
-        headers.clear();
+        // The map is the request's, which `ReadOutput::prepare` emptied, holding at most the two
+        // fields read above. Emptied again only where it holds one: clearing an empty map
+        // rewrites every slot of its table, and changes nothing.
+        if !headers.is_empty() {
+            headers.clear();
+        }
         out.extend_from_slice(b"date: ");
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
@@ -1269,13 +1361,44 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let head = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
             if skipped != 0 {
                 assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
             }
+        }
+    }
+
+    /// The target and every nonempty value are views of the head's bytes, not copies, the last of
+    /// them too (with no fields, that is the target), and bytes read behind the head are in none.
+    /// An empty value is not a view of the head, so keeping it keeps none of the head's bytes.
+    /// Whether the last takes the head's own handle (`cut`) or another count on the bytes is not
+    /// seen here: the request's instruction count is what shows it.
+    #[test]
+    fn the_last_value_or_a_bare_target_is_a_view_of_the_head() {
+        for (head, target, values) in [
+            ("GET /a?b HTTP/1.0\r\n\r\n", "/a?b", &[][..]),
+            ("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n", "/a", &["localhost"][..]),
+            ("GET /a HTTP/1.1\r\nHost: localhost\r\nX-Empty:\r\n\r\n", "/a", &["localhost", ""][..]),
+            // The last line repeats the first length, which the app is not given again.
+            ("POST /a HTTP/1.1\r\nContent-Length: 2\r\nHost: h\r\nContent-Length: 2\r\n\r\n", "/a", &["2", "h"][..]),
+        ] {
+            let mut read = bytes::BytesMut::from(head);
+            read.extend_from_slice(b"GET /next HTTP/1.1\r\n");
+            let mut indices = Vec::new();
+            let scanned = scan(&read, 1024, &mut indices).unwrap().unwrap();
+            let bytes = read.split_to(scanned.len).freeze();
+            let within = bytes.as_ptr_range();
+            let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
+            let made = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let path = made.parts.uri.path_and_query().unwrap().as_str();
+            assert!(path == target && within(path.as_bytes()), "{head:?}");
+            let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
+            assert!(got.iter().copied().eq(values.iter().map(|value| value.as_bytes())), "{head:?}");
+            assert!(got.iter().all(|value| within(value) != value.is_empty()), "{head:?}");
+            assert_eq!(&read[..], b"GET /next HTTP/1.1\r\n");
         }
     }
 
@@ -1299,7 +1422,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(&bytes, scanned, &indices, &mut None, &mut None);
+            let result = build(bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1374,7 +1497,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(&bytes, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            build(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1392,7 +1515,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
+                    build(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1418,7 +1541,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(&head, scanned, &indices, &mut None, &mut body).map(|head| {
+            build(head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)

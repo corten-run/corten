@@ -13440,10 +13440,15 @@ rules something out.
     map had at most six slots: the answer needs only its content type and two security headers.
     Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).
     When the decoded map has exactly that capacity and the handler reads only the URL or nothing,
-    reuse the cleared map's backing storage for the reply. `capacity() == 12` bounds the index,
-    not the storage retained for repeated values. Only these plain answers carry a box rather
-    than the whole map across the await. Other response types keep their ordinary conversion,
-    and a larger decoded index is not retained for the reply. The decoder reserves for the scanned header
+    the cleared map is given back to the thread before the handler runs, as a staged reader
+    gives back its request's map once it has read it (the body readers and the readers of the
+    request's parts). Nothing is carried across the await: the thread keeps one spare map with
+    exactly that room, and the next answer made on the thread with the ordinary reservation
+    takes it instead of allocating one, or allocates one with the same room when another answer
+    took it first, so the reply is the same either way. `capacity() == 12` bounds the index,
+    not the storage retained for repeated values. A map with any other room, or given back while the
+    thread keeps one (an answer such as a redirect takes none), is freed, and a
+    larger decoded index is not retained for the reply. The decoder reserves for the scanned header
     lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
     thirteen-field requests with the ordinary reservation. Staged answers still reserve for
     the headers the app adds.
