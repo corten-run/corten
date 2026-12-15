@@ -1,7 +1,7 @@
 // The standalone report and the trend read the same placement receipts.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { checkedVerdict, regularBytes, sha256 } from "./answers.mjs";
+import { checkedVerdict, recordText, regularBytes, sha256 } from "./answers.mjs";
 import { sides } from "./schedule.mjs";
 
 export const placementName = (i) => `p${String(i).padStart(3, "0")}`;
@@ -13,7 +13,7 @@ export function unexpectedPlacements(dir, count) {
 
 export function binaryDigests(dir) {
   const shas = new Map();
-  for (const line of regularBytes(join(dir, "sha256.txt")).toString("utf8").trim().split("\n")) {
+  for (const line of recordText(join(dir, "sha256.txt")).trim().split("\n")) {
     const [name, sha] = line.split(" ");
     shas.set(name, sha);
   }
@@ -30,7 +30,7 @@ export function verificationRecord(dir, binary, workload, wire, shas, run = null
   if (run && (!shaPattern.test(a ?? "") || !shaPattern.test(b ?? ""))) throw new Error("no SHA-256 in sha256.txt for the verification pair");
   const verification = run ? `${run} ${a} ${binary} ${b}` : null;
   return checkedVerdict(join(dir, "verify", binary, "answers"),
-    regularBytes(join(dir, "verify", `${binary}.log`)).toString("utf8"),
+    recordText(join(dir, "verify", `${binary}.log`)),
     `turns: ${workload}`, ["same"], wire, { verification, status });
 }
 
@@ -38,7 +38,8 @@ export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run,
   const { workload: w, P, Q, balancedPhase } = resolved;
   const [A, B] = sides(c, i, P, Q, balancedPhase);
   const bytes = regularBytes(join(dir, "placement.txt"));
-  const got = bytes.toString("utf8").replace(/\n$/, "").split("\n");
+  const got = recordText("placement.txt", bytes).split("\n");
+  if (got.pop() !== "") throw new Error("placement.txt lacks its final newline");
   for (const b of [A, B]) if (!shas.has(b)) throw new Error(`${b}: not in sha256.txt`);
   if (sealed) for (const b of [A, B]) if (!shaPattern.test(shas.get(b) ?? "")) throw new Error(`${b}: no SHA-256 in sha256.txt`);
   const head = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${shas.get(A)}`, `B ${B} ${shas.get(B)}`, `run ${run}`, `plan ${plan}`, `seq ${seq}`];

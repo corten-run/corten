@@ -140,18 +140,16 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
-The run ID sets the rule for every verification and placement handoff. A
-`sealed-v2-` run requires `repeat` in each one. A historical `sealed-v1-` run
-refuses that field and still relies on capture for that equality. Even without
-a mask, every run ID retained in `verify/starts.txt`, `verify.log`, `host.txt`
-or `progress.log` must match `run-id`. Replay scans the entire contents of
-those files, the handoffs, placement receipts, resolved plan and saved reports
-for sealed IDs, regardless of the surrounding text. A reference to another
-part can have a different UUID but must use the same generation. A bare run
-cannot contain a sealed ID. Unknown or malformed markers refuse the read.
-The trend's
-initial comparison and a standalone verification require `repeat` even before
-there is a run ID. The trend accepts only newly sealed v2 pilots and gated runs.
+The run ID selects the format. New runs use `sealed-v2-`: every verification
+and placement handoff needs this `repeat` proof, as do fresh trend prechecks
+and standalone verification. Replay checks the kit's structured run IDs, not
+words in headers, environment values or other free text. References to other
+parts must use the same generation.
+
+Legacy runs keep their original checks. Neither `sealed-v1-` nor bare IDs
+prove raw repeat equality on replay. A wholesale rewrite into legacy form
+cannot be distinguished from an old run by reading its files. The archive
+SHA-256 recorded in the evidence tag binds a published run against such edits.
 
 Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
@@ -594,11 +592,8 @@ step is one of the commands above with its output in the pair's `log/`:
    replay checks both stopped starts' captured headers and raw bodies against their seals,
    the planned status and mask, and the matching record in this run's verification log. Historical known-GET runs
    with bare IDs still read their saved verdicts; historical declarative runs still require
-   their existing request-bound proof. A bare ID conflicts with a sealed run in the
-   start or run logs, or a verification or placement handoff carrying a sealed-run
-   binding or repeat proof, even if the placement receipts have been shortened.
-   These checks detect mismatched evidence; they are not
-   signatures or evidence that a wholly rewritten results tree is genuine.
+   their existing request-bound proof. Shortening placement receipts does not make a
+   sealed handoff valid for a bare ID.
 4. It recomputes each part's report from its saved evidence and checks it against the exact
    saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
    gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds

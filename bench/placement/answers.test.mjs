@@ -843,6 +843,17 @@ test("standalone verified requires repeat even without a verification pair", () 
   assert.match(r.stderr, /repeat/);
 });
 
+test("standalone verified cannot select legacy replay with an explicit v1 pair", () => {
+  const pair = `sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e ${sha256("base")} base-p320 ${sha256("pad")}`;
+  const { dir, log } = sealed({ form: h => JSON.stringify({ ...h, verification: pair }) + "\n" });
+  const file = join(dir, "turns.log");
+  writeFileSync(file, log);
+  writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+  const r = spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, file, "turns: plain", "--verification", pair], { encoding: "utf8" });
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /invalid verification binary pair/);
+});
+
 test("replay checks the raw A and A-again bodies against each other and the handoff", () => {
   const a = sha256("aaaa"), b = sha256("bbbb");
   const verify = (repeat, first, again) => {

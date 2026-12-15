@@ -889,20 +889,20 @@ one change-plain 1 "$RES/p001" 1
   }
 });
 
-function sealedGet(v2, masked = true) {
+function sealedGet(v2, masked = true, header = "x-nonce") {
   const at = join("change-plain", "p001", "answers");
   const runId = `sealed-v${v2 ? 2 : 1}-${RUN}`, body = v2 ? "hello world!" : undefined;
   const bins = new Set();
   const hash = (b) => createHash("sha256").update(b).digest("hex");
   const headers = (nonce, status = "200 OK", key = "0123456789abcdef") =>
-    `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n${key ? "corten-shell: " + key + "\r\n" : ""}\r\n`;
+    `HTTP/1.1 ${status}\r\n${header}: ${nonce}\r\n${key ? "corten-shell: " + key + "\r\n" : ""}\r\n`;
   const head1 = headers(1), head2 = headers(2);
   let firstReceipt;
   let starts;
-  const dir = results({ runId, edit: (p) => { if (masked) p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
+  const dir = results({ runId, edit: (p) => { if (masked) p.workloads[0].mask = [{ header }]; }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
     const sum = v2 ? raw => hash(hash(raw) + hash("ok")) : hash;
-    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? "x-nonce" : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? header : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
     put(join("verify", "start-2.raw-headers"), head2);
     if (v2) for (const i of [1, 2]) put(join("verify", `start-${i}.body`), "ok");
@@ -1083,53 +1083,76 @@ function recompute(dir) {
 function refusedMarker(dir, file) {
   const r = report(dir), d = recompute(dir);
   assert.deepEqual([r.exit, d.status, d.stdout], [2, 2, ""], file);
-  has(r.json.refused, file);
+  has(r.json.refused.map(why => why.replaceAll("\\", "/")), file.replaceAll("\\", "/"));
 }
 
-for (const generation of ["bare", "sealed-v1", "sealed-v2"]) {
-  for (const [variant, marker] of [
-    ["double space", (label, id) => `${label}  ${id}`],
-    ["BOM", (label, id) => `\uFEFF${label} ${id}`],
-    ["tab", (label, id) => `${label}\t${id}`],
-    ["middle of line", (label, id) => `before ${label} ${id} after`],
-  ]) test(`${generation} replay and digest refuse a conflicting marker: ${variant}`, () => {
-    const other = `sealed-v${generation === "sealed-v2" ? 1 : 2}-${RUN}`;
-    const { dir, at } = generation === "bare" ? { dir: results() } : sealedGet(generation === "sealed-v2", false);
-    if (generation === "sealed-v1") {
-      writeFileSync(join(dir, at, "A.body"), "hello world!");
-      writeFileSync(join(dir, at, "A-again.body"), "hello world?");
-    }
-    assert.equal(report(dir).exit, 0);
-    for (const [file, label] of [["verify/starts.txt", "starts"], ["verify.log", "starts"], ["host.txt", "run"], ["progress.log", "== run"]]) {
-      const path = join(dir, file);
-      const prior = existsSync(path) ? readFileSync(path) : null;
-      writeFileSync(path, marker(label, other) + "\n");
-      refusedMarker(dir, file);
-      if (prior) writeFileSync(path, prior); else rmSync(path);
-    }
-  });
+function progress(dir, id) {
+  const { part, workload, plan } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
+  return `== run ${id}: ${part} ${workload}, plan ${plan}; verify start 07:13:16\n`;
 }
 
-test("replay and digest scan even unlabeled tokens and refuse unknown or broken records", () => {
-  const { dir, runId, firstReceipt, bins, at } = sealedGet(true, false);
-  const other = runId.replace("v2", "v1");
-  const inject = (file, bytes) => {
-    const path = join(dir, file);
-    const prior = existsSync(path) ? readFileSync(path) : null;
-    writeFileSync(path, bytes);
-    refusedMarker(dir, file);
-    if (prior) writeFileSync(path, prior); else rmSync(path);
-  };
-  for (const marker of [other, "sealed-v23", "sealed-vX-" + RUN, runId + "0", "== run\tunknown", "starts  "]) {
-    inject("progress.log", `== run ${runId}: gated plain\n\0prefix ${marker}\n`);
-  }
-  for (const file of ["report.json", "report.md", "plan/resolved.json", firstReceipt,
-    join("verify", [...bins][0], "answers", "handoff.json"), join(at, "handoff.json")]) {
-    const path = join(dir, file);
-    const prior = existsSync(path) ? readFileSync(path, "utf8") : "{}";
-    inject(file, file.endsWith(".json") ? JSON.stringify({ ...JSON.parse(prior), note: `prefix${other}` }) : prior + other);
+test("replay reads the masked x-run-id as a header name, not a run identity", () => {
+  const { dir } = sealedGet(true, true, "x-run-id");
+  const r = report(dir);
+  assert.equal(r.exit, 0, r.md);
+  assert.equal(recompute(dir).status, 0);
+});
+
+test("host environment paths and free text are not generation records", () => {
+  const { dir, runId } = sealedGet(true, false);
+  const before = report(dir);
+  assert.equal(before.exit, 0, before.md);
+  writeFileSync(join(dir, "host.txt"), `every server's environment is PATH=/run/current-system/sw/bin\nrun ${runId}\n`);
+  assert.equal(report(dir).exit, 0);
+  writeFileSync(join(dir, "report.md"), `Previous run sealed-v1-${RUN}\n`);
+  assert.deepEqual(report(dir), before);
+  assert.equal(recompute(dir).status, 0);
+});
+
+test("replay checks decoded sizing, phase and retry references and the saved report's own run", () => {
+  const { dir, runId } = sealedGet(true, false);
+  const file = "plan/resolved.json", path = join(dir, file);
+  const saved = JSON.parse(readFileSync(path)), other = runId.replace("v2", "v1");
+  const sized = { model: "Made-up CPU", counts: [], from: runId.slice(0, -1) + "f" };
+  const save = fields => writeFileSync(path, JSON.stringify({ ...saved, ...fields }).replace("sealed-", "\\u0073ealed-"));
+  save({ sized });
+  assert.equal(report(dir).exit, 0);
+  save({ sized: { ...sized, from: other } });
+  refusedMarker(dir, file);
+  save({ sized: { ...sized, from: [sized.from] } });
+  refusedMarker(dir, file);
+  save({ phaseAdmission: { run: other } });
+  refusedMarker(dir, file);
+  save({});
+  const json = report(dir).json;
+  for (const fields of [{ run: sized.from }, { sized: { ...sized, from: other } }, { gated: { retryAdmission: { run: other } } }]) {
+    writeFileSync(join(dir, "report.json"), JSON.stringify({ ...json, ...fields }));
+    refusedMarker(dir, "report.json");
   }
 });
+
+for (const version of ["bare", "v1", "v2"]) test(`${version} parsed records refuse noncanonical separators and encodings`, () => {
+  const { dir, runId, head1, head2, starts } = version === "bare" ? { dir: results(), runId: RUN } : sealedGet(version === "v2", false);
+  const proof = starts ? starts(head1, head2) : "two starts of base: every header the plan masks differs between them (none masked)\n";
+  const field = starts ? runId : "starts of base";
+  for (const [file, text, label] of [
+    ["verify/starts.txt", proof, field],
+    ["verify.log", proof, field],
+    ["host.txt", `run ${runId}\n`, runId],
+    ["progress.log", progress(dir, runId), runId],
+    ["run-id", runId + "\n", runId],
+  ]) {
+    const path = join(dir, file);
+    for (const bad of [text.replace(label, " " + label), "\uFEFF" + text,
+      Buffer.from(text, "utf16le"), Buffer.concat([Buffer.from(text), Buffer.from([0xff])])]) {
+      writeFileSync(path, bad);
+      refusedMarker(dir, file);
+    }
+    writeFileSync(path, text);
+  }
+  assert.equal(report(dir).exit, 0);
+});
+
 
 for (const v2 of [false, true]) test(`unmasked sealed GET v${v2 ? 2 : 1} refuses each conflicting run marker on replay and digest recomputation`, () => {
   const { dir, at, runId, head1, head2, starts } = sealedGet(v2, false);
@@ -1138,7 +1161,7 @@ for (const v2 of [false, true]) test(`unmasked sealed GET v${v2 ? 2 : 1} refuses
     "verify/starts.txt": starts(head1, head2, id),
     "verify.log": starts(head1, head2, id),
     "host.txt": `run ${id}\n`,
-    "progress.log": `== run ${id}: gated plain\n`,
+    "progress.log": progress(dir, id),
   });
   const put = (file, value) => writeFileSync(join(dir, file), value);
   const original = markers(runId);
@@ -1162,6 +1185,16 @@ for (const v2 of [false, true]) test(`unmasked sealed GET v${v2 ? 2 : 1} refuses
     put(join(at, "A-again.body"), "hello world?");
     refusedMarker(dir, "verify/starts.txt");
   }
+});
+
+test("a shortened placement receipt alone leaves a sealed comparison without a bound or digest", () => {
+  const { dir, firstReceipt } = sealedGet(true, false);
+  const path = join(dir, firstReceipt);
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original.replace(/^(answers|counts) sha256 .+\n/gm, ""));
+  const r = report(dir), digest = recompute(dir);
+  assert.deepEqual([r.exit, digest.status, digest.stdout], [1, 1, ""]);
+  has(Object.values(r.json.problems).flat(), "placement.txt has no started and ended lines");
 });
 
 test("a bare run ID and eight-line receipts cannot hide a sealed GET run", () => {
@@ -1201,8 +1234,8 @@ test("each sealed marker alone contradicts a historical bare GET, but its old ha
   assert.deepEqual(report(dir), before);
   const id = `sealed-v1-${RUN}`;
   for (const [file, marker] of [
-    ["verify/starts.txt", starts + `starts ${id} `], ["verify.log", `starts ${id} `],
-    ["host.txt", `run ${id}\n`], ["progress.log", `== run ${id}: gated plain\n`],
+    ...["verify/starts.txt", "verify.log"].map(file => [file, starts + `starts ${id} ${old.diff} sha256 ${old.diff} ${old.bodies}\n`]),
+    ["host.txt", `run ${id}\n`], ["progress.log", progress(dir, id)],
     [verify, handoff({ verification: `${id} ${old.diff} base-p${P.at(-1)} ${old.bodies}` })],
     [placed, handoff({ placement: old.diff })], [placed, handoff({ wire: answerProof(EXAMPLE.workloads[0]) })],
     [placed, handoff({ repeat: [[old.diff], [old.diff]] })],
