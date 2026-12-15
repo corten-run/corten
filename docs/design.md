@@ -15012,7 +15012,7 @@ rules something out.
     runtime).
 
     Stands on: measured (the Request Cost probe's answers on `248c6e9059` and `efa731f169`: of
-    84, 26 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
+    114, 33 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
     markers; the hosted Request Cost plan on the same two, under callgrind, three windows a side:
     `page` 28,525 to 28,445 instructions a request, `page-browser` 209,265 to 206,142, 80 of 109
     cases down, none up by more than 0.15% and no allocations up; js-framework-benchmark's CSP check, in Chrome
