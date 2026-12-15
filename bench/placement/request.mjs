@@ -141,20 +141,21 @@ export function checkScript(r, script) {
 }
 
 /** The same header-ended 304 check is used at capture and when reading the sealed headers. */
-export function notModifiedLine(raw) {
+function notModifiedBlock(raw) {
   if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
   const at = raw.indexOf("\r\n\r\n");
   if (at < 0) throw new Error("incomplete 304 headers");
-  const { line, code } = finalBlock(raw.toString("latin1", 0, at + 4), { wire: true });
-  if (code !== "304") throw new Error("expected HTTP/1.x 304");
+  const block = finalBlock(raw.toString("latin1", 0, at + 4), { wire: true });
+  if (block.code !== "304") throw new Error("expected HTTP/1.x 304");
   if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
-  return line;
+  return block;
 }
 
-export function wireReply(raw, body) {
-  const { line, code: status } = finalBlock(raw.toString("latin1"), { body, wire: true });
-  if (!finalWithBody(Number(status))) throw new Error("each reply must be a final HTTP/1.x response whose status allows content");
-  return { raw, body, status, line };
+export function wireReply(raw, body, exact = false) {
+  const block = exact ? notModifiedBlock(raw) : finalBlock(raw.toString("latin1"), { body, wire: true });
+  if (exact && body.length) throw new Error("the body must be empty for a 304");
+  if (!exact && !finalWithBody(Number(block.code))) throw new Error("each reply must be a final HTTP/1.x response whose status allows content");
+  return { raw, body, status: block.code, line: block.line, block };
 }
 
 /** One socket, one write, and exactly one declared batch (or a single header-ended 304). */
@@ -183,9 +184,7 @@ export function readBatch(port, r, bound = 10_000) {
         const from = Math.max(0, head.length - 3);
         head = Buffer.concat([head, chunk], received);
         if (head.indexOf("\r\n\r\n", from) < 0) return;
-        let line;
-        try { line = notModifiedLine(head); } catch (e) { return end(e.message); }
-        replies.push({ raw: head, body: head.subarray(received), status: "304", line });
+        try { replies.push(wireReply(head, head.subarray(received), true)); } catch (e) { return end(e.message); }
         return end();
       }
       let frames;

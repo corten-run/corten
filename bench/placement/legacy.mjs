@@ -158,18 +158,22 @@ function wireStarts(w, wire, captures) {
   }
 }
 
-// Unmasked starts and bare GETs have no replay obligation. Only check
-// retained generation markers: do not revalidate their hashes or captures.
+// Old GETs can have just the summary. Parse the entire retained record:
+// a damaged separator must not turn a sealed identity into an absent one.
 export function replayStarts(dir, w, wire, run) {
   for (const file of ["verify/starts.txt", "verify.log"]) {
     let text;
     try { text = recordText(join(dir, file)); }
     catch (e) { if (e.code === "ENOENT") continue; throw e; }
-    for (const line of text.split("\n")) {
-      if ((/^\s*starts\s/.test(line) && (!run || !line.startsWith(`starts ${run} `))) ||
-          (/^\s*wire starts\s/.test(line) && run))
-        refuse(`${run ? "sealed" : "bare"} run ID conflicts with evidence in ${file}: not the ordered mask proof`);
-    }
+    if (file === "verify.log") text = text.replace(/\nverify: \d+ placements answer as their unpadded binary\n$/, "\n");
+    const summary = startLine(w.mask) + "\n";
+    if (text === summary) continue;
+    const record = text.slice(summary.length);
+    const marker = /^(starts \S+|wire starts) [a-f0-9]{64} sha256 [a-f0-9]{64} [a-f0-9]{64}\n$/.exec(record);
+    if (!text.startsWith(summary) || !marker || (!run && !wire) ||
+        marker[1] !== (run ? "starts " + run : "wire starts"))
+      refuse(`${run ? "sealed" : "bare"} run ID conflicts with evidence in ${file}: not the ordered mask proof` +
+        (file === "verify.log" ? "; verify.log does not confirm the saved two-start mask proof" : ""));
   }
   if ((wire || run) && w.mask.length) maskedStarts(dir, w, wire, run);
 }
@@ -193,6 +197,13 @@ const captureNames = ["A", "A-again", "B"];
 
 const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9a-f]{16}) B$/;
 
+export function parseHandoff(seal) {
+  let h;
+  try { h = JSON.parse(seal.toString("utf8")); } catch { return null; }
+  return h && [h.outcome, h.diff, h.bodies].every(v => typeof v === "string") &&
+    [h.diff, h.bodies].every(d => /^[0-9a-f]{64}$/.test(d)) && seal.equals(sealOf(h)) ? h : null;
+}
+
 /**
  * What a comparison turns.sh made, and then stopped its servers after, left in dir, verified: the
  * line "<say>: handoff sha256 <hex>" it printed after that stop, once, in log (its output); the
@@ -208,9 +219,8 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
   const seal = regularBytes(join(dir, "handoff.json"));
   if (sha256(seal) !== said[0].slice(-64)) return `${join(dir, "handoff.json")} is not the handoff turns.sh said it sealed`;
-  let h = null;
-  try { h = JSON.parse(seal.toString("utf8")); } catch { /* not one */ }
-  if (h === null || typeof h !== "object" || Array.isArray(h) || ![h.outcome, h.diff, h.bodies].every((v) => typeof v === "string") || !seal.equals(sealOf(h)) || ![h.diff, h.bodies].every((d) => /^[0-9a-f]{64}$/.test(d))) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
+  const h = parseHandoff(seal);
+  if (!h) return `${join(dir, "handoff.json")} is not a handoff the kit writes`;
   if ((h.verification === undefined ? null : h.verification) !== verification || (h.verification !== undefined && !validVerification(h.verification))) return "the handoff does not name this run's verification binary pair";
   if ((h.placement === undefined ? null : h.placement) !== placement || (h.placement !== undefined && !/^[0-9a-f]{64}$/.test(h.placement))) return "the handoff does not name this run's placement";
   if (h.wire !== undefined ? !wire || JSON.stringify(h.wire) !== JSON.stringify(wire) : wire !== null)

@@ -43,6 +43,24 @@ export function problems(mask) {
   return why;
 }
 
+// An upgrade can leave opaque bytes before another HTTP block in curl's
+// body file. A status-like substring alone is not a response. Use the same
+// status and field grammar, including for a standalone interim block.
+const statusLine = /HTTP\/1\.([01]) ([1-5]\d\d)(?: [\t\x20-\x7e\x80-\xff]*)?$/;
+function switchedResponse(body) {
+  const lines = body.toString("latin1").split("\r\n");
+  let inBlock = false;
+  for (const line of lines.slice(0, -1)) {
+    if (inBlock) {
+      if (!line) return true;
+      try { checkedField(line); continue; }
+      catch (e) { if (!(e instanceof Refusal)) throw e; }
+    }
+    inBlock = statusLine.test(line);
+  }
+  return false;
+}
+
 // curl -D writes complete CRLF blocks, then just the trailer fields (no
 // second blank line). Never use an interim block as an answer at EOF.
 export function finalBlock(headers, { status, body, wire = false } = {}) {
@@ -52,9 +70,9 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
   for (let at = 0; ;) {
     const line = lines[at];
     // Both curl and the declared reader accept a line ending at the code.
-    const statusLine = /^HTTP\/1\.([01]) ([1-5]\d\d)(?: [\t\x20-\x7e\x80-\xff]*)?$/.exec(line);
-    if (!statusLine) throw new Refusal("expected a complete HTTP/1.0 or HTTP/1.1 status line for the final response or an interim block");
-    const [, minor, code] = statusLine;
+    const match = statusLine.exec(line);
+    if (match?.index !== 0) throw new Refusal("expected a complete HTTP/1.0 or HTTP/1.1 status line for the final response or an interim block");
+    const [, minor, code] = match;
     const end = lines.indexOf("", at + 1);
     if (end < 0) throw new Refusal("the response headers lack a terminating blank line");
     const fields = lines.slice(at + 1, end).map(checkedField);
@@ -68,16 +86,13 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
         at = end + 1;
         continue;
       }
-      // curl can put the next response in -o rather than -D, even after
-      // switched bytes. Reject a leading status or a complete embedded block.
-      const stream = body?.toString("latin1") ?? "";
-      if (/^HTTP\/1\.[01] \d{3}[ \r\n]/.test(stream) ||
-          /HTTP\/1\.[01] \d{3}(?: [^\r\n]*)?\r\n(?:[^\r\n]+\r\n)*\r\n/.test(stream))
-        throw new Refusal("unexpected HTTP response after a switch");
+      if (body && switchedResponse(body)) throw new Refusal("unexpected HTTP response after a switch");
     }
     if (status !== undefined && code !== String(status)) throw new Refusal("the final response does not have the planned status " + status);
     if (lengths.length > 1 || (lengths.length && (!/^\d+$/.test(lengths[0]) || codings.length)))
       throw new Refusal("invalid or duplicate Content-Length or conflicting transfer coding");
+    if (codings.length && (wire || minor === "0" || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
+      throw new Refusal("unsupported GET transfer coding");
     if (code === "204" || code === "304") {
       if (code === "204" && (codings.length || lengths.length))
         throw new Refusal("204 forbids Content-Length and transfer coding");
@@ -87,8 +102,6 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
       if (body?.length) throw new Refusal("the body must be empty for a " + code);
     } else {
       if (wire && !lengths.length) throw new Refusal("each reply must have one Content-Length and no transfer coding");
-      if (codings.length && (wire || minor === "0" || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
-        throw new Refusal("unsupported GET transfer coding");
       if (code !== "101" && body && lengths.length && Number(lengths[0]) !== body.length)
         throw new Refusal("Content-Length does not match the body");
     }
@@ -158,9 +171,13 @@ export function startFields(mask, first, second) {
 
 /** An answer's masked values must be well-formed; a ranged header must also be sent once, within its range. */
 export function stated(mask, headers) {
-  const why = [];
   let fields;
   try { fields = finalBlock(headers).fields; } catch (e) { return [e.message]; }
+  return statedFields(mask, fields);
+}
+
+export function statedFields(mask, fields) {
+  const why = [];
   for (const m of mask) {
     const v = fieldValues(fields, m.header);
     if (m.range === undefined) continue;

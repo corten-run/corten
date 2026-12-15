@@ -1,6 +1,6 @@
 // report.mjs: one run's results as the page a pull request reports (CONTRIBUTING.md, Pull
 // requests, item 2: a workload read across placements):
-//   node report.mjs <results dir> > report.md      also writes <results dir>/report.json
+//   node report.mjs <results dir> > report.md      also writes report.json (never replaces it on refusal)
 // Exit 0: every comparison of the part complete; 1: one or more without all their placements (no
 // bound); 2: refused, nothing read; anything else: report.mjs itself failed.
 //
@@ -99,7 +99,7 @@ function readPairs(bytes, workerCpus, dir, placement, reader) {
   });
 }
 
-function checkRunRecords(dir, runId, saved, binaries, schedule, reader) {
+function checkRunRecords(dir, runId, saved, binaries, schedule, reader, wire) {
   const optional = file => {
     try { return reader.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
@@ -127,13 +127,13 @@ function checkRunRecords(dir, runId, saved, binaries, schedule, reader) {
   // run.sh ends the host description with the ID, and opens progress with it.
   const host = optional("host.txt");
   const progress = optional("progress.log");
-  if (reader === legacy) {
-    // Only the IDs matter here, not the formatting of an old log or its clock.
-    for (const [, id] of (host ?? "").matchAll(/^\s*run[ \t]+(\S+)/gm))
-      if (id !== runId) conflict("host.txt");
-    for (const [, id] of (progress ?? "").matchAll(/^\s*==\s+run[ \t]+([^:\s]+)/gm))
-      if (id !== runId) conflict("progress.log");
-  } else {
+  // Recognize the label before parsing its separator. Old logs need no
+  // particular clock format, but a damaged run line is not free text.
+  for (const line of (host ?? "").split("\n"))
+    if (/^\s*run\b/.test(line) && /^\s*run[ \t]+(\S+)\s*$/.exec(line)?.[1] !== runId) conflict("host.txt");
+  for (const line of (progress ?? "").split("\n"))
+    if (/^\s*==\s*run\b/.test(line) && /^\s*==\s+run[ \t]+([^:\s]+)/.exec(line)?.[1] !== runId) conflict("progress.log");
+  if (reader === v2) {
     if (host !== undefined) {
       const lines = host.split("\n");
       if (lines.pop() !== "") conflict("host.txt");
@@ -152,12 +152,14 @@ function checkRunRecords(dir, runId, saved, binaries, schedule, reader) {
   if (generation) return;
   const check = (path) => {
     const file = join(path, "answers", "handoff.json");
-    const text = optional(file);
-    if (text === undefined) return;
-    let h;
-    try { h = JSON.parse(text); } catch { return; } // No structured marker.
-    if (h?.verification !== undefined || h?.placement !== undefined || h?.repeat !== undefined ||
-        h?.wire?.get !== undefined || h?.wire?.settings !== undefined) conflict(file);
+    let seal;
+    try { seal = regularBytes(join(dir, file)); }
+    catch (e) { if (e.code === "ENOENT") return; throw e; }
+    const h = legacy.parseHandoff(seal);
+    if (!h || !["same", "expected", "differ"].includes(h.outcome) ||
+        h.verification !== undefined || h.placement !== undefined ||
+        (!wire && h.headers304 !== undefined) ||
+        (h.wire !== undefined && (!wire || !same(h.wire, wire)))) conflict(file);
   };
   for (const binary of binaries) check(join("verify", binary));
   for (const { comparison, i } of schedule) check(join(comparison, placementName(i)));
@@ -190,8 +192,9 @@ export function read(dir) {
   const need = ["run-id", "schedule.txt", "sha256.txt", "host-id.txt", join("plan", "plan.json"), join("plan", "resolved.json"), join("plan", "request.lua"), join("verify", "verdicts.txt")];
   const missing = need.filter((f) => !existsSync(join(dir, f)));
   if (missing.length) return { refused: [`no ${missing.join(", ")} in the results: not a complete record of a run`] };
-  const id = v2.recordText(join(dir, "run-id")), runId = id.slice(0, -1);
-  if (!id.endsWith("\n") || !runIdPattern.test(runId)) return { refused: ["run-id is not a run's id"] };
+  const id = legacy.recordText(join(dir, "run-id")), runId = id.trim();
+  if (!runIdPattern.test(runId) || (validStartRun(runId) && id !== runId + "\n"))
+    return { refused: ["run-id is not a run's id"] };
   // Select once, before decoding any evidence. A missing artifact never selects a weaker reader.
   const reader = validStartRun(runId) ? v2 : legacy;
   const { recordText, recordJson, parseRecord, replayStarts, checkedPlacement } = reader;
@@ -287,7 +290,7 @@ export function read(dir) {
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
-  try { checkRunRecords(dir, runId, saved, used, r.schedule, reader); }
+  try { checkRunRecords(dir, runId, saved, used, r.schedule, reader, wire); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
@@ -680,7 +683,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (r.exit === 0) console.log(hash(bytes));
     process.exit(r.exit);
   }
-  writeFileSync(join(args[0], "report.json"), bytes);
+  // A prior report is itself an identity witness. A failed replay must not
+  // erase the conflict and make a subsequent replay succeed.
+  const file = join(args[0], "report.json");
+  if (r.exit === 0) writeFileSync(file, bytes);
+  else {
+    try { writeFileSync(file, bytes, { flag: "wx" }); }
+    catch (e) { if (e.code !== "EEXIST") throw e; }
+  }
   console.log(r.md);
   process.exit(r.exit);
 }

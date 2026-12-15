@@ -800,7 +800,8 @@ function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, pla
     }
   }
   const bodies = `body ${reply?.body.length ?? 12} bytes as received, sha256 ${digest} A and ${digest} B\n`;
-  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement, repeat }) + "\n";
+  const headers304 = reply?.ordinary304 ? Array(3).fill(sha(reply.raw)) : undefined;
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, headers304, verification, placement, repeat }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
   return `turns: ${workload}: handoff sha256 ${sha(seal)}\n`;
 }
@@ -910,7 +911,15 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
     options.edit?.(p);
     if (masked) p.workloads[0].mask = [{ header }];
   }, touch: (res, put, r) => {
-    const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
+    const plan = JSON.parse(readFileSync(join(res, "plan", "plan.json")));
+    // Only replay admits an ordinary GET 304. Fresh timed plans require exact wire 304.
+    if (reply?.ordinary304) {
+      plan.workloads[0].status = r.status = 304;
+      r.plan = hash(JSON.stringify(plan));
+      put("plan/plan.json", JSON.stringify(plan));
+      put("plan/resolved.json", JSON.stringify(r));
+    }
+    const proof = answerProof(plan.workloads[0]);
     const sum = v2 ? raw => hash(hash(raw) + hash(options.reply?.body ?? "ok")) : hash;
     starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? header : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
@@ -922,7 +931,7 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q, r.balancedPhase)) bins.add(b);
       const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       const receipt = join(path, "..", "placement.txt");
-      const original = readFileSync(join(res, receipt), "utf8");
+      const original = readFileSync(join(res, receipt), "utf8").replace(/^plan .+$/m, "plan " + r.plan);
       const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
       const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope, "plain", reply);
       put(join(path, "confirmed.txt"), confirmed);
@@ -981,6 +990,13 @@ test("legacy differential against fe86a7594f", t => {
   const check = (...args) => differential(t, ...args);
   check("bare GET", results());
   check("v1 unmasked", sealedGet(false, false).dir);
+  for (const [label, dir] of [["bare", results()], ["v1", sealedGet(false, false).dir]]) {
+    const file = join(dir, "run-id"), id = readFileSync(file, "utf8").trim();
+    for (const [name, ending] of [["CRLF", "\r\n"], ["no newline", ""]]) {
+      writeFileSync(file, id + ending);
+      check(label + " " + name, dir);
+    }
+  }
   const loose = sealedGet(false, false);
   const resolved = join(loose.dir, "plan/resolved.json");
   writeFileSync(resolved, readFileSync(resolved, "utf8").replace("{", '{"K":-1,'));
@@ -1189,6 +1205,52 @@ function refusedMarker(dir, file) {
   has(r.json.refused.map(why => why.replaceAll("\\", "/")), file.replaceAll("\\", "/"));
 }
 
+test("a refused CLI replay preserves conflicting report bytes across repeated reads", () => {
+  const { dir, runId, at } = sealedGet(true, false);
+  const file = join(dir, "report.json");
+  const cli = () => spawnSync(process.execPath, [join(here, "report.mjs"), dir]);
+  assert.equal(cli().status, 0);
+  const saved = readFileSync(file, "utf8");
+  for (const conflict of [saved.replace(runId, runId.replace("v2", "v1")), "{"]) {
+    writeFileSync(file, conflict);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(cli().status, 2);
+      assert.equal(readFileSync(file, "utf8"), conflict);
+      refusedMarker(dir, "report.json");
+    }
+  }
+  writeFileSync(file, saved);
+  assert.deepEqual([cli().status, recompute(dir).status], [0, 0]);
+  rmSync(join(dir, at, "B.body"));
+  assert.deepEqual([cli().status, recompute(dir).status], [1, 1]);
+  assert.equal(readFileSync(file, "utf8"), saved);
+});
+
+test("duplicate binary digest entries cannot shadow an earlier digest", () => {
+  const { dir } = sealedGet(true, false);
+  const file = join(dir, "sha256.txt"), saved = readFileSync(file, "utf8");
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  for (const row of [saved.split("\n")[0], "base " + "0".repeat(64) + " 1000 bytes"]) {
+    writeFileSync(file, row + "\n" + saved);
+    refusedMarker(dir, "sha256.txt");
+  }
+});
+
+test("v2 checks every saved final status even when the body still matches", () => {
+  const { dir, at, bins } = sealedGet(true, false);
+  for (const [dest, exit] of [[at, 1], [join("verify", [...bins][0], "answers"), 2]]) {
+    for (const name of ["A", "A-again", "B"]) {
+      const file = join(dir, dest, name + ".raw-headers"), saved = readFileSync(file, "utf8");
+      writeFileSync(file, saved.replace("200 OK", "503 Busy"));
+      const r = report(dir), d = recompute(dir);
+      assert.deepEqual([r.exit, d.status, d.stdout], [exit, exit, ""]);
+      has(exit === 1 ? r.json.problems["change-plain"] : r.json.refused, "planned status");
+      writeFileSync(file, saved);
+    }
+  }
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+});
+
 function progress(dir, id) {
   const { part, workload, plan } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
   return `== run ${id}: ${part} ${workload}, plan ${plan}; verify start 07:13:16\n`;
@@ -1205,6 +1267,29 @@ test("direct replay, report and digest check unmasked v2 GET bodies too", () => 
   refusedMarker(dir, "its start recorded");
 });
 
+test("ordinary GET 304 replay validates representation metadata in starts and sealed answers", () => {
+  const head = (fields, version = "1.1") => "HTTP/" + version + " 304 Not Modified\r\n" + fields + "\r\n\r\n";
+  const valid = head("Transfer-Encoding: chunked");
+  for (const raw of [valid, head("Content-Length: 23", "1.0"), head("Transfer-Encoding: ???"), head("Transfer-Encoding: chunked", "1.0")]) {
+    const { dir, starts } = sealedGet(true, false, undefined, { reply: { raw, body: "", ordinary304: true } });
+    const save = header => {
+      for (const i of [1, 2]) {
+        writeFileSync(join(dir, "verify/start-" + i + ".raw-headers"), header);
+        writeFileSync(join(dir, "verify/start-" + i + ".body"), "");
+      }
+      for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(header, header));
+    };
+    save(raw);
+    if (raw === valid || raw.includes("Content-Length")) {
+      assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+    } else {
+      refusedMarker(dir, "transfer coding");
+      save(valid);
+      refusedMarker(dir, "transfer coding");
+    }
+  }
+});
+
 test("a v1 GET start proves the 204 mask, not the absence of a length field", () => {
   const { dir, starts } = sealedGet(false, true, "x-nonce", { edit: p => { p.workloads[0].status = 204; } });
   const heads = [1, 2].map(i => `HTTP/1.1 204 No Content\r\nx-nonce: ${i}\r\nContent-Length: 0\r\n\r\n`);
@@ -1219,7 +1304,9 @@ test(`masked WebSocket GET starts and handoffs replay under ${v2 ? "v2" : "v1"}$
   const lines = ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];
   const header = n => "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
     length + "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nx-nonce: " + n + "\r\n\r\n";
-  const body = Buffer.from([0x88, 2, 3, 232]); // Close, 1000.
+  const close = Buffer.of(0x88, 2, 3, 232); // Close, 1000.
+  const data = Buffer.from("HTTP/1.1 200 OK\r\nnot a field\r\n\r\n");
+  const body = length ? Buffer.concat([Buffer.of(0x81, data.length), data, close]) : close;
   const { dir, at, runId, starts, hash } = sealedGet(v2, true, "x-nonce", {
     edit: p => Object.assign(p.workloads[0], { status: 101, request: { path: "/socket", headers: lines } }),
     reply: { raw: header(3), body },
@@ -1562,21 +1649,32 @@ test("a shortened placement receipt alone leaves a sealed comparison without a b
 });
 
 test("a bare run ID and eight-line receipts cannot hide a sealed GET run", () => {
-  const { dir, runId, at } = sealedGet(true);
+  const { dir, runId, at, bins } = sealedGet(true);
   const original = report(dir);
   assert.equal(original.exit, 0, original.md);
   const put = (file, value) => writeFileSync(join(dir, file), value);
   put(join(at, "A-again.body"), "other answer");
   put("run-id", RUN + "\n");
   const { schedule } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
+  const damage = path => {
+    const file = join(path, "answers", "handoff.json");
+    put(file, "\uFEFF" + readFileSync(join(dir, file), "utf8"));
+  };
+  for (const bin of bins) damage(join("verify", bin));
   for (const { comparison, i } of schedule) {
     const file = join(comparison, `p${String(i).padStart(3, "0")}`, "placement.txt");
+    damage(dirname(file));
     const receipt = readFileSync(join(dir, file), "utf8");
     put(file, receipt.replace(runId, RUN).replace(/^(answers|counts) sha256 .+\n/gm, ""));
   }
   const r = report(dir);
   assert.equal(r.exit, 2, r.json.gated?.reading);
   has(r.json.refused, "bare run ID");
+  for (const file of ["verify/starts.txt", "verify.log"])
+    put(file, readFileSync(join(dir, file), "utf8").replace("starts " + runId, "starts:" + runId));
+  refusedMarker(dir, "verify/starts.txt");
+  for (const file of ["verify/starts.txt", "verify.log"]) rmSync(join(dir, file));
+  refusedMarker(dir, "handoff.json");
 });
 
 test("each sealed marker alone contradicts a historical bare GET, but its old handoffs do not", () => {
@@ -1600,15 +1698,21 @@ test("each sealed marker alone contradicts a historical bare GET, but its old ha
   for (const [file, marker] of [
     ...["verify/starts.txt", "verify.log"].map(file => [file, starts + `starts ${id} ${old.diff} sha256 ${old.diff} ${old.bodies}\n`]),
     ["host.txt", `run ${id}\n`], ["progress.log", progress(dir, id)],
+    ["host.txt", `run:${id}\n`], ["progress.log", `== run:${id}\n`],
     [verify, handoff({ verification: `${id} ${old.diff} base-p${P.at(-1)} ${old.bodies}` })],
     [placed, handoff({ placement: old.diff })], [placed, handoff({ wire: answerProof(EXAMPLE.workloads[0]) })],
     [placed, handoff({ repeat: [[old.diff], [old.diff]] })],
+    [verify, "\uFEFF" + handoff({})], [placed, "{"], [placed, "null"], [placed, "{}"],
+    [placed, handoff({ wire: null })],
+    ["verify/starts.txt", starts + "starts:" + id + "\n"], ["verify.log", "starts:" + id + "\n"],
   ]) {
     const previous = existsSync(join(dir, file)) ? readFileSync(join(dir, file)) : null;
     put(file, marker);
     const r = report(dir);
     assert.equal(r.exit, 2, file);
     has(r.json.refused, "bare run ID");
+    const digest = recompute(dir);
+    assert.deepEqual([digest.status, digest.stdout], [2, ""]);
     if (previous) put(file, previous); else rmSync(join(dir, file));
   }
   assert.deepEqual(report(dir), before);

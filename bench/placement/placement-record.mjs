@@ -15,7 +15,10 @@ export function unexpectedPlacements(dir, count) {
 export function binaryDigests(dir, { recordText } = strict) {
   const shas = new Map();
   for (const line of recordText(join(dir, "sha256.txt")).trim().split("\n")) {
+    if (recordText === strict.recordText && !/^\S+ [0-9a-f]{64} \d+ bytes$/.test(line))
+      throw new Error("malformed binary digest in sha256.txt");
     const [name, sha] = line.split(" ");
+    if (shas.has(name)) throw new Error(`duplicate binary name in sha256.txt: ${name}`);
     shas.set(name, sha);
   }
   return shas;

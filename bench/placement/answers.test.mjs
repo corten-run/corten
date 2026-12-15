@@ -649,6 +649,10 @@ test("a switch ends the HTTP blocks, even when curl puts a second response in th
     assert.throws(() => finalBlock(framed(field)), /framing/);
   assert.throws(() => finalBlock(head, { wire: true }), /switch/);
   assert.throws(() => finalBlock(head, { status: 200 }), /planned status/);
+  for (const opaque of ["HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nnot a field\r\n\r\n", "HTTP/1.1 200\r\nX: \0\r\n\r\n"]) {
+    assert.equal(finalBlock(head, { body: Buffer.from(opaque) }).code, "101");
+    assert.throws(() => finalBlock(head, { body: Buffer.from(opaque + "HTTP/1.1 200\r\nX: ok\r\n\r\n") }), /switch/);
+  }
   for (const extra of [head, hints, "HTTP/1.0 200\r\n\r\n"]) {
     assert.throws(() => finalBlock(head + extra), Refusal);
     assert.throws(() => comparisonBytes(Buffer.from(head), Buffer.from(extra), []), /switch/);
@@ -1003,6 +1007,50 @@ function sealed({ outcome = "same", diff = "", bodies = `body 4 bytes as receive
   writeFileSync(join(dir, "handoff.json"), seal);
   return { dir, log: `answers: same\nturns: plain: handoff sha256 ${sha256(seal)}\n` };
 }
+
+function verifyStandalone(dir, seal) {
+  const log = join(dir, "turns.log");
+  writeFileSync(log, "turns: plain: handoff sha256 " + seal + "\n");
+  writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+  return spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify", dir, log, "turns: plain"], { encoding: "utf8" });
+}
+
+test("standalone verified requires one final status across all three captures without a plan", LINUX, async t => {
+  const s = await raw("HTTP/1.1 200 OK\r\n");
+  t.after(s.close);
+  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir });
+  assert.equal(verifyStandalone(dir, seal).status, 0);
+  for (const name of ["A-again", "B", "A"]) {
+    const file = join(dir, name + ".raw-headers"), saved = readFileSync(file, "latin1");
+    writeFileSync(file, saved.replace("200 OK", "503 Busy"));
+    const result = verifyStandalone(dir, seal);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /status/);
+    writeFileSync(file, saved);
+  }
+});
+
+test("ordinary 304 transfer coding is checked on capture, comparison and standalone replay", LINUX, async t => {
+  const head = (version, coding) => "HTTP/" + version + " 304 Not Modified\r\nTransfer-Encoding: " + coding + "\r\n\r\n";
+  const good = head("1.1", "chunked"), s = await responding(good);
+  t.after(s.close);
+  const dir = fresh(), { seal } = await compared([s.port, s.port], { dir, status: 304 });
+  assert.equal(verifyStandalone(dir, seal).status, 0);
+  const handoff = JSON.parse(readFileSync(join(dir, "handoff.json")));
+  for (const bad of [head("1.0", "chunked"), head("1.1", "???")]) {
+    const other = await responding(bad);
+    t.after(other.close);
+    await refused(capture(other.port, "/", [], join(fresh(), "bad")), "transfer coding");
+    await refused(compared([other.port, other.port], { status: 304 }), "transfer coding");
+    writeFileSync(join(dir, "B.raw-headers"), bad);
+    handoff.headers304[2] = sha256(bad);
+    const bytes = JSON.stringify(handoff) + "\n";
+    writeFileSync(join(dir, "handoff.json"), bytes);
+    const result = verifyStandalone(dir, sha256(bytes));
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /transfer coding/);
+  }
+});
 
 test("standalone verified requires repeat even without a verification pair", () => {
   const { dir, log } = sealed();

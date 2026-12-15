@@ -140,7 +140,10 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
-It checks the original keys across A's replies and within each batch. Standalone
+It checks the original keys across A's replies and within each batch. Even without
+a plan, standalone verification requires the same final status for every reply
+of A, A-again and B. Replay checks B's presence and framing, not its raw identity:
+the repeat digests cover A and A-again only. Standalone
 304 comparisons seal all three header dumps too, even without a resolved plan.
 For a 304 with repeat proof, all three saved body files must exist and be empty.
 The run ID selects the format. New runs use `sealed-v2-`: every verification
@@ -157,7 +160,10 @@ JSON string is data, not a leading BOM.
 files happen to remain. Apart from checking generation markers and run IDs
 against one another to detect downgrades, bare IDs and `sealed-v1-` replay
 as on [main at fe86a7594f](https://github.com/corten-run/corten/commit/fe86a7594ff4608433e8be10a6b515c72d15d45e),
-gaps included. Only masked wire or sealed GET starts are rechecked there.
+gaps included. Legacy run IDs are trimmed; v2 requires the exact ID and one LF.
+A retained handoff, start record or placement receipt must parse, even when
+the run ID is bare. Duplicate binary names in `sha256.txt` are refused.
+Only masked wire or sealed GET start captures are rechecked on legacy replay.
 A v1 GET seal covers headers alone. Legacy replay neither proves raw repeat
 equality nor applies v2's text, framing, final-response or switch checks,
 even when old captures are still present. Only v2 gives the guarantees below.
@@ -181,7 +187,8 @@ Ordinary GETs may be close-delimited. Only HTTP/1.1 permits chunked responses,
 and only a chunked GET may have trailer fields after the block. Curl saves its body
 decoded; where a length is given it must match the saved bytes. A 204 has no
 body or framing. An ordinary GET's 304 has no body, but may describe the
-representation's length. The stricter framing rule above applies to exact 304s.
+representation's length or, in HTTP/1.1, its chunked transfer coding.
+The stricter framing rule above applies to exact 304s.
 Both exact 304 starts must have empty bodies and pass the capture checks.
 Every v2 handoff requires both the raw headers and the body file for every
 reply of A, A-again and B, even when the body is empty.
@@ -359,7 +366,8 @@ space outside the checkout.
    [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
    because a commit holds it (such as the probe's source) is listed with how to restore it.
    `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
-   same files.
+   same files. An incomplete or refused replay never replaces an existing
+   `report.json`: its run identity is evidence for the next read.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
 "no placement is rerun, replaced or dropped for its result" goes further than a script can see:
@@ -840,8 +848,9 @@ those digests.
     The declarative request form refuses these connection headers and requires a final status
     that allows HTTP content, so it rejects 101. Curl can record status 101
     and the bytes that follow. Fresh capture and v2 replay refuse another HTTP
-    response block after the 101, even inside the switched stream, and a second
-    HTTP/1.x status line at the start of the saved body. Otherwise those bytes are opaque: v2 compares them between starts
+    response block after the 101, even inside the switched stream: a status line,
+    well-formed fields and a terminating blank line. Otherwise those bytes are opaque:
+    v2 compares them between starts
     and between A and A-again, but does not validate WebSocket frames. It does not prove
     one connection per request under load. `wrk` supplies no count of
     requests per actual connection. In the measured trial with `wrk` 4.1.0 and the

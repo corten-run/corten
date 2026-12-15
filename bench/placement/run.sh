@@ -220,7 +220,6 @@ while read -r seq c i; do
     if one "$c" "$i" "$RES/$c/$name" "$seq" >>"$RES/run.log" 2>&1 </dev/null; then say "$seq $c $name ok $(date -u +%T)"; else say "$seq $c $name FAILED $(date -u +%T)"; tail -15 "$RES/run.log"; FAILED="$FAILED $c:$name"; fi
 done <"$RES/schedule.txt"
 say "failed (their comparison has no bound; nothing is run again):${FAILED:- none}"
-rm -f "$RES/report.json"
 node "$KIT/report.mjs" "$RES" >"$RES/report.md" 2>"$RES/report.err"
 rc=$?
 case $rc in
