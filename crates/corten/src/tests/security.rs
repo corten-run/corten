@@ -533,15 +533,12 @@ pub(super) async fn inline_default_page(req: Req) -> HtmlResult {
 }
 
 #[tokio::test]
-async fn the_csp_allows_the_import_map_by_hash_and_a_nonce_only_when_the_shell_asks() {
+async fn the_csp_allows_no_inline_script_and_a_nonce_only_when_the_shell_asks() {
     let (_, headers, body) = call(app(routes(), None), "GET", None).await;
     let csp = headers["content-security-policy"].to_str().unwrap();
-    let import_map = crate::security::hash_source(&crate::import_map(crate::script::Runtime::Whole, None, None, &[]));
-    assert!(csp.contains(&format!("script-src 'self' {import_map};")) && !csp.contains("nonce"), "{csp}");
-    assert!(body.contains(&format!(
-        r#"<script type="importmap">{}</script>"#,
-        crate::import_map(crate::script::Runtime::Whole, None, None, &[])
-    )));
+    // The page has no inline script for the policy to allow: scripts import Corten's modules by URL.
+    assert!(csp.contains("script-src 'self';") && !csp.contains("nonce"), "{csp}");
+    assert!(!body.contains("importmap") && !body.contains("<script>"), "{body}");
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
     let (_, again, same) = call(app(routes(), None), "GET", None).await;
@@ -2323,7 +2320,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
     let (mut given, mut left) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
-        let applied = Applied::new(policy, "", &[("/walled", &area)]);
+        let applied = Applied::new(policy, &[("/walled", &area)]);
         let (walled, _) = applied.csp_for("/walled/text");
         assert!(!Arc::ptr_eq(&walled, &applied.csp), "{name}: the area has a policy of its own");
         let scopes = [
@@ -2428,7 +2425,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
 
     let mut policies = WirePolicies::default();
     let mut answer = |policy| {
-        let applied = Applied::new(policy, "", &[]);
+        let applied = Applied::new(policy, &[]);
         let lines = Lines::from(&applied.lines(&applied.csp, false));
         let wire = Wire::of(&lines, &mut policies).unwrap();
         let mut res = "original".into_response();
@@ -2875,7 +2872,7 @@ async fn a_native_page_s_policy_is_the_public_routers_even_through_an_outer_laye
 /// as it was.
 #[test]
 fn only_a_page_s_own_document_defers_its_lines() {
-    use crate::security::{Applied, Documents, NonceSlot, StyleBlock, Wire, WirePolicies};
+    use crate::security::{Applied, NonceSlot, StyleBlock, Wire, WirePolicies};
     let page = || {
         let mut res = crate::page::html_response(
             StatusCode::OK,
@@ -2889,9 +2886,8 @@ fn only_a_page_s_own_document_defers_its_lines() {
     let mut policies = WirePolicies::default();
     let mut refused = 0;
     for (name, policy, _) in lines_policies() {
-        let applied = Applied::new(policy, "", &[]);
+        let applied = Applied::new(policy, &[]);
         let run = Wire::document(&applied, &applied.csp, &mut policies).expect(name);
-        let runs = Documents { whole: run, handlers: None };
         let slot = NonceSlot::new(7, false);
         // The lines are the two stages' own, in their order.
         let mut each = page();
@@ -2907,7 +2903,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert_eq!(policies.get(run).as_bytes(), added, "{name}");
         let mut res = page();
         res.headers_mut().insert(header::CONTENT_LANGUAGE, http::HeaderValue::from_static("fr"));
-        assert!(applied.defer_document(&mut res, Some(&slot), runs), "{name}");
+        assert!(applied.defer_document(&mut res, Some(&slot), run), "{name}");
         assert_eq!(res.body().policy(), Some(run), "{name}");
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
         let taken = NonceSlot::new(7, false);
@@ -2943,7 +2939,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
         ];
         let mut check = |said: &str, res: &mut Response, nonce: Option<&NonceSlot>| {
             let (lines, marks) = (lines_of(res.headers()), res.extensions().len());
-            assert!(!applied.defer_document(res, nonce, runs), "{name}: {said}");
+            assert!(!applied.defer_document(res, nonce, run), "{name}: {said}");
             assert_eq!(lines_of(res.headers()), lines, "{name}: {said}");
             assert_eq!(res.extensions().len(), marks, "{name}: {said}");
             assert!(res.body().policy().is_none(), "{name}: {said}");
@@ -2956,9 +2952,6 @@ fn only_a_page_s_own_document_defers_its_lines() {
         }
         check("no nonce slot", &mut page(), None);
         check("a nonce taken", &mut page(), Some(&taken));
-        let handlers = NonceSlot::new(7, false);
-        handlers.set_handlers();
-        check("the handlers runtime, with no lines made for it", &mut page(), Some(&handlers));
     }
     assert!(refused > 100, "{refused}");
 }
@@ -3163,7 +3156,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
     let (mut tagged, mut untagged) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
-        let applied = Applied::new(policy, "", &[("/walled", &area)]);
+        let applied = Applied::new(policy, &[("/walled", &area)]);
         let (walled, _) = applied.csp_for("/walled/text");
         let scopes = [
             ("the app's pages and Corten's own routes", &*applied.csp, true),
@@ -3244,7 +3237,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
             lines.insert(name, value);
         },
     );
-    let applied = Applied::new(Policy::new(), "", &[]);
+    let applied = Applied::new(Policy::new(), &[]);
     let csp = &*applied.csp;
     let slot = NonceSlot::new(7, false);
     let plain = applied.lines(csp, true);

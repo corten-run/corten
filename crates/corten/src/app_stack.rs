@@ -19,7 +19,7 @@
 //! 26 to 29 (`crate::route::Lane`).
 
 use super::{At, Layer, PlannedRead, ReadPlans, Scope, Steps};
-use crate::security::{Deferral, Documents, HostCheck, Lines, PolicyIndex, Wire, WirePolicies};
+use crate::security::{Deferral, HostCheck, Lines, PolicyIndex, Wire, WirePolicies};
 use std::sync::Arc;
 
 /// What every stack of one router starts from, the same for each of its routes: the policy's part
@@ -207,12 +207,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             Some(_) if named => None,
             Some(_) => Wire::of(&scope.lines, policies).map(Deferral::Api),
             // A page scope's documents, not Corten's own routes, outside `corten dev`.
-            None if !scope.own && !base.dev => Wire::document(&layer.policy, &scope.csp, policies).map(|whole| {
-                // And a document that loads the handlers runtime, under the policy made for it.
-                let handlers =
-                    scope.csp.has_handlers().then(|| Wire::document(&layer.policy, scope.csp.for_handlers(), policies));
-                Deferral::Document(Documents { whole, handlers: handlers.flatten() })
-            }),
+            None if !scope.own && !base.dev => Wire::document(&layer.policy, &scope.csp, policies).map(Deferral::Document),
             None => None,
         };
         Stack {

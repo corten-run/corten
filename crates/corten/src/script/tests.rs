@@ -2285,6 +2285,13 @@ fn a_view_number_javascript_cannot_hold_exactly_stops_debug_builds() {
     Order { id: u64::MAX }.to_html();
 }
 
+/// The whole URL in `body` that ends with `end`, from the quote before it.
+fn url_in<'a>(body: &'a str, end: &str) -> &'a str {
+    let at = body.find(&format!("{end}\"")).unwrap_or_else(|| panic!("no URL ending {end} in {body}")) + end.len();
+    let start = body[..at].rfind('"').expect("a quoted URL") + 1;
+    &body[start..at]
+}
+
 #[tokio::test]
 async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_for_one_that_imports_them() {
     use crate::body::Body;
@@ -2305,8 +2312,9 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
             }),
         );
     let body = get_page(crate::App::new(Routes::from(handlers)).components(&[LineItem, Badge]).router()).await;
-    let views = body.split_once(r#""corten/views":""#).expect("the import map maps corten/views").1.split_once('"').unwrap().0;
-    assert!(views.ends_with("/views.js"), "{body}");
+    // No import map names the views: their URL is beside the scripts', which carry the assets' version.
+    assert!(!body.contains("importmap"), "{body}");
+    let views = format!("{}views.js", url_in(&body, "scripts/line_item.js").trim_end_matches("scripts/line_item.js"));
     // Its module does not import the views, so the page does not fetch them.
     assert!(!body.contains(&format!(r#"<link rel="modulepreload" href="{views}">"#)), "{body}");
     // The handler module is a module script of the page, and hands its exports to the runtime as it runs.
@@ -2324,11 +2332,15 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
         source.lines().position(|l| l.starts_with("export function confirm")),
         file.lines().position(|l| l.starts_with("export function confirm"))
     );
+    // The lines import the runtime by its URL.
     assert!(
-        source.ends_with(concat!(
-            "import \"corten\";\n",
-            "import * as __corten_self from \"./line_item.js\";\n",
-            "document.dispatchEvent(new CustomEvent(\"corten:module\", { detail: { name: \"line_item\", url: import.meta.url, exports: __corten_self } }));\n"
+        source.ends_with(&format!(
+            concat!(
+                "import \"{}\";\n",
+                "import * as __corten_self from \"./line_item.js\";\n",
+                "document.dispatchEvent(new CustomEvent(\"corten:module\", {{ detail: {{ name: \"line_item\", url: import.meta.url, exports: __corten_self }} }}));\n"
+            ),
+            crate::runtime_path()
         )),
         "{source}"
     );
@@ -2340,7 +2352,7 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
 }
 
 /// A script that imports a typed event brings it: the app lists the script alone, and a page
-/// whose handlers are in it maps `corten/events` and fetches it with the script, not after it.
+/// whose handlers are in it fetches `corten/events` it with the script, not after it.
 #[tokio::test]
 async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it() {
     use crate::body::Body;
@@ -2358,7 +2370,7 @@ async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it
         get(|req: crate::Req| async move { crate::tests::TestPage::test_page(&req, "Stock", StockGrid { rows: &[("a", 1)] }) }),
     );
     let body = get_page(crate::App::new(Routes::from(grid)).components(&[js::COMPONENT]).router()).await;
-    let events = body.split_once(r#""corten/events":""#).expect("the import map maps corten/events").1.split_once('"').unwrap().0;
+    let events = url_in(&body, "/events.js");
     assert!(events.ends_with("/events.js"), "{body}");
     assert!(body.contains(&format!(r#"<link rel="modulepreload" href="{events}">"#)), "{body}");
     let app = crate::App::new(Routes::new()).components(&[js::COMPONENT]).router();
@@ -2382,8 +2394,8 @@ fn KeyPause() -> impl Render {
     html! { <button on:document:keydown={js::press(event, target)}>"Pause"</button> }
 }
 
-/// `corten/keys` is served only to an app with a script that imports it: the import map names it
-/// then, and a page whose handlers are in that script fetches it with the script, not after it.
+/// `corten/keys` is served only to an app with a script that imports it, which imports it by URL,
+/// and a page whose handlers are in that script fetches it with the script, not after it.
 #[tokio::test]
 async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_with_it() {
     use crate::body::Body;
@@ -2408,7 +2420,7 @@ async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_wit
     };
     let app = || crate::App::new(Routes::from(routes())).components(&[KeyPause, LineItem]).router();
     let body = fetch(app(), "/".into()).await;
-    let keys = body.split_once(r#""corten/keys":""#).expect("the import map maps corten/keys").1.split_once('"').unwrap().0;
+    let keys = url_in(&body, "/scripts/corten-keys.js");
     assert!(keys.ends_with("/scripts/corten-keys.js"), "{body}");
     let pause = keys.replace("/corten-keys.js", "/key_pause.js");
     assert!(
@@ -2660,8 +2672,7 @@ async fn a_page_loads_the_runtime_its_document_says() {
             (csp, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
         }
     };
-    let map_of =
-        |body: &str| body.split(r#"<script type="importmap">"#).nth(1).unwrap().split("</script>").next().unwrap().to_string();
+    let mut policies = Vec::new();
     for (uri, runtime) in [("/tally", Runtime::Handlers), ("/whole", Runtime::Whole)] {
         let (csp, body) = fetch(uri, false).await;
         let (loads, other) = match runtime {
@@ -2670,12 +2681,13 @@ async fn a_page_loads_the_runtime_its_document_says() {
         };
         assert!(body.contains(&format!(r#"<script type="module" src="{loads}"></script>"#)), "{uri}: {body}");
         assert!(!body.contains(other), "{uri} never names the other build: {body}");
-        let map = map_of(&body);
-        assert!(map.starts_with(&format!(r#"{{"imports":{{"corten":"{loads}""#)), "{uri}: {map}");
-        assert!(csp.contains(&crate::security::hash_source(&map)), "{uri}: the CSP allows its import map: {csp}");
-        let other_map = map.replace(loads, other);
-        assert!(!csp.contains(&crate::security::hash_source(&other_map)), "{uri}: and not the other one: {csp}");
+        // Its scripts are the ones linked to the runtime it loads.
+        let handlers_dir = format!("/{}scripts/", crate::assets::HANDLERS_DIR);
+        assert_eq!(body.contains(&format!("{handlers_dir}tally.js")), runtime == Runtime::Handlers, "{uri}: {body}");
+        policies.push(csp.split("'nonce-").next().unwrap().to_string());
     }
+    // Neither has an inline script, so both have the same policy.
+    assert_eq!(policies[0], policies[1]);
     // A swap names no runtime: the document it is drawn into keeps the one it loaded.
     let (_, swap) = fetch("/tally", true).await;
     assert!(!swap.contains("/corten/"), "{swap}");

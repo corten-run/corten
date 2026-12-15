@@ -3886,7 +3886,8 @@ if (devStart) {
   });
   // A failed load is the browser's own error, which names the URL: a message of the runtime's
   // would be bytes every production page carries.
-  const checks = "/corten/dev.js";
+  // The handlers runtime's are linked to it, so the page loads one runtime.
+  const checks = FULL ? "/corten/dev.js" : "/corten/handlers-dev.js";
   import(checks);
 }
 

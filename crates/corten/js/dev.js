@@ -416,6 +416,16 @@ function wholeOnly(root) {
   }
 }
 
+// And a script of the page's own linked to the whole runtime, which would load it beside the other.
+if (HANDLERS) {
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (!/^\/corten\/[^/]+\/corten\.js$/.test(new URL(entry.name).pathname)) continue;
+      console.error(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}): load the scripts Corten links to the handlers runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
+    }
+  }).observe({ type: "resource", buffered: true });
+}
+
 /** @param {Element} root */
 function checkAll(root) {
   check(root);

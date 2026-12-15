@@ -908,8 +908,6 @@ pub(crate) struct Entry {
     names: u16,
     cache: crate::cache::Typed,
     style: Option<crate::security::StyleBlock>,
-    /// It loads the handlers runtime ([`crate::security::NonceSlot::handlers`]).
-    handlers: bool,
     body: Bytes,
     /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
     tags: OnceLock<Box<Tags>>,
@@ -1302,7 +1300,6 @@ impl Answers {
 /// nothing about who is asking, for the whole document where the route answers a page, read
 /// as the handler would see it after the app's middleware.
 pub(crate) struct Asked<'a> {
-    req: &'a Request,
     answers: &'a Answers,
     signal: &'a crate::Signal,
     at: &'a PathAndQuery,
@@ -1438,7 +1435,7 @@ impl<'a> Asked<'a> {
             return Err(if TELL { Some(Verdict::Rewritten) } else { None });
         }
         let hash = answers.0.keys.hash_one(at.as_str());
-        Ok(Asked { req, answers, signal, at, hash, host, language, data })
+        Ok(Asked { answers, signal, at, hash, host, language, data })
     }
 
     /// The kept answer for this request, as its handler gave it, with its age.
@@ -1459,12 +1456,6 @@ impl<'a> Asked<'a> {
         let extensions = res.extensions_mut();
         if let Some(style) = &entry.style {
             extensions.insert(style.clone());
-        }
-        // A page that loads the handlers runtime has the policy made for it, as when it was made.
-        if entry.handlers {
-            if let Some(slot) = self.req.extensions().get::<crate::security::NonceSlot>() {
-                slot.set_handlers();
-            }
         }
         extensions.insert(Kept(entry));
         Some(res)
@@ -1569,7 +1560,6 @@ impl Missed {
             language = true;
         }
         let style = res.extensions().get::<crate::security::StyleBlock>().cloned();
-        let handlers = self.nonce.as_ref().is_some_and(crate::security::NonceSlot::handlers);
         // Only what is put back on a kept answer: a mark this does not know is not replayed.
         let known = 2 + usize::from(style.is_some());
         if res.status() != StatusCode::OK {
@@ -1674,7 +1664,6 @@ impl Missed {
             names: parts.headers.keys_len() as u16,
             cache,
             style,
-            handlers,
             body: body.clone(),
             tags: OnceLock::new(),
             #[cfg(feature = "compress-rust")]
@@ -2169,7 +2158,6 @@ mod tests {
             names: 0,
             cache: crate::cache::Typed::for_test(),
             style: None,
-            handlers: false,
             body: Bytes::from(vec![b'x'; body]),
             tags: OnceLock::new(),
             #[cfg(feature = "compress-rust")]

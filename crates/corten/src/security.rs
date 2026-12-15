@@ -5,8 +5,8 @@
 //! let app = App::new(routes).policy(corten::security::Policy::new().script_src("https://js.stripe.com"));
 //! ```
 //!
-//! Corten's own inline tag (the import map) is the same on every page of a deploy, so the CSP
-//! allows it by its SHA-256 hash. [`crate::Req::nonce`] gives the layout a nonce for any
+//! Corten writes no inline script of its own (its scripts import its modules by URL, with no
+//! import map), so `script-src` is `'self'` and the hosts the app adds. [`crate::Req::nonce`] gives the layout a nonce for any
 //! inline script the app adds. Nothing else inline runs, so an HTML injection cannot execute
 //! script even if a template escapes wrongly.
 //!
@@ -91,16 +91,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Nonce {
 /// has one; it also carries what the page's area policy adds to its shell key, found with its CSP,
 /// and whether that CSP lets scripts load from other origins ([`Sources::script_loads`]).
 #[derive(Clone, Default)]
-pub(crate) struct NonceSlot(Arc<Slot>, pub(crate) u64, pub(crate) bool);
-
-/// What the request's page sets as it renders, for the headers its answer gets.
-#[derive(Default)]
-pub(crate) struct Slot {
-    nonce: OnceLock<Nonce>,
-    /// The page loads the handlers runtime (`<Corten handlers />`), so its CSP is the one made for
-    /// that runtime's import map ([`Csp::for_handlers`]).
-    handlers: std::sync::atomic::AtomicBool,
-}
+pub(crate) struct NonceSlot(Arc<OnceLock<Nonce>>, pub(crate) u64, pub(crate) bool);
 
 impl NonceSlot {
     /// A page's slot, with what its area's policy adds to its shell key (0 for the app's), and
@@ -110,23 +101,11 @@ impl NonceSlot {
     }
 
     pub fn get(&self) -> &Nonce {
-        self.0.nonce.get_or_init(Nonce::generate)
+        self.0.get_or_init(Nonce::generate)
     }
 
     pub fn taken(&self) -> Option<&Nonce> {
-        self.0.nonce.get()
-    }
-
-    /// The request's page loads the handlers runtime: said by the page as it renders, and by a
-    /// kept answer of one as it is given again.
-    pub fn set_handlers(&self) {
-        self.0.handlers.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// Whether the request's page loads the handlers runtime.
-    #[inline]
-    pub fn handlers(&self) -> bool {
-        self.0.handlers.load(std::sync::atomic::Ordering::Relaxed)
+        self.0.get()
     }
 }
 
@@ -540,18 +519,19 @@ impl Policy {
 
     /// The CSP header value for one nonce.
     pub fn csp(&self, nonce: &str) -> String {
-        self.csp_with(Some(nonce), &crate::import_map(crate::script::Runtime::Whole, None, None, &[]))
+        self.csp_with(Some(nonce))
     }
 
-    /// The CSP, with `'nonce-...'` sources only when there is a nonce. `import_map` is the text of
-    /// the page's import map, allowed by its hash.
-    fn csp_with(&self, nonce: Option<&str>, import_map: &str) -> String {
+    /// The CSP, with `'nonce-...'` sources only when there is a nonce. Corten's own pages have no
+    /// inline script but the `default` Trusted Types policy of an app whose scripts load from
+    /// other hosts, allowed by its hash: scripts import Corten's modules by URL
+    /// ([`crate::script::link`]), so there is no import map.
+    fn csp_with(&self, nonce: Option<&str>) -> String {
         let list = |extra: &[String]| extra.iter().fold(String::new(), |acc, s| acc + " " + s);
         let nonce = nonce.map_or_else(String::new, |n| format!(" 'nonce-{n}'"));
-        let import_map = hash_source(import_map);
         let s = &self.sources;
         let mut csp = format!(
-            "default-src 'self'; script-src 'self' {import_map}{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
+            "default-src 'self'; script-src 'self'{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
              connect-src 'self'{}; font-src 'self'{}; frame-src {}; object-src 'none'; base-uri 'self'; form-action 'self'{}; \
              frame-ancestors {}; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; \
              trusted-types corten{}{}",
@@ -1137,10 +1117,6 @@ pub(crate) struct Applied {
 pub(crate) struct Csp {
     parts: Vec<String>,
     without_nonce: HeaderValue,
-    /// The same policy for a page that loads the handlers runtime ([`NonceSlot::handlers`]), made
-    /// once here: its import map maps `corten` there, so it allows that map's hash in place of this
-    /// one's. None in that policy itself.
-    handlers: Option<Box<Csp>>,
     /// Where a style block's hash is written: the end of `style-src 'self'` in `without_nonce`,
     /// and the part of `parts` that holds it with the offset of its end there.
     style_at: (usize, usize, usize),
@@ -1168,16 +1144,9 @@ pub(crate) struct Csp {
 }
 
 impl Csp {
-    fn new(policy: &Policy, import_map: &str) -> Self {
-        // The same map with `corten` at the handlers runtime ([`crate::import_map`] writes it first).
-        let handlers_map = import_map.replacen(crate::runtime_path(), crate::handlers_path(), 1);
-        let handlers = (handlers_map != import_map).then(|| Box::new(Csp::one(policy, &handlers_map, None)));
-        Csp::one(policy, import_map, handlers)
-    }
-
-    fn one(policy: &Policy, import_map: &str, handlers: Option<Box<Csp>>) -> Self {
-        let parts: Vec<String> = policy.csp_with(Some("\0"), import_map).split('\0').map(str::to_string).collect();
-        let text = policy.csp_with(None, import_map);
+    fn new(policy: &Policy) -> Self {
+        let parts: Vec<String> = policy.csp_with(Some("\0")).split('\0').map(str::to_string).collect();
+        let text = policy.csp_with(None);
         let at = text.find(STYLE_AT).expect("every policy writes style-src 'self'") + STYLE_AT.len();
         let (part, offset) = parts
             .iter()
@@ -1188,7 +1157,6 @@ impl Csp {
         Csp {
             parts,
             without_nonce,
-            handlers,
             style_at: (at, part, offset),
             opener: policy.sources.opener.header(),
             referrer: policy.sources.referrer,
@@ -1238,17 +1206,6 @@ impl Csp {
             }
         }
         HeaderValue::try_from(text).ok()
-    }
-
-    /// The policy of a page that loads the handlers runtime ([`NonceSlot::handlers`]): this one,
-    /// with that page's import map allowed in place of the whole runtime's.
-    pub(crate) fn for_handlers(&self) -> &Csp {
-        self.handlers.as_deref().unwrap_or(self)
-    }
-
-    /// Whether it has a policy of its own for the handlers runtime ([`Csp::for_handlers`]).
-    pub(crate) fn has_handlers(&self) -> bool {
-        self.handlers.is_some()
     }
 }
 
@@ -1436,17 +1393,7 @@ pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 #[derive(Clone)]
 pub(crate) enum Deferral {
     Api(Wire),
-    /// A document's lines, and those of a document that loads the handlers runtime
-    /// ([`Csp::for_handlers`]) when the scope's policy has one.
-    Document(Documents),
-}
-
-/// A page scope's compiled document lines: under its CSP, and under the same CSP made for the
-/// handlers runtime's import map.
-#[derive(Clone, Copy)]
-pub(crate) struct Documents {
-    pub(crate) whole: PolicyIndex,
-    pub(crate) handlers: Option<PolicyIndex>,
+    Document(PolicyIndex),
 }
 
 impl Deferral {
@@ -1459,9 +1406,9 @@ impl Deferral {
     }
 
     #[inline]
-    pub(crate) fn document(&self) -> Option<Documents> {
+    pub(crate) fn document(&self) -> Option<PolicyIndex> {
         match self {
-            Deferral::Document(runs) => Some(*runs),
+            Deferral::Document(run) => Some(*run),
             Deferral::Api(_) => None,
         }
     }
@@ -1533,11 +1480,10 @@ impl Wire {
 }
 
 impl Applied {
-    /// `import_map` is the text of the app's import map, allowed by its hash. `areas` are the
-    /// prefixes of the areas that add to the policy, with what each adds: a page in one gets the
-    /// app's sources, then those of each such area it is under, outermost first.
-    pub fn new(policy: Policy, import_map: &str, areas: &[(&'static str, &Sources)]) -> Self {
-        let csp = Csp::new(&policy, import_map);
+    /// `areas` are the prefixes of the areas that add to the policy, with what each adds: a page
+    /// in one gets the app's sources, then those of each such area it is under, outermost first.
+    pub fn new(policy: Policy, areas: &[(&'static str, &Sources)]) -> Self {
+        let csp = Csp::new(&policy);
         let mut placed: Vec<(&'static str, Arc<Csp>, u64)> = areas
             .iter()
             .filter_map(|&(prefix, _)| {
@@ -1547,7 +1493,7 @@ impl Applied {
                 for (_, sources) in outer {
                     merged.sources.add(sources);
                 }
-                let area = Csp::new(&merged, import_map);
+                let area = Csp::new(&merged);
                 // An area that adds nothing the app lacks keeps the app's policy and shell key.
                 if area.without_nonce == csp.without_nonce
                     && area.opener == csp.opener
@@ -1645,9 +1591,6 @@ impl Applied {
     /// answer has a `Vary` already, as the app's last stage found when it settled the language
     /// (`crate::page::vary_on_language`).
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
-        // A page that loads the handlers runtime has its import map allowed in place of the whole
-        // runtime's: the same policy, made for it at startup.
-        let csp = if nonce.is_some_and(NonceSlot::handlers) { csp.for_handlers() } else { csp };
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
         let headers = res.headers_mut();
@@ -1775,7 +1718,7 @@ impl Applied {
             return false;
         }
         if let Some(slot) = nonce {
-            if slot.taken().is_some() || slot.handlers() || res.extensions().get::<StyleBlock>().is_some() {
+            if slot.taken().is_some() || res.extensions().get::<StyleBlock>().is_some() {
                 return false;
             }
             // What `document` adds to: a document, and a worker's script.
@@ -1815,20 +1758,10 @@ impl Applied {
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
     /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
-    /// not. The caller refuses a marked answer first, as this does. A document that loads the
-    /// handlers runtime takes the lines made for it ([`Documents::handlers`]).
+    /// not. The caller refuses a marked answer first, as this does.
     #[inline(never)]
-    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, runs: Documents) -> bool {
-        let Some(slot) = nonce.filter(|slot| slot.taken().is_none()) else { return false };
-        let run = if slot.handlers() {
-            match runs.handlers {
-                Some(run) => run,
-                None => return false,
-            }
-        } else {
-            runs.whole
-        };
-        if !res.extensions().is_empty() {
+    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
+        if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
             return false;
         }
         let mut fields = res.headers().iter();
@@ -4145,7 +4078,7 @@ mod tests {
 
     #[test]
     fn a_style_block_s_hash_joins_style_src_with_or_without_a_nonce() {
-        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"), "{}");
+        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"));
         let plain = csp.with_style(None, "'sha256-X'").unwrap();
         let plain = plain.to_str().unwrap();
         assert!(plain.contains("; style-src 'self' 'sha256-X' https://fonts.example; img-src"), "{plain}");
@@ -4612,13 +4545,13 @@ mod tests {
     #[test]
     fn csp_carries_the_nonce_and_extra_sources() {
         let csp = Policy::new().script_src("https://js.stripe.com").frame_src("https://js.stripe.com").csp("abc");
-        let import_map = hash_source(&crate::import_map(crate::script::Runtime::Whole, None, None, &[]));
         // A host to load scripts from: the script that makes the `default` policy is allowed by hash.
         let loads = hash_source(SCRIPT_LOADS);
-        assert!(csp.contains(&format!("script-src 'self' {import_map} {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
+        assert!(csp.contains(&format!("script-src 'self' {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
         assert!(csp.contains("style-src 'self' 'nonce-abc';"));
-        let plain = Policy::new().csp_with(None, "{}");
-        assert!(plain.contains(&format!("script-src 'self' {};", hash_source("{}"))) && !plain.contains("nonce"), "{plain}");
+        // No inline script to allow: scripts import Corten's modules by URL.
+        let plain = Policy::new().csp_with(None);
+        assert!(plain.contains("script-src 'self';") && !plain.contains("nonce"), "{plain}");
         assert!(csp.contains("frame-src https://js.stripe.com;"));
         assert!(Policy::new().csp("x").contains("frame-src 'none';"));
         assert!(Policy::new().csp("x").contains("frame-ancestors 'none';"), "no one frames a page by default");

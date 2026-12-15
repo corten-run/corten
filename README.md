@@ -212,7 +212,7 @@ and JSDoc from its call. The script stays plain JavaScript.
   [#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)).
   Instead a page with no link or form says so, `<Corten handlers />`, and gets
   [a build with handlers and views alone](docs/guide/scripts.md#pages-that-use-only-handlers)
-  (3,714 bytes against 16,147 with Brotli 11, at `ef95e475e9`, which takes the keyed
+  (3,718 bytes against 16,147 with Brotli 11, at `ef95e475e9`, which takes the keyed
   js-framework-benchmark entry from 19.2 KB to 7.0 KB compressed); the compiler and `corten dev`
   check the page for what only the whole runtime acts on, and nothing is looked for as it is
   served ([Choice](docs/design.md#choice-runtime-per-page)).

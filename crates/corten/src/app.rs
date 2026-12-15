@@ -2032,9 +2032,18 @@ impl<M: Middleware> App<M> {
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
             // production page loads it. With the two runtime modules it imports, so it reads
-            // `data-on` and finds a form field as the runtime does.
+            // `data-on` and finds a form field as the runtime does. Its import of `corten` is the
+            // runtime's URL, as a page has no import map, so it shares the page's runtime; the
+            // handlers runtime loads the same checks linked to it.
+            static DEV_JS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+            let [dev_js, handlers_dev_js] = DEV_JS.get_or_init(|| {
+                let linked =
+                    |runtime: &str| crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| runtime.to_string()));
+                [linked(crate::runtime_path()), linked(crate::handlers_path())]
+            });
             for (path, source) in [
-                ("/corten/dev.js", crate::DEV_JS),
+                ("/corten/dev.js", dev_js.as_str()),
+                ("/corten/handlers-dev.js", handlers_dev_js.as_str()),
                 ("/corten/on.js", crate::DEV_ON_JS),
                 ("/corten/field.js", crate::DEV_FIELD_JS),
             ] {
@@ -2167,7 +2176,7 @@ impl<M: Middleware> App<M> {
         shared.https_only = policy.sends_hsts();
         let area_sources: Vec<_> =
             self.areas.iter().filter(|area| !area.sources.is_empty()).map(|area| (area.prefix, &area.sources)).collect();
-        let policy = Applied::new(policy, &shared.import_map, &area_sources);
+        let policy = Applied::new(policy, &area_sources);
 
         // The routes of the APIs and areas: each is under its prefix, which the compiler checked.
         let mut owned = Vec::with_capacity(self.apis.len() + self.areas.len());
@@ -5038,7 +5047,7 @@ mod tests {
         use crate::handler::Handler;
         use std::mem::{size_of, size_of_val};
 
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
         let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
         let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
         let (fields, varies) = ReadFields::new(&scopes.app.lines, crate::api::JSON).unwrap();
@@ -5137,7 +5146,7 @@ mod tests {
             area("/shop/desk", None, None, Sources::default().script_src("https://js.example")),
         ];
         let sources: Vec<_> = areas.iter().map(|area| (area.prefix, &area.sources)).collect();
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &sources);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &sources);
         #[derive(crate::Route)]
         #[route("/shop/api")]
         struct ShopApi;

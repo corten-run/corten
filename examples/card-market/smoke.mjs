@@ -1014,7 +1014,7 @@ try {
     await tab.goto(`${base}/items/item_5`);
     // The runtime and the page's handler modules are loaded.
     await tab.evaluate(async () => {
-      const { ready } = await import("corten");
+      const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       await ready;
     });
     await tab.goto(`${base}/robots.txt`);

@@ -1630,12 +1630,10 @@ pub(crate) struct Shared {
     pub error_page_language: bool,
     pub assets: Option<Arc<Assets>>,
     pub scripts_dir: String,
-    /// The import map's JSON: the runtime, the app's typed events and views.
-    pub import_map: String,
-    /// The import map and the runtime's script, as a document's head has them, for each build of
-    /// the runtime ([`crate::script::Runtime`], `Whole` first): made once, so a page picks one.
-    /// The handlers runtime's map has `corten` at [`crate::handlers_path`].
-    pub runtime_tags: [String; 2],
+    /// The scripts linked to the handlers runtime, for a page that loads it
+    /// ([`crate::script::Runtime::Handlers`]): the same scripts, with `corten` at
+    /// [`crate::handlers_path`].
+    pub handlers_scripts_dir: String,
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
@@ -1740,19 +1738,11 @@ impl Shared {
 
     fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
-        let events = assets.as_ref().and_then(|a| a.events());
-        let views = assets.as_ref().and_then(|a| a.views());
-        let imported = assets.as_ref().map(|a| a.imported()).unwrap_or_default();
-        let map = |runtime| crate::import_map(runtime, events.as_deref(), views.as_deref(), &imported);
-        let import_map = map(crate::script::Runtime::Whole);
-        // It differs only in the runtime's URL, which the runtime's version (hashed below) names.
-        let tags = |runtime: crate::script::Runtime, map: &str| {
-            format!(r#"<script type="importmap">{map}</script><script type="module" src="{}"></script>"#, runtime.path())
-        };
-        let runtime_tags = [
-            tags(crate::script::Runtime::Whole, &import_map),
-            tags(crate::script::Runtime::Handlers, &map(crate::script::Runtime::Handlers)),
-        ];
+        let handlers_scripts_dir = assets
+            .as_ref()
+            .map_or_else(|| format!("/assets/{}scripts/", crate::assets::HANDLERS_DIR), |a| a.handlers_scripts_dir().to_string());
+        // The scripts' links to Corten's modules are in their own text, so in the assets' version,
+        // which `scripts_dir` carries; the runtime's URL is its version.
         let mut hasher = std::hash::DefaultHasher::new();
         // No discriminator or substitute value: replicas that cannot read
         // their executable must still agree on the pre-build key.
@@ -1761,7 +1751,6 @@ impl Shared {
         }
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
-        import_map.hash(&mut hasher);
         head_extra.hash(&mut hasher);
         Shared {
             error_page,
@@ -1769,8 +1758,8 @@ impl Shared {
             finishing: Arc::default(),
             assets,
             scripts_dir,
-            import_map,
-            runtime_tags,
+            handlers_scripts_dir,
+
             head_extra,
             key_base: hasher.finish(),
             offline: None,
@@ -2494,9 +2483,8 @@ impl Req {
             return Err(Error::corten("corten: the document's <head> has no <Corten />"));
         };
         // A swap keeps the runtime the document loaded with.
-        let handlers = !swap && runtime == crate::script::Runtime::Handlers;
         #[cfg(debug_assertions)]
-        if handlers && self.shared.dev {
+        if !swap && runtime == crate::script::Runtime::Handlers && self.shared.dev {
             self.reaches_only_handlers(&out, &modules, &places)?;
         }
         #[cfg(debug_assertions)]
@@ -2563,12 +2551,6 @@ impl Req {
         }
         if !vars.is_empty() {
             res.extensions_mut().insert(crate::security::StyleBlock(crate::security::hash_source(&vars)));
-        }
-        // Its import map is the handlers runtime's, which the CSP made for it allows.
-        if handlers {
-            if let Some(slot) = &self.nonce {
-                slot.set_handlers();
-            }
         }
         // A form's submit key is new on every render, so this body's tag would never match.
         if drawing.drew() {
@@ -3027,10 +3009,10 @@ impl Req {
             events |= e;
             views |= v;
         }
-        if let Some(tag) = assets.events_tag().filter(|_| events) {
+        if let Some(tag) = assets.events_tag(crate::script::Runtime::Whole).filter(|_| events) {
             out.push_str(tag);
         }
-        if let Some(tag) = assets.views_tag().filter(|_| views) {
+        if let Some(tag) = assets.views_tag(crate::script::Runtime::Whole).filter(|_| views) {
             out.push_str(tag);
         }
     }
@@ -3131,10 +3113,13 @@ impl Req {
     }
 
     /// The tags Corten needs in `<head>` after the page's own: script settings, the shell key,
-    /// the app's configured tags, section stylesheets, the import map, the runtime and modules.
+    /// the app's configured tags, section stylesheets, the runtime and modules. There is no import
+    /// map: the scripts import Corten's modules by URL ([`crate::script::link`]), so a page that
+    /// loads the handlers runtime takes the scripts linked to it.
     fn head_tags(&self, modules: &[&'static str], key: &str, runtime: crate::script::Runtime, out: &mut String) {
+        let handlers = runtime == crate::script::Runtime::Handlers;
         out.push_str(r#"<meta name="corten-scripts" content=""#);
-        out.push_str(&self.shared.scripts_dir);
+        out.push_str(if handlers { &self.shared.handlers_scripts_dir } else { &self.shared.scripts_dir });
         out.push_str(r#""><meta name="corten-shell" content=""#);
         out.push_str(key);
         out.push_str(r#"">"#);
@@ -3147,7 +3132,9 @@ impl Req {
         }
         out.push_str(&self.shared.head_extra);
         self.section_links(out);
-        out.push_str(&self.shared.runtime_tags[usize::from(runtime == crate::script::Runtime::Handlers)]);
+        out.push_str(r#"<script type="module" src=""#);
+        out.push_str(runtime.path());
+        out.push_str(r#""></script>"#);
         part_preload(modules, out);
         // The modules the page's handlers call, fetched with the runtime rather than on first use.
         // A component's module hands its exports to the runtime as it runs, so it is a module script
@@ -3157,7 +3144,7 @@ impl Req {
             let mut events = false;
             let mut views = false;
             for name in modules.iter().filter(|name| **name != crate::script::PART_MODULE) {
-                let Some((tag, imports_events, imports_views)) = assets.module(name) else {
+                let Some((tag, imports_events, imports_views)) = assets.module_for(name, runtime) else {
                     tracing::error!("corten: {}", unserved_module(name));
                     continue;
                 };
@@ -3166,11 +3153,11 @@ impl Req {
                 views |= imports_views;
             }
             // A handler module that imports the views (corten/views) has them fetched with it.
-            if let Some(tag) = assets.views_tag().filter(|_| views) {
+            if let Some(tag) = assets.views_tag(runtime).filter(|_| views) {
                 out.push_str(tag);
             }
             // And one that imports the typed events (corten/events) has them fetched with it.
-            if let Some(tag) = assets.events_tag().filter(|_| events) {
+            if let Some(tag) = assets.events_tag(runtime).filter(|_| events) {
                 out.push_str(tag);
             }
         }
@@ -4809,7 +4796,7 @@ struct Head {
     runtime: crate::script::Runtime,
 }
 
-/// Where Corten writes its tags in a document's `<head>`: the import map, the runtime, the
+/// Where Corten writes its tags in a document's `<head>`: the runtime, the
 /// page's script modules, the app's configured tags (manifest, theme color) and the key that
 /// tells the runtime whether the page around `<main>` is current. A document holds it once, after
 /// its `<title>`: `<head>..<title>{title}</title>{head}<Corten /></head>`.

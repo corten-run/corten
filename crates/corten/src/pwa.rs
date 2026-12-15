@@ -740,7 +740,7 @@ impl Pwa {
         let imports: Vec<String> = self.imports.iter().map(|src| src.url().into_owned()).collect();
         let mut precache = self.precache.clone();
         precache.push(crate::runtime_path().to_string());
-        // And the handlers runtime, which a page that can reach nothing else loads in its place
+        // And the handlers runtime, which a page that says `<Corten handlers />` loads in its place
         // (`script::Runtime`), so such a page works offline too.
         precache.push(crate::handlers_path().to_string());
         // The part module beside it (`ReadAgain::now`), so an offline page that waits for a part

@@ -30,7 +30,7 @@ for (const name of names) {
       } } });
     });
     await page.goto(base);
-    await page.evaluate(async () => { const { ready } = await import("corten"); await ready; });
+    await page.evaluate(async () => { const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src); await ready; });
     await page.getByText("Deck list", { exact: true }).click();
     const a = page.getByRole("region", { name: "Plan A", exact: true });
     const b = page.getByRole("region", { name: "Plan B", exact: true });
@@ -52,7 +52,7 @@ for (const name of names) {
       const field = root.querySelector("textarea");
       field.setSelectionRange(3, 8);
       const branch = root.querySelector('[id^="preview-editor-"]');
-      const { DeckPreviewChanged } = await import("corten/events");
+      const { DeckPreviewChanged } = await import(new URL("../events.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       root.dispatchEvent(new DeckPreviewChanged({ total: 7, text: "7 Gravel Sprite" }));
       return field === root.querySelector("textarea") && document.activeElement === field && field.selectionStart === 3 && branch === root.querySelector('[id^="preview-editor-"]') && root.querySelector("details").open;
     });
@@ -102,7 +102,7 @@ for (const name of names) {
       const old = root.querySelector('[id^="preview-summary-"]');
       const fresh = old.cloneNode(true);
       old.replaceWith(fresh);
-      const { DeckPreviewChanged } = await import("corten/events");
+      const { DeckPreviewChanged } = await import(new URL("../events.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       root.dispatchEvent(new DeckPreviewChanged({ total: 9, text: "9 Gravel Sprite" }));
       return fresh === root.querySelector('[id^="preview-summary-"]') && fresh.querySelector("strong").textContent === "9";
     });
@@ -115,7 +115,7 @@ for (const name of names) {
     await page.waitForFunction(() => document.querySelector('[aria-label="Plan A"] textarea')?.value === "9 Gravel Sprite");
     const exportLifetimes = await a.evaluate(async (root) => {
       const old = window.removedExport.value;
-      const { DeckPreviewChanged } = await import("corten/events");
+      const { DeckPreviewChanged } = await import(new URL("../events.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       root.dispatchEvent(new DeckPreviewChanged({ total: 11, text: "11 Gravel Sprite" }));
       return !window.removedExport.isConnected && window.removedExport.value === old && root.querySelector("textarea").value === "11 Gravel Sprite" && document.querySelector('[aria-label="Plan B"] textarea[readonly]').value !== "11 Gravel Sprite";
     });

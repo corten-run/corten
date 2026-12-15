@@ -284,9 +284,13 @@ export function verifyDeclaredDifference(name, base, head, markers) {
           once(body.latin1Slice(), `name="${field}" value="${value}"`, `name="${field}" value="prefill"`);
       };
       if (normalize(base, before) === normalize(head, after)) return;
+      // Normalizing keeps each side's framed length, less an import map it took out.
+      const framed = (bytes, marks, value) => {
+        const mapped = marks.hash ? `<script type="importmap">{"imports":{"corten":"${marks.asset}"}}</script>`.length : 0;
+        return normalize(normalizedReleaseAnswer(name, bytes, marks), value, parts(bytes)[1].length - mapped);
+      };
       const [a, b] = markers();
-      assert.equal(normalize(normalizedReleaseAnswer(name, base, a), before, parts(base)[1].length),
-        normalize(normalizedReleaseAnswer(name, head, b), after, parts(head)[1].length));
+      assert.equal(framed(base, a, before), framed(head, b, after));
     } else if (name === "cookie-path") {
       const normalize = (bytes, value) => {
         const [head, body] = parts(bytes);
@@ -353,19 +357,38 @@ export function verifyDeclaredDifference(name, base, head, markers) {
   }
 }
 
-/** Read the three values that identify this build, not arbitrary values to ignore. */
+// Pages stopped carrying an inline import map, and `script-src` its hash: scripts import Corten's
+// modules by URL. A release from before then is compared with a candidate after it as below.
+export const IMPORT_MAP_REMOVED = {
+  base: "pages carry an inline import map naming the runtime, allowed by its hash in script-src",
+  candidate: "no import map and no hash in script-src; scripts import Corten's modules by URL",
+  reason: "A strict script-src 'self' refuses an inline script; the map was the only one a page needed.",
+  source: change(3364, "Serve scripts linked to Corten's modules by URL, with no import map"),
+};
+
+/**
+ * Read the values that identify this build, not arbitrary values to ignore: the runtime's URL,
+ * the shell key and, on a build whose pages still carry an import map, the map's hash.
+ */
 export function releaseMarkers(bytes) {
   const [head, body] = parts(bytes);
   const html = body.latin1Slice();
-  const map = /<script type="importmap">(\{"imports":\{"corten":"(\/corten\/[0-9a-f]{12}\/corten\.js)"\}\})<\/script>/.exec(html);
+  const runtime = /<script type="module" src="(\/corten\/[0-9a-f]{12}\/corten\.js)"><\/script>/.exec(html);
   const shell = /^corten-shell: ([0-9a-f]{16})$/im.exec(head);
-  assert.ok(map && shell, "page lacks its build markers");
-  const markers = { asset: map[2], shell: shell[1], hash: createHash("sha256").update(map[1]).digest("base64") };
+  assert.ok(runtime && shell, "page lacks its build markers");
+  const map = `{"imports":{"corten":"${runtime[1]}"}}`;
+  const mapped = html.includes(`<script type="importmap">${map}</script>`);
+  assert.ok(mapped || !html.includes('<script type="importmap">'), "page has an import map other than the runtime's");
+  const markers = { asset: runtime[1], shell: shell[1], hash: mapped ? createHash("sha256").update(map).digest("base64") : null };
   normalizedReleaseAnswer("page", bytes, markers);
   return markers;
 }
 
-/** Normalize only the verified import-map hash, and the exact shell meta and two runtime URLs. */
+/**
+ * Normalize only the verified build markers: the shell meta, the runtime's URL and, on a build
+ * with an import map, the map and its hash, which are taken out, so a release with the map and a
+ * candidate without it compare equal when nothing else differs ([`IMPORT_MAP_REMOVED`]).
+ */
 export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }) {
   if (!POLICY.has(name)) return bytes;
   let [head, body] = parts(bytes);
@@ -373,16 +396,25 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }) {
   assert.ok(fields?.length === 1, "expected one Content-Security-Policy");
   const policy = fields[0];
   head = head.replace(/^content-security-policy: [^\r\n]*$/im, () =>
-    once(policy, `script-src 'self' 'sha256-${hash}';`, "script-src 'self' 'import-map-hash';"));
+    once(policy, hash ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';", "script-src 'self';"));
   if (DOCUMENTS.has(name)) {
     const headers = head.match(/^corten-shell: [^\r\n]*$/gim);
     assert.ok(headers?.length === 1 && headers[0] === `corten-shell: ${shell}`, "document shell differs from page");
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
-    // The retained header still proves the original encoded length, not the expanded body's.
-    if (cases[name].encoding === "zstd") body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
+    const coded = cases[name].encoding === "zstd";
+    if (coded) {
+      // The decompressed body is compared byte for byte, and the case's oracle has proved the
+      // framing, so the encoded length, which differs with the map, is left out.
+      head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, "\r\ncontent-length: coded\r\n").slice(0, -2);
+      body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
+    }
     let html = body.latin1Slice();
     html = once(html, `<meta name="corten-shell" content="${shell}">`, '<meta name="corten-shell" content="build">');
-    html = once(html, `<script type="importmap">{"imports":{"corten":"${asset}"}}</script>`, '<script type="importmap">{"imports":{"corten":"runtime"}}</script>');
+    if (hash) {
+      const tag = `<script type="importmap">{"imports":{"corten":"${asset}"}}</script>`;
+      html = once(html, tag, "");
+      if (!coded) head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, `\r\ncontent-length: ${body.length - tag.length}\r\n`).slice(0, -2);
+    }
     html = once(html, `<script type="module" src="${asset}"></script>`, '<script type="module" src="runtime"></script>');
     body = Buffer.from(html, "latin1");
   }

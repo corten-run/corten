@@ -123,7 +123,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
                 <p>
                     "Under those functions is Corten's runtime, 17.5 KB gzipped, which swaps pages, patches forms and holds live streams. It keeps no virtual DOM, and nothing runs for an element until an event reaches it."
                 </p>
-                <Built on={&["ES modules", "Import maps", "JSDoc types, checked by TypeScript"][..]} />
+                <Built on={&["ES modules", "Content Security Policy", "JSDoc types, checked by TypeScript"][..]} />
             </div>
         </div>
         <div class={Exhibit}>

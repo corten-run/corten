@@ -391,7 +391,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
     await hidden.goto(`${base}/`);
     await hidden.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="hidden-0"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(
         __html(
           '<div id="hidden-0"><p id="hidden-a">Waiting<template data-corten-read-now data-from="/smoke/hidden-a"></template></p><p id="hidden-b">Waiting<template data-corten-read-now data-from="/smoke/hidden-b"></template></p></div>',
@@ -407,7 +407,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
       await hidden.waitForTimeout(50);
     }
     await hidden.evaluate(async () => {
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(__html('<p id="hidden-b">Drawn by a form</p>'));
     });
     for (const release of hiddenHeld.splice(0)) release();
@@ -572,7 +572,7 @@ export async function partsInPatches(page, openStreams, browser) {
   }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="duo-1"></div><div id="duo-2"></div>'));
-    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     const waiting = (/** @type {string} */ box, /** @type {string} */ part) =>
       `<div id="${box}"><p id="${part}">Waiting<template data-corten-read-now data-from="/smoke/duo"></template></p></div>`;
     await corten.patch(__html(waiting("duo-1", "duo-a") + waiting("duo-2", "duo-b")));
@@ -602,7 +602,7 @@ export async function partsInPatches(page, openStreams, browser) {
   }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="duo-3"></div><div id="duo-4"></div>'));
-    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     const waiting = (/** @type {string} */ box, /** @type {string} */ part) =>
       `<div id="${box}"><p id="${part}">Waiting<template data-corten-read-now data-from="/smoke/duo-held"></template></p></div>`;
     await corten.patch(__html(waiting("duo-3", "duo-c") + waiting("duo-4", "duo-d")));
@@ -639,7 +639,7 @@ export async function partsInPatches(page, openStreams, browser) {
   ));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="late-1"></div>'));
-    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     await corten.patch(__html('<div id="late-1"><p id="late-a">Waiting<template data-corten-read-now data-from="/smoke/late-part"></template></p></div>'));
   });
   await Promise.race([sheetSent, page.waitForTimeout(5000)]);
@@ -708,13 +708,13 @@ export async function partsInPatches(page, openStreams, browser) {
     }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="shared-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(__html('<div id="shared-1"><p id="shared-a">Waiting<template data-corten-read-now data-from="/smoke/shared-part"></template></p></div>'));
     });
     await Promise.race([partSent, page.waitForTimeout(5000)]);
     // The newer patch first, waiting for the stylesheet; then the part's answer, waiting for it too.
     await page.evaluate(async () => {
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       (/** @type {any} */ (window)).__sharedNewer = corten.patch(
         __html('<link rel="stylesheet" data-corten-style href="/smoke/shared-sheet.css"><p id="shared-a">Newer answer</p>'),
       );
@@ -791,7 +791,7 @@ export async function partsInPatches(page, openStreams, browser) {
     }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="together-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(
         __html(
           '<div id="together-1"><p id="together-a">A waiting<template data-corten-read-now data-from="/smoke/together-a"></template></p>' +
@@ -906,7 +906,7 @@ export async function partsInPatches(page, openStreams, browser) {
     await page.evaluate(
       async ({ at, id, poll }) => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<div id="${id}-1"></div>`));
-        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(
           __html(
             `<div id="${id}-1"><section id="${id}-a">A waiting<template data-corten-read-now data-from="${at}-a"></template></section>` +
@@ -991,7 +991,7 @@ export async function partsInPatches(page, openStreams, browser) {
     await page.evaluate(
       async ({ id, on }) => {
         const w = /** @type {any} */ (window);
-        w.__corten ??= await import(/** @type {string} */ ("corten"));
+        w.__corten ??= await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
         // Draws B waiting in `into`: at once, a microtask later, or with a patch of its own.
         w.__makePart ??= (/** @type {string} */ into, /** @type {string} */ how) => {
           const markup = `<span id="${into}p">B waiting<template data-corten-read-now data-from="/smoke/${into}"></template></span>`;
@@ -1091,7 +1091,7 @@ export async function partsInPatches(page, openStreams, browser) {
       }));
       await page.evaluate(async () => {
         const w = /** @type {any} */ (window);
-        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         customElements.define(
           "smoke-sheet-patcher",
           class extends HTMLLinkElement {
@@ -1133,7 +1133,7 @@ export async function partsInPatches(page, openStreams, browser) {
   // part module's (which apply is given as an argument), whether or not it has aborted (#1400).
   {
     const state = await page.evaluate(async () => {
-      const corten = /** @type {{ patch: (html: unknown, signal?: AbortSignal) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: unknown, signal?: AbortSignal) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="signal-o">Before</div>'));
       const text = () => document.getElementById("signal-o")?.textContent ?? null;
       let called = 0;
@@ -1201,7 +1201,7 @@ export async function partsInPatches(page, openStreams, browser) {
       const answered = page.waitForResponse((r) => r.url().endsWith("/smoke/release-part"), { timeout: 5000 }).catch(() => null);
       await page.evaluate(async () => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="release-1"></div>'));
-        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html('<div id="release-1"><section id="release-a">Waiting<template data-corten-read-now data-from="/smoke/release-part"></template></section></div>'));
       });
       await answered;
@@ -1212,12 +1212,12 @@ export async function partsInPatches(page, openStreams, browser) {
       await page.waitForTimeout(500);
       const cancelled = await alive("cancelled");
       await page.evaluate(async () => {
-        const corten = /** @type {{ patch: (html: unknown, signal?: AbortSignal) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: unknown, signal?: AbortSignal) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html('<div id="release-1" data-release="aborted">Aborted</div>'), AbortSignal.abort());
       });
       const aborted = await alive("aborted");
       await page.evaluate(async () => {
-        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html('<template id="release-nowhere" data-release="missing" data-remove></template>'));
       });
       const missing = await alive("missing");
@@ -1252,7 +1252,7 @@ export async function partsInPatches(page, openStreams, browser) {
       const askedBefore = moduleAsked;
       await cold.evaluate(async (tag) => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="cold-1"></div>'));
-        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html(`<div id="cold-1"><p id="cold-a">Waiting${tag}</template></p></div>`));
       }, tag);
       await cold.waitForFunction(() => document.getElementById("cold-a")?.textContent === "Cold drawn", null, { timeout: 5000 }).catch(() => {});
@@ -1273,7 +1273,7 @@ export async function partsInPatches(page, openStreams, browser) {
   }));
   await page.evaluate(async () => {
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="appended-1"></div>'));
-    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     await corten.patch(__html('<template id="appended-1" data-append><p id="appended-a">Waiting<template data-corten-read-now data-from="/smoke/appended"></template></p></template>'));
   });
   await page.waitForFunction(() => document.getElementById("appended-a")?.textContent === "Appended", null, { timeout: 5000 }).catch(() => {});
@@ -1313,7 +1313,7 @@ export async function partsInPatches(page, openStreams, browser) {
     const shadows = ["id", "hasAttribute", "getAttribute", "setAttribute", "removeAttribute", "isConnected"].map((name) => `<input name="${name}">`).join("");
     await page.evaluate(async (shadows) => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="sibling-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(
         __html(
           '<div id="sibling-1"><div id="cells"><section id="cell-fast">Fast</section>' +
@@ -1333,7 +1333,7 @@ export async function partsInPatches(page, openStreams, browser) {
       JSON.stringify(during),
     );
     await page.evaluate(async () => {
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(__html('<section id="cell-fast">Fast again</section><li id="row-live">Live 2</li>'));
     });
     for (const name of names) release[name]();
@@ -1376,7 +1376,7 @@ export async function partsInPatches(page, openStreams, browser) {
     }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="chain-1"><p id="chain-b">B</p><p id="chain-e">Every</p></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(
         __html('<div id="chain-1"><p id="chain-a">A waiting<template data-corten-read-now data-from="/smoke/chain-a"></template></p><p id="chain-b">B</p><p id="chain-e">Every</p></div><template data-corten-read-again="1" data-from="/smoke/chain-every"></template>'),
       );
@@ -1418,7 +1418,7 @@ export async function partsInPatches(page, openStreams, browser) {
     }));
     await page.evaluate(async () => {
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="chain-append-1"></div>'));
-      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+      const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(
         __html('<div id="chain-append-1"><p id="chain-append-a">A waiting<template data-corten-read-now data-from="/smoke/chain-append-a"></template></p><ul id="chain-append-list"></ul></div>'),
       );
@@ -1458,7 +1458,7 @@ export async function partsInPatches(page, openStreams, browser) {
       await broken.goto(`${base}/`);
       await broken.evaluate(async () => {
         document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="broken-1"></div>'));
-        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(
           __html(
             '<div id="broken-1"><p id="broken-a">Waiting<template data-corten-read-now data-from="/smoke/broken-part"></template></p>' +
