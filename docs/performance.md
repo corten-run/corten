@@ -74,8 +74,8 @@ they do not guarantee a finish by 7 am or establish small differences without re
 These historical rounds do not establish whether each adapter, the JIT runtimes in particular,
 had stopped changing by the end of the 10-second warmup, or whether any app's memory and tail
 latency hold over longer runs. The convergence and soak passes that took screening readings
-toward those questions have been retired. Current group runs give every app a fixed 30-second
-warmup before timing ([#1851 Load phases run 15 s after a 10 s warmup, and nothing shows the JIT
+toward those questions have been retired. The four groups with timed load phases (Catalog,
+Localized Marketplace, JSON API and Mixed Production) default to a 30-second warmup ([#1851 Load phases run 15 s after a 10 s warmup, and nothing shows the JIT
 runtimes had reached steady state or that any app's memory holds over time](https://github.com/corten-run/corten/issues/1851));
 that is a longer warmup, not evidence that any runtime has reached steady state.
 Build times, instructions, bytes and interactive timing are not measured by this suite yet.
