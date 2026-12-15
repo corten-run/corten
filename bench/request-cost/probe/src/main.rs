@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -353,6 +353,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("fin-reply") => App::new(fin_reply_routes::router()),
         Some("idle-feed") => App::new(feed_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
+        Some(name) if name.starts_with("words-") => words::app(name).ok_or(usage)?,
         _ => return Err(usage.into()),
     };
     let requested = own_http1()?;
@@ -431,6 +432,8 @@ fn listen(
 }
 
 mod requested_bytes;
+// words-api, words-cors, words-pages: routes that name the stages they go without.
+mod words;
 
 #[corten::routes]
 mod answers {
