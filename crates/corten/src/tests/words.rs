@@ -385,6 +385,7 @@ fn impls_of(trait_names: &[&str]) -> std::collections::BTreeSet<String> {
 #[test]
 fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     // (reader, a route without the deadline may take it, one without the error page may).
+    #[cfg_attr(not(feature = "feed"), allow(unused_mut))]
     let mut rows: Vec<(&str, (bool, bool))> = vec![
         ("Params", row!(crate::Params<ApiItem<'static>>)),
         ("State", row!(crate::extract::State<()>)),

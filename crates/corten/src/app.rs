@@ -4448,6 +4448,8 @@ where
     Offer<true>: Offered,
 {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        // Without `compress-rust` the offer is `()`: there is none to read.
+        #[cfg_attr(not(feature = "compress-rust"), allow(clippy::let_unit_value))]
         let offered = if self.ordinary.without.has(crate::stage::Words::COMPRESSION) {
             <Offer<true> as Offered>::none()
         } else {
