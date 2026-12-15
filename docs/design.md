@@ -14497,7 +14497,7 @@ rules something out.
     workers). That is the best shape, every route sharing one scope's plan. In the worst, 256 APIs
     of one planned read each, so each route has a plan of its own, a worker held 478,992 bytes:
     1,762 a planned route, about 1,260 of them its plan (measured likewise; the shared table held
-    the runtime's 24,443). Sharing the tree and policies held 357 bytes a route in one scope, and a
+    the runtime's 24,491). Sharing the tree and policies held 357 bytes a route in one scope, and a
     copy of the plan for each route 1,591. The entry's resident memory after the baseline
     profile was 94 to 96 MiB with the copies and 94 to 95 without (three rounds each). The
     header/send clock starts before the optional workers. If a worker runtime or thread cannot
