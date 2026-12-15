@@ -14546,11 +14546,17 @@ rules something out.
     queue overflowed 202,266 times on main and 12 times here), and `connections-1m` held a
     million connections on both at its fixed rate, its queue overflowing 589 times against
     164,043. A copy of main's code beside them, built as an arm of its own, served 1,823,252
-    on `limited-conn` and 2,302,810 on `baseline`. These are measured on one droplet of 64
+    on `limited-conn` and 2,302,810 on `baseline`. On a second droplet, six interleaved rounds
+    each, a build that also skipped the `shutdown` of a connection its client reset served
+    1,937,847 against main's 1,803,985 (ranges 1,929,433 to 1,949,438 and 1,801,770 to
+    1,814,267) at 16.16 against 16.86 microseconds, `baseline` 2,286,442 against 2,289,404 and
+    `async` 1,870,900 against 1,869,611; skipping that `shutdown` alone served 1,800,083, within
+    main's noise, and was not kept. These are measured on droplets of 64
     vCPUs (32 for the server, 32 for gcannon; Linux 7.0), HttpArena's harness and profiles
     with the server's CPU set halved, every arm built from the entry against the same Corten
-    commit with one patch; there the client also limits ntex, which served 1,789,707 to
-    1,919,138 on `limited-conn` in three rounds on the same kind of droplet.
+    commit with its patches. ntex served 1,789,707 to 1,919,138 on `limited-conn` in three
+    rounds on the same kind of droplet; how far the client, on 32 vCPUs, limits either server
+    was not measured.
 
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result); platform (on a Tokio current-thread
