@@ -19,7 +19,7 @@ export async function runtimeBuilds(browser) {
     page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
     page.on("pageerror", (e) => problems.push(String(e).slice(0, 200)));
     await page.goto(`${base}/smoke/handlers`);
-    await page.evaluate(() => import("corten").then((corten) => corten.ready));
+    await page.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers|part)\.js$/.test(path));
     check(
       "a page that says <Corten handlers /> loads the handlers runtime and nothing of the rest",
@@ -31,7 +31,7 @@ export async function runtimeBuilds(browser) {
     const count = await page.locator("output").textContent();
     check("its handler runs and keeps its component's state", count === "2", `${count}; ${problems.join("; ")}`);
     const reach = await page.evaluate(async () => ({
-      exports: Object.keys(await import("corten")).sort().join(),
+      exports: Object.keys(await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src)).sort().join(),
       live: customElements.get("corten-live") === undefined,
     }));
     check(
@@ -64,7 +64,7 @@ export async function runtimeBuilds(browser) {
     const scripts = [];
     page.on("request", (r) => r.resourceType() === "script" && scripts.push(new URL(r.url()).pathname));
     await page.goto(`${base}/smoke/handlers?form=true`);
-    await page.evaluate(() => import("corten").then((corten) => corten.ready));
+    await page.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers)\.js$/.test(path));
     check("a page with a form loads the whole runtime", runtimes.length === 1 && runtimes[0].endsWith("/corten.js"), runtimes.join() || "no runtime");
     // The form #3294's lazy load missed: one a script makes and submits in the same turn.

@@ -36,7 +36,7 @@ try {
     const said = [];
     single.on("console", (m) => m.type() === "error" && said.push(m.text()));
     await single.goto(`${base}/smoke/handlers`);
-    await single.evaluate(() => import("corten").then((corten) => corten.ready));
+    await single.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
     const reported = single.waitForEvent("console", { predicate: (m) => m.text().startsWith("corten: this page says <Corten handlers />"), timeout: 10000 }).then(() => true, () => false);
     await single.evaluate(() => {
       const link = document.createElement("a");
