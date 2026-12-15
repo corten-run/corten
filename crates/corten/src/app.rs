@@ -4408,6 +4408,11 @@ trait Offered {
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
+    /// The offer as a declined plan hands it on to the ordinary stages.
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated;
+    /// The offer the ordinary stages were handed, `None` where none was read.
+    #[cfg(feature = "compress-rust")]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held;
 }
 
 impl Offered for Offer<false> {
@@ -4427,6 +4432,13 @@ impl Offered for Offer<false> {
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
         crate::compress::negotiate(req.headers())
     }
+    #[inline(always)]
+    fn negotiated((): ()) -> crate::router::Negotiated {
+        Default::default()
+    }
+    #[cfg(feature = "compress-rust")]
+    #[inline(always)]
+    fn held(_: crate::router::Negotiated) {}
 }
 
 #[cfg(feature = "compress-rust")]
@@ -4448,6 +4460,14 @@ impl Offered for Offer<true> {
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
     }
+    #[inline(always)]
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated {
+        held
+    }
+    #[inline(always)]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held {
+        negotiated
+    }
 }
 
 /// Without compression there is no offer to read.
@@ -4464,6 +4484,8 @@ impl Offered for Offer<true> {
     fn coded((): ()) -> bool {
         false
     }
+    #[inline(always)]
+    fn negotiated((): ()) {}
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
@@ -4478,21 +4500,33 @@ where
     // as it read the head declines the read before the plan reads a field, whatever coding it
     // offers. A declined read takes the stages with its route, whose ordinary handler answers.
     #[inline]
-    fn planned<'r>(&self, req: &Request, route: &'r Route) -> Result<(&'r crate::router::ReadWriter, ReadOffer), &'r Route> {
+    fn planned<'r>(
+        &self,
+        req: &Request,
+        route: &'r Route,
+    ) -> Result<(&'r crate::router::ReadWriter, ReadOffer), (&'r Route, crate::router::Negotiated)> {
         if !PLANNED {
-            return Err(route);
+            return Err((route, Default::default()));
         }
         let offered = <Offer<PLANNED> as Offered>::read(req);
         match route.planned(req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
             Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
-            Err(ordinary) => Err(ordinary.unwrap_or(route)),
+            Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
         }
     }
 
+    #[inline]
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // The ordinary stages negotiate the offer again: only a declined plan read it before.
+        // No offer read yet: the stages negotiate it as they answer.
+        self.run_offered(req, route, Default::default())
+    }
+
+    fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {
+        // A declined plan's offer, read once for the plan and the ordinary stages both.
         #[cfg(feature = "compress-rust")]
-        let offered = <Offer<PLANNED> as Offered>::read(&req);
+        let offered = <Offer<PLANNED> as Offered>::held(offered);
+        #[cfg(not(feature = "compress-rust"))]
+        let () = offered;
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it. The future is
         // built here, not in a helper: passing the request to one copied it once more.

@@ -1012,17 +1012,36 @@ pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
 
+    /// [`Stages::run`] for a request whose coding offer [`Stages::planned`] already read, so the
+    /// stages do not negotiate it again.
+    #[inline]
+    fn run_offered(self: Arc<Self>, req: Request, route: &Route, _: Negotiated) -> Answering {
+        self.run(req, route)
+    }
+
     /// The writer of `route`'s plan and the coding it answers with, where the stages have a plan
     /// that admits `req` (`crate::app`'s planned reads and writes), or the route to run `req`
-    /// with through [`Stages::run`] (a declined plan's ordinary handler). A planned answer
-    /// holds nothing of the stages, so it is made without a count on them: with one, every
-    /// request on every core wrote the same count, which the cores then passed among them
-    /// (`App::per_core`).
+    /// with through [`Stages::run_offered`] (a declined plan's ordinary handler) and the offer
+    /// read on the way. A planned answer holds nothing of the stages, so it is made without a
+    /// count on them: with one, every request on every core wrote the same count, which the
+    /// cores then passed among them (`App::per_core`).
     #[inline]
-    fn planned<'r>(&self, _: &Request, route: &'r Route) -> Result<(&'r ReadWriter, crate::app::ReadOffer), &'r Route> {
-        Err(route)
+    fn planned<'r>(
+        &self,
+        _: &Request,
+        route: &'r Route,
+    ) -> Result<(&'r ReadWriter, crate::app::ReadOffer), (&'r Route, Negotiated)> {
+        Err((route, Negotiated::default()))
     }
 }
+
+/// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
+/// declines ([`Stages::run_offered`]); `None` where nothing was read, which they read then.
+#[cfg(feature = "compress-rust")]
+pub(crate) type Negotiated = Option<crate::compress::Accepts>;
+/// Without compression there is no offer to read.
+#[cfg(not(feature = "compress-rust"))]
+pub(crate) type Negotiated = ();
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
 /// [layers](crate::App::layer), as [`crate::App::router`] makes it. A tower `Service`, cloned
@@ -1403,7 +1422,7 @@ impl Dispatch {
             // only for a route with a plan.
             Some(stages) if plans && route.plans() => match stages.planned(&req, route) {
                 Ok((answer, offer)) => answer(req, offer),
-                Err(route) => stages.clone().run(req, route),
+                Err((route, offered)) => stages.clone().run_offered(req, route, offered),
             },
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
@@ -1893,7 +1912,7 @@ mod tests {
                     assert_eq!(Arc::strong_count(stages), counted, "a planned answer holds no count on the stages");
                     answering.await
                 }
-                Err(route) => stages.clone().run(req, route).await,
+                Err((route, offered)) => stages.clone().run_offered(req, route, offered).await,
             };
             assert_eq!(answer.body().read_fields().is_some(), planned);
         }
