@@ -116,8 +116,8 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
               .replace(">Watchlist</span>", `>${brandNow}</span>`)
               .replace("<header", `${banner}<header`)
               .replace("<html", `<html${frame}`)
-              // After the import map, as the server writes its preloads: a module fetched before it
-              // would leave "corten" unmapped on a full load of this answer (a back navigation).
+              // At the end of the head, as the server writes its preloads, so a full load of this
+              // answer (a back navigation) fetches it as it would the server's own.
               .replace("</head>", `<link rel="modulepreload" href="${/<meta name="corten-scripts" content="([^"]+)">/.exec(body)?.[1]}live_prices.js?swap-preload"></head>`);
             if (late) body = body.replace(/<link\b[^>]*\bdata-corten-style\b[^>]*>/, (tag) => tag.replace(/href="([^"]+)"/, 'href="$1?late=1"'));
             if (slow) await slow;
@@ -177,7 +177,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             scrollTo(0, 0);
             const brand = /** @type {HTMLElement} */ (document.querySelector("header span"));
             brand.id = "smoke-brand";
-            const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
+            const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
             await corten.patch(__html('<span id="smoke-brand">Patched</span>'));
           }));
           await thank();
@@ -216,7 +216,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             const said = driverStep("scroll write: wait for the Trusted Types console report", page.waitForEvent("console", { predicate: (m) => /trusted/i.test(m.text()), timeout: 3000 }).catch(() => {}), 3500);
             const refused = await Promise.all([driverStep("scroll write: test the refused patch", page.evaluate(async () => {
               // Deliberately bypass patch's TrustedHTML type to exercise the browser's refusal too.
-              const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {string} */ ("corten")));
+              const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
               const brand = /** @type {HTMLElement} */ (document.querySelector("header span"));
               brand.id = "smoke-brand";
               const outcome = await corten.patch('<span id="smoke-brand">From a string</span>').then(() => "applied", (/** @type {unknown} */ e) => (e instanceof TypeError ? "refused" : String(e)));
@@ -235,7 +235,7 @@ export async function scroll(swaps, page, errors, browser, noSwaps) {
             const holdStyle = watchRoute(page, "scroll write: held stylesheet", lateStyle, async (route) => {
               try {
                 await driverStep("scroll write: patch while the stylesheet is held", page.evaluate(async () => {
-                  const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
+                  const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
                   await corten.patch(__html('<span id="smoke-brand">Late</span>'));
                 }));
                 const url = new URL(route.request().url());

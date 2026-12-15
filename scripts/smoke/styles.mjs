@@ -68,7 +68,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
       await route.continue();
     });
     const drawn = await raced.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const answer = await fetch("/smoke/styled", { method: "POST", headers: { corten: "action" } }).then((r) => r.text());
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<p id="styled-note"></p>'));
       // The note's border each time a patch puts it in the page.
@@ -149,7 +149,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
         await setup.step(() => entered.route((url) => url.href === sheet, hold));
         await setup.step(() =>
           entered.evaluate(async () => {
-            const { patch } = await import("corten");
+            const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
             // The elements the patch replaces, outside <main> so the swap leaves them.
             const stories = document.createElement("ul");
             stories.id = "stories";

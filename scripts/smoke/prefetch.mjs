@@ -673,7 +673,7 @@ export async function navTies(browser, swaps) {
     const current = () => page.locator('main a[aria-current="page"]').allTextContents().then((text) => text.join(", "));
     // Change only the marks, as if a patch was rendered at a different address.
     const afterPatch = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const copies = /** @type {Element} */ (document.getElementById("nav-tie-copies"));
       const replacement = /** @type {Element} */ (copies.cloneNode(true));
       for (const link of replacement.querySelectorAll("a")) {
@@ -689,7 +689,7 @@ export async function navTies(browser, swaps) {
     // Keep one old-markup member in the aliased group. Both copies fall back to the original
     // depth-only rule for that tie, but the unrelated new-format group still picks one entry.
     const mixed = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const copies = /** @type {Element} */ (document.getElementById("nav-tie-copies"));
       const replacement = /** @type {Element} */ (copies.cloneNode(true));
       const old = Array.from(replacement.querySelectorAll("a")).find((link) => link.textContent === "Second own");
@@ -706,7 +706,7 @@ export async function navTies(browser, swaps) {
     await page.reload();
 
     const boundary = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const nav = document.getElementById("nav-tie-separate")?.parentElement;
       if (!nav) throw new Error("the reversed nav pair is missing");
       nav.id = "nav-tie-boundary";
@@ -735,7 +735,7 @@ export async function navTies(browser, swaps) {
     );
 
     const removed = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const target = document.getElementById("nav-tie-separate");
       await patch(__html('<span id="nav-tie-separate">No links</span>'));
       return !!target && !target.isConnected;

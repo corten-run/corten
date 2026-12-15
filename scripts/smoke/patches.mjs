@@ -180,7 +180,7 @@ export async function retainedPatchState(page, browser, errors) {
   const fresh =
     '<form id="kept" class="new"><input name="q" value="b"><input name="r" value="b"><input type="checkbox" name="c" value="1"><select name="s"><option value="1">1</option><option value="2">2</option></select><select name="t"><option value="1">1</option><option value="2" selected>2</option></select><select name="m" multiple><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select><p><button type="button">Go</button></p></form>';
   const afterLive = await page.evaluate(async (html) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html(html));
     const q = /** @type {HTMLInputElement} */ (document.querySelector("#kept [name=q]"));
     return {
@@ -207,7 +207,7 @@ export async function retainedPatchState(page, browser, errors) {
     `<section id="opened"><p>${n}</p><dialog id="opened-modal"><button type="button" id="opened-in">In</button></dialog><dialog id="opened-plain"></dialog><details id="opened-more"><summary>More</summary><p>Folded</p></details><div id="opened-pop" popover>Pop</div><dialog id="opened-served"${extra}></dialog></section>`;
   await page.evaluate((html) => document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(html)), block(1, " open"));
   const openedState = await page.evaluate(async ([first, second]) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
     // Markup a patch put in is what the server sent: open the served one, then the user's.
     await patch(__html(first));
@@ -257,7 +257,7 @@ export async function retainedPatchState(page, browser, errors) {
     );
     await loadedPage.goto(`${base}/news`);
     const loadedDialog = await loadedPage.evaluate(async (closed) => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const open = () => /** @type {HTMLDialogElement | null} */ (document.getElementById("loaded-dialog"))?.open;
       const before = open();
       await patch(__html(closed));
@@ -273,7 +273,7 @@ export async function retainedPatchState(page, browser, errors) {
   // A table with a menu on every row: a patch of it keeps the one details (found by its place in
   // its row) and the one popover (by id) the user opened, and the rest stay as the server sent them.
   const menus = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const table = (/** @type {number} */ n) =>
       `<table id="menus"><tbody>${Array.from({ length: 300 }, (_, i) => `<tr id="menus-r${i}"><td>${n}</td><td><details><summary>More</summary><p>${i}</p></details><div popover id="menus-m${i}">Edit</div></td></tr>`).join("")}</tbody></table>`;
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<table id="menus"></table>'));
@@ -589,7 +589,7 @@ export async function retainedPatchState(page, browser, errors) {
   }
   await page.focus("#kept button");
   const buttonFocus = await page.evaluate(async (html) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html(html));
     return document.activeElement === document.querySelector("#kept button");
   }, fresh);
@@ -605,7 +605,7 @@ export async function retainedPatchState(page, browser, errors) {
   );
   await page.focus("#row-b button");
   const lostRow = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html('<section id="rows-gone"><ul><li id="row-a"><button>Remove A</button></li></ul></section>'));
     const at = document.activeElement;
     const list = document.querySelector("#rows-gone ul");
@@ -617,7 +617,7 @@ export async function retainedPatchState(page, browser, errors) {
   // The same patch again (a live stream, a read again) keeps focus there, not one level up each time.
   await page.evaluate(() => /** @type {HTMLElement} */ (document.querySelector("#rows-gone ul")).focus());
   const again = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     // The list is focused (made focusable for the move above, as the runtime would).
     const list = /** @type {HTMLElement} */ (document.querySelector("#rows-gone ul"));
     list.tabIndex = -1;
@@ -632,7 +632,7 @@ export async function retainedPatchState(page, browser, errors) {
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="follow-around"><button id="follow">Follow</button></div>')));
   await page.focus("#follow");
   const disabled = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html('<button id="follow" disabled>Following</button>'));
     const at = document.activeElement?.id;
     document.querySelector("#follow-around")?.remove();
@@ -641,7 +641,7 @@ export async function retainedPatchState(page, browser, errors) {
   check("a focused element patched into one that cannot take focus leaves focus around it", disabled === "follow-around", disabled);
   await page.focus("#item-a button");
   const lostItem = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html('<template id="item-a" data-remove></template>'));
     return document.activeElement?.id;
   });
@@ -655,7 +655,7 @@ export async function retainedPatchState(page, browser, errors) {
   );
   await page.fill("#holds-named [name=q]", "typed");
   const namedId = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html('<form id="named-id"><input name="id" value="7"><p>new</p></form><div id="holds-named" class="new"><form><input name="id"><input name="q" value="b"></form></div>'));
     return {
       form: document.querySelector("#named-id p")?.textContent,
