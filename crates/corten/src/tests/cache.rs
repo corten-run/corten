@@ -586,7 +586,7 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
             res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
         }
         let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
-        settle(&mut res, seen, "/");
+        settle(&mut res, seen, "/", true);
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(sent, [want.as_bytes()], "{lines:?}");
     }
@@ -607,7 +607,7 @@ fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
             res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
         }
         let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
-        settle(&mut res, seen, "/");
+        settle(&mut res, seen, "/", true);
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(sent, [want.as_bytes()], "{lines:?}");
     }
@@ -2931,7 +2931,7 @@ async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_ans
             }
 
             let seen = Seen { credentials, caller, nonce, partial: true, dev: false };
-            crate::cache::settle_drawn(&mut res, seen, "/statement", signal);
+            crate::cache::settle_drawn(&mut res, seen, "/statement", signal, true);
             assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
             assert_eq!(res.extensions().get::<Personal>().is_some(), personal);
             assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), keyed);
@@ -3118,7 +3118,7 @@ fn each_answer_settles_to_the_headers_of_the_full_settlement() {
     for (case, mut res, seen, drew_key, expect, personal) in cases {
         let mut expected = res.headers().clone();
         expect(&mut expected);
-        crate::cache::settle_drawn(&mut res, seen, "/", drew_key);
+        crate::cache::settle_drawn(&mut res, seen, "/", drew_key, true);
         assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>(), "{case}");
         assert_eq!(res.extensions().get::<Personal>().is_some(), personal, "{case}");
         let kept = CDN_OVERRIDES.iter().any(|name| res.headers().contains_key(*name));
@@ -12609,4 +12609,51 @@ mod failure_check {
 #[test]
 fn the_mark_of_corten_s_failure_takes_no_room_in_an_error() {
     assert_eq!(std::mem::size_of::<Error>(), std::mem::size_of::<(StatusCode, Box<dyn std::error::Error + Send + Sync>)>());
+}
+
+/// `cache::settle_drawn` with no default `Cache-Control`
+/// ([`crate::security::Policy::without_default_cache_control`]): an answer that says nothing of
+/// caching and is no visitor's goes out with no line, credentials alone not making it one; one
+/// that read a caller, carries the nonce or is marked [`crate::cache::Personal`] is still
+/// `private, no-cache`; and one that says how it is cached ([`Public`], [`NoStore`], a header of
+/// its own) goes out as it does with the default.
+#[test]
+fn without_the_default_cache_control_only_a_visitor_s_answer_is_made_private() {
+    use crate::cache::{settle_drawn, Seen};
+    let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+    let sent = |mut res: Response, seen: Seen, cache_default: bool| {
+        settle_drawn(&mut res, seen, "/", false, cache_default);
+        res.headers().get_all(header::CACHE_CONTROL).iter().map(|line| line.to_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let plain = || "ok".into_response();
+    assert_eq!(sent(plain(), anyone(), true), ["private, no-cache"], "the default");
+    assert!(sent(plain(), anyone(), false).is_empty(), "no one's");
+    assert!(sent(plain(), Seen { credentials: true, ..anyone() }, false).is_empty(), "credentials alone");
+    assert_eq!(sent(plain(), Seen { caller: true, ..anyone() }, false), ["private, no-cache"], "a caller read");
+    assert_eq!(sent(plain(), Seen { nonce: true, ..anyone() }, false), ["private, no-cache"], "the nonce");
+    let personal = || {
+        let mut res = plain();
+        res.extensions_mut().insert(crate::cache::Personal);
+        res
+    };
+    assert_eq!(sent(personal(), anyone(), false), ["private, no-cache"], "marked Personal");
+    let minute = std::time::Duration::from_secs(60);
+    let own = || {
+        let mut res = plain();
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=30"));
+        res
+    };
+    let said: [(&str, &dyn Fn() -> Response); 3] = [
+        ("Public", &|| Public::new(minute, "ok").into_response()),
+        ("NoStore", &|| NoStore("ok").into_response()),
+        ("its own header", &own),
+    ];
+    for (what, answer) in said {
+        for credentials in [false, true] {
+            let seen = || Seen { credentials, ..anyone() };
+            let with = sent(answer(), seen(), true);
+            assert!(!with.is_empty(), "{what}");
+            assert_eq!(sent(answer(), seen(), false), with, "{what}, credentials {credentials}");
+        }
+    }
 }

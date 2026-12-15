@@ -607,11 +607,31 @@ async fn the_workers_copies_of_the_routes_share_the_app_s_state() {
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
+/// A planned read's failures carry the lines the stages give the same failure, under the default
+/// policy and under each opt-out ([`crate::security::Policy::without_default_cache_control`],
+/// [`crate::security::Policy::without_security_headers`]).
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_failures_match_the_stages() {
-    let router = planned_read_app().build_router(true);
-    let public = planned_read_app().router();
+    use crate::security::Policy;
+    for policy in [
+        None,
+        Some(Policy::new().without_default_cache_control()),
+        Some(Policy::new().without_security_headers().without_default_cache_control()),
+    ] {
+        planned_json_failures_match_the_stages_under(policy).await;
+    }
+}
+
+#[cfg(feature = "json")]
+async fn planned_json_failures_match_the_stages_under(policy: Option<crate::security::Policy>) {
+    let label = format!("{policy:?}");
+    let app = || match policy.clone() {
+        Some(policy) => planned_read_app().policy(policy),
+        None => planned_read_app(),
+    };
+    let router = app().build_router(true);
+    let public = app().router();
     let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
     let native = router.clone().oneshot(success()).await.unwrap();
     assert!(native.body().read_fields().is_some(), "the successful Params route really was planned");
@@ -629,11 +649,18 @@ async fn planned_json_failures_match_the_stages() {
         let req = || Request::builder().uri(path).header("host", "localhost").body(Body::empty()).unwrap();
         let eager = public.clone().oneshot(req()).await.unwrap();
         let native = router.clone().oneshot(req()).await.unwrap();
-        assert_eq!(native.status(), expected);
-        assert_eq!(eager.status(), expected);
-        assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
+        assert_eq!(native.status(), expected, "{label}");
+        assert_eq!(eager.status(), expected, "{label}");
+        // Corten's own failure, under every policy: never shared.
+        assert!(native.extensions().get::<crate::cache::Unshared>().is_some(), "{label}: {path}");
+        assert!(native.headers()[header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{label}: {path}");
+        assert_eq!(
+            native.extensions().get::<crate::cache::Unshared>().is_some(),
+            eager.extensions().get::<crate::cache::Unshared>().is_some(),
+            "{label}: {path}"
+        );
         assert!(native.body().read_fields().is_none());
-        assert_eq!(native.headers(), eager.headers());
+        assert_eq!(native.headers(), eager.headers(), "{label}: {path}");
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
 }
@@ -2196,6 +2223,54 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
     }
 }
 
+/// A planned write's failures (its deadline, a panic, a body it cannot read, one past its limit,
+/// a refused origin) carry the lines the stages give the same failure, under the default policy
+/// and under each opt-out ([`crate::security::Policy::without_default_cache_control`],
+/// [`crate::security::Policy::without_security_headers`]).
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn planned_json_write_failures_match_the_stages() {
+    use crate::security::Policy;
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let host = || Policy::new().host("localhost");
+    for policy in
+        [host(), host().without_default_cache_control(), host().without_security_headers().without_default_cache_control()]
+    {
+        let label = format!("{policy:?}");
+        let native = planned_write_app(Arc::new(AtomicUsize::new(0)), policy.clone()).build_router(true);
+        let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy).router();
+        for (path, body, origin, expected) in [
+            ("/api/write/0", "1", None, StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/write/1", "1", None, StatusCode::INTERNAL_SERVER_ERROR),
+            ("/api/write/7", "x", None, StatusCode::BAD_REQUEST),
+            ("/api/write/7", "11111111111111111111", None, StatusCode::PAYLOAD_TOO_LARGE),
+            ("/api/write/7", "1", Some("https://elsewhere.example"), StatusCode::FORBIDDEN),
+        ] {
+            let req = || {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/json");
+                if let Some(origin) = origin {
+                    req = req.header(header::ORIGIN, origin);
+                }
+                req.body(Body::from(body)).unwrap()
+            };
+            let said = format!("{label}: {path} {body}");
+            let eager = public.clone().oneshot(req()).await.unwrap();
+            let refusals = crate::app::PLANNED_REFUSALS.get();
+            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let native = native.clone().oneshot(req()).await.unwrap();
+            let planned = crate::app::PLANNED_WRITE_RUNS.get() - plans + crate::app::PLANNED_REFUSALS.get() - refusals;
+            assert_eq!(planned, 1, "{said}: the plan answered");
+            assert_eq!(eager.status(), expected, "{said}");
+            assert_eq!(native.status(), expected, "{said}");
+            assert_eq!(native.headers(), eager.headers(), "{said}");
+            assert!(native.headers()[header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{said}");
+        }
+    }
+}
 /// The plan admits a write's credentials, so a cross-site write that carries them (a page on
 /// another site posting with the visitor's session cookie, or a token) is the CSRF case the
 /// same-origin check exists for: it is refused with the stages' 403 before any of the app's code,

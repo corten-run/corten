@@ -247,7 +247,7 @@ async fn error_page_policy_uses_only_its_own_observation() {
         assert_eq!(res.headers()["x-robots-tag"], "noindex");
         assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), observed);
 
-        cache::settle(&mut res, Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }, "");
+        cache::settle(&mut res, Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }, "", true);
         assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
         for name in [header::ETAG.as_str(), "cdn-cache-control"] {
             assert_eq!(res.headers().contains_key(name), !observed, "{name}");
