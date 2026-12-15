@@ -7,8 +7,8 @@
 //! tasks behind them wait for each other. On a [per-core worker](crate::App::per_core), these
 //! waits are the worker's own instead: it keeps them in a queue and sets a timer of the kernel's
 //! (a Linux `timerfd`, read by the worker's I/O driver with its sockets) for the earliest. A wait
-//! ends within [`GRAIN`] of its deadline on an idle worker, and when the worker next looks at its
-//! I/O on a busy one. Anywhere else, on another runtime or off Linux, they are
+//! ends within 0.1 ms of its deadline on an idle worker, and when the worker next looks at its I/O
+//! on a busy one. Anywhere else, on another runtime or off Linux, they are
 //! `tokio::time::sleep_until`.
 //!
 //! A wait never ends before its deadline.
@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 
 /// How far apart a worker's timer wakes it at the closest: waits due within this of each other
 /// end together. A wake costs the worker a few system calls; this bounds them to 10,000 a second.
-pub const GRAIN: Duration = Duration::from_micros(100);
+#[cfg(target_os = "linux")]
+const GRAIN: Duration = Duration::from_micros(100);
 
 /// Waits until `duration` has passed. On a [per-core worker](crate::App::per_core) the wait ends
-/// within [`GRAIN`] of its deadline when the worker is idle; see [the module](self).
+/// within 0.1 ms of its deadline when the worker is idle; see [the module](self).
 ///
 /// ```
 /// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {

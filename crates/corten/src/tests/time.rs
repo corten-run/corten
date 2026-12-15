@@ -1,6 +1,5 @@
 //! `corten::time`: waits on a per-core worker end at their deadline, never before it.
 use crate::time::{sleep, sleep_until, Sleep};
-use std::future::Future;
 use std::time::{Duration, Instant};
 
 const _: () = {
@@ -29,7 +28,7 @@ fn off_a_worker_a_wait_is_tokios_and_ends_after_its_deadline() {
 
 /// Runs `make()`'s future on a one-worker pool and returns its output.
 #[cfg(target_os = "linux")]
-fn on_a_worker<F: Future + Send + 'static>(make: impl FnOnce() -> F + Send + 'static) -> F::Output
+fn on_a_worker<F: std::future::Future + Send + 'static>(make: impl FnOnce() -> F + Send + 'static) -> F::Output
 where
     F::Output: Send + 'static,
 {
@@ -103,6 +102,7 @@ fn many_waits_on_a_worker_end_after_their_deadlines_and_dropped_ones_leave_the_q
 #[test]
 fn a_wait_moved_off_its_worker_ends_on_tokios_timer() {
     let wait = on_a_worker(|| async {
+        use std::future::Future;
         let mut wait = sleep(Duration::from_millis(4));
         // Queue it on the worker, then hand it over unfinished.
         let first = std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut wait).poll(cx))).await;
