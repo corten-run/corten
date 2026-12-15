@@ -156,6 +156,28 @@ export async function modules(browser, live, page) {
     );
   }
 
+  // A module at the top of the static directory (static/linked.js) that imports corten/events
+  // and corten/views gets them by URL, with no import map: the same modules the page's own
+  // scripts import, not a bare name the browser refuses.
+  const linked = await page.evaluate(async () => {
+    const scripts = new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href);
+    try {
+      const top = await import(new URL("../linked.js", scripts).href);
+      const views = await import(new URL("../views.js", scripts).href);
+      const events = await import(new URL("../events.js", scripts).href);
+      const same = (/** @type {Record<string, unknown>} */ a, /** @type {Record<string, unknown>} */ b) =>
+        Object.keys(b).length > 0 && Object.keys(b).every((name) => a[name] === b[name]);
+      return { views: same(top.views, views), events: same(top.events, events), error: "" };
+    } catch (error) {
+      return { views: false, events: false, error: String(error) };
+    }
+  });
+  check(
+    "a module at the top of the static directory imports corten/events and corten/views by URL, the page's own modules",
+    linked.views && linked.events,
+    JSON.stringify(linked),
+  );
+
   const prices = () => page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.textContent));
   const before = await prices();
   await page.waitForFunction((b) => JSON.stringify([...document.querySelectorAll('[data-ref="price"]')].map((c) => c.textContent)) !== b, JSON.stringify(before), { timeout: 4000 }).catch(() => {});
