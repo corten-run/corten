@@ -363,7 +363,7 @@ export const IMPORT_MAP_REMOVED = {
   base: "pages carry an inline import map naming the runtime, allowed by its hash in script-src",
   candidate: "no import map and no hash in script-src; scripts import Corten's modules by URL",
   reason: "A strict script-src 'self' refuses an inline script; the map was the only one a page needed.",
-  source: change(0, "PR A placeholder"),
+  source: change(3364, "Serve scripts linked to Corten's modules by URL, with no import map"),
 };
 
 /**
