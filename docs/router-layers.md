@@ -198,8 +198,9 @@ with its impls, fails `cargo test`.
 
 A reader bound cannot see what an answer is, and an app writes answer types of its own
 (`Answer` is public, and a type that wraps a page says `const PAGE: bool = true`). So what an
-answer keeps is a `const` on `Answer`, `KEEPS_STAGES`, which is `PAGE` unless the type says
-otherwise, forwarded by the types that wrap another (`Public<A>`, `NoStore<A>`,
+answer keeps is a `const` on `Answer`, `KEEPS_STAGES`, which is true unless the type says
+otherwise (Corten's plain answers, text, a status, JSON and a file, say false, so a wrapper of an
+app's own that forwards `PAGE` alone keeps the stages rather than losing a relay's), forwarded by the types that wrap another (`Public<A>`, `NoStore<A>`,
 `Result<A, Error>`, `Result<A, JsonError>`, and an app's wrapper as it forwards `PAGE`). Only
 `deadline` and `error_pages` bound an answer, so one `const` holds both:
 

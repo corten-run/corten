@@ -2116,8 +2116,13 @@ compiles unless it says otherwise:
    another module routes and none that meets Corten's own.
 
 What the route answers otherwise is what it would answer with every stage, less that stage's
-work: the same security and cache lines, and a refusal Corten makes at its path (the host
-check's, a `404` or `405` there, a panic's `500`) as it makes it for any route of the scope.
+work: the same security and cache lines, and the host check's refusal and a panic's `500` as
+for any route of the scope. Without `error_pages` the app's page is what goes, and only that: a
+failure goes out as it was made (an `Error`'s status in plain text, a JSON route's problem JSON as
+with the page), a failure Corten makes with no body (a `501` for a method no route has, a bare
+status) says its status in plain text, and a cross-site write is refused in plain text where the
+page would have drawn its refusal. Without `compression` a page still gets the `ETag` a browser
+that offers a coding revalidates with, and its `304` names no coding in `Vary`.
 
 ## Static files
 
