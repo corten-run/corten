@@ -13466,8 +13466,9 @@ rules something out.
     The same wire comparison holds fixed text answers against a pass-through layer for
     GET, both kinds of HEAD, failures, admitted client heads, and the scope's header settings.
     The router asks the stages for a planned answer by reference (`Stages::planned`), and only
-    for a route with a plan, so a planned answer takes no count on the stages; a declined plan
-    and every other route take one for the ordinary stages' future, as before.
+    for a route with a plan, so a planned answer takes no count on the stages. A declined plan
+    hands the coding offer it read on to the ordinary stages (`Stages::run_offered`), so it is
+    negotiated once; they take a count for their future, as every other route's do.
 
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
