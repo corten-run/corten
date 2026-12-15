@@ -12223,9 +12223,11 @@ rules something out.
     padded relink changes the key, so an unmodified comparison would reject `plain` against
     its own unpadded build before timing. The key's value does not change the work per
     request: startup hashes the image once and the same path writes 16 digits. The kit
-    [checks the key](../bench/placement/README.md#shell-key) in the final header and any
-    matching meta tag, then replaces just those digits with zeros for comparison and body
-    digests. This is not a plan mask. The original captures remain intact.
+    [checks the key](../bench/placement/README.md#shell-key) in the final header. A keyed
+    document needs exactly one matching meta tag in its head and no copy elsewhere.
+    A partial without a head may carry just the header. Repeated replies from one server
+    must keep the original key. Only across binaries and for body digests does the kit
+    replace those digits with zeros. This is not a plan mask. The captures remain intact.
 
     For other differences, such as a changed runtime URL, each pair records its own
     difference and body digests before any turn. Every
@@ -12641,7 +12643,8 @@ rules something out.
     is a decided miss of the margin.
 
     Last checked: 2026-12-14, the executable hash in `page.rs` at `6f26e38d89`, the
-    [answer fixtures](../bench/placement/answers.test.mjs) for shell key agreement and the
+    [answer fixtures](../bench/placement/answers.test.mjs) for shell key placement, agreement
+    and stability on one server, and the
     [trend fixtures](../bench/placement/trend.test.mjs) for separate recorded differences
     and refusal of a changed placement, without a new placement run;
     2026-12-14, the four-row review against the gated `results/report.json`

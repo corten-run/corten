@@ -78,22 +78,26 @@ const POST = { method: "POST", path: "/root/../page?x=1", headers: ["Content-Typ
 const firstKey = "0123456789abcdef", nextKey = "fedcba9876543210";
 const masked = (raw, mask) => comparisonBytes(raw, Buffer.alloc(0), mask).headers;
 const meta = (key) => `<meta name="corten-shell" content="${key}">`;
+const document = (key) => `<html><head>${meta(key)}</head><body></body></html>`;
 const shell = (key) => `Corten-Shell:\t${key} \r\n`;
-const reply = (headers, body) => comparisonBytes(Buffer.from(`HTTP/1.1 200 OK\r\n${headers}\r\n`), Buffer.from(body, "latin1"), []);
+const reply = (fields, bytes) => {
+  const { headers, body } = comparisonBytes(Buffer.from(`HTTP/1.1 200 OK\r\n${fields}\r\n`), Buffer.from(bytes, "latin1"), []);
+  return { headers, body };
+};
 
 test("only the final shell key and its matching meta value compare alike across builds", () => {
-  const page = (key) => reply(shell(key), `\xff${meta(key)}\0`);
+  const page = (key) => reply(shell(key), `\xff${document(key)}\0`);
   const a = page(firstKey);
   assert.deepEqual(a, page(nextKey));
   assert.equal(a.headers.toString(), "HTTP/1.1 200 OK\nCorten-Shell:\t0000000000000000 \n\n");
-  assert.deepEqual(a.body, Buffer.from(`\xff${meta("0000000000000000")}\0`, "latin1"));
-  assert.notDeepEqual(a, reply(shell(firstKey).replace("\t", " "), `\xff${meta(firstKey)}\0`));
-  assert.notDeepEqual(a, reply(shell(firstKey), `\xfe${meta(firstKey)}\0`));
+  assert.deepEqual(a.body, Buffer.from(`\xff${document("0000000000000000")}\0`, "latin1"));
+  assert.notDeepEqual(a, reply(shell(firstKey).replace("\t", " "), `\xff${document(firstKey)}\0`));
+  assert.notDeepEqual(a, reply(shell(firstKey), `\xfe${document(firstKey)}\0`));
   assert.deepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), firstKey));
   assert.notDeepEqual(reply(shell(firstKey), firstKey), reply(shell(nextKey), nextKey));
   assert.deepEqual(reply("", "\xff\0"), { headers: Buffer.from("HTTP/1.1 200 OK\n\n"), body: Buffer.from([255, 0]) });
   const raw = Buffer.from(`HTTP/1.1 103 Early Hints\r\n${shell(firstKey)}\r\nHTTP/1.1 200 OK\r\n${shell(nextKey)}\r\n${shell(firstKey)}`);
-  const { headers } = comparisonBytes(raw, Buffer.from(meta(nextKey)), []);
+  const { headers } = comparisonBytes(raw, Buffer.from(document(nextKey)), []);
   assert.equal(headers.toString(), raw.toString().replaceAll("\r", "").replace(nextKey, "0000000000000000"));
 });
 
@@ -101,25 +105,53 @@ test("a duplicate, malformed or uncorroborated shell key refuses the answer", ()
   assert.match(maskProblems([{ header: "Corten-Shell" }]).join("; "), /corten-shell/);
   for (const bad of ["", firstKey.slice(1), firstKey + "0", firstKey.toUpperCase(), "g".repeat(16)]) {
     assert.throws(() => reply(shell(bad), ""), /corten-shell/);
-    assert.throws(() => reply(shell(firstKey), meta(bad)), /corten-shell/);
+    assert.throws(() => reply(shell(firstKey), document(bad)), /corten-shell/);
   }
   assert.throws(() => reply(shell(firstKey) + shell(firstKey).toLowerCase(), meta(firstKey)), /corten-shell/);
-  assert.throws(() => reply("", meta(firstKey)), /corten-shell/);
-  assert.throws(() => reply(shell(firstKey), meta(nextKey)), /corten-shell/);
-  assert.throws(() => reply(shell(firstKey), meta(firstKey) + meta(nextKey)), /corten-shell/);
-  assert.throws(() => reply(shell(firstKey), meta(firstKey).replace("content=", "value=")), /corten-shell/);
+  assert.throws(() => reply("", document(firstKey)), /corten-shell/);
+  assert.throws(() => reply(shell(firstKey), document(nextKey)), /corten-shell/);
+  assert.throws(() => reply(shell(firstKey), document(firstKey).replace("content=", "value=")), /corten-shell/);
+});
+
+test("a keyed document needs exactly one shell meta tag in its head, never a copy elsewhere", () => {
+  const tag = meta(firstKey), header = shell(firstKey);
+  for (const body of [
+    `<head>${tag}${tag}</head>`, `<head>${tag}${meta(nextKey)}</head>`,
+    `<head>${tag}</head><script>const copy = '${tag}'</script>`,
+    `<head><script>const copy = '${tag}'</script></head>`,
+    `<head></head><body>${tag}</body>`, `${tag}<head></head>`, tag,
+    "<html><head></head><body></body></html>", `<head>${tag}`,
+  ]) assert.throws(() => reply(header, body), /corten-shell/, body);
+  assert.deepEqual(reply(header, "<main>swap</main>"), reply(shell(nextKey), "<main>swap</main>"));
+  const unkeyed = "<html><head></head><body></body></html>";
+  assert.equal(reply("", unkeyed).body.toString(), unkeyed);
+});
+
+test("A cannot change its shell key between requests even when its meta tag agrees", LINUX, async (t) => {
+  let count = 0;
+  const a = await serving((q, s) => {
+    const key = count++ ? nextKey : firstKey;
+    plain(document(key), { "corten-shell": key })(q, s);
+  });
+  const b = await serving(plain(document(nextKey), { "corten-shell": nextKey }));
+  t.after(a.close);
+  t.after(b.close);
+  const dir = fresh();
+  await refused(compared([a.port, b.port], { dir }), "corten-shell");
+  assert.equal(count, 2);
+  assert.equal(existsSync(join(dir, "handoff.json")), false);
 });
 
 test("shell keys stay in raw captures but not in comparison digests for GET or a declared batch", LINUX, async (t) => {
-  const servers = await Promise.all([firstKey, nextKey].map(key => serving(plain(meta(key), { "corten-shell": key }))));
+  const servers = await Promise.all([firstKey, nextKey].map(key => serving(plain(document(key), { "corten-shell": key }))));
   for (const server of servers) t.after(server.close);
   for (const request of [null, { path: "/page", headers: [], batch: 2 }]) {
     const dir = fresh(), ports = servers.map(s => s.port);
     assert.equal((await compared(ports, { dir, request })).outcome, "same");
-    const body = meta("0000000000000000"), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
+    const body = document("0000000000000000"), bytes = request ? `${body.length}\n${body}`.repeat(2) : body;
     const digest = sha256(bytes).slice(0, 16);
     assert.equal(readFileSync(join(dir, "bodies.txt"), "utf8"), `body ${bytes.length} bytes as received, sha256 ${digest} A and ${digest} B\n`);
-    assert.equal(readFileSync(join(dir, request ? "B.2.body" : "B.body"), "utf8"), meta(nextKey));
+    assert.equal(readFileSync(join(dir, request ? "B.2.body" : "B.body"), "utf8"), document(nextKey));
     assert.ok(readFileSync(join(dir, request ? "B.2.raw-headers" : "B.raw-headers")).includes(nextKey));
   }
 });

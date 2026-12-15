@@ -30,7 +30,8 @@
 #               plan.mjs writes them)
 # A compared answer is the status line, every header line but Date with the plan's mask applied,
 # each header byte but the CR before each line's end, and the body, byte for byte except for
-# the checked shell key in the final headers and body (answers.mjs, comparisonBytes).
+# the checked shell key across binaries (answers.mjs, comparisonBytes). Repeated replies
+# from one server must keep the original key.
 # For declarative requests answers.mjs captures an ordered batch with the same wire definition
 # as the generated wrk script. For the default GET, curl takes each answer once,
 # with the request verify.sh's starts send too (Host and the plan's header lines, curl's own Accept

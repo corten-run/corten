@@ -113,11 +113,15 @@ The kit writes the workload's header mask to `plan/mask.json`. An older plan may
 identity, not a change in the work of serving the request: the same code writes the same
 number of bytes. A plan cannot mask it. Instead, before comparing each reply or computing
 its body digests, the kit checks the final header block for at most one `corten-shell` field.
-Its value must be exactly 16 lowercase hexadecimal digits. A
-`<meta name="corten-shell" content="...">` tag must have that exact value and requires the
-header. A malformed key or disagreement stops the comparison.
+Its value must be exactly 16 lowercase hexadecimal digits. With that header, a document
+with a `<head>` must have exactly one `<meta name="corten-shell" content="...">` there,
+before `</head>`, with the same value. A partial without a head may send the header alone.
+A missing, misplaced or repeated tag, even a copy in a script, or a tag without a matching
+header stops the comparison.
 
-The kit substitutes 16 zeros for just those digits in the comparison headers and body.
+One running server must return the same original key whenever the kit repeats the request,
+including A and A-again and each reply in a batch. Only for comparing binaries and taking
+body digests does the kit substitute 16 zeros for those digits in the header and head tag.
 It keeps the raw headers and body unchanged. The same rule applies to the unpadded check,
 verification of every pad, pilots, A/As and changes, including every reply in a batch.
 It does not replace other occurrences of the value, interim headers or trailers.

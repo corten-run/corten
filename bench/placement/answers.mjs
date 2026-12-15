@@ -16,6 +16,7 @@
 // of its own (10 s, KILL 2 s later), so neither curl (--max-time 10) nor diff outlives a stop of
 // this process by more than its own bound. Raw captures are unchanged; comparison and body
 // digests use the same bytes with the build-specific shell key replaced (comparisonBytes).
+// Repeated replies on one server must also have the same original key.
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
@@ -253,17 +254,28 @@ export function replayStarts(dir, w, wire, run) {
 const shellPlaceholder = "0000000000000000";
 function comparisonBody(body, key) {
   if (!body.includes("<")) return body;
-  let copy;
   const bytes = body.toString("latin1");
+  const head = /<head(?:\s[^<>]*)?>/i;
+  let at;
   for (const match of bytes.matchAll(/<meta\s[^<>]*/gi)) {
     const tag = match[0];
     if (!/\sname\s*=\s*["']?corten-shell(?=["'\s/]|$)/i.test(tag)) continue;
+    if (at !== undefined) refuse("duplicate corten-shell meta tag");
     if (!key || tag !== `<meta name="corten-shell" content="${key}"` || bytes[match.index + tag.length] !== ">")
       refuse("corten-shell meta tag is malformed or does not match the final header");
-    copy ??= Buffer.from(body);
-    copy.write(shellPlaceholder, match.index + tag.indexOf(key), "ascii");
+    at = match.index;
   }
-  return copy ?? body;
+  if (at === undefined) {
+    if (key && head.test(bytes)) refuse("document has a corten-shell header but no shell meta tag");
+    return body;
+  }
+  // Count copies even in scripts, but never accept a string or comment as the tag.
+  const prefix = bytes.slice(0, at).replace(/<!--[\s\S]*?-->|<(script|style|title|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  if (!head.test(prefix) || at >= bytes.search(/<\/head\s*>/i) || /<!--|<(?:script|style|title|template|body)\b|<[^>]*$/i.test(prefix))
+    refuse("corten-shell meta tag is not markup in the document head");
+  const copy = Buffer.from(body);
+  copy.write(shellPlaceholder, bytes.indexOf(key, at), "ascii");
+  return copy;
 }
 
 /**
@@ -298,7 +310,7 @@ export function comparisonBytes(raw, body, mask) {
     if (field?.name !== "date") out.push(hidden ? Buffer.from(`${field.name}: <masked>`) : line, nl < 0 ? Buffer.alloc(0) : Buffer.from("\n"));
     at = stop + 1;
   }
-  return { headers: Buffer.concat(out), body: comparisonBody(body, key) };
+  return { headers: Buffer.concat(out), body: comparisonBody(body, key), key };
 }
 
 /**
@@ -344,6 +356,7 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
   const why = problems(mask);
   if (why.length) refuse(`the plan's mask is not usable: ${why.join("; ")}`);
   const answers = {}, open = [], headers304 = request && status === 304 ? [] : undefined;
+  const keys = new Map();
   try {
     for (const [i, name] of captureNames.entries()) {
       const port = i === 2 ? bport : aport;
@@ -362,6 +375,10 @@ export async function compare({ dir, ports: [aport, bport], path, lines, request
           bodies.push(Buffer.from(`${body.length}\n`));
         }
         const compared = comparisonBytes(raw, body, mask);
+        // The executable cannot change between A and A-again, or within a batch.
+        if (keys.has(port) && keys.get(port) !== compared.key)
+          refuse(`corten-shell changed between replies on port ${port}`);
+        keys.set(port, compared.key);
         heads.push(compared.headers);
         bodies.push(compared.body);
       }
