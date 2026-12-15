@@ -8667,7 +8667,8 @@ async fn long_uncoded_read() -> crate::Json<String> {
 }
 
 /// The plan answers a read on a route without compression uncoded, whatever the request offers,
-/// where it codes the same read on the route beside it (`Stages::planned` reads no offer).
+/// where it codes the same read on the route beside it. Its plan does not vary on the offer, and
+/// `Stages::planned` reads none for it, so either alone keeps the answer uncoded.
 #[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn a_planned_read_without_compression_is_never_coded() {
