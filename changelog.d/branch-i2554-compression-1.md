@@ -1,0 +1,2 @@
+- Corten's locked builds now use zstd 1.6.0 (zstd-sys 2.2.0), brotli 9.1.5 and crc32fast 1.5.6. zstd 1.6.0 fixes CVE-2026-124851 in decompression, which Corten does not do. A system libzstd stays as linked.
+  [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554)
