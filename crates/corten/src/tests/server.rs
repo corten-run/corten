@@ -5903,6 +5903,71 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
     server.await.unwrap().unwrap();
 }
 
+/// A request written behind a compact answer's, on one connection and in one write, is read in
+/// maps that held the requests before it; its extractors find only what is its own there: its
+/// own route, its own header fields, as a request alone on a connection finds them.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_behind_a_compact_answer_finds_nothing_of_the_ones_before() {
+    use crate::h1::head::{KEPT_EXTENSIONS, KEPT_HEADERS};
+    use tokio::io::AsyncWriteExt;
+    let (addr, stop, server) = listening(App::new(compact_then_fields::router())).await;
+    let fields = "GET /fields HTTP/1.1\r\nhost: localhost\r\nx-second: 2\r\n\r\n";
+    let mut alone = tokio::net::TcpStream::connect(addr).await.unwrap();
+    alone.write_all(fields.as_bytes()).await.unwrap();
+    let (head, expected) = read_answer(&mut alone).await;
+    assert!(head.starts_with("http/1.1 200") && expected.contains("x-second=2"), "{head}{expected}");
+    let kept = || (KEPT_HEADERS.with(std::cell::Cell::get), KEPT_EXTENSIONS.with(std::cell::Cell::get));
+    let before = kept();
+    let ping = |extra: &str| format!("GET /ping HTTP/1.1\r\nhost: localhost\r\n{extra}\r\n");
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(format!("{}{}{fields}", ping(""), ping("x-first: 1\r\n")).as_bytes()).await.unwrap();
+    for at in 1..=2 {
+        assert_eq!(read_answer(&mut conn).await.1, "pong", "ping {at}");
+    }
+    let (head, seen) = read_answer(&mut conn).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_eq!(seen, expected, "nothing of the pings");
+    let after = kept();
+    assert!(after.0 > before.0 && after.1 > before.1, "the pings gave their maps back: {before:?} {after:?}");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+/// A URL-only route whose plain answer is compact, beside one whose extractor reads a request's
+/// header fields and extension map.
+#[crate::routes]
+mod compact_then_fields {
+    #[route("/ping", get = compact_ping, unstaged)]
+    pub struct Ping;
+
+    #[route("/fields", get = fields_seen)]
+    pub struct Fields;
+}
+
+async fn compact_ping() -> &'static str {
+    "pong"
+}
+
+async fn fields_seen(Seen(seen): Seen) -> String {
+    seen
+}
+
+/// What a request's extractors find of it: the number of values in its extension map, the route
+/// among them, and its header fields.
+struct Seen(String);
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for Seen {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let route = parts.extensions.get::<crate::router::MatchedPath>().map(|matched| matched.as_str().to_owned());
+        let mut fields: Vec<_> =
+            parts.headers.iter().map(|(name, value)| format!("{name}={}", String::from_utf8_lossy(value.as_bytes()))).collect();
+        fields.sort();
+        Ok(Seen(format!("{} {route:?} {}", parts.extensions.len(), fields.join(","))))
+    }
+}
+
 /// A request's header map given back with exactly an answer's room comes back empty, with that
 /// room, for the next answer made on the thread, and only once; a map given back while one is
 /// kept, or with other room, is not kept, and an answer with none kept gets a new map of the

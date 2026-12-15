@@ -572,6 +572,41 @@ async fn a_worker_s_copy_of_the_router_plans_the_same_reads_and_writes() {
     assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
 }
 
+/// An API whose handler counts its requests in the app state it is given.
+#[cfg(feature = "json")]
+#[crate::routes(api = HitsRoot, state = std::sync::Arc<std::sync::atomic::AtomicUsize>)]
+pub(super) mod hits_api {
+    #[route("/hits")]
+    pub struct HitsRoot;
+
+    #[route("/hits/count", get = count_hit)]
+    pub struct Count;
+}
+
+#[cfg(feature = "json")]
+async fn count_hit(
+    crate::extract::State(hits): crate::extract::State<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+) -> crate::Json<usize> {
+    crate::Json(hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
+}
+
+/// The per-core workers' copies of the routes (`Router::for_worker`) share the app's state: a
+/// counter in it that each request adds to is one counter for every copy.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn the_workers_copies_of_the_routes_share_the_app_s_state() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let router = App::new(Routes::new()).dev(false).api(|routes| hits_api::api(routes, hits.clone())).build_router(true);
+    let copies = [router.for_worker(), router.for_worker()];
+    for (at, copy) in copies.iter().enumerate() {
+        let req = Request::builder().uri("/hits/count").header("host", "localhost").body(Body::empty()).unwrap();
+        let answer = copy.clone().oneshot(req).await.unwrap();
+        assert_eq!(answer.into_body().collect().await.unwrap().to_bytes(), (at + 1).to_string(), "copy {at}");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_failures_match_the_stages() {
