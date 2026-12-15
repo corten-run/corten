@@ -14997,8 +14997,10 @@ rules something out.
     stages and so cannot skip the work, and is a string list the compiler does not check.
 
     With either set, the one pass that gives an answer its scope's lines leaves a visitor's
-    answer to the stages, and neither native-writer shortcut is built (the API's needs a
-    `Cache-Control` line to place its run by; a document's needs both). On the HttpArena entry,
+    answer to the stages. Without the default `Cache-Control`, neither native-writer shortcut is
+    built: the API's places its run of lines by that line, and the document's run goes before
+    it. Without the security headers, they are built only where HSTS is kept with the default
+    line, and then carry that one line. On the HttpArena entry,
     the baseline answer went from 318 to 141 bytes with no measurable change in throughput or CPU
     per request: baseline, json-comp and async, three alternated rounds, every Welch 95% interval
     of the difference spanning zero. The stripped build also carried an experiment's per-answer
