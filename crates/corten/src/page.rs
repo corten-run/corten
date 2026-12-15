@@ -4692,6 +4692,7 @@ macro_rules! until_deadline {
 }
 
 // `W` is unused: it keeps one caller for each copy, so each is inlined into its caller.
+#[allow(clippy::extra_unused_type_parameters)]
 async fn within_deadline<S: crate::app::Steps, const PLANNED: bool, W>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
@@ -4712,6 +4713,7 @@ pub(crate) async fn within<F: Future<Output = Response>>(
 pub(crate) struct Late(Waited);
 
 /// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
+#[allow(clippy::extra_unused_type_parameters)] // `W`: as `within_deadline`'s.
 async fn within_late<S: crate::app::Steps, const PLANNED: bool, W>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
