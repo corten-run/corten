@@ -2352,7 +2352,7 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
 }
 
 /// A script that imports a typed event brings it: the app lists the script alone, and a page
-/// whose handlers are in it fetches `corten/events` it with the script, not after it.
+/// whose handlers are in it fetches `corten/events` with the script, not after it.
 #[tokio::test]
 async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it() {
     use crate::body::Body;

@@ -6,7 +6,9 @@
 //! ```
 //!
 //! Corten writes no inline script of its own (its scripts import its modules by URL, with no
-//! import map), so `script-src` is `'self'` and the hosts the app adds. [`crate::Req::nonce`] gives the layout a nonce for any
+//! import map) unless the policy lets scripts load from another host: then each page carries one,
+//! the `default` Trusted Types policy that checks those URLs, allowed by its hash. So `script-src`
+//! is `'self'` and the hosts the app adds, with that one hash when it adds any. [`crate::Req::nonce`] gives the layout a nonce for any
 //! inline script the app adds. Nothing else inline runs, so an HTML injection cannot execute
 //! script even if a template escapes wrongly.
 //!

@@ -54,7 +54,7 @@ export function buildOptions(app, root, platform = process.platform) {
 export function documentMarkup(app, workload, screen = "") {
   const fixture = JSON.stringify(workload).replaceAll("<", "\\u003c");
   const head = app === "corten"
-    ? '<script type="importmap">{"imports":{"corten":"./runtime.js","corten/views":"./views.js"}}</script><meta name="corten-scripts" content="./"><script type="module" src="./runtime.js"></script><script type="module" src="./client.js"></script>'
+    ? '<meta name="corten-scripts" content="./"><script type="module" src="./runtime.js"></script><script type="module" src="./client.js"></script>'
     : '<script type="module" src="./app.js"></script>';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${app} client-heavy</title><link rel="icon" href="data:,"><script id="fixture" type="application/json">${fixture}</script>${head}</head><body><main id="mount"></main>${app === "corten" ? `<template id="screen-template">${screen}</template>` : ""}</body></html>`;
 }
