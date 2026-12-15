@@ -4203,6 +4203,9 @@ pub(crate) struct AsIs;
 /// has no route for it. A [`Mode::Data`] request, every request on an `api` route and every
 /// failure of a JSON route ([`crate::JsonResult`]) gets the failure as JSON instead
 /// ([`crate::api`]). A request a [`crate::Caller`] sent to sign in is redirected there.
+/// `errors` is false for a route that says `without(error_pages)`, outside an API: its answer,
+/// a failure too, goes out as its handler made it, with the floor's `500` for a panic.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool>(
     shared: &'s Arc<Shared>,
     mut pending: Inbound<'r>,
@@ -4211,11 +4214,15 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     signal: &'g crate::Signal,
     api: Option<&'m crate::api::Mount>,
     page: &'p mut RequestPage,
+    said: crate::stage::Words,
 ) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED> {
+    let errors = !said.has(crate::stage::Words::ERROR_PAGES);
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
-    if next.has_middleware() {
+    if !errors {
+        // No page is drawn for this route's answer, so no layout read is filled late.
+    } else if next.has_middleware() {
         // Middleware may change what is asked for or make the page itself, even on a patch-only
         // route. Allow late fill on a swap write with reads, but negotiate where the page is made.
         if mode != Mode::Data && api.is_none() && !matches!(*req.method(), http::Method::GET | http::Method::HEAD) {
@@ -4231,7 +4238,23 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
         late = !shared.layout_reads.is_empty();
         signal.mark_whole(late);
     }
-    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late)
+    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late, said)
+}
+
+/// A failure on a route without the error page (`without(error_pages)`) goes out as it was made,
+/// but not empty: one with no body (the router's `501` for a method no route has, a bare status)
+/// says its status in plain text, as an `Error` does without the page. A relayed one, or one sent
+/// as it is, is left alone.
+#[cold]
+fn without_the_page(mut res: Response) -> Response {
+    let made = res.extensions().get::<crate::answer::Relayed>().is_none() && res.extensions().get::<AsIs>().is_none();
+    if made && res.body().is_known_empty() {
+        let reason = res.status().canonical_reason().unwrap_or("Error");
+        res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(crate::response::TEXT));
+        res.headers_mut().remove(header::CONTENT_LENGTH);
+        *res.body_mut() = Body::from(reason);
+    }
+    res
 }
 
 // Like the enclosing security future, keep a single caller per specialization for inlining.
@@ -4245,7 +4268,12 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     api: Option<&crate::api::Mount>,
     page: &mut RequestPage,
     late: bool,
+    said: crate::stage::Words,
 ) -> Response {
+    // `said` is a parameter, so this future holds it across its awaits: one byte, in padding the
+    // future had before the words. `without(error_pages)` is read from it where it is used, so
+    // nothing worked out from it is held as well.
+    use crate::stage::Words;
     let (mode, _) = page.mode;
     let json = api.is_some() || mode == Mode::Data;
     if late && !json {
@@ -4259,13 +4287,20 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         return answer.await;
     }
     let dispatch = |pending| within_deadline::<S, PLANNED>(pending, next, deadline);
-    if json {
+    // A route without the error page (`late` is false for it) sends its answer as made, on the
+    // JSON path's await: a branch of its own would add a state to every request's future.
+    if json || said.has(Words::ERROR_PAGES) {
         let res = run(pending, dispatch, deadline, Some(signal), &page.target).await;
         let status = res.status();
-        return if status.is_client_error() || status.is_server_error() {
+        return if !(status.is_client_error() || status.is_server_error()) {
+            res
+        } else if !said.has(Words::ERROR_PAGES) || json || res.extensions().get::<crate::answer::Answered>().is_some() {
+            // A JSON route's failure, and any failure a request for data is answered, is JSON with
+            // the app's page or without it: the word takes the page alone. (`error_pages` is a
+            // word outside an API only, so `json` here is a request for data.)
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
         } else {
-            res
+            without_the_page(res)
         };
     }
     if shared.layout_reads.is_empty() || mode.swaps() {

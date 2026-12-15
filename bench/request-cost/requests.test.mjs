@@ -551,6 +551,10 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
     "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "text-planned-cookie": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Cookie: probe=1\r\n\r\n`],
+    "words-deadline": ["words-api", `GET /wait?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "words-compression": ["words-api", `GET /coded?a=1&b=2 HTTP/1.1\r\n${host}Accept-Encoding: gzip, deflate, br, zstd\r\n\r\n`],
+    "words-origins": ["words-cors", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "words-error-pages": ["words-pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(
