@@ -10,7 +10,7 @@ Pending entries are in [changelog.d/](changelog.d/).
 ## 0.5.0 (2026-12-15)
 
 - **Breaking:** Handlers no longer add roots. Add `root` to the script owner's existing attribute, for example `#[component(js, root)]`. Give it one HTML element. For a shared script, the caller supplying `scope` owns the root. Top-level `refs()` or importing `keep` still works.
-  Rename imports binding `corten`. For custom scope-free element or `unknown` arguments, [implement NonScope](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#components-and-their-roots).
+  In component bodies, rename imports that bind `corten` and local types or modules named `corten`. For custom scope-free element or `unknown` arguments, [implement NonScope](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#components-and-their-roots).
   [#3300 Declare component roots and check scope at the handler call](https://github.com/corten-run/corten/pull/3300).
 
 - Navigating to a new build reloads the whole page even if only Rust markup changed. Make the executable readable when the first `App` starts. Otherwise Corten warns once and leaves the build out of the layout key.
