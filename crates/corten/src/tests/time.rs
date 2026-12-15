@@ -2,12 +2,16 @@
 //! anywhere else they are Tokio's, paused clock included. Margins are seconds: how late a wait
 //! ends under load is measured, not tested here.
 use crate::time::{interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior, Sleep};
-use std::future::Future;
-use std::pin::{pin, Pin};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::pin::pin;
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
+};
 
 const _: () = {
     const fn send<T: Send>() {}
@@ -85,21 +89,25 @@ async fn off_a_worker_an_interval_ticks_as_tokios_does_however_it_follows_a_late
     assert_eq!(start.elapsed(), Duration::from_secs(10));
 }
 /// A wake counter for polling a wait by hand.
+#[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Count(AtomicUsize);
 
+#[cfg(target_os = "linux")]
 impl Wake for Count {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, SeqCst);
     }
 }
 
+#[cfg(target_os = "linux")]
 fn counted() -> (Arc<Count>, Waker) {
     let count = Arc::new(Count::default());
     (count.clone(), Waker::from(count))
 }
 
 /// Polls `future` once with `waker`.
+#[cfg(target_os = "linux")]
 fn poll_with<F: Future + ?Sized>(future: Pin<&mut F>, waker: &Waker) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(waker))
 }
