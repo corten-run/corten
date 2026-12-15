@@ -15041,8 +15041,9 @@ rules something out.
     Revisit when: browsers load an external import map (`<script type="importmap" src>`), or a
     header can carry one, so a map is no inline script; then the standard fits again.
 
-    Last checked: 2026-12-15, at `cd2463f122`, the watchlist's smoke in Chromium, Firefox and
-    WebKit and card-market's and ui-gallery's, all with no import map.
+    Last checked: 2026-12-15, at `2c9feb1f82`, the watchlist's smoke in Chromium, Firefox and
+    WebKit, a module at the top of its static directory included, and at `b1ac15a843` (the same
+    server code) card-market's and ui-gallery's, all with no import map.
 
 ## Rules
 
