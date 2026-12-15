@@ -253,7 +253,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
     /// settings of the scope this stack was resolved for, skipping the layers its slots leave
     /// empty, and the read and write plans a method of such a route may bind, where the slots
     /// allow them ([`Stack::plans`]).
-    pub(super) fn staged(self) -> (Arc<At<S, false>>, Option<ReadPlans>) {
+    pub(super) fn staged(self) -> (Arc<dyn crate::router::Stages>, Option<ReadPlans>) {
         // The middleware, security headers and cache rule layers have no word, and each word
         // empties its own slot alone: the stage future skips what `without` names.
         let unnamed = [self.middleware.is_some(), self.security_headers.is_some(), self.cache_rule.is_some()];
@@ -264,7 +264,13 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let plans = self.plans(wire.as_ref());
-        (Arc::new(At { layer: layer.clone(), scope: Some(scope.clone()), wire, without: self.without }), plans)
+        let (layer, scope, without) = (layer.clone(), Some(scope.clone()), self.without);
+        let stages: Arc<dyn crate::router::Stages> = if without.is_empty() {
+            Arc::new(At::<S, false, ()> { layer, scope, wire, without: () })
+        } else {
+            Arc::new(At::<S, false, crate::stage::Words> { layer, scope, wire, without })
+        };
+        (stages, plans)
     }
 
     /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
@@ -310,12 +316,14 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> {
-                layer: layer.clone(),
-                scope: Some(scope.clone()),
-                wire: wire.cloned(),
-                without: self.without,
-            }),
+            stages: {
+                let (layer, scope, wire, without) = (layer.clone(), Some(scope.clone()), wire.cloned(), self.without);
+                if without.is_empty() {
+                    Arc::new(At::<S, true, ()> { layer, scope, wire, without: () })
+                } else {
+                    Arc::new(At::<S, true, crate::stage::Words> { layer, scope, wire, without })
+                }
+            },
         })
     }
 }
