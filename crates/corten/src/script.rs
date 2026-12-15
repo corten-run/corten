@@ -2280,9 +2280,8 @@ pub fn views_module(components: &[Component]) -> Result<Option<String>, String> 
 /// runtime (a `corten:module` event on `document`), so the page can load it with a module script
 /// and the runtime finds it without an `import()`. The runtime exports nothing for this: it takes
 /// the event only from the module the page's own script tag for that name loaded, once, while the
-/// page loads. The
-/// bench uses it for the same reason.
-#[doc(hidden)]
+/// page loads. Those lines import the runtime as `corten`, so a page that serves the result
+/// itself passes it through [`link`] as Corten does.
 pub fn served(name: &str, source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 200 + 2 * name.len());
     out.push_str(source);
@@ -2296,6 +2295,205 @@ pub fn served(name: &str, source: &str) -> String {
     out.push_str(name);
     out.push_str("\", url: import.meta.url, exports: __corten_self } }));\n");
     out
+}
+
+/// `source`, a JavaScript module, with each import of one of Corten's modules pointing at the URL
+/// `url` gives for its name, so the page needs no import map (an inline script, which a strict
+/// `script-src 'self'` refuses). Corten links every script it serves at startup: `corten` becomes
+/// the runtime's URL, `corten/views` the views module's. A page served some other way (a static
+/// build) links its own scripts with the URLs it serves them at:
+///
+/// ```
+/// let linked = corten::script::link(
+///     "import { keep } from \"corten\";\nimport { Row, rows } from 'corten/views';\n",
+///     |name| match name {
+///         "corten" => Some("./corten.js".into()),
+///         "corten/views" => Some("./views.js".into()),
+///         _ => None,
+///     },
+/// );
+/// assert_eq!(linked, "import { keep } from \"./corten.js\";\nimport { Row, rows } from './views.js';\n");
+/// ```
+///
+/// An import is the string after `from` or `import` (`import "corten"`, `export { a } from
+/// "corten"`, `import("corten")` with a literal), read the way the browser does: a name in a comment,
+/// another string, a template literal or a regular expression is none. Only `corten` and the names
+/// under it are asked about, and a name `url` gives no URL for is left as written.
+pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut last = Token::Start;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = bytes[i..].iter().position(|&c| c == b'\n').map_or(bytes.len(), |at| i + at);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = source[i + 2..].find("*/").map_or(bytes.len(), |at| i + 2 + at + 2);
+            }
+            b'"' | b'\'' | b'`' => {
+                let end = if b == b'`' { template_end(bytes, i) } else { string_end(bytes, i) };
+                let closed = end > i + 1 && bytes[end - 1] == b;
+                // A template literal names a module only in `import(..)`, and only without `${..}`.
+                let named = match b {
+                    b'`' => last == Token::ImportCall && !source[i..end].contains("${"),
+                    _ => matches!(last, Token::From | Token::Import | Token::ImportCall),
+                };
+                if closed && named {
+                    let name = &source[i + 1..end - 1];
+                    let ours = name == "corten" || name.starts_with("corten/");
+                    if let Some(to) = ours.then(|| url(name)).flatten() {
+                        out.push_str(&source[copied..i + 1]);
+                        out.push_str(&to);
+                        copied = end - 1;
+                    }
+                }
+                last = Token::Value;
+                i = end;
+            }
+            b'/' if last.starts_expression() => {
+                i = regex_end(bytes, i);
+                last = Token::Value;
+            }
+            b'(' => {
+                last = if last == Token::Import { Token::ImportCall } else { Token::Punct };
+                i += 1;
+            }
+            b')' | b']' => {
+                last = Token::Value;
+                i += 1;
+            }
+            _ if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80) {
+                    i += 1;
+                }
+                // `a.import(..)` and `a.from` are properties, not the keywords.
+                let property = source[..start].trim_end().ends_with('.') && !source[..start].trim_end().ends_with("...");
+                last = match &source[start..i] {
+                    _ if property => Token::Value,
+                    "from" => Token::From,
+                    "import" => Token::Import,
+                    "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case"
+                    | "do" | "else" | "yield" | "await" => Token::Punct,
+                    _ => Token::Value,
+                };
+            }
+            _ if b.is_ascii_whitespace() => i += 1,
+            _ => {
+                last = Token::Punct;
+                i += 1;
+            }
+        }
+    }
+    if copied == 0 {
+        return source.to_string();
+    }
+    out.push_str(&source[copied..]);
+    out
+}
+
+/// What came before, for [`link`]: what a `/` starts, and whether a string is an import's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Start,
+    /// An operator, punctuation or a keyword an expression follows: a `/` starts a regular expression.
+    Punct,
+    /// A name, number, literal or closing bracket: a `/` divides.
+    Value,
+    From,
+    Import,
+    /// `import(`: a literal next is the name of a dynamic import.
+    ImportCall,
+}
+
+impl Token {
+    fn starts_expression(self) -> bool {
+        !matches!(self, Token::Value)
+    }
+}
+
+/// Just past the string literal that starts at `at`, or at the line feed that ends one left open.
+fn string_end(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the template literal that starts at `at`, its `${..}` expressions included.
+fn template_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return i + 1,
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                let mut depth = 0usize;
+                i += 2;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'"' | b'\'' => i = string_end(bytes, i),
+                        b'`' => i = template_end(bytes, i),
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' if depth == 0 => {
+                            i += 1;
+                            break;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the regular expression literal (and its flags) that starts at `at`.
+fn regex_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    let mut class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            b'[' => {
+                class = true;
+                i += 1;
+            }
+            b']' => {
+                class = false;
+                i += 1;
+            }
+            b'/' if !class => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return i;
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 /// A Rust type that is a DOM event: [`event`] implements it.
@@ -3619,7 +3817,7 @@ pub(crate) const READ_MODULE: &str = "corten-read";
 pub(crate) const READ_JS: &str = include_str!("../js/dist/read.js");
 
 /// Corten's modules a script imports by name, each served with the app's scripts only when a
-/// listed script imports it (the import map names it then), and preloaded with each script that
+/// listed script imports it (its scripts are linked to it then), and preloaded with each script that
 /// does: (the name scripts import, the module it is served as, its source, what it is called in
 /// an error). `corten-macros` writes the module's name into such a script's imports.
 pub(crate) const IMPORTED: &[(&str, &str, &str, &str)] =

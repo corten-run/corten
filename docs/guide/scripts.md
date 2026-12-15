@@ -320,7 +320,7 @@ test when the same cases must agree with the server, as above. Import the source
 component script that calls it. This needs no Corten loader, fake `corten` package or DOM stubs.
 
 Test behavior that uses `corten`, `corten/views`, refs, events or `signal` in a browser on a page
-the app serves. The page's import map resolves the real runtime and its generated view classes;
+the app serves. Its scripts import the real runtime and its generated view classes by URL;
 opening a source file in Node does not. Mapping the names alone is not enough: the runtime
 starts listeners and scans the document as it loads, and views use the browser's DOM prototypes.
 Corten ships no Node loader or stub runtime. A fake `keep` or `rows` would not test the behavior
@@ -972,8 +972,7 @@ The handler hears every key, so it asks `shortcut(event)` whether the key is the
 of its listed scripts imports it (a component's or a `script!` module, not a static file's), and
 a page whose handlers are in that script fetches it with the script, on a full load and on a page
 the runtime swaps in (not a patch).
-Pages without shortcuts fetch nothing more; the import map names it on every page of such an app
-(about 60 B). It is `null` when the key belongs to something else:
+Pages without shortcuts fetch nothing more, and their markup does not name it. It is `null` when the key belongs to something else:
 
 1. a key a handler already took (`defaultPrevented`), an IME composing a character, or a
    character typed with AltGr;
@@ -1505,6 +1504,5 @@ Data the page needs when it loads is a handler argument, which costs no request;
 need, or that a choice the user makes picks, is a read; a change to what the server draws is a
 `data-patch` form. `corten/read` is a module of its own (767 bytes, 493 gzipped), served only to
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
-not download it and the runtime is unchanged; such an app's import map names it on every page (60
-bytes, under 10 compressed)
+not download it and the runtime is unchanged
 ([why a read and not a data block](../design.md#choice-screen-read)).

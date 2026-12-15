@@ -2167,7 +2167,7 @@ impl<M: Middleware> App<M> {
         shared.https_only = policy.sends_hsts();
         let area_sources: Vec<_> =
             self.areas.iter().filter(|area| !area.sources.is_empty()).map(|area| (area.prefix, &area.sources)).collect();
-        let policy = Applied::new(policy, &shared.import_map, &area_sources);
+        let policy = Applied::new(policy, &area_sources);
 
         // The routes of the APIs and areas: each is under its prefix, which the compiler checked.
         let mut owned = Vec::with_capacity(self.apis.len() + self.areas.len());
@@ -5038,7 +5038,7 @@ mod tests {
         use crate::handler::Handler;
         use std::mem::{size_of, size_of_val};
 
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
         let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
         let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
         let (fields, varies) = ReadFields::new(&scopes.app.lines, crate::api::JSON).unwrap();
@@ -5137,7 +5137,7 @@ mod tests {
             area("/shop/desk", None, None, Sources::default().script_src("https://js.example")),
         ];
         let sources: Vec<_> = areas.iter().map(|area| (area.prefix, &area.sources)).collect();
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &sources);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &sources);
         #[derive(crate::Route)]
         #[route("/shop/api")]
         struct ShopApi;

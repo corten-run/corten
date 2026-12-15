@@ -564,8 +564,8 @@ impl Assets {
             sources.push((VIEWS.to_string(), views.into_bytes().into()));
         } else if let Some(name) = imports_views.iter().min() {
             // `tsc` sees `rows()` and `view()` declared for every app (they ship with the crate),
-            // but the import map names `corten/views` only for an app with a view, so the import
-            // would fail in the browser.
+            // but only an app with a view serves `corten/views` and links its scripts to it, so
+            // the import would fail in the browser.
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("scripts/{name}.js imports corten/views, which Corten serves only to an app that lists a #[component(view)]: list the view's component, or import nothing from corten/views"),
@@ -594,6 +594,29 @@ impl Assets {
             }
             sources.push((file.clone(), format!("{hidden_in_sections}{css}").into_bytes().into()));
             section_files.push(Section { prefixes, href: file, components });
+        }
+        // Every script imports Corten's modules by URL, so a page needs no import map, an inline
+        // script a strict `script-src 'self'` refuses: the runtime at its own versioned URL, the
+        // others relative to the script, as their URLs carry the version these files make.
+        for (url, body) in sources.iter_mut() {
+            let Some(depth) = url.strip_prefix("scripts/").filter(|u| u.ends_with(".js")).map(|u| u.matches('/').count() + 1)
+            else {
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(body) else { continue };
+            let up = "../".repeat(depth);
+            let linked = crate::script::link(text, |name| match name {
+                "corten" => Some(crate::runtime_path().to_string()),
+                "corten/views" => Some(format!("{up}{VIEWS}")),
+                "corten/events" => Some(format!("{up}{EVENTS}")),
+                _ => crate::script::IMPORTED
+                    .iter()
+                    .find(|(specifier, ..)| *specifier == name)
+                    .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
+            });
+            if linked != text {
+                *body = linked.into_bytes().into();
+            }
         }
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         let mut files = HashMap::new();
@@ -825,12 +848,6 @@ impl Assets {
     fn own(&self, module: &str) -> Option<String> {
         let file = format!("scripts/{module}.js");
         self.files.contains_key(&file).then(|| format!("{}{file}", self.prefix))
-    }
-
-    /// Each of Corten's modules a script of the app imports by name (`corten/keys`,
-    /// `corten/read`), with its URL, for the import map.
-    pub(crate) fn imported(&self) -> Vec<(&'static str, String)> {
-        crate::script::IMPORTED.iter().filter_map(|(specifier, module, ..)| Some((*specifier, self.own(module)?))).collect()
     }
 
     /// The URL of the views' module, when the app lists any `#[component(view)]`.
@@ -2420,7 +2437,7 @@ mod tests {
         assert!(error.to_string().contains("Corten's keys module"), "{error}");
     }
 
-    /// `corten/read` is served the same way, and the import map names each module served.
+    /// `corten/read` is served the same way.
     #[test]
     fn corten_read_is_served_only_for_a_listed_script_that_imports_it() {
         const fn script(name: &'static str, imports: &'static [&'static str]) -> Component {
@@ -2446,7 +2463,7 @@ mod tests {
         const PLAIN: Component = script("plain", &[]);
         let assets = Assets::build(None, &[READER, PLAIN], "/assets").unwrap();
         let dir = &assets.scripts_dir;
-        assert_eq!(assets.imported(), [("corten/read", format!("{dir}corten-read.js"))]);
+        assert!(assets.files.contains_key("scripts/corten-read.js"));
         assert_eq!(assets.keys(), None, "keys only when imported");
         assert!(assets
             .module("reader")
@@ -2454,10 +2471,7 @@ mod tests {
             .0
             .ends_with(&format!(r#"<link rel="modulepreload" href="{dir}corten-read.js">"#)));
         assert!(!assets.module("plain").unwrap().0.contains("corten-read"));
-        assert!(
-            crate::import_map(None, None, &assets.imported()).ends_with(&format!(r#","corten/read":"{dir}corten-read.js"}}}}"#))
-        );
-        assert!(Assets::build(None, &[PLAIN], "/assets").unwrap().imported().is_empty());
+        assert!(!Assets::build(None, &[PLAIN], "/assets").unwrap().files.contains_key("scripts/corten-read.js"));
         let importer = vec![("scripts/app.js".to_string(), Bytes::from_static(b"import { read } from 'corten/read';"))];
         let error = Assets::build_with(importer, &[PLAIN], &[], "/assets").err().expect("nothing serves corten/read");
         assert!(error.to_string().contains("scripts/app.js imports corten/read"), "{error}");
@@ -2481,6 +2495,51 @@ mod tests {
         let taken = vec![("scripts/corten-read.js".to_string(), Bytes::from_static(b"export const read = 1;"))];
         let error = Assets::build_with(taken, &[PLAIN], &[], "/assets").err().expect("the name is Corten's");
         assert!(error.to_string().contains("Corten's read module"), "{error}");
+    }
+
+    /// Every script Corten serves imports its modules by URL, so a page needs no import map: the
+    /// runtime at its versioned URL, the rest relative to the script (their URLs carry the version
+    /// these files make). Names in comments, other strings and regular expressions stay as written.
+    #[test]
+    fn served_scripts_import_corten_s_modules_by_url() {
+        const READER: Component = Component {
+            name: "reader",
+            script: Some(crate::Script {
+                name: "reader",
+                file: "reader",
+                source: "import { keep } from \"corten\";\nimport { read } from 'corten/read';\n\
+                          // import \"corten\"\nconst a = \"corten\", r = /from \"corten\"/;\nexport function go() { return import(`corten/read`); }\n",
+                handlers: &[],
+                events: &[],
+                imports: &[crate::script::READ_MODULE],
+                #[cfg(feature = "types")]
+                types: &[],
+            }),
+            style: None,
+            event: None,
+            view: None,
+            anchor: &0,
+        };
+        let helper = ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
+        let assets = Assets::build_with(vec![helper], &[READER], &[], "/assets").unwrap();
+        let body = |path: &str| {
+            #[cfg(feature = "compress-rust")]
+            let body = assets.files[path].body.identity();
+            #[cfg(not(feature = "compress-rust"))]
+            let body = &assets.files[path].body;
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        let runtime = crate::runtime_path();
+        let footer = crate::script::served("reader", "").replacen('\n', "", 1);
+        assert_eq!(
+            body("scripts/reader.js"),
+            format!(
+                "import {{ keep }} from \"{runtime}\";\nimport {{ read }} from '../scripts/corten-read.js';\n\
+                 // import \"corten\"\nconst a = \"corten\", r = /from \"corten\"/;\nexport function go() {{ return import(`../scripts/corten-read.js`); }}\n{}",
+                footer.replace("import \"corten\";", &format!("import \"{runtime}\";"))
+            )
+        );
+        assert_eq!(body("scripts/lib/helper.js"), format!("import{{keep as k}}from\"{runtime}\";export const x=k;"));
     }
 
     /// `corten/views` is mapped only for an app with a view, though `tsc` sees `rows()` and
