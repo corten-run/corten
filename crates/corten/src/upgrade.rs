@@ -941,6 +941,8 @@ impl IntoResponse for Switch {
 
 impl crate::Answer for Switch {
     const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    // A protocol switch, which only a route that took Upgrade can answer.
+    const KEEPS_STAGES: bool = true;
     type Inputs = crate::answer::AnyInputs;
     type Rows = crate::answer::NotAFeed;
     type Kind = crate::AnyAnswer;
@@ -994,6 +996,8 @@ impl<A: IntoResponse> IntoResponse for SwitchOr<A> {
 impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
     const FORMAT: crate::answer::Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    // It may answer the switch, whatever A keeps.
+    const KEEPS_STAGES: bool = true;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     // It may answer the switch instead.

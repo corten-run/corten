@@ -210,11 +210,18 @@ macro_rules! refs {
 /// [`crate::Api::middleware`]), which the request finds by its path at run time.
 pub(crate) trait Erased: Send + Sync + 'static {
     fn call_boxed<'a>(&'a self, req: Request, next: Rest<'a>) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>>;
+
+    /// Its type's name, for a refusal at startup that names it.
+    fn name(&self) -> &'static str;
 }
 
 impl<M: Middleware> Erased for M {
     fn call_boxed<'a>(&'a self, req: Request, next: Rest<'a>) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
         Box::pin(self.call(req, next))
+    }
+
+    fn name(&self) -> &'static str {
+        std::any::type_name::<M>()
     }
 }
 

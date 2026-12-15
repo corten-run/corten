@@ -61,6 +61,7 @@ impl IntoResponse for File {
 }
 
 impl Answer for File {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Html;
     const WHOLE: crate::answer::sealed::Whole = crate::answer::sealed::Whole(true);
     type Inputs = AnyInputs;

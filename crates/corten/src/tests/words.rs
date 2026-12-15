@@ -1,0 +1,608 @@
+//! Routes that name the stages they go without (`without(..)`, `crate::stage`): each word empties
+//! its own stage and no other, the readers and answers are held to the tables in
+//! docs/router-layers.md, and the startup refusals of guarantees 5 and 9.
+
+use super::*;
+use crate::stage::{WithoutDeadline, WithoutErrorPages};
+
+/// An API whose routes name each word, beside one that names none.
+#[crate::routes(api = WordsApi)]
+mod words_api {
+    #[route("/api")]
+    pub struct WordsApi;
+
+    #[route("/api/kept", get = words_slow)]
+    pub struct Kept;
+
+    #[route("/api/unbounded", get = words_slow, without(deadline))]
+    pub struct Unbounded;
+
+    #[route("/api/long", get = words_long)]
+    pub struct Long;
+
+    #[route("/api/uncoded", get = words_long, without(compression))]
+    pub struct Uncoded;
+
+    #[route("/api/near", get = words_text)]
+    pub struct Near;
+
+    #[route("/api/own", get = words_text, without(allowed_origins))]
+    pub struct Own;
+}
+
+/// Answers after the API's deadline.
+async fn words_slow() -> &'static str {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    "late"
+}
+
+/// A body long enough that the compression stage codes it.
+async fn words_long() -> String {
+    "x".repeat(2048)
+}
+
+async fn words_text() -> &'static str {
+    "ok"
+}
+
+/// The app's own routes: one without the error page and the deadline, beside one that keeps them.
+#[crate::routes]
+mod words_pages {
+    #[route("/gone", get = words_gone)]
+    pub struct Gone;
+
+    #[route("/gone-plain", get = words_gone, without(deadline, error_pages))]
+    pub struct GonePlain;
+
+    #[route("/boom-plain", get = words_boom, without(error_pages))]
+    pub struct BoomPlain;
+
+    #[route("/long-plain", get = words_long, without(compression))]
+    pub struct LongPlain;
+
+    #[route("/figure", get = words_figure)]
+    pub struct Figure;
+
+    #[route("/figure-plain", get = words_figure, without(error_pages))]
+    pub struct FigurePlain;
+}
+
+/// A JSON route's failure.
+#[cfg(feature = "json")]
+async fn words_figure() -> crate::JsonResult<u32> {
+    Err(crate::Error::not_found().into())
+}
+#[cfg(not(feature = "json"))]
+async fn words_figure() -> &'static str {
+    "figure"
+}
+
+/// A failure: the error's own plain text without the error page, the app's page with it.
+async fn words_gone() -> Result<&'static str, crate::Error> {
+    Err(crate::Error::new("a failure the visitor is not shown").with_status(StatusCode::NOT_FOUND))
+}
+
+/// A handler for any route with a parameter.
+async fn words_at<R: crate::route::FromUrl>(_: crate::Params<R>) -> &'static str {
+    "at"
+}
+
+async fn words_boom() -> &'static str {
+    if true {
+        panic!("a handler without the error page")
+    } else {
+        "never"
+    }
+}
+
+fn words_app() -> Router {
+    App::new(words_pages::router())
+        .error_page(test_error_page, ())
+        .deadline(std::time::Duration::from_millis(50))
+        .api(|api| words_api::api(api.allow_origin("https://near.example")))
+        .router()
+}
+
+async fn words_call(router: &Router, method: &str, uri: &str, headers: &[(&str, &str)]) -> (StatusCode, http::HeaderMap, String) {
+    let mut req = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+    (parts.status, parts.headers, String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).into_owned())
+}
+
+#[tokio::test]
+async fn a_route_without_the_deadline_answers_past_it_and_one_beside_it_does_not() {
+    let router = words_app();
+    let (status, _, body) = words_call(&router, "GET", "/api/unbounded", &[]).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "late"));
+    let (status, _, _) = words_call(&router, "GET", "/api/kept", &[]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "the route beside it keeps the API's deadline");
+}
+
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn a_route_without_compression_is_never_coded_and_does_not_vary_on_the_offer() {
+    let router = words_app();
+    let offer = [("accept-encoding", "gzip, br")];
+    let (status, headers, body) = words_call(&router, "GET", "/api/uncoded", &offer).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 2048));
+    assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+    let vary = headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_ascii_lowercase()).collect::<Vec<_>>();
+    assert!(!vary.iter().any(|v| v.contains("accept-encoding")), "{vary:?}");
+    let (_, headers, _) = words_call(&router, "GET", "/api/long", &offer).await;
+    assert!(headers.contains_key("content-encoding"), "the route beside it is coded: {headers:?}");
+}
+
+#[tokio::test]
+async fn a_route_without_allowed_origins_answers_no_preflight_and_names_no_origin() {
+    let router = words_app();
+    let from = [("origin", "https://near.example")];
+    let (status, headers, body) = words_call(&router, "GET", "/api/own", &from).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+    assert!(!headers.contains_key("access-control-allow-origin"), "{headers:?}");
+    let (_, headers, _) = words_call(&router, "GET", "/api/near", &from).await;
+    assert_eq!(headers["access-control-allow-origin"], "https://near.example", "the route beside it keeps the API's origins");
+    let preflight = [("origin", "https://near.example"), ("access-control-request-method", "GET")];
+    let (status, headers, _) = words_call(&router, "OPTIONS", "/api/own", &preflight).await;
+    assert!(!headers.contains_key("access-control-allow-origin"), "{status}: {headers:?}");
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "its OPTIONS is the route's own 405");
+    let (status, headers, _) = words_call(&router, "OPTIONS", "/api/near", &preflight).await;
+    assert!(status.is_success() && headers.contains_key("access-control-allow-origin"), "{status}: {headers:?}");
+}
+
+#[tokio::test]
+async fn a_route_without_the_error_page_sends_its_failure_as_made_and_keeps_the_floor() {
+    let router = words_app();
+    let html = [("accept", "text/html")];
+    let (status, headers, body) = words_call(&router, "GET", "/gone-plain", &html).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "Not Found"), "the error as it made itself, not the page");
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(headers.contains_key("cache-control"), "the cache rule is kept: {headers:?}");
+    let (status, _, body) = words_call(&router, "GET", "/gone", &html).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("Not found") && body.contains("<html"), "the route beside it draws the error page: {body}");
+    // A panic is still the floor's 500.
+    let (status, _, _) = words_call(&router, "GET", "/boom-plain", &html).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_route_without_allowed_origins_takes_the_planned_read_in_an_api_that_names_one() {
+    let app = || App::new(Routes::new()).dev(false).api(|api| words_api::api(api.allow_origin("https://near.example")));
+    let native = app().build_router(true);
+    let req = |uri| Request::builder().uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+    let own = native.clone().oneshot(req("/api/own")).await.unwrap();
+    assert!(own.body().read_fields().is_some(), "without the API's origins its read is planned");
+    let near = native.oneshot(req("/api/near")).await.unwrap();
+    assert!(near.body().read_fields().is_none(), "the route beside it keeps the origins and the stage future");
+}
+
+// Guarantee 5: middleware may read what the deadline guards, and no word removes it.
+
+#[derive(Clone, Copy)]
+struct WordsStep;
+
+impl crate::Middleware for WordsStep {
+    async fn call(&self, req: Request<Body>, next: impl crate::Next) -> Response {
+        next.run(req).await
+    }
+}
+
+#[test]
+#[should_panic(expected = "says without(deadline), and its requests go through middleware")]
+fn a_route_without_the_deadline_under_the_app_s_middleware_does_not_start() {
+    let _ = App::new(Routes::new()).middleware(WordsStep).api(words_api::api).router();
+}
+
+#[test]
+#[should_panic(expected = "says without(deadline), and its requests go through middleware")]
+fn a_route_without_the_deadline_under_its_api_s_middleware_does_not_start() {
+    let _ = App::new(Routes::new()).api(|api| words_api::api(api.middleware(WordsStep))).router();
+}
+
+#[test]
+fn a_route_without_other_words_under_middleware_starts() {
+    let _ = App::new(Routes::new())
+        .middleware(WordsStep)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(words_long)).__without(4)))
+        .router();
+}
+
+// Guarantee 9: the limits an unstaged route has.
+
+#[test]
+#[should_panic(expected = "says without(allowed_origins) in an API that allows no other origin")]
+fn a_route_without_allowed_origins_in_an_api_that_names_none_does_not_start() {
+    let _ = App::new(Routes::new()).api(words_api::api).router();
+}
+
+/// `Methods::__without` is public for the macro, which never names a word outside its scope; one
+/// built by hand that does is refused when the app starts, not served with an empty slot.
+#[test]
+#[should_panic(expected = "names a word its scope does not have: error_pages in an API, or allowed_origins outside one")]
+fn a_word_named_by_hand_outside_its_scope_does_not_start() {
+    let methods = crate::Methods::reads(get(|| async { "ok" })).__without(8);
+    let _ = App::new(Routes::from(Table::new().route("/hand", methods.0))).router();
+}
+
+#[crate::routes(area = WordsShop)]
+mod words_shop {
+    #[route("/shop")]
+    pub struct WordsShop;
+
+    #[route("/shop/cart", get = words_text, without(compression))]
+    pub struct Cart;
+}
+
+#[crate::routes]
+mod words_again {
+    #[route("/shop/cart", post = words_text)]
+    pub struct Cart;
+}
+
+#[test]
+#[should_panic(expected = "says without(compression) and its path is routed again in another module")]
+fn a_named_path_routed_again_elsewhere_is_refused_at_startup() {
+    let _ = App::new(words_again::router()).area(words_shop::area).router();
+}
+
+#[crate::routes]
+mod words_outside {
+    #[route("/shop/plain", get = words_text, without(compression))]
+    pub struct Plain;
+}
+
+#[test]
+#[should_panic(
+    expected = "says without(compression) and is declared in the app's routes, but its path is under the module of \"/shop\""
+)]
+fn a_named_route_declared_outside_its_area_is_refused_at_startup() {
+    let _ = App::new(words_outside::router()).area(words_shop::area).router();
+}
+
+#[crate::routes]
+mod words_slug {
+    #[route("/{slug}/plain", get = words_at, without(compression))]
+    pub struct Slug<'a> {
+        pub slug: &'a str,
+    }
+}
+
+#[test]
+#[should_panic(expected = "says without(compression) and can answer under \"/shop\"")]
+fn a_named_route_that_reaches_another_prefix_is_refused_at_startup() {
+    let _ = App::new(words_slug::router()).area(words_shop::area).router();
+}
+
+#[crate::routes]
+mod words_health {
+    #[route("/health/{check}", get = words_at, without(compression))]
+    pub struct Check<'a> {
+        pub check: &'a str,
+    }
+}
+
+#[test]
+#[should_panic(expected = "says without(compression) and can answer at \"/health/")]
+fn a_named_route_at_corten_s_own_paths_is_refused_at_startup() {
+    let _ = App::new(words_health::router()).router();
+}
+
+// The tables (docs/router-layers.md, Readers and Answers).
+
+/// Whether a reader implements each word's trait, by an inherent `const` that its bound selects
+/// over a trait's fallback for a concrete type.
+trait Keeps {
+    const WITHOUT_DEADLINE: bool = false;
+    const WITHOUT_ERROR_PAGES: bool = false;
+}
+
+struct Deadline<T: ?Sized>(std::marker::PhantomData<T>);
+#[allow(dead_code)]
+impl<T: ?Sized + WithoutDeadline> Deadline<T> {
+    const WITHOUT_DEADLINE: bool = true;
+}
+impl<T: ?Sized> Keeps for Deadline<T> {}
+
+struct Pages<T: ?Sized>(std::marker::PhantomData<T>);
+#[allow(dead_code)]
+impl<T: ?Sized + WithoutErrorPages> Pages<T> {
+    const WITHOUT_ERROR_PAGES: bool = true;
+}
+impl<T: ?Sized> Keeps for Pages<T> {}
+
+/// `(WithoutDeadline, WithoutErrorPages)` for a reader.
+macro_rules! row {
+    ($ty:ty) => {
+        (Deadline::<$ty>::WITHOUT_DEADLINE, Pages::<$ty>::WITHOUT_ERROR_PAGES)
+    };
+}
+
+/// The crate's own impls of `trait_name` for a type, by the type's last path segment without its
+/// arguments (`&'static str` as written), outside tests and doc comments.
+fn impls_of(trait_names: &[&str]) -> std::collections::BTreeSet<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    walk(&path, out);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut found = std::collections::BTreeSet::new();
+    for file in files {
+        for line in std::fs::read_to_string(&file).unwrap().lines() {
+            let line = line.trim_start();
+            if !line.starts_with("impl") {
+                continue;
+            }
+            let Some((head, ty)) = line.rsplit_once(" for ") else { continue };
+            // The trait is what follows the impl's own generics (`impl<O: Answer> Future for ..`
+            // implements `Future`), its last path segment without its arguments.
+            let mut rest = head.trim_start_matches("impl");
+            if rest.starts_with('<') {
+                let (mut depth, mut previous) = (0, ' ');
+                for (at, c) in rest.char_indices() {
+                    match c {
+                        '<' => depth += 1,
+                        '>' if previous != '-' => depth -= 1,
+                        _ => (),
+                    }
+                    previous = c;
+                    if depth == 0 {
+                        rest = &rest[at + 1..];
+                        break;
+                    }
+                }
+            }
+            let implemented = rest.trim().split('<').next().unwrap().rsplit("::").next().unwrap().trim();
+            if !trait_names.contains(&implemented) {
+                continue;
+            }
+            let ty = ty.trim_end_matches('{').trim();
+            let ty = ty.strip_suffix(" where").unwrap_or(ty);
+            let name = if ty.starts_with('&') {
+                ty.to_string()
+            } else {
+                ty.split('<').next().unwrap().rsplit("::").next().unwrap().to_string()
+            };
+            found.insert(name);
+        }
+    }
+    found
+}
+
+#[test]
+fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
+    // (reader, a route without the deadline may take it, one without the error page may).
+    #[cfg_attr(not(feature = "feed"), allow(unused_mut))]
+    let mut rows: Vec<(&str, (bool, bool))> = vec![
+        ("Params", row!(crate::Params<ApiItem<'static>>)),
+        ("State", row!(crate::extract::State<()>)),
+        ("Method", row!(http::Method)),
+        ("Uri", row!(http::Uri)),
+        ("Version", row!(http::Version)),
+        ("Signal", row!(crate::Signal)),
+        ("Bytes", row!(bytes::Bytes)),
+        ("String", row!(String)),
+        ("Body", row!(crate::http::Body)),
+        ("Form", row!(crate::Form<()>)),
+        ("Upload", row!(crate::Upload<()>)),
+        ("HeaderMap", row!(http::HeaderMap)),
+        ("Request", row!(crate::handler::Request)),
+        ("Caller", row!(crate::Caller<Viewer>)),
+        ("ConnectionInfo", row!(crate::ConnectionInfo<u8>)),
+        ("ClientIp", row!(crate::ClientIp)),
+        ("ClientZone", row!(crate::ClientZone)),
+        ("Nonce", row!(crate::security::Nonce)),
+        ("Req", row!(crate::Req)),
+        ("Upgrade", row!(crate::upgrade::Upgrade)),
+        ("LiveSince", row!(crate::LiveSince)),
+        // `Option<T>` and `Result<T, _>` keep what `T` keeps.
+        ("Option", row!(Option<http::Method>)),
+        ("Result", row!(Result<crate::Signal, std::convert::Infallible>)),
+        // A reader of the head is a reader of the whole request too (`FromRequest` for every
+        // `FromRequestParts`), and its row is its own.
+        ("T", (true, true)),
+    ];
+    #[cfg(feature = "json")]
+    rows.extend([("Json", row!(crate::Json<()>)), ("Violations", row!(crate::security::Violations))]);
+    #[cfg(feature = "feed")]
+    rows.push(("Since", row!(corten_feed::Since)));
+    assert_eq!(row!(Option<crate::Signal>), row!(crate::Signal));
+    assert_eq!(row!(Option<crate::Req>), row!(crate::Req));
+    assert_eq!(row!(Result<http::Uri, std::convert::Infallible>), row!(http::Uri));
+    let expected: Vec<(&str, (bool, bool))> = vec![
+        ("Params", (true, true)),
+        ("State", (true, true)),
+        ("Method", (true, true)),
+        ("Uri", (true, true)),
+        ("Version", (true, true)),
+        ("Signal", (false, true)),
+        ("Bytes", (false, true)),
+        ("String", (false, true)),
+        ("Body", (false, true)),
+        ("Form", (false, true)),
+        ("Upload", (false, true)),
+        ("HeaderMap", (true, true)),
+        ("Request", (false, false)),
+        ("Caller", (true, false)),
+        ("ConnectionInfo", (true, true)),
+        ("ClientIp", (false, true)),
+        ("ClientZone", (false, true)),
+        ("Nonce", (false, true)),
+        ("Req", (false, false)),
+        ("Upgrade", (false, false)),
+        ("LiveSince", (false, false)),
+        ("Option", (true, true)),
+        ("Result", (false, true)),
+        ("T", (true, true)),
+        ("Json", (false, true)),
+        ("Violations", (false, true)),
+        ("Since", (false, false)),
+    ];
+    for (reader, row) in &rows {
+        let (_, want) = expected.iter().find(|(name, _)| name == reader).expect("every row is in the table");
+        assert_eq!(row, want, "{reader}: (without deadline, without error pages)");
+    }
+    let found = impls_of(&["FromRequest", "FromRequestParts", "OptionalFromRequestParts"]);
+    let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(found, listed, "a reader added without a row in docs/router-layers.md (Readers), or a row without its reader");
+}
+
+#[test]
+fn every_answer_has_its_row_and_keeps_what_its_row_says() {
+    use crate::Answer;
+    type Page = crate::HtmlResponse;
+    let mut rows: Vec<(&str, bool)> = vec![
+        ("&'static str", <&'static str as Answer>::KEEPS_STAGES),
+        ("String", <String as Answer>::KEEPS_STAGES),
+        ("StatusCode", <StatusCode as Answer>::KEEPS_STAGES),
+        ("Media", <crate::Media as Answer>::KEEPS_STAGES),
+        ("File", <crate::seo::File as Answer>::KEEPS_STAGES),
+        ("HtmlResponse", <Page as Answer>::KEEPS_STAGES),
+        ("PageOr", <crate::PageOr<crate::Media> as Answer>::KEEPS_STAGES),
+        ("LiveResponse", <crate::LiveResponse as Answer>::KEEPS_STAGES),
+        ("Relay", <crate::Relay as Answer>::KEEPS_STAGES),
+        ("Switch", <crate::upgrade::Switch as Answer>::KEEPS_STAGES),
+        ("SwitchOr", <crate::upgrade::SwitchOr<&'static str> as Answer>::KEEPS_STAGES),
+        // The wrappers keep what they wrap.
+        ("NoStore", <crate::NoStore<&'static str> as Answer>::KEEPS_STAGES),
+        ("Result", <crate::Result<Page> as Answer>::KEEPS_STAGES),
+    ];
+    const {
+        assert!(<crate::Result<Page> as Answer>::KEEPS_STAGES && !<crate::Result<String> as Answer>::KEEPS_STAGES);
+        assert!(<crate::NoStore<Page> as Answer>::KEEPS_STAGES);
+        assert!(<crate::Public<String> as Answer>::KEEPS_STAGES == <String as Answer>::KEEPS_STAGES);
+        assert!(<crate::Public<crate::HtmlResult> as Answer>::KEEPS_STAGES);
+    }
+    #[cfg(feature = "json")]
+    {
+        rows.extend([
+            ("Json", <crate::Json<u8> as Answer>::KEEPS_STAGES),
+            ("JsonResponse", <crate::JsonResponse as Answer>::KEEPS_STAGES),
+            ("Public", <crate::Public<crate::Json<u8>> as Answer>::KEEPS_STAGES),
+        ]);
+        const { assert!(!<crate::JsonResult<u8> as Answer>::KEEPS_STAGES) };
+    }
+    #[cfg(not(feature = "json"))]
+    rows.push(("Public", <crate::Public<String> as Answer>::KEEPS_STAGES));
+    #[cfg(feature = "feed")]
+    rows.push(("FeedResponse", <corten_feed::FeedResponse<u8> as Answer>::KEEPS_STAGES));
+    let expected = [
+        ("&'static str", false),
+        ("String", false),
+        ("StatusCode", false),
+        ("Media", false),
+        ("File", false),
+        ("Json", false),
+        ("JsonResponse", false),
+        ("HtmlResponse", true),
+        ("PageOr", true),
+        ("LiveResponse", true),
+        ("FeedResponse", true),
+        ("Relay", true),
+        ("Switch", true),
+        ("SwitchOr", true),
+        ("NoStore", false),
+        ("Result", true),
+        ("Public", false),
+    ];
+    for (answer, keeps) in &rows {
+        let (_, want) = expected.iter().find(|(name, _)| name == answer).expect("every row is in the table");
+        assert_eq!(keeps, want, "{answer} keeps the stages");
+    }
+    let found = impls_of(&["Answer"]);
+    let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(found, listed, "an answer added without a row in docs/router-layers.md (Answers), or a row without its answer");
+}
+
+/// A page without compression codes nothing, but a browser that offers a coding still asks for the
+/// tag it revalidates with: the page keeps its `ETag`, and its `304` names no coding in `Vary`.
+#[tokio::test]
+async fn a_page_without_compression_keeps_its_tag_and_its_304_names_no_coding() {
+    let router = words_app();
+    let offer = ("accept-encoding", "gzip, br");
+    let (status, headers, body) = words_call(&router, "GET", "/long-plain", &[offer]).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 2048));
+    assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+    let tag = headers.get("etag").unwrap_or_else(|| panic!("the page keeps its tag: {headers:?}")).to_str().unwrap().to_owned();
+    let (status, headers, _) = words_call(&router, "GET", "/long-plain", &[offer, ("if-none-match", &tag)]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "{headers:?}");
+    let vary = headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_ascii_lowercase()).collect::<Vec<_>>();
+    assert!(!vary.iter().any(|v| v.contains("accept-encoding")), "{vary:?}");
+}
+
+/// `without(error_pages)` takes the app's page and nothing else: a JSON route's failure is the same
+/// problem JSON with the page or without it.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_route_without_the_error_page_keeps_its_json_failure() {
+    let router = words_app();
+    let html = [("accept", "text/html")];
+    let kept = words_call(&router, "GET", "/figure", &html).await;
+    let plain = words_call(&router, "GET", "/figure-plain", &html).await;
+    assert_eq!(plain.0, StatusCode::NOT_FOUND);
+    assert_eq!(plain.1["content-type"], "application/problem+json", "{:?}", plain.1);
+    assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
+}
+
+/// A request for data (`Accept: application/json`) is answered a failure in problem JSON with the
+/// page or without it, as a JSON route is: the word takes the page, which such a request is never
+/// drawn, and nothing else.
+#[tokio::test]
+async fn a_request_for_data_gets_the_same_json_failure_without_the_error_page() {
+    let router = words_app();
+    let data = [("accept", "application/json")];
+    let kept = words_call(&router, "GET", "/gone", &data).await;
+    let plain = words_call(&router, "GET", "/gone-plain", &data).await;
+    assert_eq!(plain.0, StatusCode::NOT_FOUND);
+    assert!(plain.1["content-type"].to_str().unwrap().contains("json"), "{:?}: {}", plain.1, plain.2);
+    assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
+}
+
+/// A failure Corten makes with no body, here the router's `501` for a method no route has, says its
+/// status in plain text without the page, as an `Error` does, rather than going out empty.
+#[tokio::test]
+async fn a_method_no_route_has_says_its_status_without_the_error_page() {
+    let router = words_app();
+    let html = [("accept", "text/html")];
+    let (status, headers, body) = words_call(&router, "POST", "/gone-plain", &html).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_IMPLEMENTED, "Not Implemented"));
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/plain"), "{headers:?}");
+    let (status, _, body) = words_call(&router, "POST", "/gone", &html).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
+}
+
+/// A cross-site write refused before the handler is refused as made on a route without the error
+/// page, as its other failures are, not drawn in the app's page.
+#[tokio::test]
+async fn a_cross_site_write_to_a_route_without_the_error_page_is_refused_as_made() {
+    let router = words_app();
+    let cross = [
+        ("accept", "text/html"),
+        ("origin", "https://elsewhere.example"),
+        ("sec-fetch-site", "cross-site"),
+        ("content-type", "application/x-www-form-urlencoded"),
+    ];
+    let (status, headers, body) = words_call(&router, "POST", "/gone-plain", &cross).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        headers["content-type"].to_str().unwrap().starts_with("text/plain") && !body.contains("<html"),
+        "{headers:?}: {body}"
+    );
+    let (status, _, body) = words_call(&router, "POST", "/gone", &cross).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
+}

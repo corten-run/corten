@@ -118,7 +118,7 @@ pub trait OptionalFromRequestParts<S>: Sized {
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Option<Self>, Self::Rejection>> + Send;
 }
 
-mod private {
+pub(crate) mod private {
     /// A [`super::FromRequest`] that reads the whole request.
     #[derive(Debug, Clone, Copy)]
     pub enum ViaRequest {}
