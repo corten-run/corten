@@ -3055,7 +3055,7 @@ rules something out.
     words, on every staged request, where each stage a word can empty is: a byte its stage value
     holds (`Words::NONE` for a route that names nothing), which takes that value from 64 bytes to
     72 in a release build, so the change is measured rather than counted. Routes that name nothing
-    rose by up to +0.3% for it, which the review accepted inside the +0.5% budget, since it buys
+    rose by up to +0.48% for it, which the review accepted inside the +0.5% budget, since it buys
     back the release build's memory. The same byte in the padding of the scope the future reads
     kept the value at 64 bytes but cost those routes up to +0.54%, past the budget, and read once
     before the future starts it grew the future by 8 bytes. A stage future of its own for the
@@ -3934,8 +3934,9 @@ rules something out.
 
     Last checked: 2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
-    build at `77e713d990` and the kit's whole plan counted against `e5d11d62f9` (passed as
-    counted: routes that name nothing within +0.3%, the four `words-` cases 1.5% to 34.8% fewer),
+    build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
+    counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
+    four `words-` cases 1.5% to 34.8% fewer; measured, for the stage value's 72 bytes),
     as [Router layers](router-layers.md) step 5 records;
     2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), a navigation and a `fetch` over HTTP and HTTPS gave the same three `Accept-Encoding`

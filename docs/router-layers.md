@@ -1427,27 +1427,39 @@ Smallest first, each pull request reviewable and readable alone.
    answer against the same route keeping it (`tests::words`), the doctests, the startup
    refusals, and a route without `allowed_origins` reading its plan. The smoke check in
    `examples/card-market` that the step named was not added: no route of that app goes without
-   a stage, and the words' answers are tested in process. Reading: counted for routes that
-   name nothing, which must not move, and for the four word cases, which fall
+   a stage, and the words' answers are tested in process. Reading: measured, since the words take the
+   stage value (`At`) from 64 bytes to 72 (CONTRIBUTING.md, Pull requests, item 2.3); its
+   counts are kept
    ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)).
-   The kit's whole plan, run locally at `77e713d990` merged into `main` against `e5d11d62f9`,
-   passed as counted. The word cases fell: `words-origins` 15,033 to 9,799 instructions a
-   request (-34.8%, 11 allocations to 5), `words-deadline` 12,310 to 11,516 (-6.5%),
-   `words-compression` 10,917 to 10,566 (-3.2%) and `words-error-pages` 14,969 to 14,739
-   (-1.5%). Routes that name nothing rose by +0.3% at most and allocated the same: `get`
-   13,902 to 13,940, `text` 14,975 to 15,007, `json-read-host` 9,368 to 9,378; those that
-   take no stage future (`unstaged`, `pipeline`) did not move. That rise is the one stage
-   future reading the stack's words where each stage is. The words were first held across the
-   future's awaits, which cost every staged request about 60 instructions and grew its future
-   from 2,848 bytes to 2,864; then they were a type, `()` for a stack that keeps every stage,
-   which cost such a route 9 instructions but built a second copy of the whole future for every
-   app type, and a planned copy beside it a third. The release build of the crate's own tests
-   (`cargo test --release --workspace --all-features` with four jobs, as on a hosted runner,
-   the compilers' memory sampled every 2 s) then held up to 16.8 GiB in its largest compiler
-   against base's 15.3 and took 915 s against 793, and the hosted release job was stopped
-   while that compiler ran. Read as a byte, the words leave one future, 2,848 bytes (2,184 in a
-   release build, as on base), and the same build peaks at 15.6 GiB and takes 842 s.
-6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
+   The step asked that routes that name nothing not move. They move, since the stage future
+   reads the words on every staged request, and the step missed that aim. The review accepted that rise inside the +0.5% counted
+   budget, since it buys back the release build's memory (below). At `9994b6c9bc`, the hosted
+   plan counted `get` 13,941 to 13,980 instructions a request (+0.280%), and the largest rise
+   was `get` 16 at a time, +0.330%. The kit's whole plan, run locally at `84d2118c60` merged
+   into `main` as it stood on 2026-12-15, against `e5d11d62f9`, passed as counted: the word
+   cases fell, `words-origins` 15,033 to 9,799 instructions a request (-34.8%, 11 allocations to
+   5), `words-deadline` 12,310 to 11,516 (-6.5%), `words-compression` 10,917 to 10,565 (-3.2%)
+   and `words-error-pages` 14,965 to 14,742 (-1.5%); routes that name nothing rose by up to
+   +0.48% and allocated the same, `get` 13,902 to 13,957 and `get` 16 at a time 11,479 to 11,534;
+   those that take no stage future (`unstaged`, `pipeline`) did not move. On `get` that
+   is 17 instructions more than the same plan counted at `77e713d990`. Between the two, the branch
+   answered a request for data with problem JSON without the error page, a check that keeps one
+   more value past the handler's await, and each head was merged into `main` as it stood that day;
+   the difference was not profiled. Two layouts
+   that kept the value at 64 bytes did not hold: the byte in the padding of the scope the future
+   reads cost `get` 16 at a time 62 instructions (+0.54%, past the budget), and the byte read once
+   before the future starts grew the future to 2,856 bytes (2,192 in a release build). The words
+   were first held across the future's awaits, which cost every staged request about 60
+   instructions and grew its future from 2,848 bytes to 2,864; then they were a type, `()` for
+   a stack that keeps every stage, which cost such a route 9 instructions but built a second
+   copy of the whole future for every app type, and a planned copy beside it a third. The
+   release build of the crate's own tests (`cargo test --release --workspace --all-features`
+   with four jobs, as on a hosted runner, the compilers' memory sampled every 2 s) then held up
+   to 16.8 GiB in its largest compiler against base's 15.3 and took 915 s against 793, and the
+   hosted release job was stopped while that compiler ran. Read as a byte, the words leave one
+   future, 2,848 bytes (2,184 in a release build, as on base), and the job's own command, under
+   `/usr/bin/time -v`, peaks at 16,533,532 KB and takes 15 m 52 s against base's 16,210,336 KB and
+   15 m 13 s.6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
    with the full lines on the refusal; the body limit and the deadline while a body arrives
