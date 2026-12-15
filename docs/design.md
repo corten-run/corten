@@ -15108,31 +15108,41 @@ rules something out.
     absolute module URLs, which every browser resolves with no map. Nothing reads a format of
     Corten's own ([Rule 10](#rule-standard-formats)).
 
-    What it costs: nothing a request; it saves bytes and a little work. Every answer that carries
-    the app's policy loses the hash from `script-src` (54 bytes), and a page loses the map as well
-    (89 bytes for a map naming only the runtime, so 143 an uncompressed page and 86 a zstd one),
-    which a page no longer writes or compresses: 80 instructions fewer an uncompressed page and
-    3,123 fewer (1.5%) a zstd one. A script that imports a module carries its URL in place of
-    its name, a few bytes more in a file the browser caches for a release. Startup scans each
-    module's text once (not measured; one pass over bytes the server already holds). A served
-    script differs from its source where it names a module: a debugger shows the URL where the
-    source has the name. Code Corten does not serve as an asset (a layout's inline script under a
-    nonce, JavaScript a handler or a relay answers, a console's) is not linked and cannot import
-    `corten` by name; it imports the runtime's URL, `corten::runtime_path()`. Corten's other
-    modules (`corten/keys`, `corten/read`) have no public URL for such code: it imports them
-    through a served script. During a rolling deploy, a script one version's page imports late
-    from the other version's server names the other version's runtime, so the page loads a second
-    runtime or gets a 404 for it, where the map had kept it on its own runtime; a navigation meets
-    the new shell key and loads the whole page, which leaves only late imports of an open page
-    while both versions answer (`assets.rs`, the module's documentation). The pages' shared state,
-    which every page render reads, loses the map's string: `size_of` 472 bytes to 448 on 64-bit,
-    with the default features and with all of them.
+    What it costs: instructions counted, cycle reading pending; it saves bytes and counted work.
+    Every answer that carries the app's policy loses the hash from `script-src` (54 bytes), and a
+    page loses the map as well (89 bytes for a map naming only the runtime, so 143 an uncompressed
+    page and 86 a zstd one), which a page no longer writes or compresses: 80 instructions fewer an
+    uncompressed page and 3,123 fewer (1.5%) a zstd one. A script that imports a module carries its
+    URL in place of its name, a few bytes more in a file the browser caches for a release. Startup
+    scans each module's text once (not measured; one pass over bytes the server already holds). A
+    served script differs from its source where it names a module: a debugger shows the URL where
+    the source has the name. Code Corten does not serve as an asset (a layout's inline script under
+    a nonce, JavaScript a handler or a relay answers, a console's) is not linked and cannot import
+    `corten` by name; it imports the runtime's URL, `corten::runtime_path()`. Corten's other modules
+    (`corten/keys`, `corten/read`) have no public URL for such code: it imports them through a
+    served script. A deploy that changes the runtime changes its URL (a hash of its content), and
+    each version's scripts name its own. A page that imports a script late (an upload field's
+    module, a component a live fragment or a patch brings) from a server of the other version,
+    during a rolling deploy or, for a page the old version drew, any time after it, gets a script
+    that names the other runtime: the page loads it beside its own, or gets a 404 when a server of
+    its own version answers that URL, which serves only its own runtime. The map had kept a page on
+    its own runtime. The second runtime does nothing: the first sets a slot on `globalThis`
+    (`Symbol.for("corten.runtime")`), and one that finds it set adds no listener, policy or element,
+    so the page's events are handled once; but the late script's calls into the runtime reach the
+    second one, which holds none of the page's state. A navigation meets the new shell key and loads
+    the whole page, which ends it, and a deploy that leaves the runtime as it was changes no URL of
+    it (`assets.rs`, the module's documentation). The pages' shared state, which every page render
+    reads, loses the map's string: `size_of` 472 bytes to 448 on 64-bit, with the default features
+    and with all of them.
 
-    Not chosen: keeping the map and naming its hash (the policy outside the app still refuses
-    it); a nonce on the map (it makes every page's policy differ, so a cached page's would not
-    match, and a policy set outside the app still has no nonce); bundling each script with the
-    runtime (each script would carry its own copy, where now every page shares one cached
-    runtime).
+    Not chosen: keeping the map and naming its hash (the policy outside the app still refuses it); a
+    nonce on the map (it makes every page's policy differ, so a cached page's would not match, and a
+    policy set outside the app still has no nonce); bundling each script with the runtime (each
+    script would carry its own copy, where now every page shares one cached runtime); serving the
+    runtime under the assets' version, linked like the other modules (a late import would resolve to
+    the page's own runtime, already loaded, but every deploy that changes any asset would change the
+    runtime's URL, so browsers would download it again each release, and a new script answered at an
+    old URL would import from the old runtime exports it may not have, which fails the import).
 
     Stands on: measured (the Request Cost probe's answers on `248c6e9059` and `efa731f169`: of
     114, 33 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build

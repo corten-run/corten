@@ -327,7 +327,10 @@ Corten ships no Node loader or stub runtime. A fake `keep` or `rows` would not t
 the page runs.
 
 Use a browser runner such as Playwright, start the app as for a browser smoke test, and interact
-with its rendered controls. For example, against the seller-desk example:
+with its rendered controls. A page has no import map, so a probe that runs code in the page (a
+test's `page.evaluate`, the browser console) imports the runtime by its URL, the `src` of the
+page's `corten.js` module script, and Corten's other modules by the URLs the `corten-scripts`
+meta gives. For example, against the seller-desk example:
 
 ```js
 import assert from "node:assert/strict";
@@ -342,8 +345,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
   await page.goto(process.argv[2]);
+  // The page has no import map, so code run in it imports the runtime by the URL of the page's
+  // own module script, never by the name `corten`.
   await page.evaluate(async () => {
-    const { ready } = await import("corten");
+    const runtime = document.querySelector('script[type="module"][src$="/corten.js"]').src;
+    const { ready } = await import(runtime);
     await ready;
   });
   await page.locator("tbody input[type=checkbox]").first().click();
