@@ -419,9 +419,7 @@ impl<P: Prefix> Api<P> {
     }
 }
 
-/// An [`Api`] in use: its prefix and settings, without the routes. Cloned when the router is built
-/// for a stack that names words ([`crate::app::Scope::named`]).
-#[derive(Clone)]
+/// An [`Api`] in use: its prefix and settings, without the routes.
 pub(crate) struct Mount {
     pub prefix: String,
     /// The origins it allows ([`Api::allow_origin`]): its own alone, never taken from an API around

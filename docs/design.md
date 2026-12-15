@@ -3052,12 +3052,14 @@ rules something out.
     names nothing does not read which shape it has: each shape is a future of its own over the
     steps it shares with the others, since one more value read in the lane costs it half its
     budget (Last checked, the lane's block under `hsts`). The stage future does read the stack's
-    words, on every staged request, where each stage a word can empty is: a byte in the padding
-    of the scope it reads anyway (`Words::NONE` for a route that names nothing; a stack that names
-    words is given its own copy of its scope, made when the router is built), so the stage value
-    grows by nothing. Routes that name nothing rose by up to +0.3% for it, which the review
-    accepted inside the +0.5% counted budget, since it buys back the release build's memory: a stage future of its own for the stacks that
-    name words was one more copy of the whole future for every app type, more than the release
+    words, on every staged request, where each stage a word can empty is: a byte its stage value
+    holds (`Words::NONE` for a route that names nothing), which takes that value from 64 bytes to
+    72 in a release build, so the change is measured rather than counted. Routes that name nothing
+    rose by up to +0.3% for it, which the review accepted inside the +0.5% budget, since it buys
+    back the release build's memory. The same byte in the padding of the scope the future reads
+    kept the value at 64 bytes but cost those routes up to +0.54%, past the budget, and read once
+    before the future starts it grew the future by 8 bytes. A stage future of its own for the
+    stacks that name words was one more copy of the whole future for every app type, more than the release
     build of Corten's own tests could hold on a hosted runner ([Router layers](router-layers.md)
     step 5). A route that names nothing answers as before.
     The lean catalog page met the old Revisit-when in letter: it needed the host

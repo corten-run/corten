@@ -1412,10 +1412,10 @@ Smallest first, each pull request reviewable and readable alone.
    guarantee 8's empty stack cannot be named. As built: a route's words reach its stack value
    before its shape is chosen (`Stack::of` resolves one value for each scope and set of words a
    route names, with those slots emptied before any block is made); the stage future (`At`)
-   skips each empty slot's work where the stage runs, reading the words where each is used:
-   a byte in the padding of the scope the future reads anyway (`Words::NONE` for a value that
-   keeps every stage; a value that names words is given its own copy of its scope,
-   `Scope::named`), so the stage value (`At`) is 64 bytes in a release build, as before. The two
+   skips each empty slot's work where the stage runs, reading the words, a byte the stage value
+   (`At`) holds (`Words::NONE` for a value that keeps every stage), where each is used: the value
+   is 72 bytes in a release build against 64 before the words (in the scope's padding the byte
+   left it at 64 but cost each staged request more to read; below). The two
    functions of the future that take the words as a parameter hold that byte across their
    awaits, in padding the future already had, and nothing worked out from it, so the future's
    size is the same. One future serves every stack of an app (a second, for the stacks that

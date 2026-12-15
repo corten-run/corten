@@ -3591,16 +3591,10 @@ impl Own {
 /// What a request meets from the area or API it is in, or from the app where it is in none:
 /// resolved for each area and API when the router is built and given to each route's entry, so a
 /// request reads it from the route it matched.
-#[derive(Clone)]
 pub(crate) struct Scope {
     /// Corten's own routes (the assets, the runtime, the health checks): the app's settings, and
     /// no tag on their answers.
     own: bool,
-    /// The stages the routes of a stack that names words go without (`without(..)`): none in
-    /// every scope [`Scopes`] holds, and set in the copy such a stack's stage future is given
-    /// ([`Scope::named`]). Here, in the padding beside `own`, the stage future reads them with
-    /// the scope it reads anyway, and grows by nothing.
-    without: crate::stage::Words,
     /// The API it is under.
     mount: Option<Mount>,
     /// The innermost API's or area's around it that sets a deadline, else the app's.
@@ -3621,18 +3615,6 @@ pub(crate) struct Scope {
     /// Its middleware, after the app's: each area's around it, outermost first, then its API's
     /// (with the APIs' around it).
     middleware: crate::middleware::Stack,
-}
-
-impl Scope {
-    /// This scope for a stack whose routes go without the stages `without` names: the same one
-    /// where they name none, else a copy that says so, made when the router is built.
-    pub(crate) fn named(self: &Arc<Self>, without: crate::stage::Words) -> Arc<Scope> {
-        if without.is_empty() {
-            self.clone()
-        } else {
-            Arc::new(Scope { without, ..Scope::clone(self) })
-        }
-    }
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
@@ -3687,7 +3669,6 @@ impl Scopes {
             let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, true);
             let scope = Scope {
                 own: false,
-                without: crate::stage::Words::NONE,
                 mount: None,
                 deadline: around.iter().rev().find_map(|area| area.deadline).unwrap_or(deadline),
                 body_limit: around.iter().rev().find_map(|area| area.body_limit).unwrap_or(body_limit),
@@ -3714,7 +3695,6 @@ impl Scopes {
             let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, false);
             let scope = Scope {
                 own: false,
-                without: crate::stage::Words::NONE,
                 mount: Some(mount),
                 deadline,
                 body_limit,
@@ -3734,7 +3714,6 @@ impl Scopes {
             let (lines, beside_a_tag, _beside_coding) = scope_lines(&csp, true);
             Arc::new(Scope {
                 own,
-                without: crate::stage::Words::NONE,
                 mount: None,
                 deadline,
                 body_limit,
@@ -3813,18 +3792,14 @@ struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
     wire: Option<crate::security::Deferral>,
-}
-
-impl<S, const PLANNED: bool> At<S, PLANNED> {
-    /// The stages its routes go without (`without(..)`), which its scope holds ([`Scope::without`]):
-    /// none for a stack that keeps them all, and for one whose request finds its scope by its path.
-    /// One future reads them for every stack, each where its stage is: a future of its own for
-    /// stacks that name words was one more copy of the whole future for every app type, which took
-    /// the release build of Corten's own tests past what a hosted runner holds.
-    #[inline(always)]
-    fn without(&self) -> crate::stage::Words {
-        self.scope.as_ref().map_or(crate::stage::Words::NONE, |scope| scope.without)
-    }
+    /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
+    /// and for one whose request finds its scope by its path. One future reads them for every
+    /// stack, each where its stage is: a future of its own for stacks that name words was one
+    /// more copy of the whole future for every app type, which took the release build of Corten's
+    /// own tests past what a hosted runner holds. The byte takes the value from 64 bytes to 72 in
+    /// a release build: in the scope's padding instead, it cost each staged request more to read
+    /// (`a_stage_value_holds_its_layer_scope_block_and_words`).
+    without: crate::stage::Words,
 }
 
 /// A scope and answer type with no response reader after the handler. Only the private native service
@@ -4477,10 +4452,7 @@ where
         // reads a field, whatever coding it offers.
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
         // an API `Layer::secure` still reads it for the page's tag).
-        // The words are read once, here, from the scope, and the future is given the byte rather
-        // than reading the scope again at each stage.
-        let said = self.without();
-        let uncoded = said.has(crate::stage::Words::COMPRESSION);
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
         let route = if PLANNED {
             match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
@@ -4496,11 +4468,11 @@ where
         // built here, not in a helper: passing the request to one copied it once more.
         let mut held = Some(req);
         Box::pin(async move {
-            // `said` is held across the await: one byte, in padding the future had before the words
-            // (its size is the same).
+            // `without(compression)` is read through `self`, which the future holds anyway, where it
+            // is used: a copy in a local held across the await would be a field of its own.
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress-rust")]
-            let coding = if said.has(crate::stage::Words::COMPRESSION) {
+            let coding = if self.without.has(crate::stage::Words::COMPRESSION) {
                 crate::compress::Accepts::only(None)
             } else {
                 <Offer<PLANNED> as Offered>::coding(offered, pending.get())
@@ -4508,7 +4480,8 @@ where
             #[cfg(feature = "compress-rust")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress-rust"))]
-            let accepts_coding = !said.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
+            let accepts_coding =
+                !self.without.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
                 asset,
@@ -4516,10 +4489,10 @@ where
                 given,
             } = self
                 .layer
-                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), said)
+                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if said.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+            let res = if self.without.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
                 res
             } else {
                 crate::compress::finish(res, coding, asset, given)
@@ -4600,7 +4573,7 @@ fn staged<S: Steps>(
         (route, stages.clone() as Arc<dyn crate::router::Stages>)
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
-    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None });
+    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
     Router::new(table, connect, Some(by_path), policies, |path, words| {
         let scope = scopes.of_route(path)?;
         let (_, _, stages, plan) = each
@@ -5161,22 +5134,23 @@ mod tests {
     use super::{load_assets, Bound, Drain, StaticFiles};
     use std::time::Duration;
 
-    /// A stack's stage value (`At`), which every staged request reads, is its layer, its scope and
-    /// its block alone, ordinary or planned: the words a stack names are in its scope's padding
-    /// (`Scope::without`), not a field of their own. 64 bytes in a release build on x86-64, as
-    /// before the words; the scope's own size is the router's test.
+    /// A stack's stage value (`At`), which every staged request reads, ordinary or planned: its
+    /// layer, its scope, its block and the words it goes without, a byte, which take it from 64
+    /// bytes to 72 in a release build on x86-64. A field more, or the byte moved, changes these.
     #[test]
-    fn a_stage_value_holds_its_layer_scope_and_block_alone() {
-        use std::mem::size_of;
+    fn a_stage_value_holds_its_layer_scope_block_and_words() {
+        use std::mem::{align_of, size_of};
+        type Ordinary = super::At<super::Plain<()>, false>;
+        type Planned = super::At<super::Plain<()>, true>;
         let parts = 2 * size_of::<usize>() + size_of::<Option<crate::security::Deferral>>();
-        let (ordinary, planned) =
-            (size_of::<super::At<super::Plain<()>, false>>(), size_of::<super::At<super::Plain<()>, true>>());
+        let words = parts + size_of::<crate::stage::Words>();
+        let expected = words.div_ceil(align_of::<Ordinary>()) * align_of::<Ordinary>();
+        let (ordinary, planned) = (size_of::<Ordinary>(), size_of::<Planned>());
         eprintln!("stage value: {ordinary} bytes, planned {planned}");
-        assert_eq!((ordinary, planned), (parts, parts), "a stage value holds a field beyond its layer, scope and block");
+        assert_eq!((ordinary, planned), (expected, expected), "a stage value is its layer, scope, block and words");
         #[cfg(all(target_arch = "x86_64", not(debug_assertions)))]
-        assert_eq!(ordinary, 64, "a stage value is {ordinary} bytes in a release build");
+        assert_eq!(ordinary, 72, "a stage value is {ordinary} bytes in a release build");
     }
-
     #[cfg(all(feature = "json", target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn planned_read_future_sizes() {
