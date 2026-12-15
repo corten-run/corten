@@ -1632,9 +1632,10 @@ pub(crate) struct Shared {
     pub scripts_dir: String,
     /// The import map's JSON: the runtime, the app's typed events and views.
     pub import_map: String,
-    /// The import map of a page that loads the handlers runtime ([`crate::script::Runtime`]): the
-    /// same, with `corten` at [`crate::handlers_path`].
-    pub handlers_map: String,
+    /// The import map and the runtime's script, as a document's head has them, for each build of
+    /// the runtime ([`crate::script::Runtime`], `Whole` first): made once, so a page picks one.
+    /// The handlers runtime's map has `corten` at [`crate::handlers_path`].
+    pub runtime_tags: [String; 2],
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
@@ -1745,7 +1746,13 @@ impl Shared {
         let map = |runtime| crate::import_map(runtime, events.as_deref(), views.as_deref(), &imported);
         let import_map = map(crate::script::Runtime::Whole);
         // It differs only in the runtime's URL, which the runtime's version (hashed below) names.
-        let handlers_map = map(crate::script::Runtime::Handlers);
+        let tags = |runtime: crate::script::Runtime, map: &str| {
+            format!(r#"<script type="importmap">{map}</script><script type="module" src="{}"></script>"#, runtime.path())
+        };
+        let runtime_tags = [
+            tags(crate::script::Runtime::Whole, &import_map),
+            tags(crate::script::Runtime::Handlers, &map(crate::script::Runtime::Handlers)),
+        ];
         let mut hasher = std::hash::DefaultHasher::new();
         // No discriminator or substitute value: replicas that cannot read
         // their executable must still agree on the pre-build key.
@@ -1763,7 +1770,7 @@ impl Shared {
             assets,
             scripts_dir,
             import_map,
-            handlers_map,
+            runtime_tags,
             head_extra,
             key_base: hasher.finish(),
             offline: None,
@@ -3140,14 +3147,7 @@ impl Req {
         }
         out.push_str(&self.shared.head_extra);
         self.section_links(out);
-        out.push_str(r#"<script type="importmap">"#);
-        out.push_str(match runtime {
-            crate::script::Runtime::Handlers => &self.shared.handlers_map,
-            crate::script::Runtime::Whole => &self.shared.import_map,
-        });
-        out.push_str(r#"</script><script type="module" src=""#);
-        out.push_str(runtime.path());
-        out.push_str(r#""></script>"#);
+        out.push_str(&self.shared.runtime_tags[usize::from(runtime == crate::script::Runtime::Handlers)]);
         part_preload(modules, out);
         // The modules the page's handlers call, fetched with the runtime rather than on first use.
         // A component's module hands its exports to the runtime as it runs, so it is a module script
