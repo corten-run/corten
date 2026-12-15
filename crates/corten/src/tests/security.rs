@@ -3336,6 +3336,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
 }
 
 /// The settings a debug build warns about on an app that sends no security headers.
+#[cfg(debug_assertions)]
 #[test]
 fn settings_that_shape_no_header_are_named_when_the_headers_are_off() {
     use crate::security::{Feature, Policy};
