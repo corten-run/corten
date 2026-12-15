@@ -567,6 +567,12 @@ std::thread_local! {
     /// request map was freed as its answer's was allocated, while the connection decodes the next
     /// request in the answer's. A map with no room when none is kept.
     static SPARE_HEADERS: std::cell::RefCell<HeaderMap> = std::cell::RefCell::new(HeaderMap::new());
+    /// An empty header map with a compact answer's room ([`crate::response::COMPACT_HEADERS`])
+    /// that a request's URL-only handler gave back, for the next compact answer made on this
+    /// thread. The connection builds each request's headers in the map of the answer before it,
+    /// so behind a compact answer the request's map has that room, and was freed as the next
+    /// compact answer's was allocated. A map with no room when none is kept.
+    static SPARE_COMPACT: std::cell::RefCell<HeaderMap> = std::cell::RefCell::new(HeaderMap::new());
 }
 
 /// Gives back what a request's extractors have read once nothing reads it again: its extension
@@ -580,23 +586,45 @@ pub(crate) fn give_back(parts: http::request::Parts) {
 }
 
 /// Keeps a request's header map, emptied, as the thread's next [`answer_headers`] when it has
-/// exactly an answer's room and the thread keeps none yet. A map that is not kept is freed, as it
+/// exactly an answer's room, or as its next [`compact_headers`] when it has exactly a compact
+/// answer's, and the thread keeps none of that room yet. A map that is not kept is freed, as it
 /// was before, without being emptied first: an answer that takes none (a redirect, a page) leaves
 /// the thread's map for a later one.
 #[inline]
-pub(crate) fn give_back_headers(mut headers: HeaderMap) {
-    if headers.capacity() == crate::response::APP_HEADERS {
-        let _ = SPARE_HEADERS.try_with(|spare| {
-            let mut spare = spare.borrow_mut();
-            if spare.capacity() == 0 {
-                headers.clear();
-                // The map in its place has no room: no table to free.
-                std::mem::forget(std::mem::replace(&mut *spare, headers));
-                #[cfg(test)]
-                KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
-            }
-        });
+pub(crate) fn give_back_headers(headers: HeaderMap) {
+    match headers.capacity() {
+        crate::response::APP_HEADERS => keep_headers(&SPARE_HEADERS, headers),
+        crate::response::COMPACT_HEADERS => keep_headers(&SPARE_COMPACT, headers),
+        _ => {}
     }
+}
+
+#[inline]
+fn keep_headers(slot: &'static std::thread::LocalKey<std::cell::RefCell<HeaderMap>>, mut headers: HeaderMap) {
+    let _ = slot.try_with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.capacity() == 0 {
+            headers.clear();
+            // The map in its place has no room: no table to free.
+            std::mem::forget(std::mem::replace(&mut *spare, headers));
+            #[cfg(test)]
+            KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
+        }
+    });
+}
+
+/// An empty header map for a compact answer: the one a request on this thread gave back with a
+/// compact answer's room ([`give_back_headers`]), or one with no room, which a compact answer's
+/// first header gives that room. Either ends with the same room, so an answer is made the same
+/// from either.
+#[inline]
+pub(crate) fn compact_headers() -> HeaderMap {
+    let spare = SPARE_COMPACT.try_with(|spare| std::mem::take(&mut *spare.borrow_mut())).unwrap_or_default();
+    #[cfg(test)]
+    if spare.capacity() == crate::response::COMPACT_HEADERS {
+        TAKEN_HEADERS.with(|taken| taken.set(taken.get() + 1));
+    }
+    spare
 }
 
 /// An empty header map with room for the headers `App` adds to an answer

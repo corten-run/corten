@@ -5910,7 +5910,7 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
 #[test]
 fn a_given_back_header_map_is_the_next_answers_once() {
     use crate::h1::head::{answer_headers, give_back_headers, KEPT_HEADERS};
-    use crate::response::APP_HEADERS;
+    use crate::response::{APP_HEADERS, COMPACT_HEADERS};
     let kept = || KEPT_HEADERS.with(std::cell::Cell::get);
     let before = kept();
     let mut used = answer_headers();
@@ -5929,12 +5929,38 @@ fn a_given_back_header_map_is_the_next_answers_once() {
     assert_eq!(answer_headers().capacity(), APP_HEADERS, "taken once; then a new one");
     let mut wide = HeaderMap::with_capacity(APP_HEADERS + 1);
     wide.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-    for other in [HeaderMap::new(), HeaderMap::with_capacity(4), wide] {
-        assert_ne!(other.capacity(), APP_HEADERS);
+    for other in [HeaderMap::new(), HeaderMap::with_capacity(3), wide] {
+        assert!(![APP_HEADERS, COMPACT_HEADERS].contains(&other.capacity()));
         give_back_headers(other);
     }
     assert_eq!(kept(), before + 1, "a map with other room is freed");
     assert_eq!((answer_headers().capacity(), answer_headers().len()), (APP_HEADERS, 0));
+}
+
+/// A request's header map given back with a compact answer's room comes back empty, with that
+/// room, for the next compact answer made on the thread, and only once, apart from the maps kept
+/// for ordinary answers; with none kept, a compact answer's map has no room until its first
+/// header gives it that room.
+#[test]
+fn a_given_back_compact_header_map_is_the_next_compact_answers_once() {
+    use crate::h1::head::{answer_headers, compact_headers, give_back_headers, KEPT_HEADERS};
+    use crate::response::COMPACT_HEADERS;
+    let kept = || KEPT_HEADERS.with(std::cell::Cell::get);
+    let mut first = compact_headers();
+    assert_eq!(first.capacity(), 0, "none kept yet");
+    first.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    assert_eq!(first.capacity(), COMPACT_HEADERS, "its first header gives a compact answer's room");
+    let before = kept();
+    give_back_headers(first);
+    let mut second = HeaderMap::with_capacity(COMPACT_HEADERS);
+    second.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    give_back_headers(second);
+    assert_eq!(kept(), before + 1, "one compact map is kept at a time");
+    assert_eq!(answer_headers().len(), 0);
+    assert_ne!(answer_headers().capacity(), COMPACT_HEADERS, "not an ordinary answer's");
+    let again = compact_headers();
+    assert_eq!((again.capacity(), again.len(), again.iter().count()), (COMPACT_HEADERS, 0, 0), "emptied");
+    assert_eq!(compact_headers().capacity(), 0, "taken once");
 }
 
 /// On one connection, a staged route's body reader and URL reader give the request's header map
@@ -5977,8 +6003,8 @@ async fn a_staged_reader_gives_the_request_s_maps_back() {
 }
 
 /// An unstaged route whose handler reads only the URL gives back a request's map with an answer's
-/// room before it runs, and its plain answer takes it: the answer is the one a request decoded
-/// in a small map gets, which is made in a small map.
+/// room, or a compact answer's, before it runs, and its plain answer takes it: the answer is the
+/// one a request decoded in a small map gets, which is made in a small map.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     use crate::h1::head::{KEPT_HEADERS, TAKEN_HEADERS};
@@ -5998,6 +6024,17 @@ async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     let narrow = ask(&mut small, "").await;
     assert!(narrow.0.starts_with("http/1.1 200") && narrow.1 == "pong", "{narrow:?}");
     assert_eq!(counts(), before, "a small map is not given back");
+    // Behind it the connection decodes each request in that answer's map, which has a compact
+    // answer's room: given back, and taken by the next compact answer. The handler reads nothing,
+    // so the request's extension map, which holds the route it matched, is the next request's.
+    let extensions = || crate::h1::head::KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let kept_extensions = extensions();
+    for at in 1..=2 {
+        assert_eq!(ask(&mut small, "").await, narrow, "small request {at}");
+        assert_eq!(counts(), (before.0 + at, before.1 + at), "small request {at}: given back and taken");
+        assert_eq!(extensions(), kept_extensions + at, "small request {at}: its extension map was kept");
+    }
+    let before = counts();
     // Eight fields: decoded in a new map with exactly an answer's room, given back, and taken;
     // after that the connection decodes each request in the answer's map, which has that room.
     let wide = "accept: text/plain\r\naccept-language: en\r\ncache-control: no-cache\r\npragma: no-cache\r\n\

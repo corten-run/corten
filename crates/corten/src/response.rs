@@ -303,7 +303,12 @@ fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Re
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    if !COMPACT {
+    if COMPACT {
+        // A map a request on this thread gave back with a compact answer's room, or one with
+        // none, which this header gives that room ([`COMPACT_HEADERS`]).
+        debug_assert_eq!(headers.capacity(), 0);
+        std::mem::forget(std::mem::replace(headers, crate::h1::head::compact_headers()));
+    } else {
         room_for_app_headers(headers);
     }
     headers.insert(header::CONTENT_TYPE, content_type);
@@ -330,6 +335,11 @@ pub(crate) fn room_for_app_headers(headers: &mut HeaderMap) {
 /// `Access-Control-Allow-Origin`) grows the map once, as the security headers grew every such
 /// answer's before.
 pub(crate) const APP_HEADERS: usize = 12;
+
+/// The room a compact answer's header map has once its first header is in it: the least a
+/// `HeaderMap` gives itself, which holds an unstaged route's answer with its `Content-Type` and
+/// the headers its lane adds.
+pub(crate) const COMPACT_HEADERS: usize = 6;
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
