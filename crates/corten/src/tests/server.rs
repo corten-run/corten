@@ -987,10 +987,12 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
     assert!(tokio::net::TcpStream::connect(addr).await.is_err());
 }
 
+/// A worker accepts at most eight ready connections in a row before its connection tasks run,
+/// and 64 from a queue of its own.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
-    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use crate::app::{prepare_supplied, serve_per_core, Closing, Connections, WorkerPlan, WorkerPool};
     use std::{
         future::pending,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1001,8 +1003,8 @@ async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
         time::timeout,
     };
 
-    // More than the rejected handshake cap, with every wrapping step still pending.
-    const ARRIVALS: usize = 65;
+    // More than two turns from a queue of its own, with every wrapping step still pending.
+    const ARRIVALS: usize = 130;
     struct ReadyListener {
         accepts: Arc<AtomicUsize>,
         wait: Option<(usize, oneshot::Receiver<()>)>,
@@ -1028,7 +1030,18 @@ async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
         }
     }
 
-    async fn observe(wait_after: Option<usize>) -> Vec<usize> {
+    // The plan `serve_per_core` makes for this listener, or one as if each worker had a queue of
+    // its own (Corten opens one only beside a TCP listener).
+    fn plan<const OWN: bool>(
+        listeners: Vec<ReadyListener>,
+        workers: &[tokio::runtime::Handle],
+        watch: tokio::sync::watch::Receiver<Option<Closing>>,
+        queues: bool,
+    ) -> WorkerPlan<DuplexStream, ()> {
+        WorkerPlan { own: OWN, ..prepare_supplied(listeners, workers, watch, queues) }
+    }
+
+    async fn observe<const OWN: bool>(wait_after: Option<usize>) -> Vec<usize> {
         let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
         let handles = pool.handles.clone();
         let accepts = Arc::new(AtomicUsize::new(0));
@@ -1048,7 +1061,7 @@ async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
                 let _ = stopped.await;
             },
             |_| Ok(handles),
-            prepare_supplied,
+            plan::<OWN>,
         ));
         let mut observed = Vec::with_capacity(ARRIVALS);
         for i in 0..ARRIVALS {
@@ -1066,13 +1079,17 @@ async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
         observed
     }
 
-    for (i, accepted) in observe(None).await.into_iter().enumerate() {
-        let bound = 8 * (i / 8 + 1);
-        assert!(accepted <= bound, "wrapper {i} ran after {accepted} ready accepts (bound: {bound})");
+    for turn in [8, 64] {
+        let observed = if turn == 64 { observe::<true>(None).await } else { observe::<false>(None).await };
+        assert_eq!(observed[0], turn, "the first wrapper runs after a whole turn of accepts");
+        for (i, accepted) in observed.into_iter().enumerate() {
+            let bound = turn * (i / turn + 1);
+            assert!(accepted <= bound, "wrapper {i} ran after {accepted} ready accepts (bound: {bound})");
+        }
     }
 
     const WAIT_AFTER: usize = 3;
-    let observed = observe(Some(WAIT_AFTER)).await;
+    let observed = observe::<false>(Some(WAIT_AFTER)).await;
     assert_eq!(&observed[..WAIT_AFTER], &[WAIT_AFTER; WAIT_AFTER]);
     assert_eq!(observed[WAIT_AFTER], WAIT_AFTER + 8, "the first batch after a natural wait gets all eight accepts");
 }
@@ -2002,13 +2019,78 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
     assert!(!own_sockets(None, 64, true), "a connection limit");
 }
 
+/// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
+/// get a socket of their own, and both serve. The workers are one runtime given 31 or 32 times,
+/// so the test does not start 63 threads beside the others.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_gives_32_workers_sockets_of_their_own_and_31_one() {
+    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
+    use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
+
+    let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+    for count in [31, 32] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
+        let grace = Duration::from_millis(50);
+        let (stop, stopped) = oneshot::channel();
+        let handles: Arc<[_]> = vec![pool.handles[0].clone(); count].into();
+        let server = tokio::spawn(serve_per_core(
+            vec![listener],
+            plain,
+            App::new(Routes::from(routes)).router(),
+            Connections { drain: Drain { grace, most: grace, each: false }, ..Connections::default() },
+            async {
+                let _ = stopped.await;
+            },
+            |_| Ok(handles),
+            |listeners, workers, watch, queues| {
+                let own = workers.len() >= 32;
+                assert_eq!(queues, own, "{} workers", workers.len());
+                let plan = prepare_supplied(listeners, workers, watch, queues);
+                assert_eq!((plan.own, plan.siblings.len()), (own, if own { workers.len() - 1 } else { 0 }));
+                plan
+            },
+        ));
+        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        assert!(worker_answer(&mut client).await.1.starts_with("corten-core-"));
+        stop.send(()).unwrap();
+        timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+    }
+}
+
 /// With sockets of their own, the connections waiting in a worker's socket when the server stops
 /// are taken and answered, not reset by its closing; those waiting in a supplied listener stay
 /// there for a supervisor. Both workers are blocked, so every new connection waits in a queue.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
-    use crate::app::{plain, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
+    check_waiting_connections_answered::<true>(false).await;
+}
+
+/// On the sockets `serve` opened, the first worker's queue is one of them: it is emptied too, and
+/// every waiting connection is answered.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_sockets_answer_the_connections_waiting_in_serves_own_socket_at_shutdown() {
+    check_waiting_connections_answered::<false>(false).await;
+    check_waiting_connections_answered::<false>(true).await;
+}
+
+/// The same with a step that, as a TLS handshake does, answers the client and waits for its reply
+/// before the request: each taken connection has its step, then its request is read and answered.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_sockets_give_waiting_connections_their_handshake_at_shutdown() {
+    check_waiting_connections_answered::<true>(true).await;
+}
+
+/// On a listener supplied (`SUPPLIED`) or opened as `serve` opens its own.
+#[cfg(target_os = "linux")]
+async fn check_waiting_connections_answered<const SUPPLIED: bool>(handshake: bool) {
+    use crate::app::{bind, prepare_owned_tcp, prepare_supplied, serve_per_core, Connections, Drain, WorkerPool};
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -2017,12 +2099,40 @@ async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
         time::timeout,
     };
 
+    // The client's side of the step after its first message ("hello", sent on connecting, as a
+    // ClientHello is): the server's "ready", then its own "done" with the request.
+    async fn ask(mut client: TcpStream, handshake: bool, request: &'static [u8]) -> std::io::Result<String> {
+        let mut sent = Vec::new();
+        if handshake {
+            let mut ready = [0; 5];
+            client.read_exact(&mut ready).await?;
+            assert_eq!(&ready, b"ready");
+            sent.extend_from_slice(b"done");
+        }
+        sent.extend_from_slice(request);
+        client.write_all(&sent).await?;
+        let mut got = String::new();
+        client.read_to_string(&mut got).await?;
+        Ok(got)
+    }
+    async fn connect(addr: std::net::SocketAddr, handshake: bool) -> TcpStream {
+        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
+        if handshake {
+            client.write_all(b"hello").await.unwrap();
+        }
+        client
+    }
+
     let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
-    let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    supervisor.set_nonblocking(true).unwrap();
-    let addr = supervisor.local_addr().unwrap();
-    let supplied = TcpListener::from_std(supervisor.try_clone().unwrap()).unwrap();
-    let supervisor = TcpListener::from_std(supervisor).unwrap();
+    let (listeners, supervisor) = if SUPPLIED {
+        let supervisor = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        supervisor.set_nonblocking(true).unwrap();
+        let supplied = TcpListener::from_std(supervisor.try_clone().unwrap()).unwrap();
+        (vec![supplied], Some(TcpListener::from_std(supervisor).unwrap()))
+    } else {
+        (bind(Some("127.0.0.1"), 0).await.unwrap(), None)
+    };
+    let addr = listeners[0].local_addr().unwrap();
     let (started, mut began) = tokio::sync::mpsc::unbounded_channel();
     let released = Arc::new(AtomicBool::new(false));
     let routes = Table::new().route("/", get(|| async { "answered" })).route(
@@ -2046,8 +2156,17 @@ async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
     let (stop, stopped) = oneshot::channel();
     let handles = pool.handles.clone();
     let server = tokio::spawn(serve_per_core(
-        vec![supplied],
-        plain,
+        listeners,
+        move |mut io: TcpStream| async move {
+            if handshake {
+                let mut hello = [0; 5];
+                io.read_exact(&mut hello).await?;
+                io.write_all(b"ready").await?;
+                let mut done = [0; 4];
+                io.read_exact(&mut done).await?;
+            }
+            Ok::<_, std::io::Error>((io, ()))
+        },
         App::new(Routes::from(routes)).router(),
         Connections { drain: Drain { grace, most: grace, each: false }, sockets: Some(true), ..Connections::default() },
         async {
@@ -2056,7 +2175,11 @@ async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
         |_| Ok(handles),
         |listeners, workers, watch, queues| {
             assert!(queues);
-            let plan = prepare_supplied(listeners, workers, watch, queues);
+            let plan = if SUPPLIED {
+                prepare_supplied(listeners, workers, watch, queues)
+            } else {
+                prepare_owned_tcp(listeners, workers, watch, queues)
+            };
             assert_eq!(plan.siblings.len(), 1);
             plan
         },
@@ -2066,9 +2189,8 @@ async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
     let mut blockers = Vec::new();
     while blocked.len() < 2 {
         assert!(blockers.len() < 64, "both workers took a blocking request");
-        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
-        client.write_all(b"GET /block HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        blockers.push(client);
+        let client = connect(addr, handshake).await;
+        blockers.push(tokio::spawn(ask(client, handshake, b"GET /block HTTP/1.1\r\nhost: localhost\r\n\r\n")));
         if let Ok(worker) = timeout(Duration::from_millis(200), began.recv()).await {
             blocked.insert(worker.unwrap());
         }
@@ -2076,41 +2198,55 @@ async fn per_core_sockets_answer_the_connections_waiting_in_them_at_shutdown() {
     // The system finishes their handshakes and queues them by hash on the two sockets.
     let mut queued = Vec::new();
     for _ in 0..16 {
-        let mut client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
-        client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
-        queued.push(client);
+        let client = connect(addr, handshake).await;
+        queued.push(tokio::spawn(ask(client, handshake, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")));
     }
     stop.send(()).unwrap();
     // Shutdown has begun, on this runtime, while both workers are blocked.
     tokio::time::sleep(Duration::from_millis(100)).await;
     released.store(true, Ordering::Release);
-    timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
-    while let Ok(taken) = timeout(Duration::from_millis(200), supervisor.accept()).await {
-        let (mut taken, _) = taken.unwrap();
-        // Read the request first: closing a socket with unread data resets it.
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            let mut byte = [0; 1];
-            timeout(PER_CORE_WAIT, taken.read_exact(&mut byte)).await.unwrap().unwrap();
-            head.push(byte[0]);
-        }
-        taken.write_all(b"x").await.unwrap();
-    }
-    let (mut answered, mut supervised) = (0, 0);
-    for client in &mut queued {
-        let mut got = String::new();
-        timeout(PER_CORE_WAIT, client.read_to_string(&mut got)).await.unwrap().expect("not reset");
-        if got == "x" {
+    let supervised = async {
+        let mut supervised = 0;
+        let Some(supervisor) = supervisor else { return 0 };
+        while let Ok(taken) = timeout(Duration::from_millis(500), supervisor.accept()).await {
+            let (mut taken, _) = taken.unwrap();
             supervised += 1;
-        } else {
-            assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered"), "{got}");
+            if handshake {
+                let mut hello = [0; 5];
+                taken.read_exact(&mut hello).await.unwrap();
+                taken.write_all(b"ready").await.unwrap();
+            }
+            // Read the request first: closing a socket with unread data resets it.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0; 1];
+                timeout(PER_CORE_WAIT, taken.read_exact(&mut byte)).await.unwrap().unwrap();
+                head.push(byte[0]);
+            }
+            taken.write_all(b"x").await.unwrap();
+        }
+        supervised
+    };
+    let (served, supervised) = tokio::join!(timeout(PER_CORE_WAIT, server), supervised);
+    served.unwrap().unwrap();
+    let mut answered = 0;
+    for client in queued {
+        let got = timeout(PER_CORE_WAIT, client).await.unwrap().unwrap().expect("not reset");
+        if got != "x" {
+            assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered"), "{got:?}");
             answered += 1;
         }
     }
-    // Sixteen connections all hashed to one socket would be a chance of one in 2^15.
-    assert!(answered > 0 && supervised > 0, "answered {answered}, left to the supervisor {supervised}");
+    if SUPPLIED {
+        // Sixteen connections all hashed to one socket would be a chance of one in 2^15.
+        assert!(answered > 0 && supervised > 0, "answered {answered}, left to the supervisor {supervised}");
+    } else {
+        assert_eq!(answered, 16, "every waiting connection is answered");
+    }
+    for blocker in blockers {
+        let _ = timeout(PER_CORE_WAIT, blocker).await;
+    }
 }
-
 /// When Linux refuses a socket of its own for a worker, partway through or at the first, Corten
 /// closes those it opened, restores the listener's `SO_REUSEPORT` setting and lets every worker
 /// accept from the listener.

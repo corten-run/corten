@@ -1816,19 +1816,22 @@ impl<M: Middleware> App<M> {
     /// Linux divides new connections among them by a hash of each connection's addresses.
     ///
     /// On HttpArena's limited-conn load (a new connection every ten requests, on a 64-CPU
-    /// machine), sockets of their own served 7-13% more requests than one socket with 32 workers
-    /// and three to five times as many with 48 or 56, where every worker woke for each connection
-    /// and one socket's workers spent 89-117 µs of CPU a request. With 8 to 24 workers both
-    /// served within about 3% of each other, and one socket's p99 latency was three to six times
-    /// shorter (`docs/design.md#choice-per-core`).
+    /// machine), sockets of their own served 5-9% more requests than one socket with 32 workers,
+    /// at a shorter p99 latency, and three to five times as many with 48 or 56, where every
+    /// worker woke for each connection and one socket's workers spent 89-117 µs of CPU a request.
+    /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
+    /// requests, and with 8 their p99 latency was 50-55 ms against one socket's 20
+    /// (`docs/design.md#choice-per-core`).
     ///
     /// The trade of sockets of their own: the share is uneven, since connections go by hash and
     /// not to an idle worker. A worker that blocks holds the connections hashed to its socket,
     /// about one in N of the new ones for N workers, until it yields. When the server stops, each
-    /// worker's socket is emptied: the connections waiting in it are accepted and answered as the
-    /// shutdown's drain allows, and the socket is closed; one that arrives between the two is
-    /// reset unless the system migrates it (`net.ipv4.tcp_migrate_req=1`). So a supervisor or a
-    /// replacement server keeping a listener it supplied gets only those waiting in that one.
+    /// worker's socket (under `serve`, the first worker's is the one it bound) is emptied and
+    /// closed at once; one that arrives between the two is reset unless the system migrates it
+    /// (`net.ipv4.tcp_migrate_req=1`). Each connection taken has its step (a TLS handshake) and its
+    /// first read before it is told of the shutdown, for up to the shutdown's grace, and is then
+    /// answered as the drain allows. A supervisor or a replacement server keeping a listener it
+    /// supplied gets only those waiting in that one.
     /// Another process of the same user can join the group by binding the address with
     /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
@@ -2809,10 +2812,10 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    let WorkerPlan { listeners: ready, owned, siblings, watch } = prepare(listeners, workers, watch, queues);
+    let WorkerPlan { listeners: ready, owned, siblings, watch, own } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
-    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings };
-    let turn = if queues { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
+    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings, own };
+    let turn = if own { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
         loops.spawn_on(
@@ -3021,6 +3024,8 @@ pub(crate) struct WorkerPlan<I, A> {
     pub(crate) siblings: Vec<std::net::TcpListener>,
     /// The connection loops watch the same notification as the owned TCP accepts.
     pub(crate) watch: ClosingWatch,
+    /// Each worker accepts from a queue of its own: Corten opened `siblings` for the others.
+    pub(crate) own: bool,
 }
 
 fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr>
@@ -3051,19 +3056,36 @@ where
     L::Addr: 'static,
 {
     #[cfg(target_os = "linux")]
-    if let Some((local, siblings)) = supplied_tcp(&listeners, workers, queues) {
+    if let Some((local, siblings)) = supplied_tcp(&listeners, workers, &watch, queues) {
+        let own = !siblings.is_empty();
         return WorkerPlan {
-            listeners: local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(),
+            listeners: local.into_iter().map(WorkerListener::Local).collect(),
             owned: Vec::new(),
             siblings,
             watch,
+            own,
         };
     }
-    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch }
+    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
 }
 
+/// Each worker's accepts, and the listening sockets Corten opened for them.
 #[cfg(target_os = "linux")]
-fn supplied_tcp<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle], queues: bool) -> Option<WorkerTcp<L>> {
+type WorkerAccepts<I, A> = (Vec<Accepts<I, A>>, Vec<std::net::TcpListener>);
+
+/// Each worker's accepts from supplied Tokio TCP listeners ([`worker_tcp`]), with the sockets
+/// Corten opened for them. An accept that fails once shutdown has begun waits for the worker to
+/// stop, as `serve`'s own sockets' do: those Corten opened are stopped then.
+#[cfg(target_os = "linux")]
+fn supplied_tcp<L: Listener>(
+    listeners: &[L],
+    workers: &[tokio::runtime::Handle],
+    watch: &ClosingWatch,
+    queues: bool,
+) -> Option<WorkerAccepts<L::Io, L::Addr>>
+where
+    L::Addr: 'static,
+{
     use std::any::Any;
     use tokio::net::TcpListener;
     let sockets = listeners.iter().map(|l| (l as &dyn Any).downcast_ref::<TcpListener>()).collect::<Option<Vec<_>>>()?;
@@ -3071,13 +3093,9 @@ fn supplied_tcp<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle]
     let local = local
         .into_iter()
         .map(|sockets| {
-            sockets
-                .into_iter()
-                .map(|socket| {
-                    let socket: Box<dyn Any> = Box::new(socket);
-                    socket.downcast::<L>().ok().map(|socket| *socket)
-                })
-                .collect()
+            let stopping = sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect();
+            let accepts: Box<dyn Any> = Box::new(accepts(stopping));
+            accepts.downcast::<Accepts<L::Io, L::Addr>>().ok().map(|accepts| *accepts)
         })
         .collect::<Option<_>>()?;
     Some((local, siblings))
@@ -3102,6 +3120,7 @@ pub(crate) fn prepare_owned_tcp_with(
     duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<WorkerTcp<tokio::net::TcpListener>>,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
     let local = duplicate(&listeners, workers);
+    let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
     let (listeners, siblings) = match local {
         Some((local, siblings)) => (
@@ -3120,9 +3139,11 @@ pub(crate) fn prepare_owned_tcp_with(
             (shared_accepts(shared, workers.len()), Vec::new())
         }
     };
-    WorkerPlan { listeners, owned, siblings, watch }
+    WorkerPlan { listeners, owned, siblings, watch, own }
 }
 
+/// A worker's TCP socket: an accept that fails once shutdown has begun, as one does on a socket
+/// shutdown stopped, waits for the worker to stop instead of logging.
 #[cfg(target_os = "linux")]
 struct OwnedTcp<S> {
     socket: S,
@@ -3261,41 +3282,65 @@ struct WorkerShutdown {
     stopped: Option<tokio::sync::watch::Sender<Option<Closing>>>,
     owned: Vec<Arc<tokio::net::TcpListener>>,
     siblings: Vec<std::net::TcpListener>,
+    /// Each worker has a queue of its own ([`WorkerPlan::own`]): the first's is an owned socket.
+    own: bool,
 }
 
 impl WorkerShutdown {
-    /// Tells the workers, stops the sockets `serve` opened, and empties and stops the workers' own
-    /// sockets, returning what each held: closing one resets the connections waiting in it, so
-    /// they are taken first and served apart ([`serve_emptied`]).
+    /// Tells the workers, then stops the sockets `serve` opened and those Corten opened for the
+    /// workers. Closing a socket resets the connections waiting in it, so where each worker has a
+    /// queue of its own, each socket is emptied just before it closes, and what each held is
+    /// returned, to be served apart ([`serve_emptied`]); one that arrives between the two is reset
+    /// unless the system migrates it. One socket shared by every worker is the supplied one, or
+    /// `serve`'s, whose queue is reset as before.
     fn begin(&mut self, closing: Closing) -> Vec<Vec<(std::net::TcpStream, std::net::SocketAddr)>> {
         if let Some(stopped) = &self.stopped {
             let _ = stopped.send(Some(closing));
         }
-        stop_worker_sockets(&std::mem::take(&mut self.owned));
-        let siblings = std::mem::take(&mut self.siblings);
-        let emptied = siblings.iter().map(empty_sibling).collect();
-        stop_siblings(&siblings);
+        let (owned, siblings) = (std::mem::take(&mut self.owned), std::mem::take(&mut self.siblings));
+        let mut emptied = Vec::with_capacity(siblings.len() + owned.len());
+        for socket in &owned {
+            if self.own {
+                emptied.push(empty_queue(socket2::SockRef::from(socket.as_ref())));
+            }
+            stop_worker_sockets(std::slice::from_ref(socket));
+        }
+        for socket in &siblings {
+            emptied.push(empty_queue(socket2::SockRef::from(socket)));
+            stop_siblings(std::slice::from_ref(socket));
+        }
         emptied
     }
 }
 
-/// The connections waiting in a worker's own socket, taken without waiting.
-fn empty_sibling(socket: &std::net::TcpListener) -> Vec<(std::net::TcpStream, std::net::SocketAddr)> {
+/// The connections waiting in a worker's own socket, taken without waiting. One its client gave
+/// up on, or reset, before it was taken is skipped; the queue ends at `WouldBlock`, and any other
+/// error (out of file descriptors, say) ends the taking.
+fn empty_queue(socket: socket2::SockRef<'_>) -> Vec<(std::net::TcpStream, std::net::SocketAddr)> {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset, Interrupted, WouldBlock};
     let mut accepted = Vec::new();
     loop {
         match socket.accept() {
-            Ok(connection) => accepted.push(connection),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            // Empty (`WouldBlock`), or a connection the peer already reset: stop either way, as
-            // one stuck error must not keep shutdown here.
-            Err(_) => return accepted,
+            Ok((stream, addr)) => {
+                if let Some(addr) = addr.as_socket() {
+                    accepted.push((stream.into(), addr));
+                }
+            }
+            Err(error) if matches!(error.kind(), Interrupted | ConnectionAborted | ConnectionRefused | ConnectionReset) => {}
+            Err(error) if error.kind() == WouldBlock => return accepted,
+            Err(error) => {
+                tracing::warn!(%error, "corten: could not take the connections waiting in a per-core TCP listening socket at shutdown; closing it resets them");
+                return accepted;
+            }
         }
     }
 }
 
 /// Serves on a worker the connections taken from a worker's own socket as it closed, under the
-/// server's shutdown: each is read first, so a request already sent is answered (an idle one
-/// closes, as others do), and they have the drain's time. Returns how many it cut.
+/// server's shutdown. They are told of it only once each has had its step (a TLS handshake) and
+/// read for the first time after it, or ended, so a request its client sends once the step is
+/// done is read and answered; none waits for that longer than the drain's grace, the time a
+/// connection with no request is given. They have the drain's time. Returns how many it cut.
 async fn serve_emptied<I, A, W, F, Io, E, D, S>(
     accepted: Vec<(std::net::TcpStream, std::net::SocketAddr)>,
     wrap: Arc<W>,
@@ -3315,7 +3360,7 @@ where
     Connection<S>: NativeService,
 {
     use std::any::Any;
-    let connections = accepted
+    let connections: std::collections::VecDeque<_> = accepted
         .into_iter()
         .filter_map(|(stream, addr)| {
             stream.set_nonblocking(true).ok()?;
@@ -3325,22 +3370,28 @@ where
             Some((*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?))
         })
         .collect();
-    let (taken, all_taken) = tokio::sync::oneshot::channel();
+    let unheard = Arc::new(Unheard { left: connections.len().into(), all: tokio::sync::Notify::new() });
+    let hearing = unheard.clone();
+    let wrap = Arc::new(move |io: I| {
+        let (step, hearing) = (wrap(io), Hearing(Some(hearing.clone())));
+        async move {
+            let (io, data) = step.await?;
+            Ok::<_, E>((FirstRead { io, hearing }, data))
+        }
+    });
     let (stopped, stop) = tokio::sync::watch::channel(None);
-    let serving = serve_listener::<true, _, _, _, _, _, _, _>(
-        Emptied { connections, taken: Some(taken) },
-        wrap,
-        service,
-        held,
-        stop,
-        ACCEPTS_PER_TURN,
-    );
+    let serving =
+        serve_listener::<true, _, _, _, _, _, _, _>(Emptied { connections }, wrap, service, held, stop, ACCEPTS_PER_TURN);
     let close = async {
-        let _ = all_taken.await;
-        // The connections' tasks run before this one runs again, and again once the reactor has
-        // seen their first bytes, so each has read a request already sent before it is told.
-        tokio::task::yield_now().await;
-        tokio::task::yield_now().await;
+        let heard = async {
+            while unheard.left.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                unheard.all.notified().await;
+            }
+        };
+        match closing.began.checked_add(closing.drain.grace) {
+            Some(by) => _ = tokio::time::timeout_at(by, heard).await,
+            None => heard.await,
+        }
         let _ = stopped.send(Some(closing));
         std::future::pending::<()>().await
     };
@@ -3353,7 +3404,82 @@ where
 /// [`serve_emptied`]'s connections, then none.
 struct Emptied<I, A> {
     connections: std::collections::VecDeque<(I, A)>,
-    taken: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// How many of [`serve_emptied`]'s connections have yet to finish their step and read once.
+struct Unheard {
+    left: std::sync::atomic::AtomicUsize,
+    all: tokio::sync::Notify,
+}
+
+/// One of [`Unheard`]'s connections, counted once: at its first read or when it ends.
+struct Hearing(Option<Arc<Unheard>>);
+
+impl Hearing {
+    fn heard(&mut self) {
+        if let Some(unheard) = self.0.take() {
+            if unheard.left.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1 {
+                unheard.all.notify_one();
+            }
+        }
+    }
+}
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        self.heard();
+    }
+}
+
+/// An emptied connection's IO after its step, noting its first read (bytes, end or error).
+struct FirstRead<Io> {
+    io: Io,
+    hearing: Hearing,
+}
+
+impl<Io: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FirstRead<Io> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let read = std::pin::Pin::new(&mut this.io).poll_read(cx, buf);
+        if read.is_ready() {
+            this.hearing.heard();
+        }
+        read
+    }
+}
+
+impl<Io: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FirstRead<Io> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+
+    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
 }
 
 impl<I, A> Listener for Emptied<I, A>
@@ -3367,9 +3493,6 @@ where
     async fn accept(&mut self) -> (I, A) {
         if let Some(connection) = self.connections.pop_front() {
             return connection;
-        }
-        if let Some(taken) = self.taken.take() {
-            let _ = taken.send(());
         }
         std::future::pending().await
     }
