@@ -2039,7 +2039,7 @@ impl<M: Middleware> App<M> {
             let [dev_js, handlers_dev_js] = DEV_JS.get_or_init(|| {
                 let linked =
                     |runtime: &str| crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| runtime.to_string()));
-                [linked(crate::runtime_path()), linked(crate::handlers_path())]
+                [linked(crate::runtime_url()), linked(crate::handlers_path())]
             });
             for (path, source) in [
                 ("/corten/dev.js", dev_js.as_str()),

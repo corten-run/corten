@@ -1848,7 +1848,6 @@ pub use runtime::{Runtime, HANDLERS_EXPORTS};
 use crate::Component;
 
 mod runtime;
-pub(crate) use runtime::beyond_handlers;
 
 /// A script module: the handlers of a `#[component(js)]` or a [`script!`] module.
 #[derive(Clone, Copy, Debug)]
@@ -1869,10 +1868,6 @@ pub struct Script {
     /// The script modules of its directory it imports (`import { load } from "./stripe.js"` is
     /// `"stripe"`): a page that loads it preloads them, and the app must list them.
     pub imports: &'static [&'static str],
-    /// The names it imports from `corten` (`import { keep } from "corten"` is `"keep"`), read when
-    /// the crate compiles: a page that says `<Corten handlers />` and loads a script importing a
-    /// name the handlers runtime does not export ([`HANDLERS_EXPORTS`]) gets the whole runtime.
-    pub from_corten: &'static [&'static str],
     /// The names, declaration paths and schemas of its checked handler argument types.
     #[cfg(feature = "types")]
     #[doc(hidden)]
@@ -2328,13 +2323,90 @@ pub fn served(name: &str, source: &str) -> String {
 /// another string, a template literal or a regular expression is none. Only `corten` and the names
 /// under it are asked about, and a name `url` gives no URL for is left as written.
 pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
-    let bytes = source.as_bytes();
     let mut out = String::new();
     let mut copied = 0;
+    scan_imports(source, |found| {
+        let Found::Named { at, name, .. } = found else { return };
+        let ours = name == "corten" || name.starts_with("corten/");
+        if let Some(to) = ours.then(|| url(name)).flatten() {
+            out.push_str(&source[copied..at]);
+            out.push_str(&to);
+            copied = at + name.len();
+        }
+    });
+    if copied == 0 {
+        return source.to_string();
+    }
+    out.push_str(&source[copied..]);
+    out
+}
+
+/// What a module imports, read as [`link`] reads it: the names it takes from `corten` (`*` for a
+/// namespace, a default or a dynamic import of it), the other modules it names, statically or by a
+/// literal `import(..)`, and whether it has a dynamic import whose name it computes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Imports<'a> {
+    pub from_corten: Vec<&'a str>,
+    pub modules: Vec<&'a str>,
+    pub computed: bool,
+}
+
+/// [`Imports`] of `source`.
+pub(crate) fn imports_of(source: &str) -> Imports<'_> {
+    let mut imports = Imports::default();
+    scan_imports(source, |found| match found {
+        Found::Named { name: "corten", clause, .. } => match clause {
+            None => imports.from_corten.push("*"),
+            Some(clause) => imports.from_corten.extend(clause_names(clause)),
+        },
+        Found::Named { name, .. } => imports.modules.push(name),
+        Found::Computed => imports.computed = true,
+    });
+    imports
+}
+
+/// The names an import or export clause takes (`{ keep, ready as r }` is `keep` and `ready`), with
+/// `*` for a namespace (`* as c`) and `default` for a default binding.
+fn clause_names(clause: &str) -> Vec<&str> {
+    let clause = clause.trim();
+    if clause.contains('*') {
+        return vec!["*"];
+    }
+    let (before, braces) = clause.split_once('{').unwrap_or((clause, ""));
+    let mut names = Vec::new();
+    if !before.trim().trim_end_matches(',').trim().is_empty() {
+        names.push("default");
+    }
+    let braces = braces.split('}').next().unwrap_or("");
+    names.extend(braces.split(',').filter_map(|part| part.split_whitespace().next()));
+    names
+}
+
+/// An import [`scan_imports`] found.
+enum Found<'a> {
+    /// A module named by a string: `at` is where the name starts in the source. `clause` is what a
+    /// static `import` or `export .. from` takes (empty for `import "x"`), None for `import("x")`.
+    Named { at: usize, name: &'a str, clause: Option<&'a str> },
+    /// An `import(..)` whose name is not a literal.
+    Computed,
+}
+
+/// Calls `each` for every import in `source`, read the way the browser does: a name in a comment,
+/// another string, a template literal or a regular expression is none.
+fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
+    let bytes = source.as_bytes();
     let mut last = Token::Start;
+    // Just past the last `import` or `export` keyword, and where the last `from` starts: the clause
+    // between them is what a static import takes.
+    let mut statement = 0;
+    let mut from_at = 0;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        if last == Token::ImportCall && !matches!(b, b'"' | b'\'' | b'`') && !b.is_ascii_whitespace() && b != b'/' {
+            each(Found::Computed);
+            last = Token::Punct;
+        }
         match b {
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
                 i = bytes[i..].iter().position(|&c| c == b'\n').map_or(bytes.len(), |at| i + at);
@@ -2346,18 +2418,20 @@ pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
                 let end = if b == b'`' { template_end(bytes, i) } else { string_end(bytes, i) };
                 let closed = end > i + 1 && bytes[end - 1] == b;
                 // A template literal names a module only in `import(..)`, and only without `${..}`.
+                let literal = b != b'`' || !source[i..end].contains("${");
                 let named = match b {
-                    b'`' => last == Token::ImportCall && !source[i..end].contains("${"),
+                    b'`' => last == Token::ImportCall,
                     _ => matches!(last, Token::From | Token::Import | Token::ImportCall),
                 };
-                if closed && named {
-                    let name = &source[i + 1..end - 1];
-                    let ours = name == "corten" || name.starts_with("corten/");
-                    if let Some(to) = ours.then(|| url(name)).flatten() {
-                        out.push_str(&source[copied..i + 1]);
-                        out.push_str(&to);
-                        copied = end - 1;
-                    }
+                if named && closed && literal {
+                    let clause = match last {
+                        Token::From => Some(&source[statement..from_at]),
+                        Token::Import => Some(""),
+                        _ => None,
+                    };
+                    each(Found::Named { at: i + 1, name: &source[i + 1..end - 1], clause });
+                } else if last == Token::ImportCall {
+                    each(Found::Computed);
                 }
                 last = Token::Value;
                 i = end;
@@ -2384,8 +2458,18 @@ pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
                 let property = source[..start].trim_end().ends_with('.') && !source[..start].trim_end().ends_with("...");
                 last = match &source[start..i] {
                     _ if property => Token::Value,
-                    "from" => Token::From,
-                    "import" => Token::Import,
+                    "from" => {
+                        from_at = start;
+                        Token::From
+                    }
+                    "import" => {
+                        statement = i;
+                        Token::Import
+                    }
+                    "export" => {
+                        statement = i;
+                        Token::Punct
+                    }
                     "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
                     | "else" | "yield" | "await" => Token::Punct,
                     _ => Token::Value,
@@ -2398,13 +2482,7 @@ pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
             }
         }
     }
-    if copied == 0 {
-        return source.to_string();
-    }
-    out.push_str(&source[copied..]);
-    out
 }
-
 /// What came before, for [`link`]: what a `/` starts, and whether a string is an import's name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Token {

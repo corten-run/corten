@@ -3092,14 +3092,15 @@ impl Req {
     /// Why a document that says `<Corten handlers />` needs the whole runtime after all
     /// (docs/design.md#choice-runtime-per-page), from what its render already holds: what it drew
     /// that has no plain HTML to fall back to (`whole`), a layout read's place or a part read, or a
-    /// script module its handlers call that imports more from `corten` than the handlers runtime
-    /// exports. A link or a form needs nothing: it works as plain HTML.
+    /// script module its handlers call that reaches more of `corten` than the handlers runtime
+    /// exports, or a module Corten cannot follow (`Assets::beyond_handlers`). A link or a form
+    /// needs nothing: it works as plain HTML.
     fn needs_whole(
         &self,
         whole: Option<&'static str>,
         modules: &[&'static str],
         places: &crate::layout::Places,
-    ) -> Option<NeedsWhole> {
+    ) -> Option<NeedsWhole<'_>> {
         if let Some(what) = whole {
             return Some(NeedsWhole::Drew(what));
         }
@@ -4782,20 +4783,20 @@ fn waited_until<T>(
 
 /// Why a page that says `<Corten handlers />` loads the whole runtime ([`Req::needs_whole`]), said
 /// under `corten dev`.
-enum NeedsWhole {
+enum NeedsWhole<'a> {
     Drew(&'static str),
     Part,
-    Module(&'static str, &'static str),
+    Module(&'static str, &'a str),
 }
 
-impl std::fmt::Display for NeedsWhole {
+impl std::fmt::Display for NeedsWhole<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NeedsWhole::Drew(what) => write!(f, "draws {what}"),
             NeedsWhole::Part => f.write_str("draws a part read later or a layout read's place"),
-            NeedsWhole::Module(module, name) => write!(
+            NeedsWhole::Module(module, why) => write!(
                 f,
-                "loads script module {module}, which imports {name} from corten (the handlers runtime exports {})",
+                "loads script module {module}, which {why} (the handlers runtime exports {})",
                 crate::script::HANDLERS_EXPORTS.join(", ")
             ),
         }
@@ -4863,17 +4864,22 @@ pub fn drew_whole(what: &'static str) {
 /// }
 /// ```
 ///
-/// What has no plain HTML to fall back to is refused in its own markup: a `<corten-live>`,
+/// What has no plain HTML to fall back to is refused in its own markup (each compiles under
+/// `<Corten />`): a `<corten-live>`,
 ///
 /// ```compile_fail
 /// use corten::prelude::*;
 ///
+/// #[derive(Route)]
+/// #[route("/prices")]
+/// struct Prices;
+///
 /// #[component]
-/// fn Prices() -> impl Document {
+/// fn Board() -> impl Document {
 ///     html! {
 ///         <html lang="en">
 ///             <head><title>"Prices"</title><Corten handlers /></head>
-///             <body><main><corten-live src="/prices"></corten-live></main></body>
+///             <body><main><corten-live src={Prices}></corten-live></main></body>
 ///         </html>
 ///     }
 /// }
@@ -4895,9 +4901,11 @@ pub fn drew_whole(what: &'static str) {
 /// }
 /// ```
 ///
-/// or a spread, which may write one:
+/// A spread is not refused: a typed one (`{..req.nav(&News)}`) writes none of the runtime's
+/// attributes, and a spread of pairs that names a `data-corten-` attribute gives the page the
+/// whole runtime as it renders:
 ///
-/// ```compile_fail
+/// ```
 /// use corten::prelude::*;
 ///
 /// #[derive(Route)]
@@ -4916,13 +4924,15 @@ pub fn drew_whole(what: &'static str) {
 /// ```
 ///
 /// `handlers` is written as it is (`handlers`, `handlers={true}` or `handlers={false}`), so the
-/// compiler sees the choice:
+/// compiler sees the choice. This page compiles with `handlers={false}` in place of
+/// `handlers={light}`:
 ///
 /// ```compile_fail
 /// use corten::prelude::*;
 ///
 /// #[component]
 /// fn Either(light: bool) -> impl Document {
+///     let _ = light;
 ///     html! {
 ///         <html lang="en">
 ///             <head><title>"Either"</title><Corten handlers={light} /></head>
@@ -4932,10 +4942,14 @@ pub fn drew_whole(what: &'static str) {
 /// }
 /// ```
 ///
-/// What a page draws through components and expressions is not refused: when it draws a
-/// `<corten-live>`, a part or page to read again, a layout read's place, or links a script module
-/// of its own (`req.asset`), or its handlers call a module importing more from `corten` than `keep`
-/// and `ready`, the page loads the whole runtime, which `corten dev` logs as a warning.
+/// What a page draws through components, spreads and expressions is not refused: when it draws a
+/// `<corten-live>`, a part or page to read again, a layout read's place, a `data-corten-`
+/// attribute from a spread of pairs, or a URL of a script module of its own (`req.asset`, written
+/// or formatted), or writes an inline module script importing the runtime by its URL, or its
+/// handlers call a module that reaches more of `corten` than `keep` and `ready` (or one Corten
+/// cannot follow), the page loads the whole runtime, which `corten dev` logs as a warning. Raw HTML
+/// (`Raw`) and an app's own `Attrs` that write a `<corten-live>` or a `data-corten-` attribute are
+/// not read: `corten dev` warns in the browser when such a page has one.
 pub struct Corten;
 
 impl Render for Corten {

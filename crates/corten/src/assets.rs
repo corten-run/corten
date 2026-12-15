@@ -145,18 +145,24 @@ impl<'a> AssetUrl<'a> {
     }
 
     fn write(&self, out: &mut String) {
-        // A page's own module may import the whole runtime, so a page that links one gets it
-        // (docs/design.md#choice-runtime-per-page).
+        self.note_module();
+        out.push_str(self.prefix);
+        crate::view::Render::render(self.path, out);
+    }
+
+    /// A page's own module may import the whole runtime, and is linked to it at this URL, so a
+    /// page that writes the URL of one, drawn or formatted, gets it
+    /// (docs/design.md#choice-runtime-per-page).
+    fn note_module(&self) {
         if self.path.ends_with(".js") || self.path.ends_with(".mjs") {
             crate::page::drew_whole("a script module of its own (req.asset)");
         }
-        out.push_str(self.prefix);
-        crate::view::Render::render(self.path, out);
     }
 }
 
 impl std::fmt::Display for AssetUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.note_module();
         f.write_str(self.prefix)?;
         f.write_str(self.path)
     }
@@ -304,9 +310,11 @@ struct ModuleTag {
     imports_events: bool,
     /// It, or a module it imports, imports the views (`corten/views`).
     imports_views: bool,
-    /// A name it, or a module it imports, imports from `corten` that the handlers runtime does not
-    /// export ([`crate::script::HANDLERS_EXPORTS`]): a page that loads it needs the whole runtime.
-    beyond_handlers: Option<&'static str>,
+    /// Why it needs the whole runtime, said for a warning: it, or a module it reaches by a static
+    /// or a literal dynamic import, takes from `corten` more than the handlers runtime exports
+    /// ([`crate::script::HANDLERS_EXPORTS`]), computes a module's name, or names one Corten does
+    /// not serve beside it ([`beyond_handlers`]). A page that loads it gets the whole runtime.
+    beyond_handlers: Option<Box<str>>,
 }
 
 /// A directory of static files served under a versioned prefix. Load it once, at startup.
@@ -423,9 +431,6 @@ impl Assets {
         let mut imports_views = std::collections::HashSet::new();
         // The script modules each listed script imports from its directory, preloaded with it.
         let mut module_imports: HashMap<String, &'static [&'static str]> = HashMap::new();
-        // The scripts that import a name from `corten` the handlers runtime lacks, with the first
-        // such name, for `corten dev`'s check of a page that says it loads that runtime.
-        let mut needs_whole: HashMap<String, &'static str> = HashMap::new();
         for (at, component) in listed {
             if let Some((same, first)) = seen.iter().find(|(c, _)| c.name == component.name) {
                 let script = |c: &Component| c.script.map(|s| s.source);
@@ -466,9 +471,6 @@ impl Assets {
                 }
                 if !script.imports.is_empty() {
                     module_imports.insert(script.name.to_string(), script.imports);
-                }
-                if let Some(name) = crate::script::beyond_handlers(script.from_corten) {
-                    needs_whole.insert(script.name.to_string(), name);
                 }
             }
             if let Some(event) = component.event {
@@ -641,6 +643,7 @@ impl Assets {
                 "the static directory has {url}, under {HANDLERS_DIR}, where Corten serves the scripts linked to the handlers runtime"
             )));
         }
+        let beyond = beyond_handlers(&sources);
         let mut handlers = Vec::new();
         for (url, body) in sources.iter_mut() {
             if !(url.ends_with(".js") || url.ends_with(".mjs")) {
@@ -662,7 +665,7 @@ impl Assets {
                         .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
                 })
             };
-            let linked = link(crate::runtime_path());
+            let linked = link(crate::runtime_url());
             // A name still in a string after linking is one the scanner did not take for an import:
             // a computed specifier, or an import it misread. The browser would refuse it, so say
             // so now; a string that only happens to read `corten` can be ignored.
@@ -748,7 +751,6 @@ impl Assets {
                 let mut imports: Vec<Box<str>> = Vec::new();
                 let mut events = imports_events.contains(name);
                 let mut views = imports_views.contains(name);
-                let mut beyond_handlers = needs_whole.get(name.as_str()).copied();
                 let mut found: Vec<&str> = vec![name];
                 let mut at = 0;
                 while at < found.len() {
@@ -762,7 +764,6 @@ impl Assets {
                             imports.push(link.into());
                             events |= imports_events.contains(next);
                             views |= imports_views.contains(next);
-                            beyond_handlers = beyond_handlers.or_else(|| needs_whole.get(next).copied());
                         }
                     }
                     at += 1;
@@ -774,7 +775,7 @@ impl Assets {
                     imports: imports.into(),
                     imports_events: events,
                     imports_views: views,
-                    beyond_handlers,
+                    beyond_handlers: beyond.get(&format!("scripts/{name}.js")).cloned(),
                 }
             })
             .collect();
@@ -902,11 +903,11 @@ impl Assets {
         Some((tag, module.imports_events, module.imports_views))
     }
 
-    /// A name the script module `name`, or a module it imports, imports from `corten` that the
-    /// handlers runtime does not export: a page that says `<Corten handlers />` and loads it gets the whole runtime.
-    pub(crate) fn beyond_handlers(&self, name: &str) -> Option<&'static str> {
+    /// Why the script module `name` needs the whole runtime (`ModuleTag::beyond_handlers`): a page
+    /// that says `<Corten handlers />` and loads it gets the whole runtime.
+    pub(crate) fn beyond_handlers(&self, name: &str) -> Option<&str> {
         let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name)).ok()?;
-        self.module_tags[at].beyond_handlers
+        self.module_tags[at].beyond_handlers.as_deref()
     }
 
     /// What a page the runtime swaps in carries for the script module `name`: the preload tag of
@@ -1856,6 +1857,97 @@ pub(crate) fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// For each module served (`.js` or `.mjs`), why it needs the whole runtime, if it does: it, or a
+/// module it reaches by a static import or a literal `import(..)`, takes from `corten` a name the
+/// handlers runtime does not export (or all of it: a namespace, a default or a dynamic import),
+/// has an `import(..)` whose name it computes, or names a module Corten does not serve beside it
+/// (another site, an absolute path, a bare name, a query). What cannot be followed counts as
+/// needing it, so a page never loads a script its runtime lacks names for.
+fn beyond_handlers(sources: &[(String, Bytes)]) -> HashMap<String, Box<str>> {
+    let served: std::collections::HashSet<&str> = sources.iter().map(|(url, _)| url.as_str()).collect();
+    let is_module = |url: &str| url.ends_with(".js") || url.ends_with(".mjs");
+    // Each module's own reason, if any, and the modules it names.
+    let mut own: HashMap<&str, (Option<String>, Vec<String>)> = HashMap::new();
+    for (url, body) in sources.iter().filter(|(url, _)| is_module(url)) {
+        let Ok(text) = std::str::from_utf8(body) else {
+            own.insert(url, (Some("is not UTF-8, so Corten cannot read its imports".into()), Vec::new()));
+            continue;
+        };
+        let imports = crate::script::imports_of(text);
+        let mut reason =
+            imports.from_corten.iter().find(|name| !crate::script::HANDLERS_EXPORTS.contains(name)).map(|name| match *name {
+                "*" => "imports all of corten (a namespace, a default or a dynamic import)".to_string(),
+                name => format!("imports {name} from corten"),
+            });
+        if imports.computed && reason.is_none() {
+            reason = Some("imports a module by a name it computes".into());
+        }
+        let mut next = Vec::new();
+        for spec in imports.modules {
+            match resolve(url, spec).filter(|to| served.contains(to.as_str())) {
+                Some(to) => next.push(to),
+                // One of Corten's modules the app does not serve is a startup error of its own.
+                None if spec.starts_with("corten/") => {}
+                None if reason.is_none() => reason = Some(format!("imports {spec}, which Corten does not serve beside it")),
+                None => {}
+            }
+        }
+        own.insert(url, (reason, next));
+    }
+    let mut beyond = HashMap::new();
+    for start in own.keys() {
+        let mut seen = vec![start.to_string()];
+        let mut at = 0;
+        while at < seen.len() {
+            let Some((reason, next)) = own.get(seen[at].as_str()) else {
+                at += 1;
+                continue;
+            };
+            if let Some(reason) = reason {
+                let said = if at == 0 { reason.clone() } else { format!("reaches {}, which {reason}", seen[at]) };
+                beyond.insert(start.to_string(), said.into());
+                break;
+            }
+            for to in next {
+                if !seen.contains(to) {
+                    seen.push(to.clone());
+                }
+            }
+            at += 1;
+        }
+    }
+    beyond
+}
+
+/// The file a module at `from` names as `spec`, as the browser resolves it against the module's
+/// URL: one of Corten's modules by its name, or a relative path within the assets. None for any
+/// other name (another site, an absolute path, a bare name, one with a query or a fragment), or a
+/// path above the assets.
+fn resolve(from: &str, spec: &str) -> Option<String> {
+    match spec {
+        "corten/views" => return Some(VIEWS.to_string()),
+        "corten/events" => return Some(EVENTS.to_string()),
+        _ => {}
+    }
+    if let Some((_, module, ..)) = crate::script::IMPORTED.iter().find(|(name, ..)| *name == spec) {
+        return Some(format!("scripts/{module}.js"));
+    }
+    if !(spec.starts_with("./") || spec.starts_with("../")) || spec.contains(['?', '#']) {
+        return None;
+    }
+    let mut path: Vec<&str> = from.split('/').collect();
+    path.pop();
+    for part in spec.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            part => path.push(part),
+        }
+    }
+    Some(path.join("/"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2082,6 +2174,47 @@ mod tests {
         assert_eq!(get(at(&format!("{HANDLERS_DIR}missing.js"))).await.0, StatusCode::NOT_FOUND);
     }
 
+    /// A module needs the whole runtime when it, or any module it reaches by a static import or a
+    /// literal `import(..)`, nested paths and `../` included, takes more from `corten` than the
+    /// handlers runtime exports. A module whose imports cannot be followed (a computed name,
+    /// another site, a file that is not served) counts as needing it.
+    #[test]
+    fn a_module_needs_the_whole_runtime_by_everything_it_reaches() {
+        let root = dir(
+            "beyond-handlers",
+            &[
+                ("scripts/fits.js", "import { keep } from \"corten\";\nimport \"./plain.js\";\nexport const k = keep;\n"),
+                ("scripts/plain.js", "export const x = 1;\n"),
+                ("scripts/nested.js", "import { helper } from \"./lib/helper.js\";\nexport const h = helper;\n"),
+                ("scripts/lib/helper.js", "import { more } from \"../../shared/deep.js\";\nexport const helper = more;\n"),
+                ("shared/deep.js", "import { subscribe } from \"corten\";\nexport const more = subscribe;\n"),
+                ("scripts/lazy.js", "export async function go() { await import(\"./lazy_part.js\"); }\n"),
+                ("scripts/lazy_part.js", "import { patch } from 'corten';\nexport const p = patch;\n"),
+                ("scripts/computed.js", "export async function go(name) { await import(`./${name}.js`); }\n"),
+                ("scripts/elsewhere.js", "import \"https://example.com/x.js\";\n"),
+                ("scripts/missing.js", "import \"./not_here.js\";\n"),
+                ("scripts/whole.js", "import * as corten from \"corten\";\nexport const c = corten;\n"),
+                ("scripts/cycle_a.js", "import \"./cycle_b.js\";\nimport { ready } from \"corten\";\nexport const r = ready;\n"),
+                ("scripts/cycle_b.js", "import \"./cycle_a.js\";\n"),
+            ],
+        );
+        let assets = Assets::load(&root, "/assets").unwrap();
+        for fits in ["fits", "plain", "cycle_a", "cycle_b"] {
+            assert_eq!(assets.beyond_handlers(fits), None, "{fits}");
+        }
+        let why = |name: &str| assets.beyond_handlers(name).unwrap_or_else(|| panic!("{name} needs the whole runtime"));
+        assert_eq!(why("nested"), "reaches shared/deep.js, which imports subscribe from corten");
+        assert_eq!(why("lazy"), "reaches scripts/lazy_part.js, which imports patch from corten");
+        assert_eq!(why("lazy_part"), "imports patch from corten");
+        assert_eq!(why("computed"), "imports a module by a name it computes");
+        assert_eq!(why("elsewhere"), "imports https://example.com/x.js, which Corten does not serve beside it");
+        assert_eq!(why("missing"), "imports ./not_here.js, which Corten does not serve beside it");
+        assert_eq!(why("whole"), "imports all of corten (a namespace, a default or a dynamic import)");
+        assert_eq!(resolve("scripts/lib/a.js", "../../b.js").as_deref(), Some("b.js"));
+        assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
+        assert_eq!(resolve("a.js", "/b.js"), None);
+        assert_eq!(resolve("a.js", "./b.js?v=1"), None);
+    }
     #[tokio::test]
     async fn versioned_urls_are_immutable_and_old_versions_are_not_cached() {
         let root = dir("serve", &[("style.css", "a{}"), ("scripts/x_y.js", "export function f() {}"), (".env", "SECRET=1")]);
@@ -2483,7 +2616,6 @@ mod tests {
             handlers: &["f"],
             events: &[],
             imports: &[],
-            from_corten: &[],
             #[cfg(feature = "types")]
             types: &[],
         }),
@@ -2559,7 +2691,6 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
-                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2602,7 +2733,6 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
-                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2665,7 +2795,6 @@ mod tests {
                 handlers: &[],
                 events: &[],
                 imports: &[crate::script::READ_MODULE],
-                from_corten: &["keep"],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2722,7 +2851,7 @@ mod tests {
         );
         assert_eq!(
             body(&format!("{HANDLERS_DIR}app.js")),
-            format!("import {{ ready }} from \"{handlers}\";\nimport \"{EVENTS}\";\n")
+            format!("import {{ ready }} from \"{handlers}\";\nimport \"./{EVENTS}\";\nimport {{ read }} from \"./scripts/corten-read.js\";\n")
         );
         assert!(body(&format!("{HANDLERS_DIR}scripts/reader.js")).contains("from '../scripts/corten-read.js'"));
         assert!(!assets.files.contains_key(&format!("{HANDLERS_DIR}notes.txt")));
@@ -2750,7 +2879,6 @@ mod tests {
                 handlers: &[],
                 events: &[],
                 imports: &[],
-                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2768,7 +2896,6 @@ mod tests {
                 handlers: &[],
                 events: &[],
                 imports: &[],
-                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2798,7 +2925,6 @@ mod tests {
                     handlers: &[],
                     events: &[],
                     imports,
-                    from_corten: &[],
                     #[cfg(feature = "types")]
                     types: &[],
                 }),
@@ -2859,7 +2985,6 @@ mod tests {
                 handlers: &[],
                 events: &[SAVED],
                 imports: &[],
-                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),
@@ -2898,7 +3023,6 @@ mod tests {
                 handlers: &["f"],
                 events: &[TOGGLED],
                 imports: &[],
-                from_corten: &[],
                 #[cfg(feature = "types")]
                 types: &[],
             }),

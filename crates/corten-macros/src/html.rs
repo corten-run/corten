@@ -3318,21 +3318,31 @@ const HANDLERS_AS_WRITTEN: &str = "<Corten handlers /> is written as it is: <Cor
 /// for other props (an app's own component named `Corten`).
 fn says_handlers(props: &[Prop]) -> Option<Result<bool, ()>> {
     match props {
-        [Prop { field, value }] if field.to_string() == "handlers" => Some(match value.to_string().as_str() {
-            "true" | "{ true }" | "{true}" => Ok(true),
-            "false" | "{ false }" | "{false}" => Ok(false),
-            _ => Err(()),
-        }),
+        [Prop { field, value }] if field.to_string() == "handlers" => Some(literal_bool(value).ok_or(())),
+        _ => None,
+    }
+}
+
+/// `true` or `false` written as it is, inside any braces, parentheses or invisible groups around it.
+fn literal_bool(value: &TokenStream) -> Option<bool> {
+    let tokens: Vec<TokenTree> = value.clone().into_iter().collect();
+    match tokens.as_slice() {
+        [TokenTree::Ident(word)] => match word.to_string().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        [TokenTree::Group(group)] if group.delimiter() != Delimiter::Bracket => literal_bool(&group.stream()),
         _ => None,
     }
 }
 
 /// What in markup written as it is cannot work on the handlers runtime, said for an error, for a
-/// document that says `<Corten handlers />`: a `<corten-live>`, a `data-corten-` attribute, or a
-/// spread, which may write one. A link or a form there works as plain HTML, a whole page load or a
-/// document submit (docs/design.md#choice-runtime-per-page). What components and expressions draw
-/// is not refused: a part, a layout's place, a `<corten-live>` or a script needing the rest gives the
-/// page the whole runtime as it renders.
+/// document that says `<Corten handlers />`: a `<corten-live>` or a `data-corten-` attribute. A
+/// link or a form there works as plain HTML, a whole page load or a document submit
+/// (docs/design.md#choice-runtime-per-page). What components, spreads and expressions draw is not
+/// refused: a part, a layout's place, a `<corten-live>`, a spread of pairs naming a `data-corten-`
+/// attribute or a script needing the rest gives the page the whole runtime as it renders.
 fn whole_only(nodes: &[Node]) -> Option<String> {
     for node in nodes {
         match node {
@@ -3346,9 +3356,6 @@ fn whole_only(nodes: &[Node]) -> Option<String> {
                 };
                 if name == "corten-live" {
                     return Some("a <corten-live>".into());
-                }
-                if attrs.iter().any(|attr| matches!(attr, Attr::Spread(_))) {
-                    return Some(format!("a spread on <{name}>, which may write a data-corten- attribute"));
                 }
                 if attr_named(&|n| n.starts_with("data-corten-")) {
                     return Some(format!("a data-corten- attribute on <{name}>"));

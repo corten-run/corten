@@ -739,7 +739,7 @@ impl Pwa {
         let list = |items: &[String]| format!("[{}]", items.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(","));
         let imports: Vec<String> = self.imports.iter().map(|src| src.url().into_owned()).collect();
         let mut precache = self.precache.clone();
-        precache.push(crate::runtime_path().to_string());
+        precache.push(crate::runtime_url().to_string());
         // And the handlers runtime, which a page that says `<Corten handlers />` loads in its place
         // (`script::Runtime`), so such a page works offline too.
         precache.push(crate::handlers_path().to_string());

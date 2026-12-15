@@ -2425,9 +2425,11 @@ const PRINTED_BY_CORTEN: [&str; 6] = ["data-vars", "data-ref", "data-ref-value",
 /// code; a name with characters an attribute name cannot have is skipped, and so are the names in
 /// `PRINTED_BY_CORTEN`: the script wiring (`data-ref`, `data-ref-value`, `data-key`, `data-on`,
 /// `data-scope`), so a spread cannot hand a script a value or a key its ref's type does not hold,
-/// and `data-vars` (a full page's style block has rules for its values alone). Each pair costs at
-/// most six comparisons, each one a length check before any bytes; spreads of other kinds compare
-/// nothing.
+/// and `data-vars` (a full page's style block has rules for its values alone). A `data-corten-`
+/// name is written, and gives a page that says `<Corten handlers />` the whole runtime
+/// (docs/design.md#choice-runtime-per-page), as the runtime's attributes are what only it acts on.
+/// Each pair costs at most seven comparisons, each one a length check before any bytes; spreads of
+/// other kinds compare nothing.
 impl<N: AsRef<str>, V: AttrValue> Attrs for [(N, V)] {
     fn render_attrs(&self, out: &mut String) {
         for (name, value) in self {
@@ -2436,11 +2438,17 @@ impl<N: AsRef<str>, V: AttrValue> Attrs for [(N, V)] {
                 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
                 && !PRINTED_BY_CORTEN.iter().any(|printed| name.eq_ignore_ascii_case(printed))
             {
+                if name.len() > RUNTIME_ATTR.len() && name[..RUNTIME_ATTR.len()].eq_ignore_ascii_case(RUNTIME_ATTR) {
+                    crate::page::drew_whole("a data-corten- attribute from a spread");
+                }
                 value.write_attr(&format!(" {name}"), out);
             }
         }
     }
 }
+
+/// The prefix of the runtime's own attributes (`data-corten-read-again`, `data-corten-part`).
+const RUNTIME_ATTR: &str = "data-corten-";
 
 impl<N: AsRef<str>, V: AttrValue, const L: usize> Attrs for [(N, V); L] {
     fn render_attrs(&self, out: &mut String) {

@@ -881,7 +881,16 @@ pub fn runtime_version() -> &'static str {
 }
 
 /// URL the runtime is served from by [`routes`]: `/corten/{version}/corten.js`, cached forever.
+/// A page that says `<Corten handlers />` and asks for it as it renders (an inline module script
+/// importing the runtime) gets the whole runtime (docs/design.md#choice-runtime-per-page); such a
+/// script imports [`handlers_path`] to keep the handlers runtime.
 pub fn runtime_path() -> &'static str {
+    page::drew_whole("an import of the runtime (corten::runtime_path)");
+    runtime_url()
+}
+
+/// [`runtime_path`], for Corten's own use: asking for it says nothing about the page.
+pub(crate) fn runtime_url() -> &'static str {
     &RUNTIME_URL
 }
 
@@ -896,7 +905,7 @@ impl script::Runtime {
     pub fn path(self) -> &'static str {
         match self {
             script::Runtime::Handlers => handlers_path(),
-            script::Runtime::Whole => runtime_path(),
+            script::Runtime::Whole => runtime_url(),
         }
     }
 }
@@ -1163,7 +1172,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
 /// part module's, at [`part_path`], versioned and cached forever.
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
-        .route(runtime_path(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
+        .route(runtime_url(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
         .route(handlers_path(), router::get(|headers: HeaderMap| async move { HANDLERS.respond(&headers) }))
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
 }
