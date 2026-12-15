@@ -4477,7 +4477,10 @@ where
         // reads a field, whatever coding it offers.
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
         // an API `Layer::secure` still reads it for the page's tag).
-        let uncoded = self.without().has(crate::stage::Words::COMPRESSION);
+        // The words are read once, here, from the scope, and the future is given the byte rather
+        // than reading the scope again at each stage.
+        let said = self.without();
+        let uncoded = said.has(crate::stage::Words::COMPRESSION);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
         let route = if PLANNED {
             match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
@@ -4493,11 +4496,11 @@ where
         // built here, not in a helper: passing the request to one copied it once more.
         let mut held = Some(req);
         Box::pin(async move {
-            // `without(compression)` is read through `self`, which the future holds anyway, where it
-            // is used: a copy in a local held across the await would be a field of its own.
+            // `said` is held across the await: one byte, in padding the future had before the words
+            // (its size is the same).
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress-rust")]
-            let coding = if self.without().has(crate::stage::Words::COMPRESSION) {
+            let coding = if said.has(crate::stage::Words::COMPRESSION) {
                 crate::compress::Accepts::only(None)
             } else {
                 <Offer<PLANNED> as Offered>::coding(offered, pending.get())
@@ -4505,8 +4508,7 @@ where
             #[cfg(feature = "compress-rust")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress-rust"))]
-            let accepts_coding =
-                !self.without().has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
+            let accepts_coding = !said.has(crate::stage::Words::COMPRESSION) && cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
                 asset,
@@ -4514,10 +4516,10 @@ where
                 given,
             } = self
                 .layer
-                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without())
+                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), said)
                 .await;
             #[cfg(feature = "compress-rust")]
-            let res = if self.without().has(crate::stage::Words::COMPRESSION) && asset.is_none() {
+            let res = if said.has(crate::stage::Words::COMPRESSION) && asset.is_none() {
                 res
             } else {
                 crate::compress::finish(res, coding, asset, given)
