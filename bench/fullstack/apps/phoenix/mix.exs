@@ -50,7 +50,7 @@ defmodule ItemPage.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.3.1"},
-      {:bandit, "~> 1.15.0"},
+      {:bandit, "~> 1.16.0"},
       {:req, "~> 0.5"},
       {:finch, "~> 0.24"},
       {:ex_cldr_numbers, "~> 2.38.4"}
