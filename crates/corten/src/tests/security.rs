@@ -3364,7 +3364,10 @@ async fn a_policy_without_security_headers_or_default_caching_sends_only_the_ans
         App::new(Routes::from(routes))
             .policy(policy)
             .api::<ApiRoot>(|api| {
-                api.route::<ApiRates>(crate::Methods::reads(get(|| async { crate::Json(serde_json::json!({ "rate": 1 })) })))
+                // JSON without the `json` feature, so the test runs in every build.
+                api.route::<ApiRates>(crate::Methods::reads(get(|| async {
+                    ([("content-type", "application/json")], r#"{"rate":1}"#)
+                })))
             })
             .router()
     };
