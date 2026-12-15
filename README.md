@@ -277,21 +277,21 @@ host, passes and limits. A report compares the adapters of one run; it is not a 
 runs or of what each framework could do. The method is in [Performance](docs/performance.md),
 with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
-The latest [workload results](bench/results/README.md) ran on 2026-12-14 (UTC) at
-`ff4964e8ce990da456b160335dc1ded5d2704350`, except Hardening, Mixed Production and Fullstack
+The latest [workload results](bench/results/README.md) ran on 2026-12-15 (UTC) at
+`0406f3a290b09f719f75d88473f1574206e3f3ed`, except Hardening, Mixed Production and Fullstack
 Browser, which run weekly and last ran on 2026-12-13 at `12de6b2574ff49873b0ce25ebfdee0931e84972d`.
 
 | Group | Host | Corten's result |
 |---|---|---|
-| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 43,757 successful requests/s from memory and 12,520 over HTTP, ahead of axum + Maud's 35,981 and 11,826. FastAPI's failures leave the baseline incomplete. |
-| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users, the highest median requests/s in all four cases, with Topcoat second in each: HTML from memory 20,113 vs. 4,563, HTML over HTTP 5,402 vs. 2,866, JSON from memory 24,923 vs. 17,700, JSON over HTTP 9,185 vs. 4,757. The report marks other adapters' failed 256-user profiles. |
-| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 54,415 requests/s vs. ntex's 47,234 and marketplace-v2 44,209 vs. ntex's 32,863; over an HTTP upstream, catalog-v1 18,840 vs. axum + Maud's 16,092 and marketplace-v2 13,003 vs. ntex's 9,770. FastAPI's results were incomplete and are excluded. |
+| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 43,820 successful requests/s from memory and 13,106 over HTTP, ahead of axum + Maud's 36,586 and 11,737. FastAPI's failures leave the baseline incomplete. |
+| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users with a browser's Accept-Encoding, the highest median requests/s in all four cases: HTML from memory 9,654 vs. Topcoat's 2,071, HTML over HTTP 3,966 vs. Topcoat's 1,591, JSON from memory 20,299 vs. ASP.NET's 6,201, JSON over HTTP 6,514 vs. ASP.NET's 2,855. The report marks other adapters' failed fixed-rate and 256-user profiles. |
+| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 62,724 requests/s vs. ntex's 57,710 and marketplace-v2 53,304 vs. ntex's 43,039; over an HTTP upstream, catalog-v1 22,229 vs. axum + Maud's 20,191 and marketplace-v2 15,028 vs. ntex's 11,823. FastAPI had one failed request in each HTTP case at 256 users. |
 | [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
 | [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
-| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | The lowest diagnostic median for creating 1000 rows (64.9 ms vs. Solid's 67.9 ms); mount-ready 49.5 ms vs. React's 42.7 ms. Three samples per adapter, not a ranking. |
-| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the smallest container memory sample (5.2 MiB vs. Gin's 7.2 MiB); p95 32.8 ms vs. Express's 23.5 ms. One run per fan-out level, so small gaps are not conclusive. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (9.5 MiB vs. Leptos's 10.1 MiB). One run per fan-out level. |
+| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | The lowest diagnostic medians for creating 1000 rows (62.7 ms vs. Solid's 66.6 ms) and for mount-ready time (45.6 ms vs. React's 48.1 ms). Three samples per adapter, not a ranking. |
+| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the smallest container memory sample (6.5 MiB vs. Gin's 7.3 MiB); p95 22.7 ms vs. Gin's 21.5 ms. One run per fan-out level, so small gaps are not conclusive. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (7.1 MiB vs. Leptos's 10.5 MiB). One run per fan-out level. |
 
 ### Earlier measurements
 
