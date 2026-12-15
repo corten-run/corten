@@ -69,6 +69,10 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
 | `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
 | `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which the plan admits: the handler cannot read it and the answer is the same for every caller | `3` |
+| `words-deadline` | `words-api`: an API with no allowed origin and no middleware | `GET /wait?a=1&b=2` with only `Host`, to a route whose handler waits once (it yields to the runtime) and, where the commit has the words, says `without(deadline)` | `3` |
+| `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
+| `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
+| `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -302,7 +306,12 @@ read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
-`get` or its controls. The chunked pair uses the historical handler: it collects the
+`get` or its controls. The four `words-` cases each count a route that names one stage it goes
+without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), step 5). The
+probe's `build.rs` reads whether the built commit's Corten has the words (its
+`crates/corten/src/stage.rs`): with them each route names its word, and without them the same
+route keeps every stage, so a pull request that adds a word, or changes what one saves, is
+counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a

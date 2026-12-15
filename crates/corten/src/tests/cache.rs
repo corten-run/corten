@@ -3579,7 +3579,7 @@ async fn rebuilt_requests_follow_the_selected_handler() {
     }
 
     let bare = std::sync::Arc::new(CheckBareRequest);
-    let probe = crate::Router::new(routes.clone(), None, Some(bare), Default::default(), |_| None);
+    let probe = crate::Router::new(routes.clone(), None, Some(bare), Default::default(), |_, _| None);
     for uri in ["/plain", "/extractor"] {
         assert_eq!(fetch(&probe, "GET", uri, &[]).await.0, StatusCode::NO_CONTENT);
     }
@@ -9800,8 +9800,8 @@ async fn tag_canonicalizes_a_drained_whole_body() {
     assert!(body.held().unwrap().is_empty());
     assert_ne!(body.boxed_size(), 0);
 
-    let tagged = crate::cache::tag(Response::new(body), &[], None).await;
-    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None).await;
+    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE).await;
+    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE).await;
     assert_eq!(tagged.headers()[header::ETAG], empty.headers()[header::ETAG]);
     assert_eq!(tagged.body().boxed_size(), 0);
 }
@@ -9812,13 +9812,13 @@ async fn tag_an_empty_body() {
 
     let fresh = || Response::new(Body::empty());
     assert!(fresh().body().held().unwrap().is_empty());
-    let tagged = crate::cache::tag(fresh(), &[], None).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
     assert_eq!(tagged.status(), StatusCode::OK);
     assert!(tagged.body().is_end_stream());
     assert_eq!(tagged.body().size_hint().exact(), Some(0));
     assert_eq!(tagged.body().boxed_size(), 0);
     let tag = tagged.headers()[header::ETAG].clone();
-    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None).await;
+    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE).await;
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(again.headers()[header::ETAG], tag);
     assert_eq!(again.body().size_hint().exact(), None);
@@ -9854,17 +9854,17 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     assert_eq!(frames().size_hint().exact(), Some(11));
     assert!(frames().held().is_none());
     // Only a request that names a tag has a body Corten does not hold read for one (#2560).
-    let unread = crate::cache::tag(answer(frames()), &[], None).await;
+    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE).await;
     assert!(!unread.headers().contains_key(header::ETAG));
     assert!(unread.body().held().is_none());
     let other = [HeaderValue::from_static("W/\"0000000000000000\"")];
-    let multi = crate::cache::tag(answer(frames()), &other, None).await;
-    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None).await;
+    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE).await;
+    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE).await;
     assert_eq!(multi.headers(), whole.headers());
     assert!(multi.body().held().is_none(), "what the tag read stays out of compression");
     assert_eq!(multi.headers()[header::ETAG], whole.headers()[header::ETAG]);
 
-    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None).await;
+    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE).await;
     assert_ne!(whole.headers()[header::ETAG], distinct.headers()[header::ETAG]);
     for response in [whole, multi] {
         let mut body = response.into_body();
@@ -10492,7 +10492,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
-    let tagged = crate::cache::tag(fresh(), &[], None).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
     let sent = finish(tagged, accepts, None, None);

@@ -4157,6 +4157,15 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
     pub fn __named(self, name: &'static str) -> Self {
         Methods(self.0.named(name), self.1, self.2, std::marker::PhantomData)
     }
+
+    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked the
+    /// route's `get` handler against those words (`__private::without`): the stages the route
+    /// goes without, a bit each ([`crate::stage`]). Not a public API.
+    #[doc(hidden)]
+    pub fn __without(mut self, words: u8) -> Self {
+        self.0.words = crate::stage::Words::of(words);
+        self
+    }
 }
 
 impl<S: Clone + Send + Sync + 'static> Methods<S> {
@@ -4304,8 +4313,11 @@ pub struct Routes(pub(crate) crate::router::Table, pub(crate) Vec<(&'static str,
 /// written, the path it is routed at, its handlers, which `App::router` routes through the
 /// route's [`Lane`], and the prefix of the area or API whose module declares it (none for the app's).
 /// The app's, its areas' and its APIs' are gathered here.
+/// Beside them, the routes that say `without(..)`, which the stages serve with the stages they
+/// keep, held at startup to the same limits (docs/router-layers.md, guarantee 9): each one's path
+/// as written, the module that declares it and its words.
 #[derive(Default)]
-pub(crate) struct UnstagedRoutes(pub(crate) Vec<UnstagedRoute>);
+pub(crate) struct UnstagedRoutes(pub(crate) Vec<UnstagedRoute>, pub(crate) Vec<NamedRoute>);
 
 pub(crate) struct UnstagedRoute {
     pub(crate) written: &'static str,
@@ -4314,15 +4326,46 @@ pub(crate) struct UnstagedRoute {
     pub(crate) declared_in: Option<&'static str>,
 }
 
+/// A route that says `without(..)`: where it is written and declared, and what it goes without.
+pub(crate) struct NamedRoute {
+    pub(crate) written: &'static str,
+    pub(crate) declared_in: Option<&'static str>,
+    pub(crate) words: crate::stage::Words,
+}
+
 impl UnstagedRoutes {
     pub(crate) fn add<R: Route + ?Sized>(&mut self, methods: __private::UnstagedMethods, declared_in: Option<&'static str>) {
         written_checked::<R>();
         self.0.push(UnstagedRoute { written: R::WRITTEN, path: R::PATH, methods: methods.0, declared_in });
     }
 
+    /// `methods` at `R`, declared in the module of `declared_in` (the app's for none), when they
+    /// name words.
+    pub(crate) fn named<R: Route + ?Sized, S>(
+        &mut self,
+        methods: &crate::router::MethodSet<S>,
+        declared_in: Option<&'static str>,
+    ) {
+        if !methods.words.is_empty() {
+            self.1.push(NamedRoute { written: R::WRITTEN, declared_in, words: methods.words });
+        }
+    }
+
+    /// Both lists of `other` after this one's.
+    pub(crate) fn append(&mut self, other: &mut UnstagedRoutes) {
+        self.0.append(&mut other.0);
+        self.1.append(&mut other.1);
+    }
+
     /// Each one's path as written.
     pub(crate) fn paths(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.0.iter().map(|route| route.written)
+    }
+
+    /// Each route that says `without(..)`, as written, with the module that declares it and how
+    /// it says so.
+    pub(crate) fn named_routes(&self) -> impl Iterator<Item = (&'static str, Option<&'static str>, String)> + '_ {
+        self.1.iter().map(|route| (route.written, route.declared_in, format!("says {}", route.words.written())))
     }
 }
 
@@ -4341,7 +4384,9 @@ impl Routes {
         mounted_with::<R, _, _>(&methods);
         let mut paths = self.1;
         paths.push((R::WRITTEN, methods.1));
-        Routes(written::<R, ()>(self.0, methods.0), paths, self.2)
+        let mut held = self.2;
+        held.named::<R, _>(&methods.0, None);
+        Routes(written::<R, ()>(self.0, methods.0), paths, held)
     }
 
     /// Used by `#[corten::routes]`: `R`'s handlers at its path, a route that says `unstaged`,
@@ -5105,6 +5150,27 @@ pub mod __private {
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
         <<H as crate::answer::Signature<T>>::Out as crate::Answer>::Kind: crate::answer::sealed::PatchKind,
     {
+    }
+
+    /// `without(..)`: the route's `get` handler takes only what a route without those stages may
+    /// read (`DEADLINE`, `ERROR_PAGES`: [`crate::stage::WithoutDeadline`],
+    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body, and does not answer what keeps them
+    /// ([`crate::Answer::KEEPS_STAGES`]). A `const` that runs nothing but its assertion: the
+    /// bounds are the check, at the handler's name in `#[route(..)]`, and the answer's when the
+    /// const is evaluated, which `cargo check` does too.
+    #[inline]
+    pub const fn without<H, T, S, P, J, const DEADLINE: bool, const ERROR_PAGES: bool>(_: &H)
+    where
+        H: RouteHandler<T, S> + crate::answer::Signature<T>,
+        <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
+        <H as crate::answer::Signature<T>>::Out: crate::Answer,
+        <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
+        T: crate::stage::ReadsNoBody,
+    {
+        assert!(
+            !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),
+            "corten: the route says without(deadline) or without(error_pages), and its handler answers a document, a live stream, a feed, a relay or a switch, which keeps them (Answer::KEEPS_STAGES): answer text, JSON or a file, or leave those words out"
+        );
     }
 
     /// A routes module's `prefetch = cheap`: the function, named where the module is declared (as

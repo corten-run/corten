@@ -741,6 +741,8 @@ pub(crate) struct MethodSet<S = ()> {
     actions: Vec<(&'static str, Slot<S>)>,
     /// One of its handlers answers with a page or a body the app keeps (`Public`, [`Keeping`]).
     keeps: bool,
+    /// The stages the route goes without (`without(..)`, [`crate::stage`]).
+    pub(crate) words: crate::stage::Words,
 }
 
 impl<S> Clone for MethodSet<S> {
@@ -751,6 +753,7 @@ impl<S> Clone for MethodSet<S> {
             allow: self.allow.clone(),
             actions: self.actions.clone(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 }
@@ -763,6 +766,7 @@ impl<S> Default for MethodSet<S> {
             allow: Allow::Methods(Vec::new()),
             actions: Vec::new(),
             keeps: false,
+            words: crate::stage::Words::NONE,
         }
     }
 }
@@ -794,6 +798,9 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
 
     /// The handlers of both, which have none for the same method.
     pub(crate) fn merge(mut self, other: MethodSet<S>) -> Self {
+        // A route's stages are its path's, so a path's handlers go without the same ones
+        // (`App::router` names a route that says `without(..)` and is routed again first).
+        assert!(self.words == other.words, "corten: a route's handlers go without different stages at one path");
         self.keeps |= other.keeps;
         for (at, (mine, theirs)) in self.slots.iter_mut().zip(other.slots).enumerate() {
             if theirs.is_some() {
@@ -831,6 +838,7 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             allow: self.allow,
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.bind(&state))).collect(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 
@@ -848,6 +856,7 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             allow: self.allow,
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.gives(gives))).collect(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 }
@@ -978,6 +987,14 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
             self = self.place(&path, methods, written, through);
         }
         self
+    }
+
+    /// The paths of the routes that say `without(..)`, through the app's stages, with their words.
+    pub(crate) fn named(&self) -> impl Iterator<Item = (&str, crate::stage::Words)> {
+        self.routes
+            .iter()
+            .filter(|placed| matches!(placed.through, Through::App) && !placed.methods.words.is_empty())
+            .map(|placed| (&*placed.path, placed.methods.words))
     }
 
     /// Whether a route's answer is one the app keeps (`Public`: a page or a whole body): an app
@@ -1249,15 +1266,15 @@ impl OtherMethods {
 }
 
 impl Router {
-    /// `table`'s routes, each through the stages `at` gives for its path, or `stages` where it
-    /// gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
+    /// `table`'s routes, each through the stages `at` gives for its path and the stages it goes
+    /// without, or `stages` where it gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
     pub(crate) fn new(
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
         policies: crate::security::WirePolicies,
-        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
+        at: impl Fn(&str, crate::stage::Words) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1273,7 +1290,9 @@ impl Router {
                 }
             };
             let (around, plan) = match through {
-                Through::App => at(&path).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan)),
+                Through::App => {
+                    at(&path, methods.words).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan))
+                }
                 Through::Lane(lane) => (Some(lane), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
@@ -1383,7 +1402,7 @@ impl Router {
 #[cfg(test)]
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
-        Router::new(table, None, None, Default::default(), |_| None)
+        Router::new(table, None, None, Default::default(), |_, _| None)
     }
 }
 
