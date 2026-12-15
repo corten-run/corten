@@ -213,7 +213,7 @@ and JSDoc from its call. The script stays plain JavaScript.
   Instead a page whose scripts need only handlers says so, `<Corten handlers />`, and gets
   [a build with handlers and views alone](docs/guide/scripts.md#pages-that-use-only-handlers)
   (3,757 bytes against 16,218 with Brotli 11, at `ef3c34321e`, which takes the keyed
-  js-framework-benchmark entry from 19.2 KB to 7.0 KB compressed); its links and forms work as
+  js-framework-benchmark entry from 19.2 KB to 7.1 KB compressed); its links and forms work as
   plain HTML, and a page that draws what has no such fallback gets the whole runtime, noted as it
   renders with nothing scanned ([Choice](docs/design.md#choice-runtime-per-page)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
