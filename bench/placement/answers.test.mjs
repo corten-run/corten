@@ -259,6 +259,22 @@ async function batchServer(t, respond, request = POST) {
   return { port: server.address().port, requests };
 }
 
+test("HTTP/1.0 declarative POST replies work at capture and replay", LINUX, async t => {
+  const head = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n";
+  const server = await batchServer(t, socket => socket.end((head + "ok").repeat(POST.batch)));
+  const dir = fresh(), ports = [server.port, server.port];
+  const { seal } = await compare({ dir, ports, request: POST, status: 200, mask: [] });
+  writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
+  const replay = () => checkedVerdict(dir, "turns: post: handoff sha256 " + seal + "\n",
+    "turns: post", ["same"], wireProof(POST), { status: 200 });
+  assert.equal(replay().outcome, "same");
+  const slot = join(dir, "A-again.2.raw-headers");
+  writeFileSync(slot, head.replace("Content-Length", shell(firstKey) + "Content-Length"));
+  assert.throws(replay, /corten-shell/);
+  writeFileSync(slot, head.replace("2\r\n", "3\r\n"));
+  assert.throws(replay, /Content-Length/);
+});
+
 test("wire batches refuse folded shell fields", async t => {
   for (const space of [" ", "\t"]) {
     const head = `HTTP/1.1 200 OK\r\n${shell(firstKey)}${space}extra\r\nContent-Length: 0\r\n\r\n`;
@@ -578,13 +594,13 @@ test("two GET starts require the same raw key or no key even without a mask", ()
   }
 });
 
-test("only complete HTTP/1.1 blocks and chunked trailer fields reach the mask", () => {
+test("each HTTP/1.x block has its own version; only a chunked HTTP/1.1 final can have trailers", () => {
   const hints = "HTTP/1.1 103 Early Hints\r\n\r\n", ok = "HTTP/1.1 200 OK\r\n\r\n";
   const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
   for (const headers of [
     hints, hints + "HTTP/1.1 20", hints + "HTTP/1.1 200\r\n\r\n",
     hints.slice(0, -2) + ok, hints.replace("103", "101") + ok,
-    hints.replace("1.1", "1.0") + ok, hints + ok.replace("1.1", "1.0"), ok.replace("1.1", "2"),
+    hints.replace("1.1", "1.2") + ok, hints + ok.replace("1.1", "2"), chunked.replace("1.1", "1.0"),
     ok + ok, ok + hints, ok + "Age: 2\r\n", ok + "garbage", chunked + ok,
     chunked + "Age: 2", chunked + "Age: 2\r\n\r\n", chunked + "Content-Length: 2\r\n",
     ...[" X: y", "\tfold", "X: a\nb", "X: a\rb", "X : y", "X: \0", "No-Colon"].flatMap(field =>
@@ -597,12 +613,14 @@ test("only complete HTTP/1.1 blocks and chunked trailer fields reach the mask", 
     assert.ok(stated([], headers).length && starts([], ok, headers).length, headers);
   }
   assert.equal(finalBlock(hints + "HTTP/1.1 200 \r\n\r\n").code, "200");
+  assert.equal(finalBlock(hints + "HTTP/1.0 200 \r\n\r\n").code, "200");
+  assert.equal(finalBlock(hints.replace("1.1", "1.0") + chunked + "X-End: yes\r\n").code, "200");
   assert.equal(finalBlock(hints + chunked + "X-End: yes\r\n").code, "200");
 });
 
 test("bodyless GETs refuse body bytes and framing, preserving the kit's zero-length 304", () => {
-  for (const code of [204, 304]) {
-    const head = "HTTP/1.1 " + code + " \r\n";
+  for (const version of ["1.0", "1.1"]) for (const code of [204, 304]) {
+    const head = "HTTP/" + version + " " + code + " \r\n";
     assert.equal(finalBlock(head + "\r\n").code, String(code));
     assert.throws(() => comparisonBytes(Buffer.from(head + "\r\n"), Buffer.from("x"), []), /empty/);
     for (const field of ["Content-Length: 1", "Transfer-Encoding: chunked", "Content-Length: 0\r\nContent-Length: 0"])
@@ -640,6 +658,8 @@ test("GET capture and replay need the final blank line, not an interim one or EO
     [ok + "Content-Length: 0\r\n", false],
     [hints + ok + "Connection: close\r\n", false],
     [ok + "Connection: close\r\n\r\nok", true],
+    ["HTTP/1.0 200 \r\nConnection: close\r\n\r\nok", true],
+    [hints + "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok", true],
     [hints + ok + "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-End: yes\r\n\r\n", true],
   ]) {
     const s = await responding(response);
@@ -1041,6 +1061,8 @@ test("the 304 wire capture ends at the complete headers and refuses inputs wrk c
   assert.equal(reply.raw.toString(), head);
   assert.equal(reply.body.length, 0);
   assert.deepEqual(s.requests, [wireBytes(REVALIDATE, s.port)]);
+  const old = await batchServer(t, socket => socket.end(head.replace("1.1", "1.0")), REVALIDATE);
+  assert.equal((await readBatch(old.port, REVALIDATE, 1500))[0].status, "304");
   const other = await batchServer(t, socket => socket.end(frame("200 body")), REVALIDATE);
   await assert.rejects(readBatch(other.port, REVALIDATE, 1500), /expected HTTP\/1\.x 304/);
   const short = await batchServer(t, socket => socket.end(head.slice(0, -2)), REVALIDATE);
@@ -1083,20 +1105,30 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
   }
 });
 
-test("replay checks the two sealed 304 keys, not Date or the other binary's key", () => {
-  const wire = wireProof(REVALIDATE), empty = sha256("").slice(0, 16);
+test("omitting the standalone status cannot turn a 304 into an empty-body repeat", () => {
+  const empty = sha256(""), repeat = [[empty], [empty]];
+  const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
+  for (const name of ["A", "A-again", "B"]) {
+    writeFileSync(join(s.dir, name + ".body"), "");
+    writeFileSync(join(s.dir, name + ".raw-headers"), "HTTP/1.0 304 Not Modified\r\n" + shell(firstKey) + "\r\n");
+  }
+  assert.match(handoff(s.dir, s.log, "turns: plain", ["same"], null, { fresh: true }), /missing 304 header proof/);
+});
+
+for (const wire of [null, wireProof(REVALIDATE)]) test("replay checks both 304 keys independently of Date and B: " + (wire ? "wire" : "standalone"), () => {
+  const empty = sha256("").slice(0, 16);
   const verify = (key, repeat) => {
     const heads = [firstKey, key, nextKey].map((k, i) =>
       `HTTP/1.1 304 Not Modified\r\nDate: Mon, 14 Dec 2026 00:00:0${i} GMT\r\n${k ? shell(k) : ""}\r\n`);
     const s = sealed({ bodies: `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`,
-      form: h => JSON.stringify({ ...h, wire, headers304: heads.map(sha256), repeat }) + "\n" });
+      form: h => JSON.stringify({ ...h, wire: wire ?? undefined, headers304: heads.map(sha256), repeat }) + "\n" });
     for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
     if (repeat) for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.body`), "");
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     return checkedVerdict(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
   };
   const pair = key => [[sha256(firstKey)], [sha256(key)]];
-  assert.equal(verify(nextKey, undefined).outcome, "same"); // Historical handoff.
+  if (wire) assert.equal(verify(nextKey, undefined).outcome, "same"); // Historical handoff.
   assert.equal(verify(firstKey, pair(firstKey)).outcome, "same");
   for (const key of [nextKey, ""]) {
     assert.throws(() => verify(key, pair(firstKey)), /repeat/);

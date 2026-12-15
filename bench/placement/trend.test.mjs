@@ -1099,6 +1099,18 @@ test("the trend admits a planned 304 only with the sealed comparison headers", (
   assert.equal(refused.exit, 3, refused.line);
   assert.match(refused.line, /B's headers do not match the 304 seal/);
   assert.deepEqual(refused.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const small = structuredClone(trendPlan);
+  small.plan.pilot = { K: COMPACT_PILOT_K, why: "Only the previous head's handoff changes." };
+  const changed = command({ trendPlan: small, reports: COMPACT_PASS, differ: [], before, afterRun(key, work, res) {
+    if (key !== "gated plain" || basename(dirname(work)) !== "previous-head") return;
+    const file = join(res, "change-plain", "p001", "answers", "A-again.raw-headers");
+    writeFileSync(file, readFileSync(file, "latin1").replace("ETag:", "Corten-Shell: 0123456789abcdef\r\nETag:"));
+  } });
+  assert.equal(changed.exit, 3, changed.line);
+  assert.equal(changed.readings[0].state, "pass");
+  assert.equal(changed.previous.readings[0].state, "not read");
+  assert.match(changed.line, /A-again's headers do not match the 304 seal/);
 });
 
 test("a handoff in another form than the kit writes, a key given twice say, leaves the workload not read, though its line names its bytes", () => {

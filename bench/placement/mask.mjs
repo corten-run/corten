@@ -52,8 +52,9 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
   for (let at = 0; ;) {
     const line = lines[at];
     // The space after the code is required, the reason phrase is optional.
-    const code = /^HTTP\/1\.1 ([1-5]\d\d) [\t\x20-\x7e\x80-\xff]*$/.exec(line)?.[1];
-    if (!code) throw new Refusal("expected a complete HTTP/1.1 status line for the final response or an interim block");
+    const statusLine = /^HTTP\/1\.([01]) ([1-5]\d\d) [\t\x20-\x7e\x80-\xff]*$/.exec(line);
+    if (!statusLine) throw new Refusal("expected a complete HTTP/1.0 or HTTP/1.1 status line for the final response or an interim block");
+    const [, minor, code] = statusLine;
     const end = lines.indexOf("", at + 1);
     if (end < 0) throw new Refusal("the response headers lack a terminating blank line");
     const fields = lines.slice(at + 1, end).map(checkedField);
@@ -77,7 +78,7 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
       if (body?.length) throw new Refusal("the body must be empty for a " + code);
     } else {
       if (wire && !lengths.length) throw new Refusal("each reply must have one Content-Length and no transfer coding");
-      if (codings.length && (wire || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
+      if (codings.length && (wire || minor === "0" || codings.length !== 1 || !/^chunked$/i.test(codings[0])))
         throw new Refusal("unsupported GET transfer coding");
       if (body && lengths.length && Number(lengths[0]) !== body.length)
         throw new Refusal("Content-Length does not match the body");

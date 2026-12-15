@@ -90,7 +90,9 @@ function fixture(kind, life = LIFE, late = 0) {
     });`
         : kind === "nonce"
           ? 'if (q.url !== "/") s.setHeader("x-nonce", String(process.pid)); s.end("ok");'
-          : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
+          : kind === "not-modified"
+            ? 'if (q.url !== "/") { s.statusCode = 304; s.setHeader("corten-shell", "0123456789abcdef"); } s.end();'
+            : 'if (q.url === "/drop") s.socket.destroy(); else if (q.url === "/hang") note("hung"); else s.end("ok");';
   return `#!/usr/bin/env node
 const at = (f) => require("node:path").join(__dirname, "..", f), note = (f, v = process.pid) => require("node:fs").appendFileSync(at(f), v + "\\n");
 setTimeout(() => process.exit(0), ${life});
@@ -263,6 +265,34 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   writeFileSync(join(r.work, "verify.log"), r.stdout);
   replayStarts(r.work, workload, null, runId);
   assert.match(readFileSync(join(r.work, "verify", "base-p1.log"), "utf8"), new RegExp(`^turns: plain: handoff sha256 ${sha256(seal)}$`, "m"));
+});
+
+test("standalone 304 verification through turns.sh binds both original shell keys", LINUX, async t => {
+  const runId = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
+  const r = await verify(t, "not-modified", "/asset", {
+    kind: "not-modified", pads: "1", runId, headers: 'If-None-Match: "v1"\n',
+    before(work) {
+      const file = join(work, "plan", "resolved.sh");
+      writeFileSync(file, readFileSync(file, "utf8").replace("STATUS='200'", "STATUS='304'"));
+    },
+  });
+  assert.equal(r.status, 0, r.said);
+  const dir = join(r.work, "verify", "base-p1", "answers");
+  const { verification, repeat } = JSON.parse(readFileSync(join(dir, "handoff.json")));
+  const replay = (...status) => spawnSync(process.execPath, [join(here, "answers.mjs"), "verified", "verify",
+    dir, join(r.work, "verify", "base-p1.log"), "turns: plain", ...status, "--verification", verification], { encoding: "utf8" });
+  for (const name of ["A-again", "A"]) {
+    const file = join(dir, name + ".raw-headers"), original = readFileSync(file, "latin1");
+    for (const args of [["304"], []]) {
+      assert.equal(replay(...args).status, 0);
+      writeFileSync(file, original.replace("0123456789abcdef", "fedcba9876543210"));
+      const changed = replay(...args);
+      assert.equal(changed.status, 1, changed.stdout);
+      assert.match(changed.stderr, /304 seal/);
+      writeFileSync(file, original);
+    }
+  }
+  assert.deepEqual(repeat, [[sha256("0123456789abcdef")], [sha256("0123456789abcdef")]]);
 });
 
 test("verify.sh uses the head pad list from a balanced plan, not the first list or caller environment", LINUX, async (t) => {

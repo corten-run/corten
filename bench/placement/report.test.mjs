@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { compare, replayStarts } from "./answers.mjs";
+import { capture, compare, replayStarts } from "./answers.mjs";
 import { readMap, record } from "./map.mjs";
 import { finalBlock, problems as maskProblems, starts, stated, values } from "./mask.mjs";
 import { gauss, rng } from "./model.mjs";
@@ -1115,6 +1115,39 @@ test("direct replay, report and digest check unmasked v2 GET bodies too", () => 
   refusedMarker(dir, "its start recorded");
 });
 
+for (const v2 of [false, true]) test("HTTP/1.0 masked GET starts replay with " + (v2 ? "body" : "legacy header-only") + " seals", async t => {
+  const { dir, starts } = sealedGet(v2);
+  const header = n => "HTTP/1.0 200 OK\r\nx-nonce: " + n + "\r\nContent-Length: 2\r\n\r\n";
+  const heads = [header(1), header(2)];
+  if (process.platform === "linux") {
+    let n = 0;
+    const server = createServer(socket => socket.once("data", () => socket.end(header(++n) + "ok")));
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    for (const [i, expected] of heads.entries()) {
+      const prefix = join(dir, "curl-" + i);
+      const { raw, body } = await capture(server.address().port, "/private", [], prefix);
+      assert.equal(raw.toString("latin1"), expected);
+      assert.equal(body.toString(), "ok");
+      heads[i] = raw;
+    }
+  }
+  const save = (one, two) => {
+    writeFileSync(join(dir, "verify/start-1.raw-headers"), one);
+    writeFileSync(join(dir, "verify/start-2.raw-headers"), two);
+    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(one, two));
+  };
+  save(...heads);
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  if (!v2) return;
+  save("HTTP/1.1 103 \r\n\r\n" + header(1), header(2).replace("Content-Length: 2", "Connection: close"));
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  for (const [field, why] of [["Content-Length: 3", "Content-Length"], ["Transfer-Encoding: chunked", "transfer coding"]]) {
+    save(header(1), header(2).replace("Content-Length: 2", field));
+    refusedMarker(dir, why);
+  }
+});
+
 test("resealed 200 GET starts check the final length against the captured body", () => {
   const { dir, starts } = sealedGet(true, false);
   const raw = field => "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\n" + field + "\r\n\r\n";
@@ -1155,6 +1188,19 @@ test("report and digest refuse a missing final blank line in either GET start or
     const r = report(dir), d = recompute(dir);
     assert.deepEqual([r.exit, d.status, d.stdout], [1, 1, ""]);
     has(r.json.problems["change-plain"], "blank line");
+    writeFileSync(file, original);
+  }
+});
+
+test("v2 GET handoffs recheck the original shell key even with a matching body seal", () => {
+  const { dir, at, bins } = sealedGet(true, false);
+  for (const [path, exit] of [[at, 1], [join("verify", [...bins][0], "answers"), 2]]) {
+    const file = join(dir, path, "A-again.raw-headers");
+    const original = readFileSync(file);
+    writeFileSync(file, "HTTP/1.0 200 OK\r\nCorten-Shell: 0123456789abcdef\r\nContent-Length: 12\r\n\r\n");
+    const r = report(dir), d = recompute(dir);
+    assert.deepEqual([r.exit, d.status, d.stdout], [exit, exit, ""]);
+    has(exit === 1 ? r.json.problems["change-plain"] : r.json.refused, "corten-shell");
     writeFileSync(file, original);
   }
 });
@@ -1418,6 +1464,11 @@ test("resealed 200 declarative starts require exactly one length matching the bo
   const raw = fields => "HTTP/1.1 200 OK\r\n" + fields + "\r\n";
   const length = "Content-Length: 2\r\n";
   const save = fields => wireStartPair(put, runId, wire, [raw(length), raw(fields)], "ok");
+  const old = raw(length).replace("1.1", "1.0");
+  wireStartPair(put, runId, wire, [old, old], "ok");
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  wireStartPair(put, runId, wire, [old, old.replace(length, "Connection: close\r\n")], "ok");
+  refusedMarker(dir, "Content-Length");
   save(length);
   assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
   for (const fields of ["Content-Length: 3\r\n", "Content-Length: 1\r\n", "", length + length, length + "Transfer-Encoding: chunked\r\n"])
@@ -1473,20 +1524,23 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
   const sha = b => createHash("sha256").update(b).digest("hex");
   const rawHeaders = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const keyed = key => rawHeaders.replace("\r\n\r\n", "\r\ncorten-shell: " + key + "\r\n\r\n");
+  const first = "0123456789abcdef", other = "fedcba9876543210";
+  let verificationDir;
   const empty = sha("").slice(0, 16), bodies = `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`;
   const runId = marked ? `sealed-v${v2 ? 2 : 1}-${RUN}` : RUN;
   const digest = name => Buffer.from(name.padEnd(32, ".")).toString("hex");
   const wire = marked ? answerProof({ request, status: 304, mask: [] }) : wireProof(request);
   const evidence = (put, a, { verification, placement } = {}) => {
     const missing = version === "v2 missing repeat" && a === join("change-plain", "p001", "answers");
-    const keys = ["0123456789abcdef", "fedcba9876543210"];
+    if (verification) verificationDir = a;
     const heads = ["A", "A-again", "B"].map((name, i) => {
-      const raw = missing && i < 2 ? rawHeaders.replace("\r\n\r\n", `\r\ncorten-shell: ${keys[i]}\r\n\r\n`) : rawHeaders;
+      const raw = v2 && i < 2 ? keyed(missing && i === 1 ? other : first) : rawHeaders;
       put(join(a, `${name}.raw-headers`), raw);
       if (v2) put(join(a, `${name}.body`), "");
       return sha(raw);
     });
-    const repeat = v2 && !missing ? [[sha("")], [sha("")]] : undefined;
+    const repeat = v2 && !missing ? [[sha(first)], [sha(first)]] : undefined;
     const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies),
       wire, headers304: heads, verification, placement, repeat }) + "\n";
     for (const [file, text] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(a, file), text);
@@ -1536,6 +1590,14 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   if (v2) {
     assert.equal(recompute(dir).status, 0);
     const put = (file, bytes) => writeFileSync(join(dir, file), bytes);
+    for (const [path, exit] of [[join("change-plain", "p001", "answers"), 1], [verificationDir, 2]]) {
+      const file = join(path, "A-again.raw-headers");
+      put(file, keyed(other));
+      const replay = report(dir), d = recompute(dir);
+      assert.deepEqual([replay.exit, d.status, d.stdout], [exit, exit, ""]);
+      has(exit === 1 ? replay.json.problems["change-plain"] : replay.json.refused, "304 seal");
+      put(file, keyed(first));
+    }
     for (const [label, body, second, why] of [
       ["identical nonempty bodies", "x", rawHeaders, "must be empty for a 304"],
       ["second declares Content-Length: 1", "", rawHeaders.replace("ETag:", "Content-Length: 1\r\nETag:"), "nonzero representation length"],

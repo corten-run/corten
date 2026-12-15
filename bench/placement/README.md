@@ -140,6 +140,8 @@ and the same original key. The key must stay fixed within each batch. New handof
 seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
 seal the two shell keys instead (the digest of empty bytes for an absent key).
 Replay checks that the digests agree and match the saved bodies or 304 headers.
+It checks the original keys across A's replies and within each batch. Standalone
+304 comparisons seal all three header dumps too, even without a resolved plan.
 For a 304 with repeat proof, all three saved body files must exist and be empty.
 The run ID selects the format. New runs use `sealed-v2-`: every verification
 and placement handoff needs this `repeat` proof, as do fresh trend prechecks
@@ -159,11 +161,13 @@ Both starts of one binary must keep the same key or both omit it, and repeat the
 raw body at each position, even without a mask. For an ordinary GET the start seal
 hashes the two SHA-256s in order, headers then body. The report rechecks both starts
 for every `sealed-v2-` workload. At capture and on v2 replay, both GET starts and all
-three answers in each GET handoff need one complete HTTP/1.1 final response of
-the planned status. Each interim block and the final block must end in its own
-CRLF blank line. The space after the status code is required, not a reason phrase.
+three answers in each GET handoff need one complete HTTP/1.0 or HTTP/1.1 final response of
+the planned status. Each block, interim or final, can use either version and must
+end in its own CRLF blank line. The space after the status code is required, not a
+reason phrase.
 Folded fields, conflicting framing and duplicate lengths refuse the answer.
-Only a chunked GET may have trailer fields after the block. Curl saves its body
+Ordinary GETs may be close-delimited. Only HTTP/1.1 permits chunked responses,
+and only a chunked GET may have trailer fields after the block. Curl saves its body
 decoded; where a length is given it must match the saved bytes. A 204 has no
 body or framing, and a 304 has the restrictions above.
 For older runs the report rechecks start captures only for masked
