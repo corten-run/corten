@@ -288,20 +288,19 @@ function startProof(text, w, wire, run, file) {
   return sums;
 }
 
-/** Check every retained start record, but only replay the captures for a mask. */
-export function replayStarts(dir, w, wire, run) {
+/** A report without a mask still checks the identities in any retained start records. */
+export function replayStarts(dir, w, wire, run, { checkCaptures = true } = {}) {
   const at = join(dir, "verify");
-  const required = (run || wire) && w.mask.length > 0;
   const saved = optionalRecord(join(at, "starts.txt"));
   const log = optionalRecord(join(dir, "verify.log"));
-  if (required && saved === undefined) refuse("missing verify/starts.txt");
+  if (checkCaptures && saved === undefined) refuse("missing verify/starts.txt");
   const sums = saved === undefined ? null : startProof(saved, w, wire, run, "verify/starts.txt");
-  if (log !== undefined || required) {
+  if (log !== undefined || checkCaptures) {
     const logged = log?.replace(/\nverify: \d+ placements answer as their unpadded binary\n$/, "\n");
     if (saved === undefined) startProof(logged, w, wire, run, "verify.log");
     else if (logged !== saved) refuse(`verify.log does not confirm the saved two-start mask proof for this ${run ? "sealed" : "bare"} run ID`);
   }
-  if (!required) return;
+  if (!checkCaptures) return;
   const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
   if (wire) wireStarts(w, wire, captures);
   else getStarts(w.mask, captures, w.status, run?.startsWith("sealed-v1-"));

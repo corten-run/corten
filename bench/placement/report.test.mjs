@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { replayStarts } from "./answers.mjs";
 import { readMap, record } from "./map.mjs";
 import { finalBlock, problems as maskProblems, starts, stated, values } from "./mask.mjs";
 import { gauss, rng } from "./model.mjs";
@@ -1090,6 +1091,14 @@ function progress(dir, id) {
   const { part, workload, plan } = JSON.parse(readFileSync(join(dir, "plan", "resolved.json")));
   return `== run ${id}: ${part} ${workload}, plan ${plan}; verify start 07:13:16\n`;
 }
+
+test("direct start replay checks unmasked GET bodies too", () => {
+  const { dir, runId } = sealedGet(true, false);
+  const w = JSON.parse(readFileSync(join(dir, "plan", "plan.json"))).workloads[0];
+  replayStarts(dir, w, null, runId);
+  writeFileSync(join(dir, "verify", "start-2.body"), "changed");
+  assert.throws(() => replayStarts(dir, w, null, runId), /its start recorded/);
+});
 
 test("replay reads the masked x-run-id as a header name, not a run identity", () => {
   const { dir } = sealedGet(true, true, "x-run-id");

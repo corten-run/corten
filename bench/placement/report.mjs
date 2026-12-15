@@ -231,7 +231,9 @@ export function read(dir) {
     if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
       regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
     proof = markedAnswers ? answerProof(workload) : wire;
-    replayStarts(dir, workload, wire, markedAnswers ? runId : undefined);
+    replayStarts(dir, workload, wire, markedAnswers ? runId : undefined, {
+      checkCaptures: Boolean((wire || markedAnswers) && workload.mask.length),
+    });
     if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
   const sealedAnswers = Boolean(wire || markedAnswers);
