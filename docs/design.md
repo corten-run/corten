@@ -15003,8 +15003,8 @@ rules something out.
     which a page no longer writes or compresses: 80 instructions fewer an uncompressed page and
     3,123 fewer (1.5%) a zstd one. A script that imports a module carries its URL in place of
     its name, a few bytes more in a file the browser caches for a release. Startup links each
-    module's text once for each build of the runtime ([Choice 86](#choice-runtime-per-page)
-    measures the second pass with card-market's startup). A served
+    module's text once for each build of the runtime and reads its imports once more
+    ([Choice 86](#choice-runtime-per-page) measures those passes with card-market's startup). A served
     script differs from its source where it names a module: a debugger shows the URL where the
     source has the name. Code Corten does not serve as an asset (a layout's inline script under a
     nonce, JavaScript a handler or a relay answers, a console's) is not linked and cannot import
@@ -15062,19 +15062,28 @@ rules something out.
     checks both). So a handlers page keeps its links and forms, written in its markup or made by
     a script, and they work as plain HTML. What has no plain HTML to fall back to is a
     `<corten-live>`, a part or page to read again, a layout read's place, and a script that
-    imports more from `corten` than `keep` and `ready`. `html!` refuses the first two where it can
-    see them, in the document's own markup (a `<corten-live>`, a `data-corten-` attribute, or a
-    spread, which may write one; `compile_fail` doctests on `Corten`). What it cannot see, the page
-    notes as it renders: `<corten-live>` drawn by `html!`, `ReadAgain` and its forms, a script
-    module of the app's own linked with `req.asset`, beside the layout places and the modules the
-    render already collects, and a script module whose imports reach past the handlers build (its
-    names from `corten`, read when the crate compiles, with those of the modules it imports, kept
-    on its tag at startup). A page that says `<Corten handlers />` and has any of these gets the
-    whole runtime, in a release build too: a few comparisons on what the render already holds.
-    Under `corten dev` the server logs a warning naming what it found, and the runtime's dev
-    checks warn of a `<corten-live>` or part a script draws later and of a script that loads the
-    whole runtime beside the handlers one. A second build on a page does nothing: the first to
-    load marks the page, and the other adds no listener, observer or element.
+    reaches more of `corten` than `keep` and `ready`. `html!` refuses the first two where it can
+    see them, in the document's own markup (a `<corten-live>` or a `data-corten-` attribute;
+    `compile_fail` doctests on `Corten`); a typed spread such as `{..req.nav(&News)}` writes none
+    of the runtime's attributes and is not refused. What it cannot see, the page notes as it
+    renders: `<corten-live>` drawn by `html!`, `ReadAgain` and its forms, a `data-corten-`
+    attribute from a spread of pairs, the URL of a script module of the app's own (`req.asset`,
+    written or formatted while the page renders), and `corten::runtime_path()` (an inline module
+    script importing the runtime), beside the layout places and the modules the render already
+    collects. A script module needs the whole runtime when it, or a module it reaches, takes from
+    `corten` a name the handlers build lacks (a namespace, a default or a dynamic import of
+    `corten` takes all of it), computes the name of a module it imports, or names one the app
+    does not serve: at startup Corten reads every served module's imports as it links them
+    (static imports, `export .. from` and literal `import(..)`) and follows each relative path,
+    nested and `../` ones included, and Corten's own modules; what it cannot follow counts as
+    needing the whole runtime, and the answer is kept on the module's tag. A page that says
+    `<Corten handlers />` and has any of these gets the whole runtime, in a release build too: a
+    few comparisons on what the render already holds. Raw HTML (`Raw`) and an app's own `Attrs`
+    are not read: under `corten dev` the server logs a warning naming what it found, and the
+    runtime's dev checks warn of a `<corten-live>` or part on the page the server did not see (a
+    script's, raw HTML's) and of a script that loads the whole runtime beside the handlers one. A
+    second build on a page does nothing: the first to load marks the page, and the other adds no
+    listener, observer or element.
 
     Scripts import Corten's modules by URL ([Choice 85](#choice-modules-by-url)), so a module's
     URL names the runtime it links to: `App` serves each module that imports `corten` again under
@@ -15083,9 +15092,10 @@ rules something out.
     a JSON or CSS import) resolve. Such a page loads `handlers.js` and its modules from there. The
     CSP, the answer's headers and a kept answer are the same as any page's. A navigation swap
     names no runtime: the document keeps the one it loaded, and only the whole runtime navigates.
-    Both builds are served immutable; a `Pwa` precaches both runtimes, but not the copies, which it
-    caches as a page first fetches them (whether an app has a handlers page is not known at
-    startup, since the page says it as it renders).
+    Both builds are served immutable; a `Pwa` precaches both runtimes, but nothing under
+    `corten-handlers/`, which it caches as a page first fetches it, so a handlers page whose
+    scripts were never fetched online does not run them offline (whether an app has a handlers
+    page is not known at startup, since the page says it as it renders).
     Two earlier prototypes split the runtime and loaded the rest later.
     [#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294)
     loaded it on first use and missed a form a script submitted in the same turn;
@@ -15104,8 +15114,8 @@ rules something out.
     attribute (`html!` cannot see a route, so the compiler could check nothing); an app setting
     (one page with a link would need the whole runtime for all).
 
-    Stands on: measured (`dist/handlers.js` 10,088 bytes, 4,196 gzip, 3,757 Brotli 11, against
-    the whole runtime's 49,277, 17,897 and 16,218, at `ef3c34321e`; the guard against a second
+    Stands on: measured (`dist/handlers.js` 10,088 bytes, 4,199 gzipped as the guides give it,
+    3,757 Brotli 11, against the whole runtime's 49,277, 17,937 and 16,218, at `ef3c34321e`; the guard against a second
     build costs each about 40 bytes with Brotli); measured (the keyed js-framework-benchmark
     entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB uncompressed and
     19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.2 KB and 7.0 KB with the

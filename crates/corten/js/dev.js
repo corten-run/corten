@@ -397,9 +397,10 @@ function fields(root) {
 
 // A page that says `<Corten handlers />` loads the handlers runtime, which has no navigation, form
 // submits, live fragments or part reads: its links and forms work as plain HTML, and the server
-// gives it the whole runtime when what it renders needs that. These warn of what a script draws
-// there later that has no plain HTML to fall back to, and of a script that loads the whole runtime
-// beside it, which then does nothing.
+// gives it the whole runtime when what it renders needs that. These warn of what has no plain HTML
+// to fall back to there that the server did not see (a script drew it, or raw HTML or an app's own
+// `Attrs` wrote it), and of a script that loads the whole runtime beside it, which then does
+// nothing.
 const HANDLERS = [...document.querySelectorAll('script[type="module"][src]')].some((script) =>
   /^\/corten\/[^/]+\/handlers\.js$/.test(new URL(/** @type {HTMLScriptElement} */ (script).src).pathname),
 );
@@ -408,15 +409,16 @@ const drawnWhole = new WeakSet();
 const WHOLE_ONLY = "corten-live,[data-corten-read-again],[data-corten-read-now]";
 
 /**
- * Warns of each `<corten-live>` or part to read again drawn in or at `root` on a page that loads
- * the handlers runtime, which does nothing with it.
+ * Warns of each `<corten-live>` or part to read again in or at `root` on a page that loads the
+ * handlers runtime, which does nothing with it: the server gives a page whose render draws one the
+ * whole runtime, so this one came from a script, raw HTML or an app's own `Attrs`.
  * @param {Element} root
  */
 function wholeOnly(root) {
   for (const el of within(root, WHOLE_ONLY)) {
     if (drawnWhole.has(el) || el.closest("noscript")) continue;
     drawnWhole.add(el);
-    console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script drew ${labelOf(el)}, which only the whole runtime acts on: render it with the page, which then loads the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
+    console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and it has ${labelOf(el)}, which only the whole runtime acts on and the server did not see as it rendered the page (a script drew it, or raw HTML or an app's own Attrs wrote it): render it with html!, which then gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
   }
 }
 

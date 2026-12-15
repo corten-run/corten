@@ -49,7 +49,8 @@ try {
     const warned = await reported;
     check("dev mode warns of a <corten-live> a script draws on a page that loads the handlers runtime, and not of a link", warned && said.length === 1 && said[0].includes("drew") && said[0].includes("corten-live"), said.join("; "));
     await single.close();
-  }  // A control drawn with a value its own attributes refuse is reported, as the page loads and
+  }
+  // A control drawn with a value its own attributes refuse is reported, as the page loads and
   // when a patch draws one; a new form's blank required field, a refused one drawn again with what
   // was sent, a control in no form and one in a novalidate form are not (#850). Each report comes
   // in document order, so the last control's says every one before it is in.

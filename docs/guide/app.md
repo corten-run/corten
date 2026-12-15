@@ -1449,7 +1449,8 @@ hash. The one inline script Corten writes is the `default` Trusted Types policy,
 an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
 (`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
 script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
-map names `corten`. JavaScript a handler or a relay answers is not linked either, and imports the
+map names `corten`; asking for it gives a page that says `<Corten handlers />` the whole runtime, so
+such a page's script imports `corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports the
 runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
 for it, so code that needs them is a served script. A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages

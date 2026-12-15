@@ -1,8 +1,8 @@
 // Builds the client code the corten crate embeds, from the sources in crates/corten/js:
 //   dist/corten.js  the runtime, minified (the source keeps its comments; browsers get none)
 //   dist/handlers.js the same runtime without navigation, form submits, patches, live fragments,
-//                   feeds and part reads: what Corten serves in its place to a page that can reach
-//                   only handlers and views (corten::script::Runtime)
+//                   feeds and part reads: what Corten serves in its place to a page that says
+//                   `<Corten handlers />` (corten::script::Runtime)
 //   dist/format.js  numbers, money and dates for a script (a `%{..}` handler argument): a module of
 //                   its own, which only pages whose handlers take a format load
 //   dist/field.js   finds the control a handler is given for a form field (a `~` handler argument):
@@ -66,8 +66,8 @@ const outputs = [
   },
   {
     // The same source with `FULL` false, so the build leaves out navigation, form submits,
-    // patches, live fragments, feeds and part reads: the runtime Corten serves a page whose markup
-    // and scripts can reach none of them (corten::script::Runtime).
+    // patches, live fragments, feeds and part reads: the runtime Corten serves a page that says
+    // `<Corten handlers />` (corten::script::Runtime).
     name: "handlers.js",
     entryPoints: [join(js, "handlers.js")],
     banner: { js: "// Corten runtime for handlers and views (MIT). Built from crates/corten/js/handlers.js by scripts/build-js.mjs; do not edit." },

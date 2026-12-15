@@ -973,25 +973,40 @@ has.
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 
-1. `html!` refuses the document when its own markup has a `<corten-live>`, a `data-corten-`
-   attribute or a spread (which may write one), and when `handlers` is given anything but
-   `handlers`, `handlers={true}` or `handlers={false}`.
-2. A page that says `<Corten handlers />` and draws, through its components and expressions, a
-   `<corten-live>`, a part or page to read again (`ReadAgain`), a layout read's place, or a script
-   module of its own (`req.asset`), or whose handlers call a script module that, with those it
-   imports, imports more from `corten` than `keep` and `ready`, loads the whole runtime. Nothing
-   is scanned: the page notes each as it renders it. Under `corten dev`, the server logs a
-   warning naming what it found.
-3. Under `corten dev`, the runtime's checks warn in the console of each `<corten-live>` or part to
-   read again a script draws on the page later, and of a script on the page that loads the whole
-   runtime as well (one written into the page by hand, such as an inline script importing
-   `corten::runtime_path()`). A second runtime on a page does nothing: the first to load runs.
+1. `html!` refuses the document when its own markup has a `<corten-live>` or a `data-corten-`
+   attribute, and when `handlers` is given anything but `handlers`, `handlers={true}` or
+   `handlers={false}`. A spread is not refused: a typed one such as `{..req.nav(&News)}` writes
+   none of the runtime's attributes.
+2. A page that says `<Corten handlers />` loads the whole runtime when, as it renders, it draws
+   through its components and expressions a `<corten-live>`, a part or page to read again
+   (`ReadAgain`), a layout read's place, or a `data-corten-` attribute from a spread of pairs;
+   writes or formats the URL of a script module of its own (`req.asset`); or asks for
+   `corten::runtime_path()`, as an inline module script importing the runtime does (such a script
+   imports `corten::handlers_path()` to keep the handlers runtime). Nothing is scanned: the page
+   notes each as it renders it, so a URL formatted in a handler before the page renders is not
+   seen; format it in the view.
+3. The same page loads the whole runtime when its handlers call a script module that needs it.
+   At startup Corten reads the imports of every module it serves and follows each relative path
+   (`./x.js`, `./lib/x.js`, `../x.js`) and Corten's own modules, through static imports, `export
+   .. from` and `import(..)` with a literal name. A module needs the whole runtime when it, or a
+   module it reaches, takes a name from `corten` other than `keep` and `ready` (a namespace, a
+   default or a dynamic import of `corten` takes all of it), calls `import(..)` with a name it
+   computes, or names a module Corten does not serve beside it (another site, an absolute path, a
+   bare name, a query): what cannot be followed counts as needing it.
+4. Under `corten dev`, the server logs a warning naming what it found, and the runtime's checks
+   warn in the console of each `<corten-live>` or part to read again on the page that the server
+   did not see: one a script draws later, or one written as raw HTML (`Raw`) or by an app's own
+   `Attrs` spread, which nothing reads as the page renders. They warn too of a script on the page
+   that loads the whole runtime as well. A second runtime on a page does nothing: the first to
+   load runs.
 
 A module under `corten-handlers/` that has no copy of its own (one that imports nothing from
 `corten`, and any other file beside a script, such as a `.wasm`, JSON or CSS file it loads by a
 relative URL) is the same file as the one outside it, so a script's relative URLs work there.
-The service worker (`Pwa`) precaches both runtimes but not the copies under `corten-handlers/`,
-which it caches as a page first fetches them.
+The service worker (`Pwa`) precaches both runtimes but nothing under `corten-handlers/`: it
+caches each file there as a page first fetches it, so a handlers page whose scripts were never
+fetched online does not run them offline.
+
 ## Events anywhere on the page
 
 A screen's shortcuts act wherever focus is: on the page's background after a click, after a

@@ -103,7 +103,11 @@ export async function runtimeBuilds(browser) {
   await withPage(browser, "whole runtime with a form", async (page) => {
     /** @type {string[]} */
     const scripts = [];
+    /** @type {string[]} */
+    const problems = [];
     page.on("request", (r) => r.resourceType() === "script" && scripts.push(new URL(r.url()).pathname));
+    page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
+    page.on("pageerror", (e) => problems.push(String(e).slice(0, 200)));
     await page.goto(`${base}/smoke/handlers?form=true`);
     await page.evaluate(`(${runtimeOf})().then((corten) => corten.ready)`);
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers)\.js$/.test(path));
@@ -132,5 +136,6 @@ export async function runtimeBuilds(browser) {
       submitted?.resourceType() === "fetch" && submitted.headers()["corten"] === "action",
       submitted ? `${submitted.resourceType()} corten: ${submitted.headers()["corten"] ?? "-"}` : "nothing sent",
     );
+    check("neither runtime reports an error there, nor does the page's CSP", problems.length === 0, problems.join("; "));
   });
 }
