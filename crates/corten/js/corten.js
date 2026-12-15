@@ -53,6 +53,8 @@ const ALONE = !SHARED[RUNNING] && (SHARED[RUNNING] = true);
  * @typedef {{ createPolicy(name: string, rules: { createHTML(text: string): string, createScriptURL(url: string): string }): TrustedPolicy }} TrustedTypes
  */
 const trusted = (() => {
+  // The runtime already running holds the policy; a second makes none, which the CSP would refuse.
+  if (!ALONE) return;
   try {
     return /** @type {{ trustedTypes?: TrustedTypes }} */ (globalThis).trustedTypes?.createPolicy("corten", {
       createHTML: (text) => text,

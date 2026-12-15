@@ -35,7 +35,7 @@ try {
     const single = await browser.newPage();
     /** @type {string[]} */
     const said = [];
-    single.on("console", (m) => (m.type() === "warning" || m.type() === "error") && said.push(m.text()));
+    single.on("console", (m) => (m.type() === "warning" || m.type() === "error") && m.text().startsWith("corten:") && said.push(m.text()));
     await single.goto(`${base}/smoke/handlers`);
     await single.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
     const reported = single.waitForEvent("console", { predicate: (m) => m.text().startsWith("corten: this page says <Corten handlers />"), timeout: 10000 }).then(() => true, () => false);

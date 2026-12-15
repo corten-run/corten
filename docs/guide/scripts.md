@@ -938,8 +938,8 @@ handler never runs and its error is in the console again at each try.
 ## Pages that use only handlers
 
 A page whose scripts need only handlers says so where Corten writes its tags,
-`<Corten handlers />`, and loads a smaller build of the runtime, `corten-handlers` (10,083 bytes,
-4,197 gzipped), in place of the whole one, and its scripts from `corten-handlers/` in the
+`<Corten handlers />`, and loads a smaller build of the runtime, `corten-handlers` (10,088 bytes,
+4,199 gzipped), in place of the whole one, and its scripts from `corten-handlers/` in the
 assets, where Corten serves each script that imports `corten` again linked to that runtime:
 
 ```rust
