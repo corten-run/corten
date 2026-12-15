@@ -14649,7 +14649,10 @@ rules something out.
     A redirect with no line keeps the incoming request's policy for the next hop; a scope or
     handler can still set a policy there. An API sends a stricter scope policy, and a handler's
     explicit policy is still held to the scope's. Pages keep their existing headers; unstaged
-    answers keep their own rules ([Choice 28](#choice-fixed-stages)).
+    answers keep their own rules ([Choice 28](#choice-fixed-stages)). An app whose policy says
+    `Policy::without_security_headers` sends none of these lines, on pages or API answers, and HSTS only
+    under `hsts`: the app's choice for one no browser loads as a page, not a default
+    ([Choice 85](#choice-header-opt-outs)).
 
     The omission trades away a legacy fallback. Engines that read
     [`X-Frame-Options`](https://caniuse.com/mdn-http_headers_x-frame-options) but not enforced
@@ -15034,6 +15037,50 @@ rules something out.
     2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
+85. <a id="choice-header-opt-outs"></a>**An app can turn off the security headers and the default `Cache-Control`, app-wide and by name.**
+    `Policy::without_security_headers` sends none of the lines [Choice 81](#choice-api-security-headers)
+    and the policy otherwise add (CSP, `X-Content-Type-Options`, `X-Frame-Options`,
+    `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`,
+    `Reporting-Endpoints`). Three things stay: HSTS under `hsts`, which names it; an `unstaged`
+    route's `nosniff` and `sandbox` lines, which the maintainer decided on 2026-12-11 stay with no
+    word to drop them (`docs/router-layers.md`); and every check on requests.
+    `Policy::without_default_cache_control` sends an answer that says nothing of caching with no
+    `Cache-Control` instead of `private, no-cache`. An answer Corten knows is one visitor's (a
+    cookie set, the nonce, a drawn submit key, a caller read) or one it makes itself and never
+    shares (a refusal, a preflight, its own failure) is still private. Both are off by default and
+    apply to the whole app: no area, API or route can choose otherwise. Settings that only shape
+    the dropped lines are accepted and do nothing, and a debug build warns at startup about them.
+
+    The defaults stay because a browser that loads an answer as a page needs them. These are
+    for an app no browser loads as a page: a service other programs call, an app behind a proxy
+    that adds lines of its own, or a benchmark entry that should send only what its harness
+    requires. Each is a method named for what it removes, so a reader of the app's setup sees it
+    and a search finds it. Not chosen: a setting per area or route, which would let one part of
+    a browser-facing app quietly lose its protections and needs the per-route layer design in
+    `docs/router-layers.md`; a header filter in the app's own middleware, which runs after the
+    stages and so cannot skip the work, and is a string list the compiler does not check.
+
+    With either set, the one pass that gives an answer its scope's lines leaves a visitor's
+    answer to the stages. Without the default `Cache-Control`, neither native-writer shortcut is
+    built: the API's places its run of lines by that line, and the document's run goes before
+    it. Without the security headers, they are built only where HSTS is kept with the default
+    line, and then carry that one line. On the HttpArena entry,
+    the baseline answer went from 318 to 141 bytes with no measurable change in throughput or CPU
+    per request: baseline, json-comp and async, three alternated rounds, every Welch 95% interval
+    of the difference spanning zero. The stripped build also carried an experiment's per-answer
+    timer check, so it was not slower even with that added.
+
+    Stands on: measured (the answer sizes and rounds above, in
+    [#3363 Let an app turn off the security headers and the default Cache-Control](https://github.com/corten-run/corten/pull/3363));
+    reasoned (RFC 9111 lets a shared cache store an answer with no `Cache-Control` to a request
+    with a cookie, so a visitor's answer must say `private` itself); value
+    ([Good defaults, easy overrides](../README.md#values): every default can be replaced in one line).
+
+    Revisit when: the per-route layers in `docs/router-layers.md` are built, so a route can drop
+    a stage for itself; or an app needs one of the dropped lines back without the others.
+
+    Last checked: 2026-12-15, answer sizes and throughput rounds against `6ab6a7d699`.
+
 88. <a id="choice-worker-timer"></a>**On a per-core worker, Corten's time is the worker's: `corten::time` and Corten's
     own connection timers end in the worker's park hooks.** On a `per_core` worker
     ([Choice 79](#choice-per-core)) on Linux, `corten::time` (`sleep`, `sleep_until`, `timeout`,
@@ -15087,6 +15134,7 @@ rules something out.
     read with the sockets.
 
     Last checked: {{choice-last-checked}}
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
