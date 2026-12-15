@@ -453,10 +453,15 @@ impl Policy {
     ///
     /// It also drops the referrer policy and the denied features. It is for an app no browser
     /// loads as a page (a service that answers other programs, a benchmark), or one behind a proxy
-    /// that adds lines of its own. An area's sources ([`crate::Area::policy`]) and the other
-    /// settings that only shape these lines ([`Policy::report_to`], [`Policy::report_only`],
-    /// [`Policy::allow_feature`], [`Policy::frame_ancestors`]) then have no effect, and a debug
-    /// build warns when the app starts with any of them set.
+    /// that adds lines of its own. Every setting that only shapes these lines then has no effect:
+    /// the sources ([`Policy::script_src`], [`Policy::style_src`], [`Policy::img_src`],
+    /// [`Policy::connect_src`], [`Policy::frame_src`], [`Policy::font_src`],
+    /// [`Policy::form_action`], [`Policy::frame_ancestors`]), [`Policy::allow_style_attributes`],
+    /// [`Policy::trusted_types_policy`], [`Policy::allow_feature`], [`Policy::allow_popups`],
+    /// [`Policy::allow_cross_origin_opener`], [`Policy::referrer`], [`Policy::report_to`],
+    /// [`Policy::report_only`] and an area's sources ([`crate::Area::policy`]). A debug build
+    /// warns when the app starts with any of them set, and no longer holds a form's redirect to
+    /// its page's `form-action`, which no browser is then sent.
     pub fn without_security_headers(mut self) -> Self {
         self.send_headers = false;
         self
@@ -482,11 +487,24 @@ impl Policy {
         if self.send_headers {
             return Vec::new();
         }
+        let (sources, default) = (&self.sources, Sources { img: vec!["data:".into(), "https:".into()], ..Sources::default() });
         [
+            (!sources.script.is_empty(), "script_src"),
+            (!sources.style.is_empty(), "style_src"),
+            (sources.img != default.img, "img_src"),
+            (!sources.connect.is_empty(), "connect_src"),
+            (!sources.frame.is_empty(), "frame_src"),
+            (!sources.font.is_empty(), "font_src"),
+            (!sources.form_action.is_empty(), "form_action"),
+            (!sources.ancestors.is_empty(), "frame_ancestors"),
+            (sources.style_attributes, "allow_style_attributes"),
+            (!sources.trusted_types.is_empty(), "trusted_types_policy"),
+            (sources.features != 0, "allow_feature"),
+            (sources.opener == Opener::AllowPopups, "allow_popups"),
+            (sources.opener == Opener::Unsafe, "allow_cross_origin_opener"),
+            (sources.referrer != default.referrer, "referrer"),
             (self.reporting.is_some(), "report_to"),
             (self.report_only, "report_only"),
-            (self.sources.features != 0, "allow_feature"),
-            (!self.sources.ancestors.is_empty(), "frame_ancestors"),
             (areas, "an area's sources (Area::policy)"),
         ]
         .into_iter()
@@ -497,15 +515,16 @@ impl Policy {
     /// Sends an answer that says nothing of caching with no `Cache-Control` in place of
     /// `private, no-cache` ([`crate::cache`]). One Corten knows is one visitor's (it sets a
     /// cookie, carries the request's nonce, drew a form's submit key, or something read a
-    /// [`crate::Caller`] for it) is still `private, no-cache`, and an answer that says how it is
-    /// cached ([`crate::Public`], [`crate::NoStore`], a header of its own) goes out as it always
-    /// does. So are the answers Corten makes itself and never shares: a host check's refusal, a
-    /// CORS preflight's answer, a write the same-origin check turns away, and its own failures
-    /// (an API's `404` for a URL it has no route for, for example). It applies to the whole app;
-    /// no area, API or route can choose otherwise for itself.
+    /// [`crate::Caller`] for it) is still `private, no-cache`, and so are the answers Corten makes
+    /// itself and never shares: a host check's refusal, a CORS preflight's answer, a write the
+    /// same-origin check turns away, and its own failures (an API's `404` for a URL it has no
+    /// route for, for example). An answer that says how it is cached ([`crate::Public`],
+    /// [`crate::NoStore`], a header of its own) goes out as it always does. It applies to the
+    /// whole app; no area, API or route can choose otherwise for itself.
     ///
     /// The request's credentials no longer decide it: an answer to a request with a cookie or
-    /// `Authorization` that reads neither goes out with no `Cache-Control` too. A shared cache may
+    /// `Authorization` for which nothing read a [`crate::Caller`] goes out with no
+    /// `Cache-Control` too. A shared cache may
     /// keep the one to a cookie and hand it to anyone (RFC 9111 lets one store an answer with no
     /// `Cache-Control` to a request with a cookie); it keeps none to `Authorization` without a
     /// line that allows it (RFC 9111, section 3.5). It is for an app that serves no one signed
@@ -1504,12 +1523,15 @@ impl Deferral {
 }
 
 /// Whether `res` is marked as one visitor's: it drew a form's submit key
-/// ([`crate::cache::Unrepeatable`]) or is never to be shared ([`crate::cache::Unshared`]).
+/// ([`crate::cache::Unrepeatable`]), is never to be shared ([`crate::cache::Unshared`]), or another
+/// Corten app settled it as one visitor's ([`crate::cache::Personal`]).
 #[cold]
 #[inline(never)]
 fn own_visitor_s(res: &Response) -> bool {
     let marks = res.extensions();
-    marks.get::<crate::cache::Unrepeatable>().is_some() || marks.get::<crate::cache::Unshared>().is_some()
+    marks.get::<crate::cache::Unrepeatable>().is_some()
+        || marks.get::<crate::cache::Unshared>().is_some()
+        || marks.get::<crate::cache::Personal>().is_some()
 }
 
 impl Wire {
@@ -1645,9 +1667,10 @@ impl Applied {
     /// headers are kept; the page and its policy are worked out for a redirect to another address.
     #[cfg(debug_assertions)]
     pub(crate) fn form_check(&self, req: &Request, origin: &mut Origin<'_>, action: bool) -> Option<FormCheck> {
-        // A report-only policy stops nothing: the browser reports the redirect and follows it. A
+        // A report-only policy stops nothing: the browser reports the redirect and follows it, and
+        // with no security headers it is sent no `form-action` to hold the redirect to. A
         // form sends only GET and POST, and a GET form cannot be told from a link.
-        if self.report_only || *req.method() != Method::POST {
+        if self.report_only || !self.send_headers || *req.method() != Method::POST {
             return None;
         }
         let headers = req.headers();
@@ -1786,15 +1809,8 @@ impl Applied {
         let mut res = Response::new(crate::body::Body::empty());
         let slot = page.then(NonceSlot::default);
         self.headers(&mut res, slot.as_ref(), csp, false);
-        let seen = crate::cache::Seen {
-            credentials: false,
-            caller: false,
-            partial: false,
-            nonce: false,
-            dev: false,
-            cache_default: self.cache_default,
-        };
-        crate::cache::settle(&mut res, seen, "");
+        let seen = crate::cache::Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        crate::cache::settle(&mut res, seen, "", self.cache_default);
         res.into_parts().0.headers
     }
 
@@ -1843,8 +1859,8 @@ impl Applied {
             return false;
         }
         // Without a default `Cache-Control` the scope's lines have none, so an answer that is one
-        // visitor's (a caller read, a submit key drawn, marked never shared) goes to the stages,
-        // which make it private.
+        // visitor's (a caller read, a submit key drawn, marked never shared or personal) goes to
+        // the stages, which make it private.
         if !self.cache_default && (caller || own_visitor_s(res)) {
             return false;
         }

@@ -4887,7 +4887,6 @@ impl<S: Steps> Layer<S> {
             partial: mount.is_none() && (mode != Mode::Document || fetched),
             nonce: nonced,
             dev: self.shared.dev,
-            cache_default: self.policy.cache_default(),
         };
         if drew_key {
             cache::unrepeatable(&mut res);
@@ -4895,7 +4894,7 @@ impl<S: Steps> Layer<S> {
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
-            cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
+            cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
