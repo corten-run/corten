@@ -2546,7 +2546,9 @@ mod tests {
         // A module of the static directory's own, outside scripts/ (card-market's app.js).
         let app = (
             "app.js".to_string(),
-            Bytes::from_static(b"import { ready } from \"corten\";\nimport \"corten/events\";\nimport { read } from \"corten/read\";\n"),
+            Bytes::from_static(
+                b"import { ready } from \"corten\";\nimport \"corten/events\";\nimport { read } from \"corten/read\";\n",
+            ),
         );
         let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
         let text = ("notes.txt".to_string(), Bytes::from_static(b"import \"corten\";"));
