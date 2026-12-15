@@ -1,7 +1,7 @@
 // The plan file, the mask and the report, on results made here as run.sh leaves them: the words
 // a workload is reported in (CONTRIBUTING.md, Pull requests, item 2) and what is refused.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -789,17 +789,17 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
-function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain", body) {
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain", reply) {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const repeat = body === undefined ? undefined : [[sha(body)], [sha(body)]];
-  if (repeat) {
-    digest = sha(body).slice(0, 16);
+  const repeat = reply?.repeat ? [[sha(reply.body)], [sha(reply.body)]] : undefined;
+  if (reply) {
+    digest = sha(reply.body).slice(0, 16);
     for (const name of ["A", "A-again", "B"]) {
-      put(join(dir, name + ".body"), body);
-      put(join(dir, name + ".raw-headers"), "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n");
+      put(join(dir, name + ".body"), reply.body);
+      put(join(dir, name + ".raw-headers"), reply.raw);
     }
   }
-  const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
+  const bodies = `body ${reply?.body.length ?? 12} bytes as received, sha256 ${digest} A and ${digest} B\n`;
   const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement, repeat }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
   return `turns: ${workload}: handoff sha256 ${sha(seal)}\n`;
@@ -895,7 +895,10 @@ one change-plain 1 "$RES/p001" 1
 
 function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
   const at = join("change-plain", "p001", "answers");
-  const runId = `sealed-v${v2 ? 2 : 1}-${options.runId ?? RUN}`, body = v2 ? "hello world!" : undefined;
+  const runId = `sealed-v${v2 ? 2 : 1}-${options.runId ?? RUN}`;
+  const reply = options.reply || v2 ? {
+    body: "hello world!", raw: "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n", ...options.reply, repeat: v2,
+  } : undefined;
   const bins = new Set();
   const hash = (b) => createHash("sha256").update(b).digest("hex");
   const headers = (nonce, status = "200 OK", key = "0123456789abcdef") =>
@@ -908,7 +911,7 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
     if (masked) p.workloads[0].mask = [{ header }];
   }, touch: (res, put, r) => {
     const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
-    const sum = v2 ? raw => hash(hash(raw) + hash("ok")) : hash;
+    const sum = v2 ? raw => hash(hash(raw) + hash(options.reply?.body ?? "ok")) : hash;
     starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (${masked ? header : "none masked"})\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${sum(one)} ${sum(two)}\n`;
     put(join("verify", "start-1.raw-headers"), head1);
     put(join("verify", "start-2.raw-headers"), head2);
@@ -921,7 +924,7 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
       const receipt = join(path, "..", "placement.txt");
       const original = readFileSync(join(res, receipt), "utf8");
       const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
-      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope, "plain", body);
+      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope, "plain", reply);
       put(join(path, "confirmed.txt"), confirmed);
       const answer = confirmed.trim().slice(-64);
       const csv = readFileSync(join(res, path, "..", "counts-plain.csv"));
@@ -932,7 +935,7 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
     const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
     for (const b of bins) {
       const side = b.replace(/-p\d+$/, "");
-      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", body));
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", reply));
     }
     options.touch?.(res, put, r);
   } });
@@ -1113,6 +1116,98 @@ test("direct replay, report and digest check unmasked v2 GET bodies too", () => 
   writeFileSync(join(dir, "verify", "start-2.body"), "no");
   assert.throws(() => replayStarts(dir, w, null, runId), /its start recorded/);
   refusedMarker(dir, "its start recorded");
+});
+
+test("a v1 GET start proves the 204 mask, not the absence of a length field", () => {
+  const { dir, starts } = sealedGet(false, true, "x-nonce", { edit: p => { p.workloads[0].status = 204; } });
+  const heads = [1, 2].map(i => `HTTP/1.1 204 No Content\r\nx-nonce: ${i}\r\nContent-Length: 0\r\n\r\n`);
+  for (const i of [1, 2]) writeFileSync(join(dir, `verify/start-${i}.raw-headers`), heads[i - 1]);
+  for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(...heads));
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [0, 0]);
+  assert.throws(() => finalBlock(heads[0], { body: Buffer.alloc(0) }), /204 forbids/);
+});
+
+for (const v2 of [false, true]) test("masked WebSocket GET starts and handoffs replay under " + (v2 ? "v2" : "v1"), async t => {
+  const lines = ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];
+  const header = n => "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+    "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nx-nonce: " + n + "\r\n\r\n";
+  const body = Buffer.from([0x88, 2, 3, 232]); // Close, 1000.
+  const { dir, at, runId, starts, hash } = sealedGet(v2, true, "x-nonce", {
+    edit: p => Object.assign(p.workloads[0], { status: 101, request: { path: "/socket", headers: lines } }),
+    reply: { raw: header(3), body },
+  });
+  const prefix = i => join(dir, "verify", "start-" + i);
+  const save = proof => {
+    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), proof);
+  };
+  const heads = [header(1), header(2)];
+  if (process.platform === "linux") {
+    let n = 0;
+    const server = createServer(socket => {
+      let request = "";
+      socket.on("data", chunk => {
+        request += chunk;
+        if (!request.includes("\r\n\r\n")) return;
+        assert.ok(request.startsWith("GET /socket HTTP/1.1\r\n") && lines.every(line => request.includes(line + "\r\n")));
+        socket.end(Buffer.concat([Buffer.from(header(++n)), body]));
+      });
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const port = server.address().port, cli = join(here, "answers.mjs");
+    const args = [join(dir, "plan/plan.json"), "plain", join(dir, "plan/request.lua")], slots = [];
+    for (const i of [1, 2]) {
+      const out = join(dir, "curl-" + i);
+      const sum = await new Promise((resolve, reject) => execFile(process.execPath,
+        [cli, "start-get", "verify", String(port), ...args, out], (e, text) => e ? reject(e) : resolve(text.trim())));
+      assert.deepEqual(readFileSync(out + ".body"), body);
+      assert.equal(readFileSync(out + ".raw-headers", "latin1"), header(i));
+      slots.push(out + ".raw-headers", sum);
+    }
+    // Fresh writers emit v2 only. Reconstruct v1's header-only record below.
+    const checked = spawnSync(process.execPath, [cli, "starts-get", "verify", ...args, ...slots, ...(v2 ? [runId] : [])], { encoding: "utf8" });
+    assert.equal(checked.status, 0, checked.stderr);
+    if (v2) assert.equal(checked.stdout, starts(...heads));
+    const dest = join(dir, at), saved = JSON.parse(readFileSync(join(dest, "handoff.json")));
+    const captured = mkdtempSync(join(tmp, "switch-"));
+    await compare({ dir: captured, ports: [port, port], path: "/socket", lines, status: 101,
+      mask: [{ header: "x-nonce" }], proof: saved.wire, placement: saved.placement });
+    const actual = JSON.parse(readFileSync(join(captured, "handoff.json")));
+    if (!v2) delete actual.repeat;
+    assert.deepEqual(actual, saved);
+    for (const name of ["A", "A-again", "B"]) for (const ext of [".raw-headers", ".body"])
+      cpSync(join(captured, name + ext), join(dest, name + ext));
+  }
+  for (const i of [1, 2]) {
+    writeFileSync(prefix(i) + ".raw-headers", header(i));
+    writeFileSync(prefix(i) + ".body", body);
+  }
+  save(starts(...heads));
+  const good = report(dir);
+  assert.equal(good.exit, 0, good.md);
+  assert.equal(recompute(dir).stdout.trim(), hash(JSON.stringify(good.json, null, 1) + "\n"));
+  const extra = header(2) + "HTTP/1.1 200 OK\r\n\r\n";
+  writeFileSync(prefix(2) + ".raw-headers", extra);
+  save(starts(header(1), extra));
+  refusedMarker(dir, "after the final header block");
+  writeFileSync(prefix(2) + ".raw-headers", header(2));
+  save(starts(...heads));
+  const again = join(dir, at, "A-again.raw-headers");
+  const original = readFileSync(again);
+  writeFileSync(again, extra);
+  assert.deepEqual([report(dir).exit, recompute(dir).status], [1, 1]);
+  writeFileSync(again, original);
+  if (!v2) return;
+  const changed = Buffer.from([0x88, 2, 3, 233]);
+  writeFileSync(prefix(2) + ".body", changed);
+  save(starts(...heads).replace(hash(hash(header(2)) + hash(body)), hash(hash(header(2)) + hash(changed))));
+  refusedMarker(dir, "two starts differ in their raw bodies");
+  writeFileSync(prefix(2) + ".body", body);
+  save(starts(...heads));
+  writeFileSync(join(dir, at, "A-again.body"), changed);
+  const r = report(dir), d = recompute(dir);
+  assert.deepEqual([r.exit, d.status, d.stdout], [1, 1, ""]);
+  has(r.json.problems["change-plain"], "repeat seal");
 });
 
 for (const v2 of [false, true]) test("HTTP/1.0 masked GET starts replay with " + (v2 ? "body" : "legacy header-only") + " seals", async t => {

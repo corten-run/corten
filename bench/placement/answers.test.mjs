@@ -385,11 +385,13 @@ test("a batch with a missing, truncated, or unsupported reply cannot pass", asyn
 
 test("declarative captures refuse no-content statuses at admission and when returned", async (t) => {
   const unused = await batchServer(t, (socket) => socket.end());
-  for (const status of [103, 204, 205, 304])
+  for (const status of [100, 101, 103, 204, 205, 304])
     await refused(compared([unused.port, unused.port], { request: POST, status }), "needs a final status that allows content");
   assert.deepEqual(unused.requests, []);
 
   const get = { path: "/cached", headers: [], batch: 1 };
+  const switched = await batchServer(t, socket => socket.end("HTTP/1.1 101 Switching Protocols\r\nContent-Length: 0\r\n\r\n"), get);
+  await assert.rejects(readBatch(switched.port, get, 1500), /switch/);
   const cached = await batchServer(t, (socket) => socket.end("HTTP/1.1 304 Not Modified\r\nContent-Length: 0\r\n\r\n"), get);
   await assert.rejects(readBatch(cached.port, get, 1500), /status allows content/);
   assert.equal(cached.requests.length, 1);
@@ -598,7 +600,7 @@ test("each HTTP/1.x block has its own version; only a chunked HTTP/1.1 final can
   const hints = "HTTP/1.1 103 Early Hints\r\n\r\n", ok = "HTTP/1.1 200 OK\r\n\r\n";
   const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
   for (const headers of [
-    hints, hints + "HTTP/1.1 20", hints + "HTTP/1.1 200\r\n\r\n",
+    hints, hints + "HTTP/1.1 20", hints + "HTTP/1.1 200x\r\n\r\n",
     hints.slice(0, -2) + ok, hints.replace("103", "101") + ok,
     hints.replace("1.1", "1.2") + ok, hints + ok.replace("1.1", "2"), chunked.replace("1.1", "1.0"),
     ok + ok, ok + hints, ok + "Age: 2\r\n", ok + "garbage", chunked + ok,
@@ -613,21 +615,71 @@ test("each HTTP/1.x block has its own version; only a chunked HTTP/1.1 final can
     assert.ok(stated([], headers).length && starts([], ok, headers).length, headers);
   }
   assert.equal(finalBlock(hints + "HTTP/1.1 200 \r\n\r\n").code, "200");
+  assert.equal(finalBlock("HTTP/1.1 100\r\n\r\n" + hints + "HTTP/1.1 200\r\n\r\n").code, "200");
   assert.equal(finalBlock(hints + "HTTP/1.0 200 \r\n\r\n").code, "200");
   assert.equal(finalBlock(hints.replace("1.1", "1.0") + chunked + "X-End: yes\r\n").code, "200");
   assert.equal(finalBlock(hints + chunked + "X-End: yes\r\n").code, "200");
 });
 
-test("bodyless GETs refuse body bytes and framing, preserving the kit's zero-length 304", () => {
+test("bodyless GETs refuse body bytes; only exact wire 304 restricts representation metadata", () => {
   for (const version of ["1.0", "1.1"]) for (const code of [204, 304]) {
     const head = "HTTP/" + version + " " + code + " \r\n";
     assert.equal(finalBlock(head + "\r\n").code, String(code));
     assert.throws(() => comparisonBytes(Buffer.from(head + "\r\n"), Buffer.from("x"), []), /empty/);
     for (const field of ["Content-Length: 1", "Transfer-Encoding: chunked", "Content-Length: 0\r\nContent-Length: 0"])
-      assert.throws(() => finalBlock(head + field + "\r\n\r\n"), Refusal);
+      assert.throws(() => finalBlock(head + field + "\r\n\r\n", { wire: true }), Refusal);
+    if (code === 304) {
+      assert.equal(finalBlock(head + "Content-Length: 23\r\n\r\n").code, "304");
+      assert.throws(() => finalBlock(head + "Content-Length: 23\r\n\r\n", { body: Buffer.alloc(23) }), /empty/);
+    }
     const zero = head + "Content-Length: 0\r\n\r\n";
     if (code === 304) assert.equal(finalBlock(zero).code, "304");
     else assert.throws(() => finalBlock(zero), /Content-Length/);
+  }
+});
+
+test("a switch ends the HTTP blocks, even when curl puts a second response in the body", () => {
+  const head = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+  const hints = "HTTP/1.1 103 Early Hints\r\n\r\n";
+  assert.equal(finalBlock(hints + head, { status: 101 }).code, "101");
+  assert.throws(() => finalBlock(head, { wire: true }), /switch/);
+  assert.throws(() => finalBlock(head, { status: 200 }), /planned status/);
+  for (const extra of [head, hints, "HTTP/1.0 200\r\n\r\n"]) {
+    assert.throws(() => finalBlock(head + extra), Refusal);
+    assert.throws(() => comparisonBytes(Buffer.from(head), Buffer.from(extra), []), /switch/);
+  }
+});
+
+test("ordinary curl GET and declared replies retain their HTTP/1.x status and framing coverage", LINUX, async t => {
+  const request = { method: "GET", path: "/page", headers: [] };
+  for (const version of ["1.0", "1.1"]) {
+    for (const status of [200, 206, 302, 404, 503]) {
+      const response = "HTTP/" + version + " " + status + "\r\nContent-Length: 2\r\n\r\nok";
+      const s = await responding(response);
+      t.after(s.close);
+      const get = await capture(s.port, request.path, [], join(fresh(), "get"));
+      const [wire] = await readBatch(s.port, request);
+      for (const reply of [get, wire]) {
+        assert.equal(reply.status, String(status));
+        assert.equal(reply.body.toString(), "ok");
+      }
+    }
+  }
+  const ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+  for (const [response, status, body] of [
+    ["HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n" + ok, 200, "ok"],
+    ["HTTP/1.1 204 No Content\r\n\r\n", 204, ""],
+    ["HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n", 205, ""],
+    ["HTTP/1.1 304 Not Modified\r\nContent-Length: 23\r\n\r\n", 304, ""],
+    ["HTTP/1.0 200 OK\r\n\r\nok", 200, "ok"],
+    ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX-End: yes\r\n\r\n", 200, "ok"],
+  ]) {
+    const s = await responding(response);
+    t.after(s.close);
+    const get = await capture(s.port, request.path, [], join(fresh(), "get"));
+    assert.equal(get.status, String(status));
+    assert.equal(get.body.toString(), body);
+    await assert.rejects(readBatch(s.port, request, 1500));
   }
 });
 

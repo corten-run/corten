@@ -59,7 +59,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { finalBlock, headerField, problems, starts, stated } from "./mask.mjs";
+import { finalBlock, headerField, problems, startFields, starts, stated } from "./mask.mjs";
 import { decodeRecord, parseRecord, Refusal } from "./records.mjs";
 import { answerProof, checkGetInputs, checkScript, headerBytes, notModifiedLine, readBatch, requestProblems, wireProof, wireReply, wireStatusProblem } from "./request.mjs";
 
@@ -122,6 +122,17 @@ export function recordJson(file, bytes) {
 export function optionalRecord(file) {
   try { return recordText(file); }
   catch (e) { if (e.code !== "ENOENT") throw e; }
+}
+
+// Older GET seals don't require the switched stream to be retained. If
+// present, it still cannot start another HTTP response. Never decode it.
+function retainedSwitch(prefix, raw) {
+  const optional = file => {
+    try { return regularBytes(file); }
+    catch (e) { if (e.code !== "ENOENT") throw e; }
+  };
+  const headers = raw ?? optional(prefix + ".raw-headers");
+  if (headers) return checkedFinal(headers, optional(prefix + ".body"), 101);
 }
 
 /** Creates file, which must not be there in any form (on Linux a link, dangling or not, included), and returns its descriptor, open to read and write. */
@@ -203,8 +214,8 @@ export async function capture(port, path, lines, prefix, { bound = 15000 } = {})
 // Reserve a same-length marker outside the key alphabet. A literal occurrence
 // could otherwise compare equal to a key the kit replaced.
 const shellPlaceholder = "{corten-shell-1}";
-function checkedFinal(raw, body, status) {
-  const block = finalBlock(raw.toString("latin1"), { body, status });
+function checkedFinal(raw, body, status, headersOnly = false) {
+  const block = finalBlock(raw.toString("latin1"), { body, status, headersOnly });
   if (body?.includes(shellPlaceholder) || block.line.includes(shellPlaceholder) ||
       block.fields.some(field => field.value.includes(shellPlaceholder)))
     refuse(`raw final headers or body contain the reserved shell placeholder ${shellPlaceholder}`);
@@ -249,13 +260,14 @@ function getStarts(mask, captures, status, headersOnly = false) {
   const [x, y] = captures.map(([file, sum]) => {
     if (!file.endsWith(".raw-headers")) refuse("expected a GET start's .raw-headers file");
     const raw = regularBytes(file);
-    const body = headersOnly ? undefined : regularBytes(file.slice(0, -".raw-headers".length) + ".body");
+    const prefix = file.slice(0, -".raw-headers".length);
+    const body = headersOnly ? undefined : regularBytes(prefix + ".body");
     if ((headersOnly ? sha256(raw) : getStartDigest(raw, body)) !== sum) refuse(`${file} does not match what its start recorded`);
-    checkedFinal(raw, body, status);
-    return { raw, body };
+    const { fields } = headersOnly && status === 101 ? retainedSwitch(prefix, raw) : checkedFinal(raw, body, status, headersOnly);
+    return { fields, body };
   });
   if (!headersOnly && !x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
-  const why = starts(mask, x.raw.toString("latin1"), y.raw.toString("latin1"));
+  const why = startFields(mask, x.fields, y.fields);
   if (why.length) refuse(why.join("; "));
 }
 
@@ -306,7 +318,10 @@ export function replayStarts(dir, w, wire, run, { checkCaptures = true } = {}) {
     if (saved === undefined) startProof(logged, w, wire, run, "verify.log");
     else if (logged !== saved) refuse(`verify.log does not confirm the saved two-start mask proof for this ${run ? "sealed" : "bare"} run ID`);
   }
-  if (!checkCaptures) return;
+  if (!checkCaptures) {
+    if (!wire && w.status === 101) for (const i of [1, 2]) retainedSwitch(join(at, "start-" + i));
+    return;
+  }
   const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
   if (wire) wireStarts(w, wire, captures);
   else getStarts(w.mask, captures, w.status, run?.startsWith("sealed-v1-"));
@@ -518,6 +533,10 @@ export function handoff(dir, log, say, allowed, wire = null, { seal: placementSe
   // omit the status; a saved 304 must still have the header proof.
   const count = wire?.replies ?? 1;
   const is304 = status === undefined ? h.headers304 !== undefined : status === 304;
+  if (status === 101 && h.repeat === undefined) {
+    if (wire?.replies) return "unexpected wire switch";
+    for (const name of captureNames) retainedSwitch(join(dir, name));
+  }
   if (h.repeat !== undefined) {
     if (!Array.isArray(h.repeat) || h.repeat.length !== 2 ||
         h.repeat.some(row => !Array.isArray(row) || row.length !== count))

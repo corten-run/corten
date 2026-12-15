@@ -145,7 +145,7 @@ export function notModifiedLine(raw) {
   if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
   const at = raw.indexOf("\r\n\r\n");
   if (at < 0) throw new Error("incomplete 304 headers");
-  const { line, code } = finalBlock(raw.toString("latin1", 0, at + 4));
+  const { line, code } = finalBlock(raw.toString("latin1", 0, at + 4), { wire: true });
   if (code !== "304") throw new Error("expected HTTP/1.x 304");
   if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
   return line;

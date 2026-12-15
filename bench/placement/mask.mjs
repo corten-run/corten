@@ -45,14 +45,14 @@ export function problems(mask) {
 
 // curl -D writes complete CRLF blocks, then just the trailer fields (no
 // second blank line). Never use an interim block as an answer at EOF.
-export function finalBlock(headers, { status, body, wire = false } = {}) {
+export function finalBlock(headers, { status, body, wire = false, headersOnly = false } = {}) {
   const lines = headers.split("\r\n");
   if (lines.pop() !== "") throw new Refusal("missing final blank line or incomplete trailer (expected CRLF)");
   if (lines.some(line => /[\r\n]/.test(line))) throw new Refusal("header lines must end in CRLF");
   for (let at = 0; ;) {
     const line = lines[at];
-    // The space after the code is required, the reason phrase is optional.
-    const statusLine = /^HTTP\/1\.([01]) ([1-5]\d\d) [\t\x20-\x7e\x80-\xff]*$/.exec(line);
+    // Both curl and the declared reader accept a line ending at the code.
+    const statusLine = /^HTTP\/1\.([01]) ([1-5]\d\d)(?: [\t\x20-\x7e\x80-\xff]*)?$/.exec(line);
     if (!statusLine) throw new Refusal("expected a complete HTTP/1.0 or HTTP/1.1 status line for the final response or an interim block");
     const [, minor, code] = statusLine;
     const end = lines.indexOf("", at + 1);
@@ -61,19 +61,28 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
     const lengths = fieldValues(fields, "content-length");
     const codings = fieldValues(fields, "transfer-encoding");
     if (code.startsWith("1")) {
-      if (wire || code === "101" || lengths.length || codings.length)
+      if (wire || lengths.length || codings.length)
         throw new Refusal("unexpected switch, wire interim response or framing on an interim response");
-      at = end + 1;
-      continue;
+      if (code !== "101") {
+        at = end + 1;
+        continue;
+      }
+      // A switch ends HTTP. curl can put a second status line in -o rather
+      // than -D. Otherwise keep the switched bytes opaque, including NULs.
+      if (body && /^HTTP\/1\.[01] \d{3}[ \r\n]/.test(body.toString("latin1", 0, 13)))
+        throw new Refusal("unexpected HTTP response after a switch");
     }
     if (status !== undefined && code !== String(status)) throw new Refusal("the final response does not have the planned status " + status);
+    // A v1 GET start proved the final header fields, not body framing
+    // (even a 204 with Content-Length: 0). Still require a terminal block.
+    if (headersOnly && end + 1 === lines.length) return { line, code, fields, lines, at, end };
     if (lengths.length > 1 || (lengths.length && (!/^\d+$/.test(lengths[0]) || codings.length)))
       throw new Refusal("invalid or duplicate Content-Length or conflicting transfer coding");
     if (code === "204" || code === "304") {
       if (code === "204" && (codings.length || lengths.length))
         throw new Refusal("204 forbids Content-Length and transfer coding");
       // wrk can wait for content even when a 304 length describes the representation.
-      if (codings.length || (lengths.length && lengths[0] !== "0"))
+      if (wire && (codings.length || (lengths.length && lengths[0] !== "0")))
         throw new Refusal("the 304 workload requires no transfer coding or nonzero representation length");
       if (body?.length) throw new Refusal("the body must be empty for a " + code);
     } else {
@@ -84,7 +93,7 @@ export function finalBlock(headers, { status, body, wire = false } = {}) {
         throw new Refusal("Content-Length does not match the body");
     }
     if (end + 1 < lines.length) {
-      if (!codings.length) throw new Refusal("unexpected bytes after the final header block");
+      if (!codings.length || code === "304") throw new Refusal("unexpected bytes after the final header block");
       for (const trailer of lines.slice(end + 1)) {
         const { name } = checkedField(trailer);
         if (name === "content-length" || name === "transfer-encoding") throw new Refusal("framing in a trailer");
@@ -128,10 +137,14 @@ function fieldValues(fields, name) {
  * whether a range may instead be taken on the plan's word is the rule's to say, not this kit's.
  */
 export function starts(mask, one, two) {
-  const why = [];
   let first, second;
   try { first = finalBlock(one).fields; second = finalBlock(two).fields; }
   catch (e) { return [e.message]; }
+  return startFields(mask, first, second);
+}
+
+export function startFields(mask, first, second) {
+  const why = [];
   // The two starts run one binary, even when the plan masks no headers.
   if (fieldValues(first, "corten-shell")[0] !== fieldValues(second, "corten-shell")[0])
     why.push("corten-shell changed between two starts of one binary");

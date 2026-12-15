@@ -163,17 +163,23 @@ hashes the two SHA-256s in order, headers then body. The report rechecks both st
 for every `sealed-v2-` workload. At capture and on v2 replay, both GET starts and all
 three answers in each GET handoff need one complete HTTP/1.0 or HTTP/1.1 final response of
 the planned status. Each block, interim or final, can use either version and must
-end in its own CRLF blank line. The space after the status code is required, not a
-reason phrase.
+end in its own CRLF blank line. A status line can end at the three digits or
+have a space followed by an optional reason phrase. A GET's 101 ends the HTTP
+blocks. Other 1xx responses must be followed by another complete block.
 Folded fields, conflicting framing and duplicate lengths refuse the answer.
 Ordinary GETs may be close-delimited. Only HTTP/1.1 permits chunked responses,
 and only a chunked GET may have trailer fields after the block. Curl saves its body
 decoded; where a length is given it must match the saved bytes. A 204 has no
-body or framing, and a 304 has the restrictions above.
-For older runs the report rechecks start captures only for masked
-workloads with a wire or sealed GET proof. When replay checks exact 304 starts,
+body or framing. An ordinary GET's 304 has no body, but may describe the
+representation's length. The stricter framing rule above applies to exact 304s.
+For older runs the report rechecks the start proof only for masked workloads
+with a wire or sealed GET proof. For a 101 it also checks retained start and
+handoff captures for another HTTP response, without requiring a body seal.
+When replay checks exact 304 starts,
 both bodies must be empty and each header block must pass the same check as at
-capture. The `sealed-v1-` GET seals cover headers only.
+capture. The `sealed-v1-` GET seals cover headers only: a complete final
+block does not have to prove body framing (for example, a 204 with
+`Content-Length: 0` still replays).
 
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
@@ -828,7 +834,10 @@ those digests.
     `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
     The declarative request form refuses these connection headers and requires a final status
     that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
-    and the bytes that follow, but does not check what follows the switch. It does not prove
+    and the bytes that follow. Another HTTP response block after the 101 is refused,
+    including a second HTTP/1.x status line at the start of the bytes curl saves as
+    the body. Otherwise those bytes are opaque: v2 compares them between starts
+    and between A and A-again, but does not validate WebSocket frames. It does not prove
     one connection per request under load. `wrk` supplies no count of
     requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
     request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
