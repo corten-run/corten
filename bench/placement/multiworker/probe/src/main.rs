@@ -1,4 +1,5 @@
-// The example's short GET on one app shared by both workers.
+// The example's short GET, and an API's planned JSON and text reads, on one app shared by the
+// per-core workers.
 use corten::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -17,6 +18,10 @@ thread_local! {
     };
 }
 
+fn served() {
+    MINE.with(|count| count.store(count.load(Relaxed) + 1, Relaxed));
+}
+
 #[corten::routes]
 mod url {
     #[route("/unstaged", get = crate::unstaged, unstaged)]
@@ -26,9 +31,33 @@ mod url {
     pub struct Workers;
 }
 
+// Through the stages, each a read the API's plan answers: no middleware, the API's JSON
+// failures and the default policy.
+#[corten::routes(api = Root)]
+mod api {
+    #[route("/api")]
+    pub struct Root;
+
+    #[route("/api/json", get = crate::json)]
+    pub struct JsonRead;
+
+    #[route("/api/text", get = crate::text)]
+    pub struct TextRead;
+}
+
 async fn unstaged() -> &'static str {
-    MINE.with(|count| count.store(count.load(Relaxed) + 1, Relaxed));
+    served();
     "ok"
+}
+
+async fn json() -> Json<u32> {
+    served();
+    Json(42)
+}
+
+async fn text() -> String {
+    served();
+    "ok".to_owned()
 }
 
 async fn workers() -> String {
@@ -46,14 +75,18 @@ fn check_allocator() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
+/// `probe <port> [workers]`: the server CPUs it expects, and so its per-core workers, two unless
+/// given (one for a plan read on one server CPU).
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let port: u16 = std::env::args().nth(1).ok_or("usage: probe <port>")?.parse()?;
+    let mut args = std::env::args().skip(1);
+    let port: u16 = args.next().ok_or("usage: probe <port> [workers]")?.parse()?;
+    let workers: usize = args.next().map_or(Ok(2), |n| n.parse())?;
     check_allocator()?;
-    if std::thread::available_parallelism()?.get() != 2 {
-        return Err("multiworker unavailable: expected two server CPUs".into());
+    if !(1..=2).contains(&workers) || std::thread::available_parallelism()?.get() != workers {
+        return Err(format!("multiworker unavailable: expected {workers} server CPUs").into());
     }
-    let app = App::new(url::router()).dev(false).per_core();
+    let app = App::new(url::router()).dev(false).api(api::api).per_core();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     corten::serve_on(vec![listener], app).await?;
     Ok(())
