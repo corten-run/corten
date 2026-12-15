@@ -43,7 +43,7 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
-type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
+pub(crate) type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
@@ -1012,15 +1012,15 @@ pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
 
-    /// The answer of `route`'s plan, where the stages have one that admits the request
-    /// (`crate::app`'s planned reads and writes), or the request back for [`Stages::run`], with
-    /// the route to run it with (a declined plan's ordinary handler). A
-    /// planned answer holds nothing of the stages, so it is made without a count on them: with
-    /// one, every request on every core wrote the same count, which the cores then passed among
-    /// them (`App::per_core`).
+    /// The writer of `route`'s plan and the coding it answers with, where the stages have a plan
+    /// that admits `req` (`crate::app`'s planned reads and writes), or the route to run `req`
+    /// with through [`Stages::run`] (a declined plan's ordinary handler). A planned answer
+    /// holds nothing of the stages, so it is made without a count on them: with one, every
+    /// request on every core wrote the same count, which the cores then passed among them
+    /// (`App::per_core`).
     #[inline]
-    fn planned<'r>(&self, req: Request, route: &'r Route) -> Result<Answering, (Request, &'r Route)> {
-        Err((req, route))
+    fn planned<'r>(&self, _: &Request, route: &'r Route) -> Result<(&'r ReadWriter, crate::app::ReadOffer), &'r Route> {
+        Err(route)
     }
 }
 
@@ -1401,9 +1401,9 @@ impl Dispatch {
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
-            Some(stages) if plans && route.plans() => match stages.planned(req, route) {
-                Ok(answering) => answering,
-                Err((req, route)) => stages.clone().run(req, route),
+            Some(stages) if plans && route.plans() => match stages.planned(&req, route) {
+                Ok((answer, offer)) => answer(req, offer),
+                Err(route) => stages.clone().run(req, route),
             },
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
@@ -1886,13 +1886,14 @@ mod tests {
             let stages = entry.stages.as_ref().unwrap();
             assert!(entry.plans && get.plans());
             let counted = Arc::strong_count(stages);
-            let answer = match stages.planned(req, get) {
-                Ok(answering) => {
+            let answer = match stages.planned(&req, get) {
+                Ok((answer, offer)) => {
+                    let answering = answer(req, offer);
                     // Every core's requests would write one count otherwise (`App::per_core`).
                     assert_eq!(Arc::strong_count(stages), counted, "a planned answer holds no count on the stages");
                     answering.await
                 }
-                Err((req, route)) => stages.clone().run(req, route).await,
+                Err(route) => stages.clone().run(req, route).await,
             };
             assert_eq!(answer.body().read_fields().is_some(), planned);
         }

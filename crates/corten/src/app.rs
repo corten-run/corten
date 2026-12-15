@@ -4478,14 +4478,14 @@ where
     // as it read the head declines the read before the plan reads a field, whatever coding it
     // offers. A declined read takes the stages with its route, whose ordinary handler answers.
     #[inline]
-    fn planned<'r>(&self, req: Request, route: &'r Route) -> Result<crate::router::Answering, (Request, &'r Route)> {
+    fn planned<'r>(&self, req: &Request, route: &'r Route) -> Result<(&'r crate::router::ReadWriter, ReadOffer), &'r Route> {
         if !PLANNED {
-            return Err((req, route));
+            return Err(route);
         }
-        let offered = <Offer<PLANNED> as Offered>::read(&req);
-        match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
-            Ok(answer) => Ok(answer(req, <Offer<PLANNED> as Offered>::planned(offered))),
-            Err(ordinary) => Err((req, ordinary.unwrap_or(route))),
+        let offered = <Offer<PLANNED> as Offered>::read(req);
+        match route.planned(req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
+            Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
+            Err(ordinary) => Err(ordinary.unwrap_or(route)),
         }
     }
 
