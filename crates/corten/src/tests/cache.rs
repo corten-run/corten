@@ -585,7 +585,7 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
         for line in lines {
             res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
         }
-        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false, cache_default: true };
         settle(&mut res, seen, "/");
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(sent, [want.as_bytes()], "{lines:?}");
@@ -606,7 +606,7 @@ fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
         for line in lines {
             res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
         }
-        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false, cache_default: true };
         settle(&mut res, seen, "/");
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
         assert_eq!(sent, [want.as_bytes()], "{lines:?}");
@@ -2930,7 +2930,7 @@ async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_ans
                 expected.insert(header::CACHE_CONTROL, HeaderValue::from_static(settled));
             }
 
-            let seen = Seen { credentials, caller, nonce, partial: true, dev: false };
+            let seen = Seen { credentials, caller, nonce, partial: true, dev: false, cache_default: true };
             crate::cache::settle_drawn(&mut res, seen, "/statement", signal);
             assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
             assert_eq!(res.extensions().get::<Personal>().is_some(), personal);
@@ -2972,7 +2972,7 @@ fn each_answer_settles_to_the_headers_of_the_full_settlement() {
         headers.append(header::VARY, HeaderValue::from_static("accept"));
         res
     };
-    let seen = |credentials, partial| Seen { credentials, caller: false, partial, nonce: false, dev: false };
+    let seen = |credentials, partial| Seen { credentials, caller: false, partial, nonce: false, dev: false, cache_default: true };
     let public: &'static [&'static str] = &["public, max-age=60"];
     let opted_out: &'static [&'static str] = &["public, max-age=60", "no-transform"];
 

@@ -312,6 +312,9 @@ pub(crate) struct Seen {
     /// The response's HTML has this request's nonce.
     pub nonce: bool,
     pub dev: bool,
+    /// An answer that says nothing of caching and is no visitor's gets `private, no-cache`
+    /// (`false`: [`crate::security::Policy::without_default_cache_control`]).
+    pub cache_default: bool,
 }
 
 /// The staged request's credentials. Keep the cookie iterator so inspecting more than one line
@@ -391,6 +394,15 @@ pub(crate) fn settle(res: &mut Response, seen: Seen, path: &str) {
     settle_drawn(res, seen, path, false);
 }
 
+/// Under [`crate::security::Policy::without_default_cache_control`]: whether `res` says nothing of
+/// caching and is no visitor's (`personal`: a caller was read or it has the nonce), so it goes out
+/// with no `Cache-Control`.
+#[cold]
+#[inline(never)]
+fn unmarked_open(res: &Response, personal: bool) -> bool {
+    !personal && !res.headers().contains_key(header::CACHE_CONTROL) && !sets_cookie(res.headers())
+}
+
 /// [`settle`], for the stages, which know from their signal whether the answer drew a form's new
 /// submit key (`drew_key`) and have marked it so ([`unrepeatable`]): one that did is not looked
 /// up for the mark again.
@@ -430,6 +442,9 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // For a partial (below), whether any reader could find a `no-store` in its header
     // (`no-store=1`, beside `must-understand`), read with the rest rather than looked up again.
     let mut mentioned = false;
+    if !seen.cache_default && typed.is_none() && !drew_key && unmarked_open(res, caller || seen.nonce) {
+        return;
+    }
     match res.headers_mut().entry(header::CACHE_CONTROL) {
         header::Entry::Vacant(entry) => {
             entry.insert(PRIVATE);
@@ -1396,7 +1411,7 @@ mod tests {
     }
 
     fn seen() -> Seen {
-        Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }
+        Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false, cache_default: true }
     }
 
     #[test]

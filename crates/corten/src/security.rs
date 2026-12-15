@@ -157,6 +157,11 @@ pub struct Policy {
     hosts: Option<Vec<String>>,
     /// The proxies whose `X-Forwarded-For` [`crate::ClientIp`] follows.
     proxies: Vec<crate::client::Network>,
+    /// Whether the security headers go out ([`Policy::without_headers`]).
+    send_headers: bool,
+    /// Whether an answer that says nothing of caching gets `private, no-cache`
+    /// ([`Policy::without_default_cache_control`]).
+    cache_default: bool,
 }
 
 impl Default for Policy {
@@ -176,6 +181,8 @@ impl Policy {
             reporting: None,
             hosts: Some(Vec::new()),
             proxies: Vec::new(),
+            send_headers: true,
+            cache_default: true,
         }
     }
 
@@ -422,6 +429,41 @@ impl Policy {
     /// enforced policy a relayed upstream brought.
     pub fn report_only(mut self) -> Self {
         self.report_only = true;
+        self
+    }
+
+    /// Sends none of the security headers the policy adds to an answer: no
+    /// `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+    /// `Cross-Origin-Opener-Policy`, `Permissions-Policy` or `Reporting-Endpoints`
+    /// (`Strict-Transport-Security` still goes out under [`Policy::hsts`], which asks for it by
+    /// name). The checks on requests stay: the host check, the same-origin check on a write and
+    /// the proxies [`crate::ClientIp`] follows. A route that says `unstaged` keeps the `nosniff`
+    /// and `sandbox` lines it always has.
+    ///
+    /// A browser then gets none of the protections those lines give a page: script it was not
+    /// meant to run is not blocked, another site may frame it, and the opener of a window it
+    /// opens keeps a reference to it. It is for an app no browser loads as a page (a service
+    /// that answers other programs, a benchmark), or one behind a proxy that adds lines of its
+    /// own. An area's sources ([`crate::Area::policy`]) are then not sent either.
+    pub fn without_headers(mut self) -> Self {
+        self.send_headers = false;
+        self
+    }
+
+    /// Sends an answer that says nothing of caching with no `Cache-Control` in place of
+    /// `private, no-cache` ([`crate::cache`]). One Corten knows is one visitor's (it sets a
+    /// cookie, carries the request's nonce, drew a form's submit key, or something read a
+    /// [`crate::Caller`] for it) is still `private, no-cache`, and an answer that says how it is
+    /// cached ([`crate::Public`], [`crate::NoStore`], a header of its own) goes out as it always
+    /// does.
+    ///
+    /// The request's credentials no longer decide it: an answer to a request with a cookie or
+    /// `Authorization` that reads neither goes out with no `Cache-Control` too, and a shared
+    /// cache may keep and hand it to anyone (RFC 9111 lets one store an answer with no
+    /// `Cache-Control` to a request with a cookie). It is for an app that serves no one signed in,
+    /// or whose every answer is the same for everyone.
+    pub fn without_default_cache_control(mut self) -> Self {
+        self.cache_default = false;
         self
     }
 
@@ -1593,6 +1635,10 @@ impl Applied {
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
         let page = nonce.map(|nonce| (nonce, csp));
         let block = if page.is_some() { res.extensions_mut().remove::<StyleBlock>() } else { None };
+        if !self.send_headers {
+            self.headers_off(res);
+            return;
+        }
         let headers = res.headers_mut();
         // Room for the headers below and `Cache-Control` (`Vary` from compression is appended to an
         // existing one, or added): the map grows at most once, and not at all when a page reserved
@@ -1660,6 +1706,23 @@ impl Applied {
         }
     }
 
+    /// [`Applied::headers`] under [`Policy::without_headers`]: only `Strict-Transport-Security`,
+    /// where the policy also says [`Policy::hsts`].
+    #[cold]
+    #[inline(never)]
+    fn headers_off(&self, res: &mut Response) {
+        if self.hsts {
+            res.headers_mut().insert(header::STRICT_TRANSPORT_SECURITY, HSTS);
+        }
+    }
+
+    /// Whether an answer that says nothing of caching gets `private, no-cache`
+    /// ([`Policy::without_default_cache_control`]).
+    #[inline]
+    pub(crate) fn cache_default(&self) -> bool {
+        self.cache_default
+    }
+
     /// The lines [`Applied::headers`] and [`crate::cache::settle`] give an answer that brings none
     /// of them and asks for nothing of its own (no nonce, no style block), made once for a scope:
     /// `csp` is the scope's and `page` whether its answers can be pages (not an API's). Those two
@@ -1668,7 +1731,14 @@ impl Applied {
         let mut res = Response::new(crate::body::Body::empty());
         let slot = page.then(NonceSlot::default);
         self.headers(&mut res, slot.as_ref(), csp, false);
-        let seen = crate::cache::Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        let seen = crate::cache::Seen {
+            credentials: false,
+            caller: false,
+            partial: false,
+            nonce: false,
+            dev: false,
+            cache_default: self.cache_default,
+        };
         crate::cache::settle(&mut res, seen, "");
         res.into_parts().0.headers
     }
@@ -1781,7 +1851,7 @@ impl Applied {
     /// reports go. Read by it and by [`Applied::ready`], which leaves it the answers it adds to.
     #[inline]
     fn adds_to_documents(&self, csp: &Csp) -> bool {
-        csp.permissions.is_some() || self.reporting.is_some()
+        self.send_headers && (csp.permissions.is_some() || self.reporting.is_some())
     }
 
     /// `Permissions-Policy` ([`Feature`]) on a document, an HTML or XML answer that is not one the
