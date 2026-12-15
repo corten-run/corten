@@ -273,6 +273,9 @@ mod worker {
 
     impl Queue {
         fn start() -> io::Result<Queue> {
+            // Deprecated in Tokio 1.53.3 for a type whose descriptor can change under it; an
+            // `OwnedFd` cannot. Its replacement, `register_with_interest`, is not in 1.47.
+            #[allow(deprecated)]
             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
             tokio::spawn(Driver { timer: timer.clone() });
             Ok(Queue {
