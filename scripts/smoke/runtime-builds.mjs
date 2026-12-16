@@ -111,6 +111,9 @@ export async function runtimeBuilds(browser) {
       }),
     );
     check("a form a script submits there loads its answer as a page, as without the runtime", made === "document corten: -", made);
+    // That load is still on its way once its request is sent: the next visit waits for it, or the
+    // browser drops the visit for it.
+    await page.waitForURL((url) => url.searchParams.has("sent"), { timeout: 5000 }).catch(() => {});
     // A form a script copies from a template, whose submit key the server left empty so that each
     // copy is a submission of its own: the handlers runtime fills it as the form is sent, so the
     // post is not refused for an empty key (a 422).
