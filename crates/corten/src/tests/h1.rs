@@ -8649,3 +8649,67 @@ async fn a_planned_failure_without_compression_names_no_coding() {
     }
     native.stop().await;
 }
+
+/// A long planned read in an API, on a route without compression beside one that keeps it.
+#[cfg(feature = "json")]
+#[crate::routes(api = LongUncodedApi)]
+mod long_uncoded_api {
+    #[route("/long")]
+    pub struct LongUncodedApi;
+
+    #[route("/long/plain", get = long_uncoded_read, without(compression))]
+    pub struct LongPlain;
+
+    #[route("/long/coded", get = long_uncoded_read)]
+    pub struct LongCoded;
+}
+
+/// A body long enough that the compression stage codes it.
+#[cfg(feature = "json")]
+async fn long_uncoded_read() -> crate::Json<String> {
+    crate::Json("x".repeat(4096))
+}
+
+/// The plan answers a read on a route without compression uncoded, whatever the request offers,
+/// where it codes the same read on the route beside it. Its plan does not vary on the offer, and
+/// `Stages::planned` reads none for it, so either alone keeps the answer uncoded.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn a_planned_read_without_compression_is_never_coded() {
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(App::new(Routes::new()).dev(false).api(long_uncoded_api::api), true).await;
+    for (path, coded) in [("/long/plain", false), ("/long/coded", true)] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\nConnection: close\r\n\r\n");
+        let before = PLANNED_WRITES.get();
+        let got = native.closed(&req).await;
+        assert_eq!(statuses(&got), [200], "{path}");
+        assert_eq!(PLANNED_WRITES.get() - before, 1, "{path}: the read is planned");
+        let head = got.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+        assert_eq!(head.contains("\r\ncontent-encoding: "), coded, "{path}: {head}");
+        if !coded {
+            assert!(!head.contains("accept-encoding"), "{path}: it does not vary on the offer: {head}");
+        }
+    }
+    native.stop().await;
+}
+
+/// `Stages::planned` reads no coding offer for a route without compression, which its plan would
+/// not use (the read test above passes either way, as the plan does not vary on the offer), where
+/// it reads the offer for the route beside it. A route without compression answers reads only, so
+/// no write plan can show the difference.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn a_planned_read_without_compression_reads_no_offer() {
+    use crate::app::OFFERS_READ;
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(App::new(Routes::new()).dev(false).api(long_uncoded_api::api), true).await;
+    for (path, read) in [("/long/plain", 0), ("/long/coded", 1)] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n");
+        let (offers, planned) = (OFFERS_READ.get(), PLANNED_WRITES.get());
+        let got = native.closed(&req).await;
+        assert_eq!(statuses(&got), [200], "{path}");
+        assert_eq!(PLANNED_WRITES.get() - planned, 1, "{path}: the read is planned");
+        assert_eq!(OFFERS_READ.get() - offers, read, "{path}");
+    }
+    native.stop().await;
+}

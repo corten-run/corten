@@ -986,6 +986,11 @@ pub(crate) trait TransportService: HttpService {
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
+
+    /// The service one per-core worker serves its connections with.
+    fn for_worker(&self) -> Self {
+        self.clone()
+    }
 }
 
 impl TransportService for Router {
@@ -994,6 +999,10 @@ impl TransportService for Router {
 
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
         self.wire_policy(index)
+    }
+
+    fn for_worker(&self) -> Self {
+        Router::for_worker(self)
     }
 }
 
@@ -2831,7 +2840,8 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings, own };
     let turn = if own { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
     for (listener, worker) in ready.into_iter().zip(workers) {
-        let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
+        // Each worker answers with its own copy of what every answer writes a count on.
+        let (wrap, service, held, watch) = (wrap.clone(), service.for_worker(), held.clone(), watch.clone());
         loops.spawn_on(
             async move {
                 serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn, ClosingWatch::clone).await
@@ -4361,6 +4371,11 @@ impl ReadFields {
         &self.0.encoded
     }
 
+    /// The same fields in a copy of their own ([`PlannedRead::for_worker`]).
+    fn for_worker(&self) -> Self {
+        Self(Arc::new(CompiledRead { encoded: self.0.encoded.clone(), headers: self.0.headers.clone() }))
+    }
+
     /// Restore the same fields before the ordinary writer handles a changed response.
     #[cold]
     pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
@@ -4418,7 +4433,7 @@ pub(crate) struct PlannedRead {
     // bounds field: the plan and its compiled fields keep their sizes.
     flags: u8,
     scope: Arc<Scope>,
-    failure: Box<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
+    failure: Arc<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl PlannedRead {
@@ -4454,7 +4469,7 @@ impl PlannedRead {
         let (fields, varies) = ReadFields::new(lines, content_type, code)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
-            Box::new(move |res, _offer: ReadOffer| {
+            Arc::new(move |res, _offer: ReadOffer| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
@@ -4478,6 +4493,19 @@ impl PlannedRead {
             scope: scope.clone(),
             failure,
         }))
+    }
+
+    /// The same plan with its own fields, for one per-core worker's copy of the routes
+    /// (`Router::for_worker`, through [`WorkerPlans`]): each answer writes a count on the plan
+    /// and on its fields.
+    fn for_worker(&self) -> Arc<Self> {
+        Arc::new(Self {
+            fields: self.fields.for_worker(),
+            host: self.host.clone(),
+            flags: self.flags,
+            scope: self.scope.clone(),
+            failure: self.failure.clone(),
+        })
     }
 
     /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
@@ -4669,6 +4697,36 @@ std::thread_local! {
     pub(crate) static PLANNED_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// One per-core worker's copies of the plans its routes bind (`Router::for_worker`), each made
+/// once: the routes of a scope share their scope's plans, and a worker's copies of them share
+/// that worker's copy of each, so a copy of the routes holds one copy of each plan, not one for
+/// each route. Keyed by the address of the plan copied, which the app's routes hold while the
+/// copy is made.
+#[derive(Default)]
+pub(crate) struct WorkerPlans {
+    reads: std::collections::HashMap<*const PlannedRead, Arc<PlannedRead>>,
+    #[cfg(feature = "json")]
+    writes: std::collections::HashMap<*const PlannedWrite, Arc<PlannedWrite>>,
+}
+
+impl WorkerPlans {
+    /// This worker's copy of `plan`.
+    pub(crate) fn read(&mut self, plan: &Arc<PlannedRead>) -> Arc<PlannedRead> {
+        self.reads.entry(Arc::as_ptr(plan)).or_insert_with(|| plan.for_worker()).clone()
+    }
+
+    /// This worker's copy of `plan`, whose read plan is this worker's copy of its own.
+    #[cfg(feature = "json")]
+    pub(crate) fn write(&mut self, plan: &Arc<PlannedWrite>) -> Arc<PlannedWrite> {
+        if let Some(copy) = self.writes.get(&Arc::as_ptr(plan)) {
+            return copy.clone();
+        }
+        let copy = Arc::new(PlannedWrite { read: self.read(&plan.read), allowed: plan.allowed.clone(), hsts: plan.hsts });
+        self.writes.insert(Arc::as_ptr(plan), copy.clone());
+        copy
+    }
+}
+
 #[cfg(feature = "json")]
 impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
@@ -4839,6 +4897,11 @@ trait Offered {
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
+    /// The offer as a declined plan hands it on to the ordinary stages.
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated;
+    /// The offer the ordinary stages were handed, `None` where none was read.
+    #[cfg(feature = "compress-rust")]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held;
 }
 
 impl Offered for Offer<false> {
@@ -4860,6 +4923,19 @@ impl Offered for Offer<false> {
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
         crate::compress::negotiate(req.headers())
     }
+    #[inline(always)]
+    fn negotiated((): ()) -> crate::router::Negotiated {
+        Default::default()
+    }
+    #[cfg(feature = "compress-rust")]
+    #[inline(always)]
+    fn held(_: crate::router::Negotiated) {}
+}
+
+#[cfg(all(test, feature = "compress-rust"))]
+std::thread_local! {
+    /// Coding offers the planned stages read before their plan (`Offer::<true>::read`).
+    pub(crate) static OFFERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(feature = "compress-rust")]
@@ -4867,6 +4943,8 @@ impl Offered for Offer<true> {
     type Held = Option<crate::compress::Accepts>;
     #[inline(always)]
     fn read(req: &Request) -> Self::Held {
+        #[cfg(test)]
+        OFFERS_READ.set(OFFERS_READ.get() + 1);
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]
@@ -4884,6 +4962,14 @@ impl Offered for Offer<true> {
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+    }
+    #[inline(always)]
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated {
+        held
+    }
+    #[inline(always)]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held {
+        negotiated
     }
 }
 
@@ -4903,6 +4989,8 @@ impl Offered for Offer<true> {
     fn coded((): ()) -> bool {
         false
     }
+    #[inline(always)]
+    fn negotiated((): ()) {}
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
@@ -4912,24 +5000,41 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
 where
     Offer<PLANNED>: Offered,
 {
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // Another field may offer a coding. Negotiate it once: an admitted read is answered with
-        // the winning coding, and the ordinary stages reuse the offer. A name outside the plan's
-        // list that the connection found as it read the head declines the read before the plan
-        // reads a field, whatever coding it offers.
+    // Another field may offer a coding. Read it once for a route with a plan: an admitted read is
+    // answered with the winning coding. A name outside the plan's list that the connection found
+    // as it read the head declines the read before the plan reads a field, whatever coding it
+    // offers. A declined read takes the stages with its route, whose ordinary handler answers.
+    #[inline]
+    fn planned<'r>(
+        &self,
+        req: &Request,
+        route: &'r Route,
+    ) -> Result<(&'r crate::router::ReadWriter, ReadOffer), (&'r Route, crate::router::Negotiated)> {
+        if !PLANNED {
+            return Err((route, crate::router::UNREAD));
+        }
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
         // an API `Layer::secure` still reads it for the page's tag).
         let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
-        let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
-        let route = if PLANNED {
-            match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
-                Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
-                // Use this same stage Arc on a declined read, not a second Arc around it.
-                Err(ordinary) => ordinary.unwrap_or(route),
-            }
-        } else {
-            route
-        };
+        let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
+        match route.planned(req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
+            Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
+            Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
+        }
+    }
+
+    #[inline]
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        // No offer read yet: the stages negotiate it as they answer.
+        self.run_offered(req, route, crate::router::UNREAD)
+    }
+
+    fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {
+        // A declined plan's offer, read once for the plan and the ordinary stages both.
+        #[cfg(feature = "compress-rust")]
+        let offered = <Offer<PLANNED> as Offered>::held(offered);
+        #[cfg(not(feature = "compress-rust"))]
+        let () = offered;
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it. The future is
         // built here, not in a helper: passing the request to one copied it once more.
@@ -5637,7 +5742,7 @@ mod tests {
             host: policy.host_check(),
             flags: u8::from(varies) * PlannedRead::VARIES,
             scope: scopes.app,
-            failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
+            failure: std::sync::Arc::new(|res, _| Box::pin(std::future::ready(res))),
         };
         let request = || {
             crate::http::Request::builder()

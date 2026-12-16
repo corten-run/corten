@@ -2500,6 +2500,18 @@ async fn a_policy_slot_is_not_interchangeable_between_identical_apps() {
     other.wire_policy(index);
 }
 
+/// A per-core worker's copy of the routes (`Router::for_worker`) resolves the policies its
+/// answers defer, from the table it shares with the app's routes.
+#[tokio::test]
+async fn a_worker_s_copy_resolves_the_policies_its_answers_defer() {
+    let router = lines_app(crate::security::Policy::new(), false).access_log(false).build_router(true);
+    let copy = router.for_worker();
+    let req = Request::get("/closed/text").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let answer = copy.clone().oneshot(req).await.unwrap();
+    let index = answer.body().policy().expect("a deferred answer");
+    assert_eq!(copy.wire_policy(index).as_bytes(), router.wire_policy(index).as_bytes());
+}
+
 /// Both arms use the native connection. Its head writer counts deferred policies on this
 /// test's current-thread runtime, since wire equality alone cannot prove it used them.
 #[tokio::test]
