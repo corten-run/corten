@@ -3966,10 +3966,15 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-16, at `bc8818d14f`, `a_scope_s_layout` and
-    `staged_page_future_sizes` against `http` 1.6.0's smaller `HeaderMap`: a scope holds
-    its lines as a slice, not a map, but the request the size test uses as its margin
-    holds the map itself;
+    Last checked: 2026-12-16, `bc8818d14f` against `2ce820319b` on x86-64 Linux with
+    rustc 1.100.1. In `http` 1.6.0, `HeaderMap` boxes its extra values and collision state.
+    A scope holds its lines as a slice, not a map (`a_scope_s_layout`), but `http::Request`
+    holds the map and shrank from 240 to 192 bytes. With all features, default features
+    and none, `staged_page_future_sizes` read 2,848 to 2,656 bytes for the stage in debug,
+    2,184 to 1,992 in release and 760 to 664 for the handler in both. With all features,
+    `planned_read_future_sizes` read 1,736 to 1,400 for the stage and 128 to 80 for the
+    handler in both profiles. Both tests still use one request as their margin. These are
+    smaller layouts, not a speed claim;
     2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
