@@ -1749,3 +1749,42 @@ fn an_error_says_its_message_and_status() {
         assert_eq!(error().into_response().status(), status, "{case}: the answer has the status read");
     }
 }
+
+/// A page rendered inside another's render (a component that calls `req.page`) takes the marks
+/// its `<Corten />` left, so the outer page, whose own were cleared, fails as having none rather
+/// than writing its head's tags at the inner page's place.
+#[tokio::test]
+async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() {
+    struct Inner<'a>(&'a Req);
+    impl Render for Inner<'_> {
+        fn render(&self, _out: &mut String) {
+            let inner = self.0.page(html! {
+                <html>
+                    <head>
+                        <title>"Inner"</title>
+                        <Corten />
+                    </head>
+                    <body><main><p>"inner"</p></main></body>
+                </html>
+            });
+            assert!(inner.is_ok(), "the inner page renders");
+        }
+    }
+    async fn nested(req: Req) -> String {
+        let outer = req.page(html! {
+            <html>
+                <head>
+                    <title>"Outer"</title>
+                    <Corten />
+                </head>
+                <body><main>{Inner(&req)}</main></body>
+            </html>
+        });
+        match outer {
+            Ok(_) => "rendered".to_string(),
+            Err(error) => error.to_string(),
+        }
+    }
+    let (status, _, body) = call_with(app(Table::new().route("/", get(nested)), None), "GET", "/", None, None).await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, "corten: the document's <head> has no <Corten />"));
+}

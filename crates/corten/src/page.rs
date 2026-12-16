@@ -2540,7 +2540,10 @@ impl Req {
             let (modules, vars) = crate::style::collect_vars(|| self.render_into(Parted(doc, part), &mut out, true));
             (modules?, vars, crate::layout::Places::default())
         };
-        let marks = MARKS.get();
+        // Taken, as `main` took the place alone: a page rendered inside this one's render (a
+        // component that calls `req.page`) leaves nothing for this page to find, which then fails
+        // as having no `<Corten />`, never inserting at the inner page's place.
+        let marks = MARKS.replace(Marks::NONE);
         let Some(at) = marks.at() else {
             return Err(Error::corten("corten: the document's <head> has no <Corten />"));
         };
