@@ -1,0 +1,7 @@
+base base6
+old cand4
+head cand5
+e-def exp6
+e-b50 exp6 CORTEN_EXP_BUSY_US=50
+e-s100 exp6 CORTEN_EXP_STEP_US=100
+e-s250 exp6 CORTEN_EXP_STEP_US=250

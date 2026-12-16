@@ -1,0 +1,9 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+v26.15.0
+valgrind-3.26.0
+8
+CPU(s):                                  8
+Model name:                              AMD EPYC 9555P 64-Core Processor
+Thread(s) per core:                      1
+Core(s) per socket:                      8
+7.0.0-43-generic
