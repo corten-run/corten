@@ -119,9 +119,9 @@ export async function runtimeBuilds(browser) {
     await page.getByRole("button", { name: "Copy the form" }).click();
     const postOf = (/** @type {import("@playwright/test").Request} */ r) => r.method() === "POST" && new URL(r.url()).pathname === "/smoke/handlers";
     const posted = page.waitForRequest(postOf, { timeout: 5000 }).catch(() => null);
-    const answered = page.waitForResponse((r) => postOf(r.request()), { timeout: 5000 }).catch(() => null);
+    const replied = page.waitForResponse((r) => postOf(r.request()), { timeout: 5000 }).catch(() => null);
     await page.getByRole("button", { name: "Post the copy" }).click();
-    const [post, answer] = await Promise.all([posted, answered]);
+    const [post, answer] = await Promise.all([posted, replied]);
     const key = new URLSearchParams(post?.postData() ?? "").get("submit") ?? "";
     await page.waitForURL((url) => url.searchParams.get("sent") === "true", { timeout: 5000 }).catch(() => {});
     const shown = await page.getByText("Sent", { exact: true }).count();
