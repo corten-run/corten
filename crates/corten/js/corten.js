@@ -287,7 +287,9 @@ const shared = new Map();
  * two arguments, measured in Chrome), so a full map holds about 77 KB. The largest example app has
  * 99 handler calls in its markup (deck-builder, with corten-ui's), which leaves each room for
  * more than one set of arguments; texts that carry a row's own values fill the rest and then stay
- * per element.
+ * per element. The map fills first come, first served: a first screen with more than 256 different
+ * texts takes every place for the page's life, and later texts are kept per element, as on a page
+ * before this map, never parsed more often.
  */
 const SHARED_TEXTS = 256;
 

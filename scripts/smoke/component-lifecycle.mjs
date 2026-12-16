@@ -1,4 +1,4 @@
-import { base, shadowing, skip, check, pollFor } from "./helpers.mjs";
+import { base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
 
 export async function componentLifecycle(page, live, prices, feedSources, signsIn) {
   // Text a script computes, from the catalog: on:connect={js::watch(.., updates, t.js().prices_updates())},
@@ -52,24 +52,26 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // page's life: 600 copies of the component, each with its own text (the call, then its index in
   // spaces, which the parser skips), then two more that share the last text, all pressed once.
   // Each runs the handler on itself, past the shared texts too.
-  const fresh = await page.context().newPage();
-  await fresh.goto(page.url());
-  await fresh.waitForFunction(() => document.querySelector("[data-scope='live-prices']") !== null);
-  const many = await fresh.evaluate(() => {
-    const host = document.createElement("div");
-    host.hidden = true;
-    const on = "click:live_prices.pause($t,#price,#change)";
-    const copy = (/** @type {string} */ text) => `<div data-scope="live-prices"><button data-on="${text}"></button></div>`;
-    const texts = Array.from({ length: 600 }, (_, i) => on + " ".repeat(i));
-    host.innerHTML = __html([...texts, texts[599], texts[599]].map(copy).join(""));
-    document.body.append(host);
-    const buttons = Array.from(host.querySelectorAll("button"));
-    for (const button of buttons) button.click();
-    host.remove();
-    const pressed = buttons.map((b) => b.getAttribute("aria-pressed"));
-    return `${pressed.filter((p) => p === "true").length} of ${pressed.length}, last three ${pressed.slice(-3).join(",")}`;
+  const browser = page.context().browser();
+  if (!browser) throw new Error("the watchlist page has no browser to open a context in");
+  const many = await withPage(browser, "Shared data-on texts", async (fresh) => {
+    await fresh.goto(base);
+    await fresh.waitForFunction(() => document.querySelector("[data-scope='live-prices']") !== null, undefined, { timeout: 10000 });
+    return fresh.evaluate(() => {
+      const host = document.createElement("div");
+      host.hidden = true;
+      const on = "click:live_prices.pause($t,#price,#change)";
+      const copy = (/** @type {string} */ text) => `<div data-scope="live-prices"><button data-on="${text}"></button></div>`;
+      const texts = Array.from({ length: 600 }, (_, i) => on + " ".repeat(i));
+      host.innerHTML = __html([...texts, texts[599], texts[599]].map(copy).join(""));
+      document.body.append(host);
+      const buttons = Array.from(host.querySelectorAll("button"));
+      for (const button of buttons) button.click();
+      host.remove();
+      const pressed = buttons.map((b) => b.getAttribute("aria-pressed"));
+      return `${pressed.filter((p) => p === "true").length} of ${pressed.length}, last three ${pressed.slice(-3).join(",")}`;
+    });
   });
-  await fresh.close();
   check("602 elements with 600 data-on texts, past the 256 shared, each run their handler on themselves", many === "602 of 602, last three true,true,true", many);
   // The page's prices by stock id, written by the script with the page's money format
   // (t.js().money(USD)), and the feed's, which the server wrote.
