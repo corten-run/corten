@@ -2555,9 +2555,7 @@ impl Req {
         // fails, never writing its head's tags at the inner page's place.
         let marks = MARKS.replace(Marks::NONE);
         let Some(at) = marks.at() else {
-            return Err(Error::corten(
-                "corten: the document's <head> has no <Corten />, or another page was rendered inside it",
-            ));
+            return Err(Error::corten("corten: the document's <head> has no <Corten />, or another page was rendered inside it"));
         };
         let asked = marks.asked;
         let mut runtime = crate::script::Runtime::Whole;
