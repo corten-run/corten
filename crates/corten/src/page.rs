@@ -1633,7 +1633,7 @@ pub(crate) struct Shared {
     /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
     /// branch. The handlers build's scripts are the same scripts, with `corten` at
     /// [`crate::handlers_path`].
-    pub runtimes: [(&'static str, Box<str>); 2],
+    pub runtimes: [(&'static str, Box<str>); crate::script::Runtime::ALL.len()],
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
@@ -1814,12 +1814,17 @@ impl Shared {
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
         head_extra.hash(&mut hasher);
-        // In the order of `Runtime`'s variants, which index it.
-        let runtimes: [(&'static str, Box<str>); 2] =
-            [(crate::handlers_path(), handlers_scripts_dir.into()), (crate::runtime_url(), scripts_dir.into())];
-        debug_assert!([crate::script::Runtime::Handlers, crate::script::Runtime::Whole]
-            .iter()
-            .all(|runtime| runtimes[*runtime as usize].0 == runtime.path()));
+        // In the order of `Runtime::ALL`, which `runtime as usize` indexes. The match names every
+        // build, so one added to `Runtime` fails to compile here until it has an entry, and it goes
+        // in `Runtime::ALL` beside the match's.
+        let runtimes = crate::script::Runtime::ALL.map(|runtime| -> (&'static str, Box<str>) {
+            let dir: &str = match runtime {
+                crate::script::Runtime::Handlers => &handlers_scripts_dir,
+                crate::script::Runtime::Whole => &scripts_dir,
+            };
+            (runtime.path(), dir.into())
+        });
+        debug_assert!(crate::script::Runtime::ALL.iter().all(|runtime| runtimes[*runtime as usize].0 == runtime.path()));
         Shared {
             error_page,
             error_page_language: true,

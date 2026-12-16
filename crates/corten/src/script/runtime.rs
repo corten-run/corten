@@ -26,6 +26,12 @@ pub enum Runtime {
 }
 
 impl Runtime {
+    /// Every build, each at its own index (checked at compile time below), so a table made from it
+    /// is indexed by `runtime as usize`. The app's table of runtime URLs and scripts' directories
+    /// makes each entry with a match that names every build, so a build added to the enum fails to
+    /// compile there, beside this list.
+    pub(crate) const ALL: [Runtime; 2] = [Runtime::Handlers, Runtime::Whole];
+
     /// The build's source, as Corten serves it.
     pub fn js(self) -> &'static str {
         match self {
@@ -34,6 +40,14 @@ impl Runtime {
         }
     }
 }
+
+const _: () = {
+    let mut at = 0;
+    while at < Runtime::ALL.len() {
+        assert!(Runtime::ALL[at] as usize == at, "each build is in Runtime::ALL at its own index");
+        at += 1;
+    }
+};
 
 #[cfg(test)]
 mod tests {
