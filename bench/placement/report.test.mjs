@@ -1674,6 +1674,100 @@ test("retained evidence: conflicting build markers and another dry run's page re
   refusedMarker(dir, "report.md");
 });
 
+test("retained evidence: the Run paragraph's K is the run's K in both places it is stated, however the page is spaced", () => {
+  const { dir } = sealedGet(true, false);
+  const { K } = JSON.parse(readFileSync(join(dir, "plan/resolved.json")));
+  const page = join(dir, "report.md"), { md } = report(dir);
+  const size = `. K = ${K} placements, R = `, bound = ` smallest of the ${K} placement medians`;
+  assert.ok(md.includes(size) && md.includes(bound));
+  writeFileSync(page, md);
+  assert.equal(report(dir).exit, 0);
+  for (const changed of [
+    md.replace(size, `. K = ${K + 1} placements, R = `),
+    md.replace(bound, ` smallest of the ${K + 1} placement medians`),
+    md.replace(size, size + `K = ${K}, `),
+    md.replace(bound, ` smallest of the  ${K + 1} placement medians`),
+    md.replace(bound, `\nsmallest of the ${K + 1} placement medians`),
+    md.replace(bound, ` smallest of the ${K} placement medians and the smallest of the ${K} placement medians`),
+    md.replace(size, `. K = ${K + 1} placements, R = 2. K = ${K} placements, R = `),
+    md.replace("; CPU ", `. K = ${K + 1} placements, R = 2; CPU `),
+    md.replace(" every turn on a freshly started binary", ` every turn on a freshly started binary, K  = ${K + 1}`),
+    "\n" + md.replace(size, `. K = ${K + 1} placements, R = `),
+    " " + md.replace(size, `. K = ${K + 1} placements, R = `),
+    md.replace(/^# .*$/m, "").replace(size, `. K = ${K + 1} placements, R = `),
+    "# Refused: these results are not read\n\n" + md.split("\n").find(l => l.startsWith("Run ")) + "\n",
+    md.replace("of the turn.\n", `of the turn.\nThis run used K = ${K + 1} placements, R = 2.\n`),
+    md.replace("of the turn.\n", `of the turn.\nThe bound is the 2nd smallest of the ${K + 1} placement medians.\n`),
+    md.replace(/^# .*\n\n/, "").replace("Run ", "Run\t").replace(size, `. K = ${K + 1} placements, R = `),
+    // A second Run paragraph for another run, before or after the kit's own.
+    md.replace("\n\nRun ", `\n\n${md.split("\n").find(l => l.startsWith("Run ")).replace(/sealed-v2-[0-9a-f-]+/, "sealed-v2-11111111-2222-4333-8444-555555555555").replace(size, `. K = ${K + 1} placements, R = `)}\n\nRun `),
+    md + `\nRun  sealed-v2-11111111-2222-4333-8444-555555555555,\tplan sha256 0, K = ${K + 1} placements.\n`,
+    md + `\n> Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
+    md + `\n- Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
+    // A contradictory Run line straight under the heading, with no blank line between, or with
+    // its ID wrapped to the next line, beside the untouched paragraph; and CRLF blank lines.
+    md.replace(/^(# .*)\n\n/, (_, h) => `${h}\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
+    md.replace(/^(# .*)\n\n/, (_, h) => `${h}\nRun\n${md.split("\n").find(l => l.startsWith("Run ")).slice(4).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
+    md.replace("\n\nRun ", `\r\n\r\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r\n\r\nRun `),
+    // A quoted statement whose ID is on the next quoted line, and one set off by bare CRs.
+    md + `\n> Run\n> ${md.split("\n").find(l => l.startsWith("Run ")).slice(4).replace(size, `. K = ${K + 1} placements, R = `)}\n`,
+    md + `\r\r${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r`,
+    // Under a heading, in a table cell or in emphasis.
+    ...["## ", "| ", "**", "_"].map(open => md + `\n${open}${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n`),
+    // Emphasis or code around the word Run alone.
+    ...["**Run**", "_Run_", "`Run`", "~~Run~~"].map(word => md + `\n${md.split("\n").find(l => l.startsWith("Run ")).replace(/^Run/, word).replace(size, `. K = ${K + 1} placements, R = `)}\n`),
+    // The same, wrapped by a Markdown soft break after the ID, after plan or after sha256.
+    ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n", "\n, plan sha256 ", " , plan sha256 ", "; plan sha256 "].map(wrap => {
+      const run = md.split("\n").find(l => l.startsWith("Run "));
+      return md.replace("\n\nRun ", `\n\n${run.replace(", plan sha256 ", wrap).replace(size, `. K = ${K + 1} placements, R = `)}\n\nRun `);
+    }),
+  ]) {
+    writeFileSync(page, changed);
+    refusedMarker(dir, "report.md");
+  }
+});
+
+test("retained evidence: a plan whose declared text cites a run as a Run paragraph does still reads", () => {
+  const cite = "Run sealed-v2-11111111-2222-4333-8444-555555555555, plan sha256 " + "0".repeat(64) + ", pilot-plain, stored in ./previous/results";
+  const { dir } = sealedGet(true, false, undefined, { edit: p => { p.workloads[0].declared = `${p.workloads[0].declared ?? "the plain workload"}; sized from ${cite}`; } });
+  const { exit, md, json } = report(dir);
+  assert.equal(exit, 0, JSON.stringify(json.refused));
+  assert.ok(md.includes(cite));
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, 0);
+});
+
+test("retained evidence: a pilot's own page, which names its run again in the sizing line, reads", () => {
+  const { dir } = sealedGet(true, false, undefined, { part: "pilot" });
+  const { exit, md, json } = report(dir);
+  assert.notEqual(exit, 2, JSON.stringify(json.refused));
+  const runId = readFileSync(join(dir, "run-id"), "utf8").trim();
+  assert.ok(md.split(runId).length > 2, "the pilot page names its run more than once");
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, exit);
+});
+
+test("retained evidence: report.md free text that names no run and has no heading is not a report", () => {
+  const { dir } = sealedGet(true, false);
+  for (const note of ["#1234: pending comparison\n", "Run cancelled before measurement.\n", ""]) {
+    writeFileSync(join(dir, "report.md"), note);
+    assert.equal(report(dir).exit, 0, note);
+  }
+});
+
+test("retained evidence: a host's CPU text that reads like K does not refuse the kit's own page", () => {
+  const { dir } = sealedGet(true, false, undefined, { edit: p => {
+    p.host.cpuModel = "Model K = 99";
+    p.host.split = true;
+  } });
+  const host = join(dir, "host-id.txt");
+  writeFileSync(host, readFileSync(host, "utf8").replace("Made-up CPU", "Model K = 99"));
+  const { exit, md, json } = report(dir);
+  assert.equal(exit, 0, JSON.stringify(json.refused));
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, 0);
+});
+
 test("retained evidence: standalone sizing refuses a dry comparison", () => {
   const dir = freshResults({ dry: {} });
   assert.throws(() => readPilot(join(dir, "aa-plain")), /a dry run sizes nothing/);
