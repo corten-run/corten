@@ -11696,9 +11696,9 @@ rules something out.
     (275 steps). After a confirming review the same day, the change-spread premise became a bet
     the relink contradicts, with its false fails, the power was drawn again with the kit's
     generator, a plan 2 took only fixed classes and a plan 1 with one was refused on a base
-    whose kit has plan 2; a second review then corrected the retry claim (a false fail from a
-    wide change spread gets no retry), stated the noise behind the change spread and named the
-    measure the change-spread Revisit-when reads. The classes of pads alone keep their K, and every other rule here is unchanged;
+    whose kit has plan 2, and after a second review the retry claim was corrected (a false fail
+    from a wide change spread gets no retry), the noise behind the change spread was stated and
+    the change-spread Revisit-when was given its measure. The classes of pads alone keep their K, and every other rule here is unchanged;
     2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
