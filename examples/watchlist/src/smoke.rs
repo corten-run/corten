@@ -398,8 +398,10 @@ pub const COMPONENTS: &[corten::Component] = &[
 #[derive(Id)]
 struct HandlersCountId;
 
-/// What the copied form posts: only its submit key, which a `SubmitKey` refuses empty.
+/// What the copied form posts: only its submit key, which a `SubmitKey` refuses empty, so reading
+/// the form is the check.
 #[derive(Fields)]
+#[allow(dead_code)]
 struct HandlersSent {
     submit: SubmitKey,
 }
