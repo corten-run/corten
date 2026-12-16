@@ -48,15 +48,15 @@ const ALONE = !FIRST && !globalThis.customElements?.get("corten-live");
 /** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
 const OWN = {};
 if (ALONE) SHARED[RUNNING] = Object.freeze({ exports: OWN });
-else console.warn("corten: another runtime runs this page (a deploy changed it), so this one hands its calls to that one");
+else console.warn("corten: another runtime runs this page; this one starts nothing");
 
 /**
  * The first runtime's export `name`, which this one's hands a call to.
  * @param {string} name
  */
 function first(name) {
-  const to = FIRST?.exports[name];
-  if (to === undefined) throw new Error(`corten: the runtime this page runs has no ${name} (another version); reload the page`);
+  const to = FIRST?.exports?.[name];
+  if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime; reload the page`);
   return to;
 }
 
@@ -3895,19 +3895,12 @@ if (ALONE) {
  * beside another, the first's `ready`.
  * @type {Promise<undefined>}
  */
-export const ready = ALONE ? Promise.all(loading.values()).then(() => undefined) : handedReady();
+export const ready = ALONE
+  ? Promise.all(loading.values()).then(() => undefined)
+  : new Promise((resolve) => resolve(/** @type {Promise<undefined>} */ (first("ready"))));
 if (ALONE) Object.freeze(Object.assign(OWN, { keep, patchRoots, subscribe, patch, ready }));
-
-/** The first runtime's `ready`, or, with none to hand to, a rejection only an `await` reports. */
-function handedReady() {
-  try {
-    return Promise.resolve(/** @type {Promise<undefined>} */ (first("ready")));
-  } catch (error) {
-    const refused = Promise.reject(error);
-    refused.catch(() => {});
-    return refused;
-  }
-}
+// With nothing to hand to, it rejects, which only an `await` of it reports.
+else ready.catch(() => {});
 
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
