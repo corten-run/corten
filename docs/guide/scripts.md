@@ -481,8 +481,9 @@ Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
 
 The [document key](requests-and-forms.md) includes the document's own declared
-root. When Corten can read the executable at startup, a different build invalidates
-the retained layout, including changes to nested roots in Rust-only markup.
+root. When Corten can read the executable at startup, it uses the GNU build ID
+on Linux if available, otherwise a hash of the executable. A change to that identity
+invalidates the retained layout, including nested roots in Rust-only markup.
 Each [document expansion](views.md#the-document) identifies a separate layout.
 A navigation within one build
 does not inspect or render skipped components. Do not vary their roots by

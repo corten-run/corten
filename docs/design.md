@@ -574,22 +574,38 @@ rules something out.
    a header can render another document's title without giving the page that
    document's key. A navigation still skips the retained markup.
 
-   Hash the executable once at the first `App` and mix it into the existing key base.
-   The hash is XXH64, written out in `page.rs` rather than taken as a dependency: the key
-   must tell builds apart and agree across replicas, not resist a chosen collision, and
+   Identify the build once at the first `App` and mix it into the existing key base.
+   On Linux, read the running image through `/proc/self/exe`. Look for the GNU build
+   ID in the program headers' note segments of a little-endian ELF32 or ELF64 image.
+   Hash the ID bytes and tag the result so even the same digest of a whole file is a
+   different input. This trusts the linker to give different builds different IDs:
+   a fixed ID or a change to the executable after linking can hide a layout change.
+   Without a usable note, rewind and hash the whole image. Other platforms still hash
+   the whole file; replacing it at `current_exe()` before then can make the old process
+   hash the new file.
+
+   Both paths use XXH64, written out in `page.rs` rather than taken as a dependency:
+   the key must tell builds apart and agree across replicas, not resist a chosen collision.
    SipHash over the whole image cost over a millisecond of every start
    ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)).
-   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
-   `current_exe()` before then can make the old process hash the new file. If reading
-   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   If reading fails, warn once and keep the original key. Rust-only releases then cannot invalidate
    open pages until the executable is readable at startup. Do not substitute randomness:
    replicas with the same fallback must agree or a refused form can lose its input
    ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
    replicas. The hash cannot see configuration-only layout changes. Mark changing
    content `page` and use layout reads for dynamic data on whole pages.
 
-   Stands on: platform (a local item does not inherit its enclosing function's generic
-   parameters, and distinct types have distinct `TypeId`s); measured (`render_cost` on
+   Stands on: bet (deploys that carry a GNU build ID keep it distinct across builds
+   and identical across replicas); measured (Localized Marketplace release on Linux,
+   warm files, fresh processes on one pinned CPU on a shared host: over 60 alternating
+   starts each, the median time from executable open through close fell from 0.564 ms
+   for XXH64 over the 7.6 MB image to 0.017 ms for the build ID, reading 852 bytes.
+   Without instrumentation, exec to the first complete 200 with the in-memory fixture
+   fell from 7.0898 to 6.5955 ms median over 160 alternating pairs. The difference of
+   medians was 0.494 ms, 95% paired bootstrap interval 0.449 to 0.526 ms, resampling
+   pairs within each order); platform (a local item does not inherit its enclosing
+   function's generic parameters, and distinct types have distinct `TypeId`s);
+   measured (`render_cost` on
    the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
@@ -602,9 +618,12 @@ rules something out.
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it, or executable reads at startup become a deployment bottleneck.
+   cover it, or a deploy reuses a build ID across layout changes or finds executable
+   reads at startup a bottleneck.
 
-   Last checked: 2026-12-16, the executable read and hash and Marketplace's cold start,
+   Last checked: 2026-12-16, GNU build ID against whole-image XXH64 and Marketplace's
+   cold start, `93c3736d8e` against `0d44ea9afb`;
+   2026-12-16, the executable read and hash and Marketplace's cold start,
    `5a474df879` against `5d34fe2454`;
    2026-12-14, repeated document expansions and different child types on
    Rust 1.89.0 and 1.100.1;
