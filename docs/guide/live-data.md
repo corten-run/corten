@@ -568,8 +568,17 @@ measurement of the current prompt retry.
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
 async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
-An app upgrading `corten-cluster` must set `async-nats = "0.53"` in its own `Cargo.toml` too:
-`Cluster::start` takes its `async_nats::Client`.
+An app upgrading `corten-cluster` must set async-nats 0.53 in its own `Cargo.toml` too, since
+`Cluster::start` takes its `async_nats::Client`. Take the features the cluster takes, not
+async-nats's defaults, which Cargo would otherwise turn back on for the whole build:
+
+```toml
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "nuid", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+```
+
+An app that authenticates with an NKey or a credentials file, or uses key-value, object store,
+the service API or WebSockets, adds those features (`nkeys`, `kv`, `object-store`, `service`,
+`websockets`) to that line itself.
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
