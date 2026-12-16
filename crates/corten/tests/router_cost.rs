@@ -271,7 +271,7 @@ mod listed {
     pub struct Files;
 }
 
-/// `ROUTER_FILE`: `app.js` (the default), `style.css`, or `distinct`.
+/// `ROUTER_FILE`: `app.js` (the default), `style.css`, `distinct`, `markup-css` or `markup-js`.
 fn written() -> (String, usize) {
     let file = std::env::var("ROUTER_FILE").unwrap_or_else(|_| "app.js".into());
     let count: usize = std::env::var("ROUTER_URLS").ok().map(|n| n.parse().unwrap()).unwrap_or(100);
@@ -281,6 +281,28 @@ fn written() -> (String, usize) {
 
 async fn files(req: Req) -> HtmlResult {
     let (file, count) = written();
+    if let Some(kind) = file.strip_prefix("markup-") {
+        let f = if kind == "css" { STYLE_CSS } else { APP_JS };
+        let r = &req;
+        let page = html! {
+            <html lang="en">
+                <head>
+                    <title>"Files"</title>
+                    <Corten />
+                </head>
+                <body>
+                    <main>
+                        <p>
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                        </p>
+                    </main>
+                </body>
+            </html>
+        };
+        return req.page(page);
+    }
     let same = req.asset(if file == "style.css" { STYLE_CSS } else { APP_JS });
     let urls = Urls { same, distinct: DISTINCT.map(|file| req.asset(file)), count, spread: file == "distinct" };
     let page = html! {
@@ -301,7 +323,9 @@ async fn files(req: Req) -> HtmlResult {
 /// set; 0 for the same page without them), for what each URL costs a page that does not say
 /// `<Corten handlers />`. `ROUTER_FILE` picks them: `app.js`, a script module's URL again and again
 /// (the default); `style.css`, a stylesheet's; `distinct`, as many different modules' (at most 16),
-/// each the first of its path the page writes. Count at 200 and 1,200 as above.
+/// each the first of its path the page writes. Those are written by a loop of the app's own; with
+/// `markup-css` and `markup-js` the page's markup writes 16 of the stylesheet's or the module's,
+/// each made where it is written (`ROUTER_URLS` is not read). Count at 200 and 1,200 as above.
 #[test]
 #[ignore]
 fn asset_url_cost() {
@@ -314,7 +338,8 @@ fn asset_url_cost() {
         assert_eq!(answer.status(), StatusCode::OK);
         let body = answer.into_body().collect().await.unwrap().to_bytes();
         let (file, count) = written();
-        let ending = if file == "style.css" { ".css " } else { ".js " };
+        let ending = if file.ends_with("css") { ".css " } else { ".js " };
+        let count = if file.starts_with("markup-") { 16 } else { count };
         assert_eq!(String::from_utf8_lossy(&body).matches(ending).count(), count);
         for _ in 0..requests {
             let answer = ask().await.unwrap();
