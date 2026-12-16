@@ -133,7 +133,7 @@ export function evaluateLatestStable(input = {}) {
       const bytes = Buffer.from(response.raw ?? "");
       need(response.status === 200 && response.url === `https://registry.npmjs.org/${encodeURIComponent(name)}/latest`
         && (recheckedAt ? response.observedAt === recheckedAt
-          : Number.isFinite(Date.parse(response.observedAt)) && Date.parse(response.observedAt) <= Date.parse(observedAt)
+          : typeof response.observedAt === "string" && Number.isFinite(Date.parse(response.observedAt)) && Date.parse(response.observedAt) <= Date.parse(observedAt)
             && Date.parse(response.observedAt) >= Date.parse(observedAt) - 2000)
         && response.bytes === bytes.length && response.sha256 === identity && sha256(bytes) === identity, "policy:registry-response-identity-mismatch");
       const metadata = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));

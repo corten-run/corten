@@ -122,6 +122,12 @@ test("the separate Svelte observation cannot be backdated to the original batch"
   }), "policy:registry-response-identity-mismatch");
 });
 
+test("a registry observation time must be text, not a value that parses as one", () => {
+  invalid(mutateCandidate("policy", (p) => {
+    p.observations.packages.esbuild.observedAt = [p.observations.packages.esbuild.observedAt];
+  }), "policy:registry-response-identity-mismatch");
+});
+
 test("each observed package reports when it was observed, not only the batch time", () => {
   const input = candidateInputs(), policy = JSON.parse(input.policy), { observation } = evaluateLatestStable(input);
   assert.equal(observation.observedAt, policy.observedAt);
