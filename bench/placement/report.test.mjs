@@ -1699,6 +1699,11 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md.replace(/^(# .*)\n\n/, (_, h) => `${h}\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
     md.replace(/^(# .*)\n\n/, (_, h) => `${h}\nRun\n${md.split("\n").find(l => l.startsWith("Run ")).slice(4).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
     md.replace("\n\nRun ", `\r\n\r\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r\n\r\nRun `),
+    // A quoted statement whose ID is on the next quoted line, and one set off by bare CRs.
+    md + `\n> Run\n> ${md.split("\n").find(l => l.startsWith("Run ")).slice(4).replace(size, `. K = ${K + 1} placements, R = `)}\n`,
+    md + `\r\r${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r`,
+    // Under a heading, in a table cell or in emphasis.
+    ...["## ", "| ", "**", "_"].map(open => md + `\n${open}${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n`),
     // The same, wrapped by a Markdown soft break after the ID, after plan or after sha256.
     ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n", "\n, plan sha256 ", " , plan sha256 ", "; plan sha256 "].map(wrap => {
       const run = md.split("\n").find(l => l.startsWith("Run "));
