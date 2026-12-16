@@ -9413,7 +9413,13 @@ rules something out.
     during a look is not taken for what accepted. A
     named port that something already listens on is refused, before the first build and again
     before the copy starts, since that listener would answer the wait and the command in the
-    copy's place; a port the build picks is one nothing listened on when it was picked. The
+    copy's place; a port the build picks is one nothing listened on when it was picked.
+    The build has to release that port for the copy to bind it. If the copy exits during the
+    wait, another process may have taken it. Neither the exit status nor the app's own words
+    reliably identify a bind error, so the build tries once more on a different port, showing
+    both starts' output and taking the profile from the second start's directory alone. That
+    can repeat startup even for an unrelated error. A named port cannot be changed, and once
+    the command starts it is never repeated: its requests may have effects of their own. The
     first look comes after the target directory's lock is taken, so a second build there that
     names the port the first one's copy holds is told that a build is running, not to stop
     what listens; a refusal at that look has built nothing and leaves the lock's file, in a
@@ -9470,7 +9476,7 @@ rules something out.
     port number, is given without the option or names a port something listens on, another profiled
     build in the same target directory, and a Cargo configuration that may set flags the profile's flag, which has to
     go in the environment, would replace. A command that fails,
-    a copy that exits early or does not listen, a profile not written, and a package that
+    a copy that exits early on its last attempt or does not listen, a profile not written, and a package that
     builds two binaries each stop the build after the copy and before the release.
     Cargo arguments come from a closed list given before `--profile-from` (`--features`,
     `--all-features`, `--no-default-features`, `--locked`, `--package`, `--bin`), passed in
@@ -9663,7 +9669,12 @@ rules something out.
     21 and 19 of 40 connections, a third socket without the option was refused, and so was a
     second where neither set it, in three runs; and by the command's tests, a build refused
     for a named port a listener held left `lock` alone under `target/corten-profile`, in a
-    directory that had no `target` before it).
+    directory that had no `target` before it); 2026-12-16, the retry, on rustc and Cargo
+    1.100.1 on Linux 7.0 (by the command's tests in release: a copy that could not bind the port
+    the build picked, because the fixture held it on another loopback address, exited before it
+    listened and was started once more on another port; the command ran once, against the second
+    copy, and only that copy's profile was merged; a copy that exited before it listened on a
+    picked port was reported twice with each copy's output, and once on a named port).
 
 69. <a id="choice-profile-image"></a>**The starter's image is built with a profile when its build is given the
     app's script, by the same command.** `docker build --build-arg PROFILE_FROM=train.sh` has

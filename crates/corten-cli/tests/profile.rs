@@ -14,8 +14,9 @@ use std::{
 
 /// A program that listens on `PORT` (at `HOST`, when that is set), works while it waits, and
 /// returns from `main` on SIGTERM, as a Corten app does. It writes its process id to `pid.txt`
-/// and, as it leaves, `stopped.txt`, and answers each connection with `the copy`. Six variables
+/// and, as it leaves, `stopped.txt`, and answers each connection with `the copy`. Seven variables
 /// change it:
+/// `FIXTURE_TAKES_FIRST_PORT` (the first copy loses its port before it can bind),
 /// `FIXTURE_EXITS_AT_ONCE` (it never listens), `FIXTURE_QUITS_WITHOUT_A_PROFILE` (on SIGTERM
 /// it leaves without running what writes a profile, as a killed app does),
 /// `FIXTURE_LISTENS_ON` (a port of its own, as an app that binds its own listeners has: it then
@@ -51,6 +52,7 @@ fn main() {
     }
     std::fs::write("pid.txt", std::process::id().to_string()).unwrap();
     if std::env::var_os("FIXTURE_EXITS_AT_ONCE").is_some() {
+        eprintln!("startup failed on {}", std::env::var("PORT").unwrap());
         std::process::exit(7);
     }
     unsafe { signal(15, stop) };
@@ -62,6 +64,17 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let port = std::env::var("FIXTURE_LISTENS_ON").unwrap_or_else(|_| std::env::var("PORT").expect("PORT"));
+    if std::env::var_os("FIXTURE_TAKES_FIRST_PORT").is_some() && !std::path::Path::new("taken.txt").exists() {
+        // Linux routes 127/8 to loopback. Hold the port on an address the build never
+        // probes, so the holder cannot answer the wait before this copy exits.
+        let address = format!("127.0.0.2:{port}");
+        let _held = std::net::TcpListener::bind(&address).unwrap();
+        let error = std::net::TcpListener::bind(&address).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        std::fs::write("taken.txt", &port).unwrap();
+        eprintln!("lost port {port}: {error}");
+        std::process::exit(7);
+    }
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let listener = std::net::TcpListener::bind(format!("{host}:{port}")).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -576,6 +589,28 @@ fn a_build_succeeds_though_a_program_on_the_other_loopback_address_that_left_ans
     assert!(said.contains("with a profile of the app under") && fixture.release().is_file(), "{said}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_that_loses_the_picked_port_is_started_on_another_before_the_command_runs() {
+    let fixture = Fixture::new("lost-port");
+    let output = fixture
+        .build(&["--profile-from", "sh", "-c", "echo \"$PORT\" >> port.txt"])
+        .env("FIXTURE_TAKES_FIRST_PORT", "1")
+        .output()
+        .unwrap();
+    let said = text(&output);
+    assert!(output.status.success(), "{said}");
+    let taken = std::fs::read_to_string(fixture.0.join("taken.txt")).unwrap();
+    assert!(said.contains(&format!("lost port {taken}:")), "{said}");
+    let ports = std::fs::read_to_string(fixture.0.join("port.txt")).unwrap();
+    let trained = ports.trim().parse::<u16>().expect("the command ran exactly once");
+    assert_ne!(trained.to_string(), taken, "{said}");
+    assert!(said.contains(&format!("the instrumented app on port {trained},")), "{said}");
+    // Even an unsuccessful start writes a profile on exit. Only the retry's belongs here.
+    assert!(said.contains("of the 1 profile file(s) the app wrote"), "{said}");
+    assert!(fixture.release().is_file() && !fixture.app_runs());
+}
+
 #[test]
 fn a_command_or_an_app_that_fails_stops_the_build_and_leaves_the_release() {
     let fixture = Fixture::new("stopped");
@@ -604,14 +639,22 @@ fn a_command_or_an_app_that_fails_stops_the_build_and_leaves_the_release() {
     // waits (ten seconds at most) for the app to say it is leaving, and then half a second,
     // a margin for it to have left: the build cannot see a zombie from the command.
     let stops_the_app = "rm -f stopped.txt; kill -TERM \"$(cat pid.txt)\"; n=0; until [ -f stopped.txt ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n+1)); done; sleep 0.5";
-    let output = fixture.build(&["--profile-from", "sh", "-c", stops_the_app]).output().unwrap();
+    // Keep this test of an exit during training off the ports other tests are picking.
+    let port = unused_port().to_string();
+    let output = fixture.build(&["--port", &port, "--profile-from", "sh", "-c", stops_the_app]).output().unwrap();
     assert!(!output.status.success());
     assert!(text(&output).contains("exited while the command ran"), "{}", text(&output));
 
-    // An app that exits before it listens: its command is never run.
-    let output = fixture.build(&NOTES_ITS_PORT).env("FIXTURE_EXITS_AT_ONCE", "1").output().unwrap();
-    assert!(!output.status.success());
-    assert!(text(&output).contains("exited before it listened"), "{}", text(&output));
+    // A real startup failure is reported for each attempt. A named port is never retried.
+    let named = [&["--port", &port][..], &NOTES_ITS_PORT].concat();
+    for (args, attempts) in [(&NOTES_ITS_PORT[..], 2), (&named[..], 1)] {
+        let output = fixture.build(args).env("FIXTURE_EXITS_AT_ONCE", "1").output().unwrap();
+        let said = text(&output);
+        assert!(!output.status.success(), "{said}");
+        assert_eq!(said.matches("exited before it listened").count(), attempts, "{said}");
+        assert_eq!(said.matches("startup failed on ").count(), attempts, "{said}");
+        assert!(said.contains("target/release is as it was"), "{said}");
+    }
     assert!(!fixture.0.join("port.txt").exists(), "the command ran without the app");
 
     assert!(!fixture.profile().exists(), "a profile was merged from nothing");
