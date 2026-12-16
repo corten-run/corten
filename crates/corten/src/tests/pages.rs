@@ -4,7 +4,7 @@ use super::*;
 fn a_new_application_build_changes_the_shell_even_without_assets() {
     use crate::page::Shared;
 
-    let key = |build| Shared::for_build(Some(build)).key_base;
+    let key = |build| Shared::for_build(Some(crate::page::Build::Image(build))).key_base;
     assert_eq!(key(17), key(17));
     assert_ne!(key(17), key(18));
 }
@@ -91,7 +91,7 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     // An unexpected EOF after a full chunk must not contribute a partial digest either.
     let truncated = vec![42; EXECUTABLE_READ];
     assert_eq!(hash_executable(truncated.as_slice(), truncated.len() as u64 + 1), None);
-    let unreadable = || hash_executable(Unreadable, 1);
+    let unreadable = || hash_executable(Unreadable, 1).map(crate::page::Build::Image);
     assert_eq!(unreadable(), None);
     let first = Shared::for_build(unreadable());
     let mut previous = DefaultHasher::new();
@@ -100,7 +100,116 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     first.head_extra.hash(&mut previous);
     assert_eq!(first.key_base, previous.finish());
     assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
-    assert_ne!(first.key_base, Shared::for_build(Some(0)).key_base);
+    assert_ne!(first.key_base, Shared::for_build(Some(crate::page::Build::Image(0))).key_base);
+}
+
+#[cfg(target_os = "linux")]
+mod elf {
+    use crate::page::{hash_executable, linux_build, Build, Shared};
+    use std::io::Cursor;
+
+    fn note(owner: &[u8], kind: u32, desc: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for word in [owner.len() as u32, desc.len() as u32, kind] {
+            bytes.extend(word.to_le_bytes());
+        }
+        for field in [owner, desc] {
+            bytes.extend(field);
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+        }
+        bytes
+    }
+
+    // A PT_LOAD followed by a PT_NOTE, with no section table.
+    fn image(class: u8, notes: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 192];
+        bytes[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, 1, 1]);
+        bytes[20] = 1;
+        if class == 1 {
+            bytes[28] = 52;
+            bytes[40] = 52;
+            bytes[42] = 32;
+            bytes[44] = 2;
+            bytes[52] = 1;
+            bytes[84] = 4;
+            bytes[88] = 192;
+            bytes[100..104].copy_from_slice(&(notes.len() as u32).to_le_bytes());
+        } else {
+            bytes[32] = 64;
+            bytes[52] = 64;
+            bytes[54] = 56;
+            bytes[56] = 2;
+            bytes[64] = 1;
+            bytes[120] = 4;
+            bytes[128] = 192;
+            bytes[152..160].copy_from_slice(&(notes.len() as u64).to_le_bytes());
+        }
+        bytes.extend(notes);
+        bytes
+    }
+
+    fn build(bytes: &[u8]) -> Build {
+        linux_build(Cursor::new(bytes), bytes.len() as u64).unwrap()
+    }
+
+    fn hash(bytes: &[u8]) -> u64 {
+        hash_executable(bytes, bytes.len() as u64).unwrap()
+    }
+
+    #[test]
+    fn only_the_gnu_build_id_counts_when_present() {
+        let mut notes = note(b"AB\0", 3, b"abcde");
+        notes.extend(note(b"GNU\0", 1, b"abi"));
+        notes.extend(note(b"GNU\0", 3, b"first"));
+        for class in [1, 2] {
+            let mut bytes = image(class, &notes);
+            let first = build(&bytes);
+            assert_eq!(first, Build::GnuId(hash(b"first")));
+            bytes[180] = 1;
+            assert_eq!(build(&bytes), first);
+            assert_ne!(build(&image(class, &note(b"GNU\0", 3, b"other"))), first);
+        }
+        let key = |build| Shared::for_build(Some(build)).key_base;
+        assert_ne!(key(Build::GnuId(17)), key(Build::Image(17)));
+    }
+
+    #[test]
+    fn absent_or_malformed_notes_hash_the_whole_image_from_the_start() {
+        let id = note(b"GNU\0", 3, b"abc");
+        let fallback = |bytes: &[u8]| assert_eq!(build(bytes), Build::Image(hash(bytes)));
+        for class in [1, 2] {
+            for notes in [vec![], note(b"GNU!", 3, b"abc"), note(b"GNU\0", 1, b"abc"), note(b"GNU\0", 3, b"")] {
+                fallback(&image(class, &notes));
+            }
+            let valid = image(class, &id);
+            for end in 0..valid.len() {
+                fallback(&valid[..end]);
+            }
+            for end in 1..id.len() {
+                // A short segment, even if the missing bytes are in the file.
+                let mut bytes = image(class, &id[..end]);
+                bytes.extend(&id[end..]);
+                fallback(&bytes);
+            }
+            let mut no_note = valid.clone();
+            no_note[if class == 1 { 84 } else { 120 }] = 1;
+            fallback(&no_note);
+            for offset in [0, 4, 5, 6, 20, 192, 196] {
+                let mut bytes = valid.clone();
+                bytes[offset..offset + 4].fill(0xff);
+                fallback(&bytes);
+            }
+            fallback(&image(class, &[id.as_slice(), &[1]].concat()));
+            fallback(&image(class, &[id.as_slice(), &id].concat()));
+            assert_eq!(linux_build(Cursor::new(&valid[..100]), valid.len() as u64), None);
+        }
+        for (at, width) in [(32, 8), (52, 2), (54, 2), (56, 2), (128, 8), (152, 8)] {
+            let mut bytes = image(2, &id);
+            bytes[at..at + width].fill(0xff);
+            bytes[at] = 0xfc;
+            fallback(&bytes);
+        }
+    }
 }
 
 #[tokio::test]

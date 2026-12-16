@@ -574,22 +574,38 @@ rules something out.
    a header can render another document's title without giving the page that
    document's key. A navigation still skips the retained markup.
 
-   Hash the executable once at the first `App` and mix it into the existing key base.
-   The hash is XXH64, written out in `page.rs` rather than taken as a dependency: the key
-   must tell builds apart and agree across replicas, not resist a chosen collision, and
+   Identify the build once at the first `App` and mix it into the existing key base.
+   On Linux, read the running image through `/proc/self/exe`. Look for the GNU build
+   ID in the program headers' note segments of a little-endian ELF32 or ELF64 image.
+   Hash the ID bytes and tag the result so even the same digest of a whole file is a
+   different input. This trusts the linker to give different builds different IDs:
+   a fixed ID or a change to the executable after linking can hide a layout change.
+   Without a usable note, rewind and hash the whole image. Other platforms still hash
+   the whole file; replacing it at `current_exe()` before then can make the old process
+   hash the new file.
+
+   Both paths use XXH64, written out in `page.rs` rather than taken as a dependency:
+   the key must tell builds apart and agree across replicas, not resist a chosen collision.
    SipHash over the whole image cost over a millisecond of every start
    ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)).
-   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
-   `current_exe()` before then can make the old process hash the new file. If reading
-   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   If reading fails, warn once and keep the original key. Rust-only releases then cannot invalidate
    open pages until the executable is readable at startup. Do not substitute randomness:
    replicas with the same fallback must agree or a refused form can lose its input
    ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
    replicas. The hash cannot see configuration-only layout changes. Mark changing
    content `page` and use layout reads for dynamic data on whole pages.
 
-   Stands on: platform (a local item does not inherit its enclosing function's generic
-   parameters, and distinct types have distinct `TypeId`s); measured (`render_cost` on
+   Stands on: bet (deploys that carry a GNU build ID keep it distinct across builds
+   and identical across replicas); measured (Localized Marketplace release on Linux,
+   warm files, fresh processes on one pinned CPU on a shared host: over 60 alternating
+   starts each, the median time from executable open through close fell from 0.564 ms
+   for XXH64 over the 7.6 MB image to 0.017 ms for the build ID, reading 852 bytes.
+   Without instrumentation, exec to the first complete 200 with the in-memory fixture
+   fell from 7.0898 to 6.5955 ms median over 160 alternating pairs. The difference of
+   medians was 0.494 ms, 95% paired bootstrap interval 0.449 to 0.526 ms, resampling
+   pairs within each order); platform (a local item does not inherit its enclosing
+   function's generic parameters, and distinct types have distinct `TypeId`s);
+   measured (`render_cost` on
    the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
@@ -602,9 +618,12 @@ rules something out.
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it, or executable reads at startup become a deployment bottleneck.
+   cover it, or a deploy reuses a build ID across layout changes or finds executable
+   reads at startup a bottleneck.
 
-   Last checked: 2026-12-16, the executable read and hash and Marketplace's cold start,
+   Last checked: 2026-12-16, GNU build ID against whole-image XXH64 and Marketplace's
+   cold start, `93c3736d8e` against `0d44ea9afb`;
+   2026-12-16, the executable read and hash and Marketplace's cold start,
    `5a474df879` against `5d34fe2454`;
    2026-12-14, repeated document expansions and different child types on
    Rust 1.89.0 and 1.100.1;
@@ -4749,6 +4768,18 @@ rules something out.
     of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
     minimum for every burst.
 
+    Revisited 2026-12-15: with `per_core` and every worker accepting from one socket, HttpArena's
+    `limited-conn` overflowed this queue 5,502 to 13,154 times a round, and `async` 202,266 times
+    in one ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    The queue was not too shallow: its workers could not take from it fast enough, waiting on
+    its lock. With a socket of its own for each worker (from 32 workers, or
+    `App::per_core_sockets(true)`; [Choice 79](#choice-per-core)), each with this depth,
+    `limited-conn` overflowed in none of its rounds and `async` 12 times in one, so the depth
+    stays. With sockets of their own an address has a queue for each worker, so up to this depth
+    times the workers can wait on it, each
+    holding the kernel memory of an established socket; the full-queue memory measured here is
+    for one queue.
+
     Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
@@ -4760,7 +4791,9 @@ rules something out.
     take; the tested full-queue memory cost or delay to established clients is shown to outweigh
     the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
+    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in [Choice 79](#choice-per-core) of
+    `6ab6a7d699` and `62de700fb9` (Linux 7.0,
+    `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
     memory measurements on Linux release builds without PGO, using Corten
@@ -5054,11 +5087,35 @@ rules something out.
     numeric suffix rule. A handler importing the wrong declaration fails when declarations are
     generated, not on a request.
 
+    **What a field costs to write.** For an integer through 64 bits, after any minus sign,
+    one digit costs a comparison and a push at the field. Longer numbers take one call:
+    two digits come from a table of pairs, more from `ascii::digits`, two per division
+    ([#1976 Push a JSON number's one digit where its field is written](https://github.com/corten-run/corten/pull/1976)).
+    For a string the derive inlines `str_body` through its wrapper: test up to eight bytes at
+    a time and append the bytes unchanged if none needs escaping. From 128 bytes the test
+    calls the shared sixteen-byte loop
+    ([#3380 Test long text for a byte to escape sixteen bytes at a time](https://github.com/corten-run/corten/pull/3380)).
+    Only a quote, backslash or control byte takes the cold `escaped` path.
+
+    With `#[inline]` alone the compiler still made 164.5 calls to `str_body` per Marketplace
+    JSON request, about 67.8 instructions in the function itself per call. We trade code
+    size for fewer instructions here, not a measured saving in cycles. Inlining only the
+    append saved 97 instructions for 2,672 more bytes of `.text`; inlining the test up to
+    sixteen bytes saved 1,939 for 10,800 bytes, less saving and more code than inlining
+    the whole short-string path.
+
     Not chosen: the attribute, a synonym; an attribute that derives both directions, which would
     save a type that is read and written one name in its `#[derive(..)]` list
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
-    Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
+    Stands on: measured (Marketplace fixture JSON, release, callgrind, separate baselines:
+    the integer change took 54,378 instructions a request to 53,244 for 118 integers, 48 of
+    one digit, one count of 1,000 after 300; the string change took 45,602 to 43,501
+    (-4.61%), median of three 1,000-request windows after 300, same bytes and 9.008
+    allocations a request. Release `.text` grew by 10,144 bytes in Marketplace (0.25%),
+    14,480 in card-market (0.30%) and 464 in the Request Cost probe; the effect on
+    instruction-cache misses was not measured);
+    platform (the std types' `ToJson` and `FromJson` write and read what serde and
     serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
@@ -5075,7 +5132,8 @@ rules something out.
     over two arguments of the same printed name, with the same net; a derived `ToJson` writes a
     tool output's schema and its bytes, and a derived `FromJson` a tool input's schema and what it
     reads); platform (Rust 1.89's `TypeId::of` requires `'static`; `typeid` 1.0.3 returns the
-    compiler identity without that bound); value (one declaration per direction, Values 4, 5 and 6).
+    compiler identity without that bound); value (fewer instructions and one declaration per
+    direction, Values 1, 4, 5 and 6).
 
     Revisit when: an example app needs, because the derives refuse its type, a hand-written `ToJson`
     with a `ToJsonSchema` beside it or a `Deserialize` with the opt-in `impl FromJson for T {}`
@@ -5083,7 +5141,9 @@ rules something out.
     serde's `Serialize` or `Deserialize` again, or serde or serde_json changes how it writes or
     reads one of the std types Corten writes or reads itself (the `json` tests that compare them
     fail). Drop `typeid` when the standard library can identify types with non-static lifetimes at
-    the supported Rust floor.
+    the supported Rust floor. Recheck the string trade when a compiler inlines the same path
+    without `always`, or a measured workload shows more instruction-cache misses or a larger
+    share of `.text` growth from inlining it.
 
     Last checked: 2026-11-09, the derives and the agent endpoint's bounds, inputs and outputs, at
     `7965aeab`, the bounds' last change; 2026-11-10, no such impl in `examples/`, at `7197604f`;
@@ -5098,7 +5158,11 @@ rules something out.
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
     `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
     2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
-    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`, and again on 2026-12-16 at
+    `6d8947857a`; 2026-11-22, integer counts on `52b25c556` and `6b1442504`; 2026-12-16, string
+    counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
+    (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
+    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0).
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -13821,16 +13885,33 @@ rules something out.
     side closed.
 
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
-    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
-    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    complete answers behind a half-close (the ninth class); narrowly proved answers after
-    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
+    (simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
+    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel,
+    which no run may now contain; complete answers behind a half-close (the ninth class);
+    narrowly proved answers after hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. Where a class uses captured input,
     it checks the bytes accepted by that transport's pipe, not what the server had already parsed
     or what only the other pipe took. The delayed 400 instead checks the planned stream. The
     unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
-    replay requirements and feature-specific pins belong to the judge.
+    replay requirements and pins belong to the judge.
+
+    The test reference is hyper 1.13.1. It refuses a bare LF among a chunked body's trailers at
+    the byte where Corten's connection does. [RFC 9112 section 7.1.2](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.2)
+    ends each trailer field line with CRLF, and [section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2)
+    only lets a recipient take a lone LF for a line end; hyper 1.12.0 took it for a byte of a
+    trailer instead, and read on through the next request. That difference, the gate's second
+    class under hyper 1.12.0, is off the list, and its number is not reused. Hyper 1.13.1 also
+    cancels an upgrade it holds when it writes a final answer that is not the switch (not a
+    `101`, nor a 2xx to a `CONNECT`), so it sends a parser refusal behind an unused `Upgrade`
+    or a refused tunnel whole: the fourth class and the replays that held a cut refusal fell to
+    zero at the canonical seed and the nine others, the two feature sets now list the same
+    totals, and the gate fails on any of them; the code that judged a cut refusal is left in place,
+    and no passing run reaches it. Hyper
+    no longer echoes a request's `close` into a `101`, which Corten's never did
+    ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6): `close` ends
+    HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long
+    runs send was answered differently.
 
     **Request transfer codings.** Revisited for
     [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
@@ -13897,8 +13978,9 @@ rules something out.
       to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
     - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
       class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
-    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
-      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+    - **Cut refusals after an unused Upgrade** (under hyper 1.12.0; 1.13.1 sends these
+      refusals whole, so they list with no replay). At 15791, 80187 and 235475 hyper's cut was
+      the first 64 bytes of its 431; Corten now sends a full 400. These move from
       the cut-refusal class to the head-limit class. Widening the pipe for replay also
       changed hyper's status to 400. Sending the same bytes in pieces no larger than the
       original pipe, with room for the full reply, recovers its 431. Both original and replay
@@ -13948,8 +14030,10 @@ rules something out.
     **Gate limits.** Generated streams do not cover all framing compositions, splits, head
     limits, long bodies, failed or malformed app responses, body-bearing committed switches or
     arbitrary switched traffic. The generator restricts bodies over small pipes to handlers
-    that read them, without random edits to those streams, because hyper 1.12.0 can misorder
-    or stall a reply behind an unread body there. It compares the wire, not every dispatch or
+    that read them, without random edits to those streams, because hyper 1.12.0 could misorder
+    or stall a reply behind an unread body there. Hyper 1.13.1 moves a `100 Continue` behind a
+    queued answer but writes its own `400` as 1.12.0 did, and was not run without the
+    restriction. It compares the wire, not every dispatch or
     the trailer map the handler receives, and does not reach the 16-answer batching limit.
     Fixed tests cover those observations and targeted compositions, a bodied switch, larger
     buffers, injected IO errors and close, shutdown and multi-connection boundaries. They
@@ -14313,9 +14397,10 @@ rules something out.
     `gzip` label;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
-    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
-    a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a head with both
+    a `Content-Length` and a `Transfer-Encoding`, which takes the gate's third class off its
+    list; hyper again cuts a refusal behind an upgrade it holds, which the gate now fails on, or
+    the fourth class's judging is taken out; hyper refuses or decodes earlier
     transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
@@ -14363,7 +14448,17 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
+    against 1.12.0's): with the
+    lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
+    answers changed (a bare LF among the trailers, a refusal behind an unused upgrade, a request's
+    `close` on a `101`), and both canonical long runs counted 256,013 streams alike and 1,805
+    listed of 257,818, none failed, with no bare-LF or cut-refusal stream and no replay, alike for
+    both feature sets (hyper 1.12.0's pins were 255,707 and 2,111 with all features, 255,739 and
+    2,079 with the default ones), and with this change at `95bcd11922` both long runs, the nine more seeds (no cut
+    refusal or replay at any), the release suite and Clippy passed on a Linux host with 32 CPUs;
+    2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
     outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
@@ -14478,10 +14573,24 @@ rules something out.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
-    use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
-    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
-    processes nor a listener per worker from an app that serves HTTPS. The connection permit
-    is acquired before accept and can be used on any address. There is one router, kept-answer
+    use the same pool, one loop per available CPU. Each worker registers descriptors for the
+    original listening sockets with its own reactor; the reactor that accepts a TCP stream owns
+    it. This needs neither a port another process can join nor a listener per worker from an
+    app that serves HTTPS. The connection permit is acquired before accept and can be used on
+    any address. With 32 or more workers, or with `App::per_core_sockets(true)` or
+    `Server::per_core_sockets(true)` at any number, each worker instead has a TCP listening
+    socket of its own on each address (`per_core_sockets(false)` keeps one at any number): the
+    first worker registers a copy
+    of the original's descriptor; for each other worker Corten sets `SO_REUSEPORT` on the
+    original and opens a socket on the same address, with its IPv6-only setting and bound
+    device and Corten's backlog (not the original's backlog, `TCP_DEFER_ACCEPT` or
+    `TCP_FASTOPEN`), which joins its group, and the system divides new connections among them
+    by a hash of their addresses. Under `App::max_connections` every worker registers a copy of
+    the one socket even then: a worker waiting with a permit on a queue of its own that stays
+    empty would hold it from connections waiting in another's. If Linux refuses the sockets (an
+    original of another user, a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten closes
+    those it opened, which resets any connection already hashed to them, restores the
+    original's `SO_REUSEPORT`, warns and registers copies. There is one router, kept-answer
     store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
     the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
@@ -14490,8 +14599,11 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker. For each server, a worker yields after at
-    most eight consecutive accepts without waiting, even when the listener is still ready. A wait
+    No request hands its connection to another worker. With sockets of their own, a connection
+    the system gave to a worker's socket waits for that worker: a blocked worker holds about one
+    in N of the new connections for N workers as well as its open ones. For each server, a worker yields after at
+    most eight consecutive accepts without waiting (64 from a socket of its own, where a
+    connection left waiting waits for that worker alone), even when the listener is still ready. A wait
     for a connection permit or an accept resets the count because the worker has already yielded.
     Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
     below the server's configured connection limit, even if the head timeout is disabled.
@@ -14503,7 +14615,34 @@ rules something out.
     the worker and the caller share ownership of the original descriptor so the caller can
     still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
     entries, Corten drops only its own descriptors; a supervisor or replacement server may
-    keep using its copy. During shutdown the caller allows the accept loops the greater of
+    keep using its copy, and every connection still waiting in its queue. With sockets of their
+    own, those Corten opened for the other workers are its own whoever supplied the original,
+    and shutdown or cancellation stops them. Linux resets the connections waiting in a socket
+    that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
+    socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
+    the socket it bound), without waiting, just before it closes that socket, and serves them
+    under the shutdown's drain. Each answers with `Connection: close` and closes after its
+    answer, as one whose request asked to close does, and is told of the shutdown only at the
+    grace, the time a connection with no request is given: until then its step (a TLS handshake)
+    runs and it reads as any connection does, and then a step still running ends and one still
+    silent closes. Told at once, one still in its handshake ended unanswered, and over TLS that
+    was every one of them. Told all together once each had read (`bd30910b44`), one silent
+    client kept the rest on keep-alive answers until the grace. Told each once its client's
+    first byte came (a wrapper around each one's IO), the wrapper made a second copy of the
+    HTTP/1.1 connection code and kept a request pipelined behind a closing answer from the look
+    that keeps a reset from cutting off that answer (`try_close_read`). Told at once but holding
+    for its first request (a flag the connection read), with its step bounded by a wrapper of its own, every connection paid for it, 24
+    instructions a request (callgrind, `get-own`): the connection's wait for shutdown, called
+    from a second step type, was no longer inlined (22), and the flag's type cost 2. Taken
+    connections now share every type with any listener's. One that arrives between the
+    taking and the close is reset, and cancellation resets all of them. With one socket shared
+    by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
+    its connections. A supervisor or a replacement server gets only those
+    waiting in the original, which keeps `SO_REUSEPORT`. Sockets of their own also let another
+    socket of the same user that sets `SO_REUSEPORT` bind the address and take some of its
+    connections; Linux refuses one without it or of another user, and `serve`'s own sockets
+    bind before they set it, so a second copy of the app is still refused the port.
+    During shutdown the caller allows the accept loops the greater of
     App's grace and longest request deadline, or just the standalone server's grace, plus
     100 ms to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
@@ -14585,10 +14724,95 @@ rules something out.
     On turnover the TCP listener polls its single pending accept directly, with the same
     retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
 
+    A socket of its own for each worker reopened this Choice: its condition, turnover rather
+    than active requests limiting throughput, was met on HttpArena's `limited-conn`, where each
+    of 4,096 connections sends ten requests and is reset
+    ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    With every worker holding a copy of one descriptor, 6.5% of the server's sampled cycles were
+    under `inet_csk_accept` (`accept4`), most of it waiting for that socket's lock, and the queue
+    overflowed 5,502 to 13,154 times a round; ntex, with a socket per worker, overflowed none
+    and spent 0.45% there. Sockets of their own
+    served 1,943,393 requests/s against main's 1,810,890 (medians of four interleaved rounds,
+    ranges 1,935,791 to 1,948,764 and 1,785,687 to 1,829,139), at 16.16 against 16.76 server CPU
+    microseconds a request, with no overflow in any round. In profiles of main and of this
+    change, `inet_csk_accept` fell to 0.41% of sampled cycles, spinning on locks from 4.73% to
+    0.47%, and cycles a connection from about 845,000 to 738,000 (`perf stat` on the server's
+    cgroup). The p99 went the other way, 12.0 to 14.4 ms against
+    5.3 to 7.4 ms: the system hashes each connection to a socket, so a worker's share is not
+    even, where a shared queue gave each connection to whichever worker was free. The
+    clock's registration lock, the other cost the arena's code reading named, was not
+    contended (668 `futex` calls in six seconds of 721,368 accepts), and a sharded watch list
+    served 1,810,956 requests/s against main's 1,810,890, so it was not kept. One round each,
+    `baseline` served 2,271,918 against 2,325,535, `async` 1,843,993 against 1,796,057 (its
+    queue overflowed 202,266 times on main and 12 times here), and `connections-1m` held a
+    million connections on both at its fixed rate, its queue overflowing 589 times against
+    164,043. A copy of main's code beside them, built as an arm of its own, served 1,823,252
+    on `limited-conn` and 2,302,810 on `baseline`. On a second droplet, six interleaved rounds
+    each, a build that also skipped the `shutdown` of a connection its client reset served
+    1,937,847 against main's 1,803,985 (ranges 1,929,433 to 1,949,438 and 1,801,770 to
+    1,814,267) at 16.16 against 16.86 microseconds, `baseline` 2,286,442 against 2,289,404 and
+    `async` 1,870,900 against 1,869,611; skipping that `shutdown` alone served 1,800,083, within
+    main's noise, and was not kept. These are measured on droplets of 64
+    vCPUs (32 for the server, 32 for gcannon; Linux 7.0), HttpArena's harness and profiles
+    with the server's CPU set halved, every arm built from the entry against the same Corten
+    commit with its patches. ntex served 1,789,707 to 1,919,138 on `limited-conn` in three
+    rounds on the same kind of droplet.
+
+    Those rounds gave the server half the CPUs. HttpArena gives its server 64 of a 128-thread
+    host, and its run of the entry (Corten `282ab54baa`, `per_core`) served 921,050 requests/s
+    at 6,058% CPU, about 66 µs a request. So the server's CPUs were swept on the same 64-vCPU
+    droplets (EPYC 9555P, no SMT, Linux 7.0), the client on the rest, every build alternated on
+    one droplet with main and ntex on each, rounds of best-of-three 5-second runs. gcannon
+    busy-polls, so its CPUs read 96-100% busy whatever the load; the server's busy CPUs show
+    where it is the bottleneck: through 32 it was (7.9 of 8 to 31.4 of 32 busy), at 48 and 56
+    the 8 to 16 client CPUs were, for every build. So the 48 and 56 points also had a smaller
+    client: they show the CPU one socket costs a request, not the rate a larger client would
+    reach. No host of the [placement kit](../bench/placement/README.md) reaches 32 or more
+    workers (its server has two CPUs), so this sweep is the evidence for that path, and the
+    maintainer accepted it as such
+    ([decision on #3362 Give each per-core worker a listening socket of its own](https://github.com/corten-run/corten/pull/3362#issuecomment-7749827493));
+    the kit's plans for the default path at two workers and for `per_core_sockets(true)` still
+    decide the change. With every worker on one socket, `limited-conn`
+    served within about 3% of sockets of their own with 8 to 24 workers (8: 507,000 to 524,000
+    against 509,000 to 524,000; 16: 960,000 to 1,000,000 against 950,000 to 990,000; 24:
+    1,449,000 against 1,436,000), 7 to 11% less with 32 (1,771,000 to 1,860,000 against
+    1,972,000 to 2,006,000; at 512 connections, 1,551,000 against 1,746,000), and a fifth to a
+    third with 48 or 56 (172,000 against 893,000; 112,000 to 150,000 against 446,000 to
+    463,000), where its
+    workers spent 89 to 117 µs of CPU a request, as in the arena; the arena's pinned revision
+    measured the same as main at every point. ntex, with a socket per worker, matched sockets of
+    their own from 32 workers up. Doubling the clients to 8,192 changed none of this. The p99
+    went the other way below 32: 7 to 21 ms for one socket against 36 to 127 ms with sockets of
+    their own at 4,096 connections (ntex 6 to 32 ms), and 0.9 against 3.2 ms at 512, where
+    nothing overflowed. One socket's p99 at 4,096 leaves out its overflows (136,000 to 175,000
+    a round with 8 or 16 workers), whose clients retry the handshake after a second or more;
+    gcannon times requests, not connects. With sockets of their own, a connection waits in its
+    worker's queue (about 3,750 in all with 8 workers, against at most 350 for ntex) because a
+    worker took eight before letting its connections run. Taking 64 brought the p99 to 50-55 ms
+    with 8 workers, 11-15 ms with 16 and 5.5-6.3 ms with 32 (eight: 10.9-15.9; ntex 5.3-7.1), at
+    4-7% fewer requests with 8 or 16, about 1% fewer with 32 (1,955,000 to 2,002,000 against
+    1,996,000 to 2,006,000) and none fewer with 56; taking up to 4,096 gave 21-26, 11 and 6.0-6.5
+    ms at 1.5-6% fewer; one at a time was worse than eight. So workers accept from sockets of their own from
+    32 of them, taking up to 64 in a row, and share one socket below that. `baseline`, whose
+    connections stay open, was within 2% either way from 8 to 32 workers; with 56 workers and an
+    8-CPU client it served 686,000 against 835,000 (ntex 703,000), its server mostly idle.
+    Waking one worker for each connection on the shared socket (`EPOLLEXCLUSIVE`) was the
+    alternative that would keep one socket's handoff at every size, but Tokio registers sockets
+    without it, and an inner epoll descriptor given the flag and registered with Tokio woke all
+    16 of 16 waiters for one connection, as plain registration does, where 16 threads each
+    blocked in their own epoll woke one (Linux 7.0): the flag takes effect only for a thread
+    waiting in that epoll itself.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
-    not a database workload or an Internet latency result); platform (on a Tokio current-thread
+    not a database workload or an Internet latency result; the crossover at 32 workers is one
+    CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
+    reaches it; the maintainer accepted that sweep); platform (on a Tokio current-thread
     runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
-    elsewhere keeps its reactor); reasoned (dividing a database pool among workers can strand
+    elsewhere keeps its reactor; Linux `SO_REUSEPORT` picks a group's socket for a connection by
+    a hash of its addresses, not by which socket's worker is free, admits to the group only
+    sockets of the same user that all set it, and resets the connections waiting in a socket
+    that closes unless `net.ipv4.tcp_migrate_req` is 1; `EPOLLEXCLUSIVE` wakes one waiter only
+    among threads waiting in the epoll that registered it, and Tokio does not set it); reasoned (dividing a database pool among workers can strand
     idle slots, and many requests behind a few connections do not use all workers); value
     (leave the default safe for apps that do not choose those costs).
 
@@ -14596,12 +14820,54 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    requests, limits throughput with this setting. Revisit the crossover at 32 workers when it is
+    measured on another CPU, kernel or load, or a deploy loses more to the uneven share the hash
+    gives each worker or to the new connections a blocked worker holds than it gains in
+    turnover; revisit sockets of their own altogether if Tokio (or a reactor of Corten's) can
+    register the shared socket with `EPOLLEXCLUSIVE`, which would remove the shared socket's
+    wake-ups without moving connections into per-worker queues, or if a connection limit is
+    shown to need them too. Revisit the 64-accept turn if a load shows it delaying a worker's
+    open connections. Revisit the accept batch when a matched
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    Last checked: 2026-12-15, on the code of `c7b4089d50`,
+    `per_core_sockets_answer_a_taken_connection_whose_next_request_comes_as_it_closes` (it fails
+    when the close reads through the runtime rather than looking at the socket). At
+    `c7b4089d50`, `per_core_sockets_close_a_silent_taken_connection_at_the_grace` and
+    `per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it` (they fail without
+    the tell at the grace, without `closes`, and told at once), local kit counts against
+    `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own` +3
+    instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
+    7,637,936 (+65,256, +0.9%).
+    2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
+    nothing is closed at the grace while the others taken with it, asking once or twice in one
+    write, are answered at once with `Connection: close` and no reset (they fail without the
+    grace, without the hold, and the single request's without telling from the start), and
+    card-market's stripped release binary: 7,723,192 bytes against 7,637,936 at `5d34fe2454` (+85,256, +1.1%), where the wrapper around each taken connection's IO had made it +148,968.
+    2026-12-15, at `40ed27d875`, the test that a taken connection that sends nothing is closed
+    at the grace while the others taken with it are answered at once with `Connection: close`
+    (it failed with the earlier tell of all of them together, without the grace and without the
+    first read's waiting turn).
+    2026-12-15, at `bd30910b44`, the tests that connections taken from the workers' sockets at
+    shutdown get a handshake-like step and their request answered (they were reset when told two
+    yields after being taken), that `serve`'s own socket is emptied too (it fails without), that
+    a worker takes 64 ready connections in a row from a queue of its own and eight otherwise,
+    and that `serve_per_core` gives 32 workers sockets of their own and 31 one.
+    2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`), HttpArena's pinned
+    revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8, 64 and 4,096 accepts
+    a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and, at `bced7e8ca7`, the
+    tests that the worker count chooses the sockets unless the app does, that connections
+    waiting in a worker's socket at shutdown are answered (the test fails without emptying the
+    sockets) while those in a supplied listener stay for its supervisor, and that the extra
+    sockets copy the bound device and the IPv6-only setting.
+    2026-12-15, the sockets of their own on HttpArena's `limited-conn`, `baseline`, `async` and
+    `connections-1m` against Corten `6ab6a7d699` with and without the change (above), and the
+    Linux tests that each of two workers is given connections, that a second server is refused
+    the address, that every socket stops listening at shutdown and that a supplied socket goes on
+    taking connections after it.
+    2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.

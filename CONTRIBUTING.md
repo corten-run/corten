@@ -92,11 +92,10 @@ exactly (`=`) keeps its pin, and any other divergence is named in the pull reque
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
-Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
-Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
-remain warnings: setting them to `deny` in the manifests would introduce warnings on the
-supported Rust floor, and `-D warnings` here applies to rustc and Clippy, not Cargo.
-Revisit `deny` when the Rust floor reaches 1.100.
+CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
+so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
+fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
+`unused_dependencies` lint does not cover dev-dependencies.
 
 ## Checks
 
@@ -248,7 +247,7 @@ on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -374,10 +373,10 @@ connection reports the seed, stream counts and listed-difference totals from its
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
-feature sets. Behind an unused `Upgrade` hyper drops the part of
-a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured in a Linux container held
-to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
+feature sets. Since hyper 1.13.1 the two builds list the same totals: hyper 1.12.0 dropped the
+part of a refusal it had not flushed behind an unused `Upgrade`, and `compress` changed the
+bytes of the answers before it. The current totals were measured for both builds on a Linux host
+with 32 CPUs, and are checked again in this job on its hosted runner. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
@@ -821,8 +820,9 @@ establish a general ranking.
          for the exact base and the checked candidate tree. Pull request CI checks the
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
-         is unavailable, run locally on x86-64 Linux:
-         `cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
+         is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
+         (its summary names them):
+         `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
@@ -920,7 +920,9 @@ establish a general ranking.
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
       the counted way applies, which the review accepts. To get the hosted table, native syscall
       totals and requested and usable allocator bytes for the description, run
-      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with an authenticated GitHub CLI.
+      It reads the latest attempt by default and lists commands for the run's other attempts.
+      Give an attempt number to read that attempt instead.
       It prints the table whether it passed or missed and appends both reports from the same
       attempt, without editing the PR. It checks each against the checksum of the runner's
       summary file before GitHub processes it for display. A mismatch stops the record.
@@ -929,7 +931,7 @@ establish a general ranking.
       actually checked out, not from the potentially older base on the run's PR link.
       For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
-      If there are multiple runs or attempts, report them individually rather than picking one.
+      Report each run and attempt separately.
       No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the

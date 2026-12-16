@@ -1685,10 +1685,19 @@ pub(crate) struct Shared {
     pub kept: Option<crate::kept::Answers>,
 }
 
+// Keep the source as well as all 64 bits: a build ID is not an executable
+// even if the two digests happen to be identical.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Build {
+    Image(u64),
+    #[cfg(target_os = "linux")]
+    GnuId(u64),
+}
+
 // A Rust-only layout change need not move the document or change any asset.
 // Read the running image once, not once per App or on the navigation path.
-fn application_build() -> Option<u64> {
-    static BUILD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+fn application_build() -> Option<Build> {
+    static BUILD: std::sync::OnceLock<Option<Build>> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
         let build = executable_hash();
         if build.is_none() {
@@ -1703,14 +1712,106 @@ fn application_build() -> Option<u64> {
     })
 }
 
-fn executable_hash() -> Option<u64> {
+fn executable_hash() -> Option<Build> {
     // On Linux the link still opens this process's image after a replacement.
     #[cfg(target_os = "linux")]
     let file = std::fs::File::open("/proc/self/exe").ok()?;
     #[cfg(not(target_os = "linux"))]
     let file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
     let len = file.metadata().ok()?.len();
-    hash_executable(file, len)
+    #[cfg(target_os = "linux")]
+    return linux_build(file, len);
+    #[cfg(not(target_os = "linux"))]
+    hash_executable(file, len).map(Build::Image)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_build(mut image: impl std::io::Read + std::io::Seek, len: u64) -> Option<Build> {
+    if let Some(hash) = gnu_build_id(&mut image, len) {
+        return Some(Build::GnuId(hash));
+    }
+    image.rewind().ok()?;
+    hash_executable(image, len).map(Build::Image)
+}
+
+// Only the program headers and PT_NOTE records matter. Section headers can be stripped.
+// Read fixed-size fields and stream the descriptor: no allocation sized by an ELF offset.
+#[cfg(target_os = "linux")]
+fn gnu_build_id(image: &mut (impl std::io::Read + std::io::Seek), len: u64) -> Option<u64> {
+    use std::io::SeekFrom;
+
+    let mut header = [0; 64];
+    image.read_exact(&mut header).ok()?;
+    if &header[..4] != b"\x7fELF" || header[5..7] != [1, 1] || header[20..24] != 1u32.to_le_bytes() {
+        return None;
+    }
+    // ELF32 and ELF64 put the same fields at different offsets and widths.
+    let (size, stride, at) = match header[4] {
+        1 => (52, 32, 40),
+        2 => (64, 56, 52),
+        _ => return None,
+    };
+    let word = |bytes: &[u8], elf32: usize, elf64: usize| {
+        Some(if header[4] == 1 {
+            u64::from(u32::from_le_bytes(*bytes.get(elf32..)?.first_chunk()?))
+        } else {
+            u64::from_le_bytes(*bytes.get(elf64..)?.first_chunk()?)
+        })
+    };
+    let table = word(&header, 28, 32)?; // e_phoff
+    let field = |i: usize| u16::from_le_bytes([header[i], header[i + 1]]);
+    let count = field(at + 4);
+    if field(at) != size || field(at + 2) != stride || count == u16::MAX || table < u64::from(size) || table % 4 != 0 {
+        return None;
+    }
+    let bytes = usize::from(count) * usize::from(stride);
+    if table.checked_add(bytes as u64)? > len {
+        return None;
+    }
+    image.seek(SeekFrom::Start(table)).ok()?;
+    let mut programs = vec![0; bytes];
+    image.read_exact(&mut programs).ok()?;
+    let mut found = None;
+    for program in programs.chunks_exact(usize::from(stride)) {
+        if program[..4] != 4u32.to_le_bytes() {
+            continue; // Not PT_NOTE.
+        }
+        let mut pos = word(program, 4, 8)?; // p_offset
+        let bytes = word(program, 16, 32)?; // p_filesz
+        let limit = pos.checked_add(bytes)?;
+        if limit > len || pos % 4 != 0 {
+            return None;
+        }
+        while pos < limit {
+            let name = pos.checked_add(12)?;
+            if name > limit {
+                return None;
+            }
+            image.seek(SeekFrom::Start(pos)).ok()?;
+            let mut note = [0; 12];
+            image.read_exact(&mut note).ok()?;
+            let namesz = u64::from(u32::from_le_bytes(note[..4].try_into().ok()?));
+            let descsz = u64::from(u32::from_le_bytes(note[4..8].try_into().ok()?));
+            // Pads to 4 as GNU ID notes are; an 8-aligned segment with an odd-sized
+            // descriptor loses step and falls back to the whole image, never a wrong ID.
+            let desc = name.checked_add(namesz.next_multiple_of(4))?;
+            pos = desc.checked_add(descsz.next_multiple_of(4))?;
+            if pos > limit {
+                return None;
+            }
+            if namesz == 4 && note[8..] == 3u32.to_le_bytes() {
+                let mut owner = [0; 4];
+                image.read_exact(&mut owner).ok()?;
+                if &owner == b"GNU\0" {
+                    if descsz == 0 || found.is_some() {
+                        return None;
+                    }
+                    found = Some(hash_executable(&mut *image, descsz)?);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// How much of the executable [`hash_executable`] reads at a time: a whole number of
@@ -1794,11 +1895,11 @@ impl Shared {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_build(build: Option<u64>) -> Self {
+    pub(crate) fn for_build(build: Option<Build>) -> Self {
         Self::with_build(error_page_fn(default_error_page, ()), None, String::new(), build)
     }
 
-    fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
+    fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<Build>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
         let handlers_scripts_dir = assets
             .as_ref()
@@ -1806,10 +1907,15 @@ impl Shared {
         // The scripts' links to Corten's modules are in their own text, so in the assets' version,
         // which `scripts_dir` carries; the runtime's URL is its version.
         let mut hasher = std::hash::DefaultHasher::new();
-        // No discriminator or substitute value: replicas that cannot read
-        // their executable must still agree on the pre-build key.
-        if let Some(build) = build {
-            build.hash(&mut hasher);
+        // Preserve the whole-image and unreadable keys exactly.
+        match build {
+            #[cfg(target_os = "linux")]
+            Some(Build::GnuId(hash)) => {
+                b"GNU build ID".hash(&mut hasher);
+                hash.hash(&mut hasher);
+            }
+            Some(Build::Image(hash)) => hash.hash(&mut hasher),
+            None => {}
         }
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);

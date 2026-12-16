@@ -1354,7 +1354,7 @@ fn poll_sent(request: Vec<u8>, answer: impl Fn(Request<Body>, Arc<AtomicUsize>) 
             }
         })
     };
-    let config = crate::app::OwnHttp1 { head: HEAD_LIMIT, clock: false, ahead: 1 };
+    let config = crate::app::OwnHttp1 { head: HEAD_LIMIT, clock: false, ahead: 1, closes: false };
     let closing = std::sync::atomic::AtomicBool::new(false);
     let mut serving = std::pin::pin!(crate::h1::serve(Arrived::new(request, &reply), service, config, None, false, &closing));
     let woken = Arc::new(Woken(AtomicUsize::new(0)));

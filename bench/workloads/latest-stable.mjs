@@ -55,7 +55,8 @@ const reviewedRegistry = Object.freeze({
   "react-dom": ["19.3.1", "2d72d7d33a8b0fea5614e1b415d06470877efa8eebbdf638cee04e5b83c2c7a5"],
   "remix": ["3.4.0", "780d6858ff8b09575c82c95e79c5a7d82c2d1cee4f4dbeed97e9f95cfe039075"],
   "solid-js": ["2.0.5", "161043dd62a01d68d4648b20da3f20ec73956ccb83edf708c525e47d9a743e5d"],
-  "svelte": ["5.61.0", "71d9bf597dc015ad09f03e370734bb00361e879e2916b552979bcbda661a73b2"],
+  // Svelte alone was rechecked after the batch above. Bind its exact response time.
+  "svelte": ["5.61.1", "6d2f4e1337d78f6baa93a5754f5d9c4763c9bd99d2432738bde7b218bdbd0f8b", "2026-12-16T14:19:37.986Z"],
   "vue": ["3.5.47", "0406e8424a13508ada65f8fddda83eec9291f2026120aec46c8cc726d5f22990"],
   "@vue/compiler-sfc": ["3.5.47", "9f7f171771a7393e2ad5f8a22df12bb3eb826ff5ba21cf2aff96dae27358686b"],
   "@babel/parser": ["8.1.7", "f28d0d823c1f6a05e99b9adebb0ac89bdc22822382d59f1abb00031b99795cca"],
@@ -70,11 +71,11 @@ const privateEsbuild = Object.freeze({
   integrity: "sha512-HyNQImnsOC7X9PMNaCIeAm4ISCQXs5a5YasTXVliKv4uuBo1dKrG0A+uQS8M5eXjVMnLg3WgXaKvprHlFJQffw==",
   dependencySha256: "6ddacbd6815df6ddbaff1acb08c11e0533693e7aa81735a18b1f40a679cce1af",
 });
-// Preserve the reviewed 5.60.2 archive and dependency maps while the observed
+// Preserve the reviewed 5.61.0 archive and dependency maps while the observed
 // Svelte release is less than three days old.
 const heldSvelte = Object.freeze({
-  version: "5.60.2", resolved: "https://registry.npmjs.org/svelte/-/svelte-5.60.2.tgz",
-  integrity: "sha512-AlsscDbX17QNh1MV4ZO/7a8XpjDrWTDX8Wv3QjHzFATvC7NL+z/PRvu0poBAkVZe8dvpvieGBqcJio7aopkh0A==",
+  version: "5.61.0", resolved: "https://registry.npmjs.org/svelte/-/svelte-5.61.0.tgz",
+  integrity: "sha512-XRrFBqxmxrG3E/XYjxjq0fplc+fjIS//mR6+3jJqybxWoClOMQ+zmByv/j1nY5oLwLfTvZCzBjbMCDLq5wdNUA==",
   dependencySha256: "ae8b83b97149c0af9fef200a89eef3a09c6d5f17d34efd6581a0377fa76719da",
 });
 // From the prior reviewed registry responses. These locks do not follow the
@@ -126,13 +127,14 @@ export function evaluateLatestStable(input = {}) {
       && canonical(Object.keys(registry).sort()) === canonical(["schema", "observedAt", "packages"].sort())
       && canonical(Object.keys(registry.packages).sort()) === canonical(Object.keys(reviewedRegistry).sort()), "policy:unreviewed-observations");
     const observations = {};
-    for (const [name, [version, identity]] of Object.entries(reviewedRegistry)) {
+    for (const [name, [version, identity, recheckedAt]] of Object.entries(reviewedRegistry)) {
       const response = registry.packages[name];
       need(response && canonical(Object.keys(response).sort()) === canonical(["url", "observedAt", "status", "bytes", "sha256", "raw"].sort()), "policy:invalid-registry-response");
       const bytes = Buffer.from(response.raw ?? "");
       need(response.status === 200 && response.url === `https://registry.npmjs.org/${encodeURIComponent(name)}/latest`
-        && Number.isFinite(Date.parse(response.observedAt)) && Date.parse(response.observedAt) <= Date.parse(observedAt)
-        && Date.parse(response.observedAt) >= Date.parse(observedAt) - 2000
+        && (recheckedAt ? response.observedAt === recheckedAt
+          : typeof response.observedAt === "string" && Number.isFinite(Date.parse(response.observedAt)) && Date.parse(response.observedAt) <= Date.parse(observedAt)
+            && Date.parse(response.observedAt) >= Date.parse(observedAt) - 2000)
         && response.bytes === bytes.length && response.sha256 === identity && sha256(bytes) === identity, "policy:registry-response-identity-mismatch");
       const metadata = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
       need(metadata.name === name && metadata.version === version && /^\d+\.\d+\.\d+$/.test(metadata.version), "policy:registry-version-mismatch");
@@ -155,7 +157,8 @@ export function evaluateLatestStable(input = {}) {
     need(groupNames.includes(input.group), "group:unknown");
     result.checkedOn = record.checkedOn;
     result.observation = { observedAt, packages: Object.fromEntries(Object.entries(observations).map(([name, value]) =>
-      [name, { version: value.version, peers: value.peerDependencies ?? {},
+      [name, { version: value.version, peers: value.peerDependencies ?? {}, // Each response's own validated time: a recheck's bound time, else within the batch's two seconds.
+        observedAt: (registry.packages[name] ?? record.solid2).observedAt,
         source: (registry.packages[name] ?? record.solid2).url, sha256: (registry.packages[name] ?? record.solid2).sha256 }])) };
     if (input.group !== "client-heavy") return { ...result, schema: latestStableSchema, valid: true, status: "not-applicable", groupComparisonEligible: null };
     const manifest = read("manifest"), lock = read("lockfile"), tooling = read("toolingManifest"), toolingLock = read("toolingLockfile");
