@@ -11678,8 +11678,8 @@ rules something out.
     from change spreads as well as the A/A's (#3360's relink counts as the first pair: it
     measured link order alone, a change spread of 3.02%, 2.98% without each seed's own noise,
     which with each class's pad spread added, sqrt(s_K² + 2.98²), is 3.61%, 3.84% and 4.29%,
-    above every class's combined spread, and #3360's own reading under this kit can be the
-    second); LLD changes the order
+    above every class's combined spread; the second must be a pair other than #3360's, so that
+    it is independent of the first); LLD changes the order
     `--shuffle-sections` gives a seed (a placement laid again is then not the plan's) or stops
     keeping an ordering file's sections ahead of shuffled ones (the layout check failing); or a
     side a pull request needs read has code aligned beyond 16 bytes often enough that the

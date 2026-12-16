@@ -223,9 +223,18 @@ test("a plan 2 takes only a fixed class; a plan 1 with one is refused on a base 
   assert.doesNotMatch(planOneProblem(late, { replay: true }), /"plan": 2/);
   // A tree that lists the kit's plan.mjs whose file git cannot read (a partial clone that cannot
   // fetch it) is refused, not read as a base without plan 2; a base without the file stands.
-  const repo = join(tmp, "partial"), g = (...a) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  // The repository is kept from the user's and the system's git config (signing, hooks, object
+  // format), and every git step must succeed.
+  const repo = join(tmp, "partial"), noConfig = join(tmp, "empty.gitconfig");
+  writeFileSync(noConfig, "");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: noConfig, GIT_CONFIG_NOSYSTEM: "1" };
+  const g = (...a) => {
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+    return r;
+  };
   mkdirSync(join(repo, "bench", "placement"), { recursive: true });
-  g("init", "-q");
+  g("init", "-q", "--object-format=sha1");
   writeFileSync(join(repo, "README.md"), "no kit\n");
   g("add", "README.md");
   g("commit", "-q", "-m", "no kit");
@@ -237,7 +246,9 @@ test("a plan 2 takes only a fixed class; a plan 1 with one is refused on a base 
   has([planOneProblem({ ...late, base: kit }, { repo }) ?? ""], 'a new plan is "plan": 2');
   assert.equal(planOneProblem({ ...late, base: old }, { repo }), null);
   const blob = g("rev-parse", `${kit}:bench/placement/plan.mjs`).stdout.trim();
-  rmSync(join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+  const loose = join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2));
+  assert.ok(existsSync(loose), "the kit's plan.mjs is a loose object to remove");
+  rmSync(loose);
   has([planOneProblem({ ...late, base: kit }, { repo }) ?? ""], "cannot read its base");
   // The standing trend's plans are plan 1 of "pilot" or numbers, on a release that will hold plan 2.
   assert.equal(planOneProblem({ ...EXAMPLE, base: head }), null);
