@@ -1,7 +1,7 @@
 import { isIPv6 } from "node:net";
 
 // Change the version when the public selection or screen changes.
-export const version = "placement-trend/1";
+export const version = "placement-trend/2";
 
 export const outside = /\/work\/|\.(?:body|headers|raw-headers|map(?:\.gz)?|perf\.tools\.log)$|\/(?:serve-[^/]+\.log|raw-[^/]+\.log|counts-[^/]+\.csv)$/;
 export const target = /^run\/(?:previous-head\/)?[^/]+\/target-[^/]+\//;
@@ -9,6 +9,16 @@ export const compiled = /\/bin\/(?:head|base)(?:-p\d+)?$|\.o$/;
 export const library = /\.rlib$/;
 export const wrapper = /^(?:drive\.(?:out|sh|log)|fetch\.out|status|trend-README\.md)$/;
 export const receipt = /^(?:run\/|(?:run|setup)\.(?:out|exit)$|(?:started|ended)\.utc$|(?:refs|host)\.txt$)/;
+// The names the kit writes under run/. Anything else there, such as an operator's note, refuses.
+export const receiptName = new RegExp("^(?:" + [
+  "(?:A|A-again|B)\\.(?:body|headers|raw-headers)", "start-\\d+\\.(?:body|raw-headers)",
+  "(?:bodies|confirmed|diff|verdicts?|starts|expect-\\w+|placement|order|schedule|headers|declared|built-for|host-id|host|inputs-check|kit-sha256|sha256|(?:lock|refuse)-(?:base|head)|(?:base|head)-p\\d+|bodies-\\w+)\\.txt",
+  "(?:handoff|check|plan|mask|resolved|args|(?:record|link)-(?:base|head)|report)\\.json", "counts-\\w+\\.csv",
+  "(?:raw-\\w+|serve-[AB]|progress|run|verify|build-(?:base|head)|(?:base|head)-p\\d+|turn-w?\\d+-(?:base|head)\\.perf\\.tools)\\.log",
+  "[\\w-]+-(?:answers|build|plan|run)\\.out", "build-(?:base|head)\\.env", "(?:base|head)\\.map(?:\\.gz)?",
+  "(?:build-env|resolved)\\.sh", "request\\.lua", "inputs\\.sha256", "counts\\.perf", "report\\.(?:err|md)", "run-id",
+  "row\\.md", "server-env\\.txt", "Cargo\\.(?:toml|lock)", "main\\.rs", "cc", "pad\\d*-\\d+\\.s",
+].join("|") + ")$");
 export const probe = /\/probe\/src\/main\.rs$/;
 
 // Never edit answers, plans, report inputs or exported source to make them pass.
@@ -31,19 +41,38 @@ const replacements = [
 
 const refused = [
   ["address", /(?:\d{1,3}\.){3}\d{1,3}/],
-  ["local path", /\/(?:home|root|tmp|var|opt|srv|Users|sys|private|mnt|checkout)\/|\b[A-Za-z]:[\\/]/],
+  ["local path", /\/(?:home|root|tmp|var|opt|srv|Users|sys|private|mnt|checkout)(?=[/"'`])|%2[Ff](?:home|root|tmp|Users)\b|\b[A-Za-z]:[\\/]/],
   ["account or host", /\bruns as \w+|[\w.-]@[\w.-]+\.[a-z]{2,}\b|\.(?:internal|local|lan)\b/i],
   ["mirror", /\bmirrors?[-.:=]|\.mirrors?\.|\b(?:deb\.debian\.org|security\.debian\.org)\b/i],
 ];
 const receiptOnly = [
   ["network path", /\\\\[\w.-]+\\[\w.-]/],
   ["system path", /\/(?:usr|etc)\//],
-  ["account or host", /\b(?:hostname|username|user|account|login|host)["']?\s*[:=]\s*["']?(?!x86_64-unknown-linux-gnu\b)[\w.-]+|[\w.-]@[\w.-]/i],
+  ["account or host", /(?<![a-z\d])(?:hostname|username|user|account|login|logname|host)["']?\s*[:=]\s*["']?(?!x86_64-unknown-linux-gnu\b)[\w.-]+|[\w.-]@[\w.-]/i],
+  ["credential", /(?<![a-z\d])(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key))["']?\s*[:=]\s*["']?[^\s"',}]|\bauthorization\s*:|\bbearer\s+\S/i],
+  ["hardware address", /(?<![\w:])[\da-f]{2}(?::[\da-f]{2}){5}(?![\w:])/i],
 ];
 
+// Every colon-bounded piece of a hex and colon run, so a colon or a run before or after
+// an address cannot hide it ("<v6>: refused", "::<v6>").
+function hasIPv6(run) {
+  const cuts = [0];
+  for (let i = 0; i < run.length; i++) if (run[i] === ":") cuts.push(i, i + 1);
+  cuts.push(run.length);
+  for (const start of cuts) for (const end of cuts) {
+    // The longest address without an IPv4 tail has 39 characters.
+    if (end - start < 2 || end - start > 39) continue;
+    const piece = run.slice(start, end);
+    if (piece !== "::" && isIPv6(piece)) return true;
+  }
+  return false;
+}
+
 export function check(text, source = false) {
-  for (const [token] of text.matchAll(/(?<![\w:>])[\da-f]{0,4}:[\da-f:]{1,38}(?![\w:])/gi)) {
-    if (token !== "::" && isIPv6(token)) throw Error("unscreened IPv6 address");
+  for (const { 0: run, index } of text.matchAll(/(?<![\w:])[\da-f:]*:[\da-f:]*(?![\w:])/gi)) {
+    // A Rust path after a generic, as in `<T>::add`, is not an address; a bare `::<hex>` names no host.
+    if (text[index - 1] === ">" && /^::[a-f\d]{1,4}$/i.test(run)) continue;
+    if (run.length > 1 && hasIPv6(run)) throw Error("unscreened IPv6 address");
   }
   for (const [reason, pattern] of source ? refused : [...refused, ...receiptOnly]) {
     if (pattern.test(text)) throw Error("unscreened " + reason);
@@ -70,6 +99,8 @@ export function screen(path, text, roots) {
   // A literal invalid import in the token parser's source tests, not a host path.
   check(path.endsWith("/work/crates/corten-macros/src/dtcg.rs") ? text.replaceAll('"C:/t.json"', "") : text,
     path.includes("/work/"));
+  // Whatever the patterns above know, the run's own directories never leave.
+  for (const [root] of roots) if (text.includes(root)) throw Error("unscreened machine-local path");
   return { text, reason: reasons.size ? "privacy: original replaced (" + [...reasons].sort().join("; ") + ")" : null };
 }
 

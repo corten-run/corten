@@ -22,7 +22,7 @@ function setup(t, extra = {}) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [path, data] of Object.entries({
     ...fixture, "run/check-plain/maps/base.map.gz": gzipSync("/root/example/run/map\n"),
-    "run/opaque": Buffer.from([0, 255]), ...extra,
+    "run/plain-pilot/results/run-id": Buffer.from([0, 255]), ...extra,
   })) {
     const file = join(dir, "original", path);
     mkdirSync(dirname(file), { recursive: true });
@@ -58,7 +58,10 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.match(get(git + "setup.out"), /\[mirror removed\]/);
   assert.equal(get(git + "run/plain-pilot/results/host.txt"), "runs as [account removed]\n");
   const omissions = get(git + "omitted.tsv");
-  for (const path of ["drive.sh", "run/opaque", "run/check-plain/work/README.md", "run/check-plain/probe/src/main.rs",
+  // A replacement keeps no original digest that would confirm a guess at what was masked.
+  assert.match(omissions, /\n-\t-\tsetup\.out\tprivacy: original replaced/);
+  assert.ok(!omissions.includes(digest(Buffer.from("Hit:1 https://mirror.example.test/debian\n"))));
+  for (const path of ["drive.sh", "run/plain-pilot/results/run-id", "run/check-plain/work/README.md", "run/check-plain/probe/src/main.rs",
     "run/check-plain/bin/base", "run/check-plain/target-base/"]) {
     assert.ok(omissions.includes("\t" + path + "\t"));
     assert.ok(!present("out/export/" + name + "/" + path));
@@ -75,7 +78,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(paths.length > 10);
   assert.deepEqual(paths, [...paths].sort());
   for (const draft of [git + "README.md", "out/tag-message.txt", "out/release-body.txt"]) assert.ok(get(draft).includes(hash));
-  assert.match(get(git + "README.md"), /placement-trend\/1.*\n/);
+  assert.match(get(git + "README.md"), /placement-trend\/2.*\n/);
   assert.match(get(git + "README.md"), /not read/);
   extract(dir, "out/" + asset);
   const archived = path => readFileSync(join(dir, name, path));
@@ -100,7 +103,10 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(present(git + "README.md"));
 });
 
-for (const value of ["192.0.2.1", "2001:db8::1", "/home/operator/run", "user=operator", "host=private", "mirror.example.test"]) {
+for (const value of ["192.0.2.1", "2001:db8::1", "connect to 2001:db8::1: refused", "<p>2001:db8::1</p>", "[2001:db8::1]:443",
+  "/home/operator/run", "user=operator", "host=private", "LOGNAME=operator", "SUDO_USER=operator", "mirror.example.test",
+  "C:\\Users\\operator", "\\\\server\\share", "operator@example.test", "runs as operator", '"/root"', "%2Fhome%2Foperator",
+  "API_TOKEN=abc", "Authorization: Bearer abc", "02:42:ac:11:00:02"]) {
   test("a retained answer cannot be rewritten: " + value, t => {
     setup(t, { "run/check-plain/compare/answers/B.body": value }).refuse(/unscreened/);
   });
@@ -116,6 +122,31 @@ test("the .local linker suffix is not permission to expose a hostname", t => {
 
 test("an unrecognized operator file does not become a Git receipt", t => {
   setup(t, { "launch.sh": "operator only" }).refuse(/unexpected top-level file/);
+});
+
+test("an unrecognized file under run/ refuses, however plain its text", t => {
+  setup(t, { "run/plain-pilot/notes.txt": "nothing private\n" }).refuse(/unexpected run file/);
+});
+
+test("the run's own directory refuses wherever it is and whatever its top-level name", t => {
+  const env = "CARGO_TARGET_DIR=/data/operator/run/check-plain/target-base\nPLACEMENT_KIT=/data/kit/bench/placement\n";
+  const { refuse } = setup(t, { "run/check-plain/build-base.env": env,
+    "run/plain-pilot/results/report.json": '{"dir":"/data/operator/run/plain-pilot"}\n',
+    "run/check-plain/maps/base.map.gz": gzipSync("/data/operator/run/map\n") });
+  refuse(/unscreened machine-local path/);
+});
+
+test("a source file's Rust path after a generic is not an address", t => {
+  const { run } = setup(t, { "run/check-plain/work/src/lib.rs": "fn f<T>() { Vec::<T>::new(); <T>::a(); }\n" });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a UTF-16 receipt is withheld as opaque, not read as text", t => {
+  const { get, run } = setup(t, { "run/plain-pilot/results/report.md": Buffer.from("\ufeff/home/operator", "utf16le") });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(get("out/git/" + name + "/omitted.tsv"), /\trun\/plain-pilot\/results\/report\.md\topaque binary file\n/);
 });
 
 test("missing, changed, extra and duplicate transfer entries refuse", t => {

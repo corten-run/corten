@@ -94,6 +94,8 @@ function screen(path, bytes, roots) {
     return { reason: "operator wrapper or duplicate page (not part of the run)" + (local ? "; machine-local path" : "") };
   }
   if (!rules.receipt.test(path)) throw Error("unexpected top-level file");
+  if (path.startsWith("run/") && !path.includes("/work/") && !rules.receiptName.test(basename(path)))
+    throw Error("unexpected run file: " + path);
   if (rules.excludedSource.has(path.split("/work/")[1])) return { reason: "privacy: source excluded by 2026-12-14 path" };
   const compressed = path.endsWith(".map.gz");
   const data = compressed ? gunzipSync(bytes) : bytes;
@@ -187,8 +189,10 @@ async function run(input, out, date) {
   for (const path of [...files.keys()].sort()) {
     const { hash, size, packed, omitted } = files.get(path);
     const original = packed && read(path);
+    for (const [root] of roots) if (path.includes(root)) throw Error("unscreened machine-local path in a file name");
     const { reason, bytes } = omitted ? { reason: omitted } : screen(path, original, roots);
-    if (reason) omissions.set(path, [hash, size, path, reason].join("\t"));
+    // A replaced file's original digest would let anyone confirm a guess at what was masked.
+    if (reason) omissions.set(path, [bytes ? "-" : hash, bytes ? "-" : size, path, reason].join("\t"));
     if (bytes) keep(path, bytes, rules.outside.test(path));
   }
   const lines = (map, format) => [...map.keys()].sort().map(path => format(path, map.get(path)) + "\n").join("");
@@ -215,12 +219,15 @@ The [full screened archive](${url}) adds the captures, turn and server logs,
 counter CSVs, linker maps and source exports listed by hash, size and path
 in \`outside.tsv\`. It is not the original host bundle.
 
-\`omitted.tsv\` records omitted originals and screened replacements by original
-digest and size (- means unavailable for a build directory). Wrappers, binaries
-and selected source files are excluded. Local paths, accounts, hosts, mirrors
-and addresses in eligible receipts are masked. After verifying and extracting
-the archive, run \`sha256sum -c files.sha256\` inside \`${name}\`. It checks the
-screened files including \`outside.tsv\`, except this README, \`.gitattributes\`,
+\`omitted.tsv\` records omitted originals by digest and size, and screened
+replacements by path and reason only (- marks a build directory or a replaced
+file, whose original digest would confirm a guess at what was masked). Wrappers,
+binaries and selected source files are excluded. The screen masks the local
+paths, accounts, hosts, mirrors and addresses it has rules for; any other form
+it recognizes stops the export rather than being published.
+
+After verifying and extracting the archive, run \`sha256sum -c files.sha256\`
+inside \`${name}\`. It checks the screened files including \`outside.tsv\`, except this README, \`.gitattributes\`,
 \`omitted.tsv\` and the checksum list itself.
 
 To replay a part, copy its \`results/\`, restore \`probe/src/main.rs\` there from
@@ -244,7 +251,9 @@ From the output directory, after checking the export:
 2. In a clean detached checkout of ${plan.head}, commit only git/${name} at the root as ${name}.
    git tag -a ${tag} -F <output>/tag-message.txt
    git push origin refs/tags/${tag}
-3. Open the row PR with run/row.md from the export.`);
+   Add every file under git/${name} with git add -f, so ignored receipts are kept.
+3. Download the release asset and check its SHA-256 against tag-message.txt.
+4. Open the row PR with run/row.md from the export.`);
 }
 
 try {
