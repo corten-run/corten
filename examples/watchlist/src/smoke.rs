@@ -8,8 +8,9 @@
 //! script reads (`corten/read`), a form whose fields a handler is given as its controls, and view
 //! classes (`corten/views`) whose holes are in a form, past one and a form's whole text, beside
 //! controls named after the members their paths read, a nav whose entry is current at an older
-//! address of its page, one whose entry names an older address holding a raw NUL, and navs whose
-//! entries lead off the site.
+//! address of its page, one whose entry names an older address holding a raw NUL, navs whose
+//! entries lead off the site, and a page that says it loads the handlers runtime, with a page with
+//! a form that loads the whole one.
 use std::sync::OnceLock;
 
 use corten::{
@@ -165,6 +166,29 @@ pub mod url {
     #[route("/smoke/nul/{name}", get = nul_page)]
     pub struct NulPage<'a> {
         pub name: &'a str,
+    }
+
+    /// A page that says `<Corten handlers />`, with a script that imports only `keep` from
+    /// `corten`, so it loads the handlers runtime (`corten::script::Runtime`), and a link and a form
+    /// that work as plain HTML there; `form` draws a page that says `<Corten />`, with a form, and
+    /// `whole` adds a `<corten-live>` drawn by `html!`, which gives the page the whole runtime as it
+    /// renders. `again` adds a component that writes the mark of a
+    /// page to read again itself, and `live` a `<corten-live>` written as raw HTML: neither is seen
+    /// as the page renders, so the handlers runtime hands the page to the whole one. `inline` adds
+    /// an inline module script that imports the handlers runtime by its URL
+    /// (`corten::handlers_path()`), after `<Corten .. />` or, with `first`, before it. A form a
+    /// script copies from a template there posts a submit key the handlers runtime filled, and the
+    /// post answers with this page again, saying `sent`.
+    #[route("/smoke/handlers", get = handlers_page, post = handlers_sent)]
+    #[derive(Default)]
+    pub struct HandlersPage {
+        pub form: Option<bool>,
+        pub whole: Option<bool>,
+        pub again: Option<bool>,
+        pub live: Option<bool>,
+        pub inline: Option<bool>,
+        pub first: Option<bool>,
+        pub sent: Option<bool>,
     }
 }
 
@@ -371,7 +395,159 @@ pub const COMPONENTS: &[corten::Component] = &[
     ScopedPage,
     SharedRefsPage,
     shared_ref_scope::COMPONENT,
+    HandlersOnly,
+    HandlersRow,
+    handlers_twice::COMPONENT,
 ];
+
+#[derive(Id)]
+struct HandlersCountId;
+
+/// What the copied form posts: only its submit key, which a `SubmitKey` refuses empty, so reading
+/// the form is the check.
+#[derive(Fields)]
+#[allow(dead_code)]
+struct HandlersSent {
+    submit: SubmitKey,
+}
+
+/// A count a handler bumped, said to the page around it.
+#[corten::script::event]
+pub struct HandlersBumped {
+    /// The count after the bump.
+    pub n: u32,
+}
+
+/// A row for each bump, made from the view in the page's template.
+#[component(view)]
+pub(crate) fn HandlersRow(n: u32) -> impl Render {
+    html! { <li key={n}>{n}</li> }
+}
+
+script!(mod handlers_twice = "handlers_twice.js");
+
+/// A count a handler keeps (`keep()`), with a row per bump from a view (`corten/views`), a typed
+/// event the page hears (`corten/events`) and a module beside the script, in a document that says
+/// it loads the handlers runtime (unless `whole` draws a live fragment, which gives it the whole
+/// one). Its link and its form work as plain HTML: a whole page load and a document submit. `again`
+/// and `live` add what only the whole runtime acts on, written where the server does not see it.
+#[component(js)]
+pub(crate) fn HandlersOnly(whole: bool, again: bool, live: bool, sent: bool, before: String, after: String) -> impl Document {
+    let count = refs();
+    let sender = refs();
+    let place = refs();
+    let list = refs();
+    let row = refs();
+    let heard = refs();
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"Handlers only"</title>
+                {raw(before.as_str())}
+                <Corten handlers />
+                {raw(after.as_str())}
+                if again {
+                    <ReadsAgain />
+                }
+            </head>
+            <body>
+                <main on:HandlersBumped={js::heard(event, heard)}>
+                    <button type="button" on:click={js::bump(count, list, row)}>"Add"</button>
+                    <output id={HandlersCountId} ref={count}>"0"</output>
+                    <output ref={heard} aria-label="Heard">"0"</output>
+                    <ul ref={list}><HandlersRow n={0} /></ul>
+                    <template ref={row}><HandlersRow n={0} /></template>
+                    <a href={url::HandlersPage { form: Some(false), ..Default::default() }}>"Again"</a>
+                    <form method="get"><button name="form" value="false">"Send"</button></form>
+                    <template ref={sender}>
+                        <form method="post">
+                            {SubmitKey::template_field(HandlersSent::FIELDS.submit)}
+                            <button>"Post the copy"</button>
+                        </form>
+                    </template>
+                    <button type="button" on:click={js::copy(sender, place)}>"Copy the form"</button>
+                    <div ref={place}></div>
+                    if sent {
+                        <p>"Sent"</p>
+                    }
+                    if live {
+                        {raw(LIVE_TRADES)}
+                    }
+                    if whole {
+                        <SeenLive />
+                    }
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// The mark of a page to read again every two seconds, written by hand as `ReadAgain` writes it: a
+/// component's own attribute, which nothing notes as the page renders.
+#[component]
+fn ReadsAgain() -> impl Render {
+    html! { <noscript data-corten-read-again="2"><meta http-equiv="refresh" content="2"></noscript> }
+}
+
+/// The last trade, drawn by `html!`, which the page notes as it renders.
+#[component]
+fn SeenLive() -> impl Render {
+    html! { <corten-live src={crate::app::url::Trades} since={0}><crate::home::LastTrade text="No trades yet." /></corten-live> }
+}
+
+/// The last trade, as raw HTML (`raw`), which nothing reads as the page renders.
+const LIVE_TRADES: &str = r#"<corten-live src="/live/trades" since="0"><p id="last-trade">No trades yet.</p></corten-live>"#;
+
+/// A form, in a document that loads the whole runtime.
+#[component]
+fn WithForm() -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"With a form"</title>
+                <Corten />
+            </head>
+            <body>
+                <main>
+                    <form method="get"><button name="sent" value="1">"Send"</button></form>
+                </main>
+            </body>
+        </html>
+    }
+}
+
+async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> HtmlResult {
+    if page.form.unwrap_or(false) {
+        return req.page(WithForm {});
+    }
+    let on = |flag: Option<bool>| flag.unwrap_or(false);
+    // The other build of the runtime, imported by an inline script under the page's nonce: its
+    // keep() is handed to the page's handlers (`cortenOther`), and it marks the page once its
+    // `ready` resolves.
+    let script = on(page.inline).then(|| {
+        format!(
+            r#"<script type="module" nonce="{}">import {{ keep, ready }} from "{}"; globalThis.cortenOther = {{ keep }}; ready.then(() => document.documentElement.setAttribute("data-other-ready", ""));</script>"#,
+            req.nonce(),
+            corten::handlers_path()
+        )
+    });
+    let (before, after) = if on(page.first) { (script, None) } else { (None, script) };
+    req.page(HandlersOnly {
+        whole: on(page.whole),
+        again: on(page.again),
+        live: on(page.live),
+        sent: on(page.sent),
+        before: before.unwrap_or_default(),
+        after: after.unwrap_or_default(),
+    })
+}
+
+/// The copied form's post: refused (422) when its submit key came empty, else this page again.
+async fn handlers_sent(req: Req, Form(_sent): Form<HandlersSent>) -> HtmlResult {
+    req.redirect(&url::HandlersPage { sent: Some(true), ..Default::default() })
+}
 
 #[derive(Id)]
 struct ScopedReadyId;

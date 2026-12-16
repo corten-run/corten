@@ -249,7 +249,7 @@ pub(crate) fn WatchForm<'a>(others: &'a [(&'static str, &'static str)]) -> impl 
 struct LastTradeId;
 
 #[component]
-fn LastTrade(text: &str) -> impl Patch {
+pub(crate) fn LastTrade(text: &str) -> impl Patch {
     html! { <p id={LastTradeId}>{text}</p> }
 }
 
@@ -449,13 +449,14 @@ mod tests {
             .await
     }
 
-    /// The scripts' rows and the smoke's screen data are checked against these declarations by
-    /// `npm run check`.
+    /// The scripts' rows, the smoke's screen data and the handlers page's view and event are checked
+    /// against these declarations by `npm run check`.
     #[test]
     fn script_types_match_the_server() {
         corten::types::Types::new()
             .add::<Stock>()
             .add::<crate::smoke::Reading>()
+            .components(&[crate::smoke::HandlersOnly, crate::smoke::HandlersRow])
             .sync(concat!(env!("CARGO_MANIFEST_DIR"), "/types/app.d.ts"));
     }
 

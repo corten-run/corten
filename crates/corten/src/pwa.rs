@@ -739,7 +739,10 @@ impl Pwa {
         let list = |items: &[String]| format!("[{}]", items.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(","));
         let imports: Vec<String> = self.imports.iter().map(|src| src.url().into_owned()).collect();
         let mut precache = self.precache.clone();
-        precache.push(crate::runtime_path().to_string());
+        precache.push(crate::runtime_url().to_string());
+        // And the handlers runtime, which a page that says `<Corten handlers />` loads in its place
+        // (`script::Runtime`), so such a page works offline too.
+        precache.push(crate::handlers_path().to_string());
         // The part module beside it (`ReadAgain::now`), so an offline page that waits for a part
         // can still mark its read failed and show its link.
         precache.push(crate::part_path().to_string());
@@ -893,8 +896,8 @@ self.addEventListener("fetch", (event) => {
 mod tests {
     use super::*;
 
-    const ICON: Asset = Asset::__embedded("shop::Static", "icons/192.png");
-    const PUSH: Asset = Asset::__embedded("shop::Static", "sw-push.js");
+    const ICON: Asset = Asset::__embedded(&"shop::Static", "icons/192.png");
+    const PUSH: Asset = Asset::__embedded(&"shop::Static", "sw-push.js");
 
     fn assets() -> Assets {
         let files = ["icons/192.png", "sw-push.js"].map(|f| (f.to_string(), bytes::Bytes::from_static(b"x"))).to_vec();
@@ -1008,7 +1011,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "of admin::Static, and the app's static directory is shop::Static")]
     fn another_apps_screenshot_panics_in_every_build() {
-        let other = Asset::__embedded("admin::Static", "icons/192.png");
+        let other = Asset::__embedded(&"admin::Static", "icons/192.png");
         let _ = Pwa::new(Manifest::new("A", "A").screenshot(Screenshot::new(other, "192x192"))).resolve(Some(&assets()));
     }
 
@@ -1040,7 +1043,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "of admin::Static, and the app's static directory is shop::Static")]
     fn another_apps_file_panics_in_every_build() {
-        let other = Asset::__embedded("admin::Static", "icons/192.png");
+        let other = Asset::__embedded(&"admin::Static", "icons/192.png");
         let _ = Pwa::new(Manifest::new("A", "A").icon(other, "192x192")).resolve(Some(&assets()));
     }
 
@@ -1052,7 +1055,11 @@ mod tests {
         assert!(js.contains(r#"const OFFLINE = "/offline";"#));
         assert!(js.contains(r#"const NETWORK_ONLY = ["/api/"];"#));
         assert!(js.contains(r#"const CACHED = ["/corten/"];"#));
-        assert!(js.contains(&format!(r#"const PRECACHE = ["/assets/v1/a.css","{}""#, crate::runtime_path())));
+        assert!(js.contains(&format!(
+            r#"const PRECACHE = ["/assets/v1/a.css","{}","{}""#,
+            crate::runtime_path(),
+            crate::handlers_path()
+        )));
         assert!(!js.contains("__"), "every placeholder is filled");
         assert!(!js.contains("importScripts"));
         assert_ne!(js, pwa.clone().version("v2").worker_js());
