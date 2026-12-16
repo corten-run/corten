@@ -36,13 +36,22 @@
 #      checked against the unpadded link's (map.mjs check) and its functions as in 4 but for the
 #      shift (layout.mjs --second);
 #   6. no two binaries of one side have the same SHA-256.
+# With a shuffled link order (a fixed PR class named "-shuffled": plan.mjs's LINK_SEEDS, links.mjs),
+# each placement is the captured link with its pad first and -Wl,--shuffle-sections=.text.*=<the
+# pad's link seed>, the same seed for base and head; 4 becomes: the same link run again is
+# byte-identical (the order is the seed's), and the placement holds exactly its side's functions
+# and the pad, the pad first, every function at its unpadded address mod 16 and at most half of
+# the neighbours still in order (layout.mjs --shuffled), each placement's seed in
+# bin/link-orders.txt. A side with a section of .text aligned beyond 16 bytes stops the build
+# before any placement is linked: the second pad is laid last by its place on the link line, which
+# a shuffle does not keep, so this kit lays no shuffled link with a second pad.
 # A refusal (3 or 5) ends with a line "REFUSED: ..." in bin/refused.txt and exit 3: that side
 # does not pass and shows no win, and nothing is turned. 3 refuses before any placement is linked;
 # 5 can only be seen as the placements are linked. Writes bin/, maps/, pads/, capture/,
 # build-<side>.log and build-<side>.env under the work directory, and ends with BUILD-DONE.
 set -eu
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: build.sh <work dir>   (after plan.mjs wrote <work dir>/plan/)" >&2; exit 2; }
-unset PADS_HEAD
+unset PADS_HEAD LINK_SEEDS
 . "$1/plan/resolved.sh"
 B=$WORK/bin; M=$WORK/maps
 fail() { echo "build: $*" >&2; exit 1; }
@@ -113,7 +122,16 @@ build() { # <side> <commit>
 aligned() { node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).aligned.length)' "$B/record-$1.json"; }
 place() { # <side> <pad> (POSIX sh shares variables: this one names its own pl_*)
     pl=$1-p$2
-    if [ "$SECOND" = 0 ]; then
+    if [ -n "${LINK_SEEDS:-}" ]; then
+        pl_seed=$(for pl_s in $LINK_SEEDS; do [ "${pl_s%%:*}" != "$2" ] || echo "${pl_s#*:}"; done)
+        [ -n "$pl_seed" ] || fail "$pl: no link seed for a pad of $2 bytes in LINK_SEEDS"
+        node "$KIT/relink.mjs" "$WORK/capture/$1" "$B/$pl" --pad "$WORK/pads/pad-$2.o" --order "$WORK/pads/order.txt" --shuffle "$pl_seed" || fail "relink failed: $pl, link seed $pl_seed"
+        node "$KIT/relink.mjs" "$WORK/capture/$1" "$B/$pl-again" --pad "$WORK/pads/pad-$2.o" --order "$WORK/pads/order.txt" --shuffle "$pl_seed" || fail "relink failed: $pl again, link seed $pl_seed"
+        cmp -s "$B/$pl" "$B/$pl-again" || fail "$pl: the same link with link seed $pl_seed run again is not byte-identical"
+        rm "$B/$pl-again"
+        node "$KIT/layout.mjs" "$B/$1" "$B/$pl" "$2" --shuffled "$pl_seed" >"$B/layout/$pl.txt" || fail "$pl is not its side's functions in a shuffled order after its pad"
+        echo "$pl $pl_seed" >>"$B/link-orders.txt"
+    elif [ "$SECOND" = 0 ]; then
         node "$KIT/relink.mjs" "$WORK/capture/$1" "$B/$pl" --pad "$WORK/pads/pad-$2.o" --order "$WORK/pads/order.txt" || fail "relink failed: $pl"
         node "$KIT/layout.mjs" "$B/$1" "$B/$pl" "$2" >"$B/layout/$pl.txt" || fail "$pl is not its side's functions moved by its pad"
     else
@@ -141,6 +159,8 @@ for s in $SIDES; do
     echo "$s: $n input sections of .text aligned beyond 16 bytes"
     [ "$n" = 0 ] || SECOND=1
 done
+[ -z "${LINK_SEEDS:-}" ] || [ "$SECOND" = 0 ] || fail "a side has an input section of .text aligned beyond 16 bytes, and this kit lays no shuffled link with a second pad: read this workload with a class of pads alone"
+[ -z "${LINK_SEEDS:-}" ] || { echo "link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)"; : >"$B/link-orders.txt"; }
 [ "$SECOND" = 0 ] || { echo "a second pad in every placement of every side (the fifth point)"; : >"$B/second-pads.txt"; }
 started=$(date +%s)
 for n in $PADS_P $PADS_Q; do place base "$n"; done

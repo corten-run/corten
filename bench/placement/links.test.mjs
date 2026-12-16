@@ -1,0 +1,156 @@
+// The shuffled link order of the "-shuffled" fixed PR classes: link seeds, what the plan resolves,
+// the layout check of a shuffled placement and what the report refuses (links.mjs, README.md,
+// Link order).
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { compare } from "./layout.mjs";
+import { linkSeed, linkSeeds, seedsText, SHUFFLE_GLOB, shuffleArg } from "./links.mjs";
+import { readMap, record } from "./map.mjs";
+import { declaration, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
+import { report } from "./report.mjs";
+import { sides } from "./schedule.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const EXAMPLE = JSON.parse(readFileSync(join(here, "example", "plan.json"), "utf8"));
+const tmp = mkdtempSync(join(tmpdir(), "placement-links-"));
+after(() => rmSync(tmp, { recursive: true, force: true }));
+const has = (why, word) => assert.ok(why.some((w) => w.includes(word)), `no "${word}" in: ${why.join(" | ") || "nothing"}`);
+const fixed = (K) => {
+  const p = structuredClone(EXAMPLE);
+  p.R = 4;
+  p.load = { threads: 2, connections: 64, seconds: 3 };
+  p.host.cpuModel = null;
+  delete p.pilot;
+  Object.assign(p.workloads[0], { K, reads: ["margin"], recordsSpread: false });
+  delete p.workloads[0].sizedFrom;
+  return p;
+};
+
+test("a link seed is the workload seed's and the pad's, from 1 to 2^32 - 2, and LLD's argument takes no other", () => {
+  assert.equal(linkSeed(2026121501, 336), linkSeed(2026121501, 336));
+  // Pinned: a seed written in a plan links the same order under every later kit.
+  assert.deepEqual([linkSeed(0, 16), linkSeed(2026121501, 336), linkSeed(2026121501, 352)], [1785565949, 2689425295, 4042347077]);
+  assert.notEqual(linkSeed(1, 336), linkSeed(2, 336));
+  for (let pad = 16; pad < 40960; pad += 16) { const s = linkSeed(7, pad); assert.ok(s >= 1 && s <= 0xfffffffe, `${pad}: ${s}`); }
+  assert.equal(shuffleArg(linkSeed(7, 32)), `-Wl,--shuffle-sections=${SHUFFLE_GLOB}=${linkSeed(7, 32)}`);
+  for (const bad of [0, -1, 0xffffffff, 1.5, "12a"]) assert.throws(() => shuffleArg(bad), /not a link seed/);
+  assert.throws(() => linkSeed(1, 0), /no link seed/);
+  assert.equal(seedsText([[16, 5], [32, 9]]).text, "16 5\n32 9\n");
+});
+
+test("the shuffled classes pin their own K and a seed a pad; the old class names keep theirs and link no shuffle", () => {
+  for (const [kind, K] of Object.entries({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 })) {
+    assert.equal(PR_PLACEMENTS[kind], K);
+    const r = resolve(fixed(kind), "gated", "plain");
+    assert.equal(r.linkOrder, undefined);
+    assert.equal(r.linkSeeds, undefined);
+    assert.ok(!declaration(r).join("\n").includes("link order"));
+  }
+  for (const [kind, K] of Object.entries({ "ordinary-shuffled": 51, "pipeline-shuffled": 60, "delay-shuffled": 78 })) {
+    const p = fixed(kind);
+    assert.deepEqual(problems(p), []);
+    const r = resolve(p, "gated", "plain"), seeds = new Map(r.linkSeeds);
+    assert.deepEqual([r.K, r.fixedK, r.margin, r.linkOrder, r.linkSeeds.length], [K, kind, 0.02, "shuffled", 2 * K]);
+    for (const pad of [...r.P, ...r.Q]) assert.equal(seeds.get(pad), linkSeed(p.workloads[0].seed, pad));
+    for (let i = 1; i <= K; i++) {
+      // The change's two sides share their pad's seed; the A/A's two sides never share one.
+      const [a, b] = sides(`change-plain`, i, r.P, r.Q).map((x) => Number(x.split("-p")[1]));
+      assert.equal(seeds.get(a), seeds.get(b));
+      const [c, d] = sides(`aa-plain`, i, r.P, r.Q).map((x) => Number(x.split("-p")[1]));
+      assert.notEqual(seeds.get(c), seeds.get(d));
+    }
+    assert.match(declaration(r).join("\n"), new RegExp(`link order: shuffled; .*--shuffle-sections=\\.text\\.\\*=.*SHA-256 ${seedsText(r.linkSeeds).sha256}`));
+    p.workloads[0].retry = true;
+    assert.deepEqual([resolve(p, "gated", "plain").K, resolve(p, "gated", "plain").linkOrder], [Math.ceil(1.5 * K), "shuffled"]);
+    const q = fixed(kind);
+    q.R = 3;
+    has(problems(q), "needs R = 4");
+  }
+  has(problems(fixed("brotli-shuffled")), "a fixed PR class");
+});
+
+// Made-up symbols: the unpadded binary's functions at 16-byte steps from .text at 0x1000, and a
+// placement of them after a pad of 64 bytes in another order.
+const names = Array.from({ length: 40 }, (_, i) => `f${i}`);
+const unpadded = new Map(names.map((n, i) => [n, 0x1000 + 32 * i]));
+const laid = (order, pad = 64, text = 0x1000) => new Map([["corten_layout_pad", text], ...order.map((n, i) => [n, text + pad + 32 * i])]);
+const mixed = names.map((_, i) => names[(7 * i) % 40]);
+
+test("a shuffled placement holds its side's functions after the pad, each at its step, in another order", () => {
+  const ok = compare(unpadded, laid(mixed), 0x1000, 64, false, 99);
+  assert.deepEqual([ok.ok, ok.shuffle, ok.step, ok.functions], [true, 99, 40, 40], ok.why.join("; "));
+  assert.ok(2 * ok.neighboursKept <= ok.neighbours);
+  // The unshuffled order passes the ordinary check and fails the shuffled one.
+  assert.equal(compare(unpadded, laid(names), 0x1000, 64).ok, true);
+  has(compare(unpadded, laid(names), 0x1000, 64, false, 99).why, "not a shuffled order");
+  // A function off its 16-byte step, one before the pad's end, one missing, the pad not first.
+  const off = laid(mixed); off.set("f3", off.get("f3") + 8);
+  has(compare(unpadded, off, 0x1000, 64, false, 99).why, "not at their unpadded address mod 16");
+  const early = laid(mixed); early.set("f3", 0x1010);
+  has(compare(unpadded, early, 0x1000, 64, false, 99).why, "before the end of the pad");
+  const gone = laid(mixed); gone.delete("f3");
+  has(compare(unpadded, gone, 0x1000, 64, false, 99).why, "functions only in the unpadded binary");
+  const moved = laid(mixed); moved.set("corten_layout_pad", 0x2000);
+  has(compare(unpadded, moved, 0x1000, 64, false, 99).why, "the pad is not at the start of .text");
+  assert.throws(() => compare(unpadded, laid(mixed), 0x1000, 64, true, 99), /no second pad/);
+});
+
+// A complete made-up gated run of a shuffled class, as run.sh leaves its results (README.md, Tests).
+const row = (at, size, align, rest) => `${at.toString(16)} ${at.toString(16)} ${size.toString(16)} ${align} ${rest}`;
+const MAP = [row(0x1000, 0x400, 64, ".text"), row(0x1000, 0x40, 16, "        /usr/lib/Scrt1.o:(.text)"), row(0x1000, 0, 1, "                _start"),
+  row(0x1040, 0x100, 16, "        /t/out/x.o:(.text.fill)"), row(0x1040, 0, 1, "                fill"), row(0x3000, 0x40, 8, ".data")].join("\n") + "\n";
+const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
+let made = 0;
+function results(touch = () => {}) {
+  const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
+  mkdirSync(join(dir, "probe", "src"), { recursive: true });
+  writeFileSync(join(dir, "probe", "src", "main.rs"), "fn main() {}\n");
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(fixed("ordinary-shuffled"), null, 1));
+  const env = { ...process.env };
+  delete env.DRYRUN;
+  const ran = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work], { encoding: "utf8", env });
+  assert.equal(ran.status, 0, ran.stderr);
+  const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), seeds = new Map(r.linkSeeds);
+  const put = (f, text) => { mkdirSync(dirname(join(res, f)), { recursive: true }); writeFileSync(join(res, f), text); };
+  for (const f of ["plan.json", "resolved.json", "schedule.txt", "request.lua", "inputs.sha256", "link-seeds.txt", "headers.txt", "mask.json"]) put(join("plan", f), readFileSync(join(work, "plan", f)));
+  put(join("probe", "src", "main.rs"), "fn main() {}\n");
+  put("run-id", `${RUN}\n`);
+  put("schedule.txt", readFileSync(join(work, "plan", "schedule.txt")));
+  put("host-id.txt", "model Made-up CPU\nmicrocode 0x1\nkernel 6.12.0\nos Debian GNU/Linux 13 (trixie)\n");
+  const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex"), used = new Set();
+  for (const c of r.comparisons) for (let i = 1; i <= r.P.length; i++) for (const b of sides(c, i, r.P, r.Q)) used.add(b);
+  put("sha256.txt", [...r.sides, ...used].map((b) => `${b} ${sha(b)} 1000 bytes\n`).join(""));
+  put(join("verify", "verdicts.txt"), [...used].map((b) => `${b} as ${b.replace(/-p\d+$/, "")}: answers: same; body 6077 bytes as received\n`).join(""));
+  for (const side of r.sides) { put(join("maps", `${side}.map.gz`), gzipSync(MAP)); put(`record-${side}.json`, JSON.stringify(record(readMap(MAP))) + "\n"); }
+  const pad = (b) => Number(b.replace(/^.*-p/, ""));
+  for (const b of used) put(join("layout", `${b}.txt`), `functions in both: 2\nJSON ${JSON.stringify({ ok: true, pad: pad(b), second: false, shuffle: seeds.get(pad(b)) })}\n`);
+  put("link-orders.txt", [...used].map((b) => `${b} ${seeds.get(pad(b))}\n`).join(""));
+  const t = (n) => new Date(Date.UTC(2026, 11, 16, 12, 0, 0) + 1000 * n).toISOString().replace(/\.\d+Z$/, "Z");
+  for (const s of r.schedule) {
+    const [A, B] = sides(s.comparison, s.i, r.P, r.Q), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = s.comparison === "aa-plain" ? ((s.i % 7) - 3) / 1000 : 0.005;
+    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload plain`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${RUN}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
+    put(join(p, "answers", "verdict.txt"), "answers: same\n");
+    const line = (pair, version, on) => `${pair},${version},100000,${Math.round(3e9 * (1 + on * x))},${Math.round(1e9 * (1 + on * x))},9000000000,2000000\n`;
+    put(join(p, "counts-plain.csv"), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
+  }
+  touch(res, put, r);
+  return res;
+}
+
+test("the report reads a shuffled run's link order and refuses a placement without its pad's seed or shuffled check", () => {
+  const ok = report(results());
+  assert.equal(ok.exit, 0, JSON.stringify(ok.json.refused));
+  assert.deepEqual([ok.json.K, ok.json.gated.fixedK, ok.json.gated.reading, ok.json.linkOrder.order], [51, "ordinary-shuffled", "pass", "shuffled"]);
+  assert.match(ok.md, /Link order: shuffled\. Each placement is its pad and a link order/);
+  const refused = (touch, word) => has(report(results(touch)).json.refused ?? [], word);
+  refused((res, put, r) => { const b = `base-p${r.P[0]}`; put("link-orders.txt", readFileSync(join(res, "link-orders.txt"), "utf8").replace(new RegExp(`^${b} \\d+$`, "m"), `${b} 12345`)); }, "is not a placement with its pad's link seed");
+  refused((res) => rmSync(join(res, "link-orders.txt")), "no link-orders.txt");
+  refused((res, put, r) => { const b = `head-p${r.P[1]}`; put(join("layout", `${b}.txt`), `JSON ${JSON.stringify({ ok: true, pad: r.P[1], second: false })}\n`); }, "no passing layout check for a pad");
+  refused((res, put, r) => { const j = JSON.parse(readFileSync(join(res, "plan", "resolved.json"), "utf8")); j.linkSeeds[0][1] += 1; put(join("plan", "resolved.json"), JSON.stringify(j)); }, "resolved.json's linkSeeds is not what plan.mjs gives");
+});

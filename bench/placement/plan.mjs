@@ -28,6 +28,7 @@ import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
 import { regularBytes, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
+import { linkSeeds, seedsText, SHUFFLE_GLOB, shuffled } from "./links.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
@@ -39,7 +40,8 @@ export const EVENTS = "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u"
 /** The K's pads.mjs builds lists for; fewer than 5 placements have no rank for the bound. */
 export const K_MIN = 5, K_MAX = 254;
 // docs/design.md#choice-placement-runs. These class names pin K for replay; add a new name to change a size.
-export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 });
+// A name ending in "-shuffled" also links each placement in a shuffled order (links.mjs).
+export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80, "ordinary-shuffled": 51, "pipeline-shuffled": 60, "delay-shuffled": 78 });
 const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, k);
 /** The thresholds a plan can declare for a workload: its margin and a smallest worthwhile reduction. */
 export const THRESHOLDS = ["margin", "reduction"];
@@ -160,6 +162,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
     ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
+    ...(fixed && shuffled(declared) && { linkOrder: "shuffled", linkSeeds: linkSeeds(w.seed, P, Q) }),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -184,6 +187,7 @@ export function declaration(r) {
     `pads q (${r.balancedPhase ? "the second side of both comparisons" : "the A/A's second side"}): ${r.Q.join(" ")}`,
     `${2 * r.P.length} distinct sizes from ${Math.min(...r.P, ...r.Q)} to ${Math.max(...r.P, ...r.Q)} bytes; p by 64-byte-line phase (0, 16, 32, 48): ${c.P.line.join(", ")}, by quarter of a page: ${c.P.pageQuarters.join(", ")}; q: ${c.Q.line.join(", ")} and ${c.Q.pageQuarters.join(", ")}`,
     `the pairs: ${c.linePairCombos} ordered combinations of the line phases of p and q; q - p mod 4096 takes ${c.distinctDiffs} distinct values, ${c.diffQuarters.join(", ")} by quarter of a page (${r.balancedPhase ? "one per quarter per block" : `at least ${Math.floor(r.K / 8)} asked in each`})`,
+    ...(r.linkOrder ? [`link order: shuffled; each placement's link is LLD's order for --shuffle-sections=${SHUFFLE_GLOB}=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed ${r.seed} and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 ${seedsText(r.linkSeeds).sha256}`] : []),
     ...(r.phaseFrom ? [`ordinary pilot record SHA-256: ${r.phaseFrom}`] : []),
   ];
 }
@@ -340,6 +344,7 @@ async function main(argv) {
   writeFileSync(join(out, "mask.json"), maskBytes(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
+  if (r.linkOrder) writeFileSync(join(out, "link-seeds.txt"), seedsText(r.linkSeeds).text);
   writeFileSync(join(out, "inputs.sha256"), list.text);
   writeFileSync(join(out, "build-env.sh"), Object.entries(plan.probe.env).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(""));
   writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted, retryAdmission }, null, 1) + "\n");
@@ -353,6 +358,8 @@ async function main(argv) {
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),
+    // build.sh links pad n in LLD's shuffled order for its seed: "n:seed ...".
+    ...(r.linkOrder ? { LINK_SEEDS: r.linkSeeds.map(([n, s]) => `${n}:${s}`).join(" ") } : {}),
     ...(admitted ? { PHASE_MODEL: admitted.cpuModel, PHASE_SHA: createHash("sha256").update(readFileSync(join(out, "resolved.json"))).digest("hex") } : {}),
   };
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));

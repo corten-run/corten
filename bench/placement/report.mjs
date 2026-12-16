@@ -15,7 +15,8 @@
 //     what the map gives, or a map that shows the side has no reading across placements;
 //   - a binary a comparison reads that was not verified against its side's unpadded binary, has
 //     no passing layout check or, where either side has a section of .text aligned beyond 16
-//     bytes, no second pad's line and map check;
+//     bytes, no second pad's line and map check, or, where the plan shuffles the link order, no
+//     line in link-orders.txt with its pad's link seed and no passing layout check of that order;
 //   - placements not started one after another in the order run.
 // A placement leaves its comparison without a bound when its directory, its counts, its
 // placement.txt (the comparison, A and B with the build's SHA-256s, the run, the plan, its place
@@ -43,6 +44,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { checkedPlacement, regularBytes, replayStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
+import { seedsText } from "./links.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
@@ -151,7 +153,7 @@ export function read(dir) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry", "linkOrder", "linkSeeds"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (r.workerCpus && !markedAnswers) refused.push("two workers require sealed placement counts");
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
   const retry = saved.retryAdmission;
@@ -202,6 +204,16 @@ export function read(dir) {
       if (m) secondPads.set(m[1], { pad: +m[2], second: +m[4], data: m[5], line: l });
     }
   }
+  // A shuffled link order: each placement's link seed as build.sh recorded it, against the plan's.
+  const linkSeedOf = new Map(r.linkSeeds ?? []), linked = new Map();
+  if (r.linkOrder) {
+    if (!existsSync(join(dir, "link-orders.txt"))) refused.push("the plan shuffles the link order and the results have no link-orders.txt");
+    else for (const l of text("link-orders.txt").trim().split("\n")) {
+      const m = /^(\S+-p(\d+)) (\d+)$/.exec(l);
+      if (m && linkSeedOf.get(Number(m[2])) === Number(m[3]) && !linked.has(m[1])) linked.set(m[1], Number(m[3]));
+      else refused.push(`link-orders.txt: "${l.slice(0, 80)}" is not a placement with its pad's link seed`);
+    }
+  }
   let shas;
   try { shas = binaryDigests(dir); } catch (e) { return { refused: [...refused, e.message] }; }
   const verified = new Map();
@@ -223,7 +235,8 @@ export function read(dir) {
     if (sealedAnswers) try {
       verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null, workload.status);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
-    if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
+    if (r.linkOrder && linked.get(b) !== linkSeedOf.get(pad)) refused.push(`${b}: not linked with its pad's link seed (link-orders.txt)`);
+    if (!check(join("layout", `${b}.txt`), { pad, second, ...(r.linkOrder && { shuffle: linkSeedOf.get(pad) }) })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes${r.linkOrder ? ` in the shuffled order of link seed ${linkSeedOf.get(pad)}` : ""} (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
   }
   if (refused.length) return { refused };
@@ -404,6 +417,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   const out = [`# ${plan.name}: \`${W}\` across ${balancedPhase ? "balanced-phase blocks" : "placements"}, ${part === "pilot" ? "the pilot" : "the gated run"}`, ""];
   if (dry) out.push("**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**", "");
   out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
+  if (run.linkOrder) out.push(`Link order: shuffled. Each placement is its pad and a link order, LLD's order of the link's .text.* input sections for its pad's link seed, after the pad. Base and head with one pad share its seed; the A/A's two sides never do (plan/link-seeds.txt, SHA-256 ${seedsText(run.linkSeeds).sha256}, and link-orders.txt).`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
   if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
@@ -417,6 +431,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
+  if (run.linkOrder) json.linkOrder = { order: run.linkOrder, seeds: seedsText(run.linkSeeds).sha256 };
   if (balancedPhase) {
     json.balancedPhase = true;
     if (admission && !dry) {
