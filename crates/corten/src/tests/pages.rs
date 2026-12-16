@@ -96,7 +96,7 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     let first = Shared::for_build(unreadable());
     let mut previous = DefaultHasher::new();
     crate::runtime_version().hash(&mut previous);
-    first.scripts_dir.hash(&mut previous);
+    first.runtimes[crate::script::Runtime::Whole as usize].1.hash(&mut previous);
     first.head_extra.hash(&mut previous);
     assert_eq!(first.key_base, previous.finish());
     assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
