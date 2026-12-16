@@ -15199,8 +15199,9 @@ rules something out.
     of the runtime's attributes and is not refused. What it cannot see, the page notes as it
     renders: `<corten-live>` drawn by `html!`, `ReadAgain` and its forms, a `data-corten-`
     attribute from a spread of pairs, the URL of a script module of the app's own that needs the
-    whole runtime (`req.asset`, written or formatted while the page renders; a stylesheet or a
-    module that needs only the handlers build gives the page nothing), and
+    whole runtime (`req.asset`, written or formatted while the page renders, in a document's
+    markup, a component's body or the props a page gives its layout; a stylesheet or a module
+    that needs only the handlers build gives the page nothing), and
     `corten::runtime_path()` (an inline module
     script importing the runtime), beside the layout places and the modules the render already
     collects. A script module needs the whole runtime when it, or a module it reaches, takes from
@@ -15212,12 +15213,16 @@ rules something out.
     each import is visited once (relative paths, nested and `../` ones included, and Corten's own
     modules); what it cannot follow counts as needing the whole runtime, and the answer is kept
     on the module's tag. A page that says `<Corten handlers />` and has any of these gets the
-    whole runtime, in a release build too, noted in one byte of the render's own. A document that
-    says `<Corten handlers />` sets it as it starts (`html!` sees the tag), so only there is an
-    app's own file's URL looked up to see whether its module needs the whole runtime; a page that
-    says `<Corten />` clears and reads that byte once a render and once for each such URL it
-    writes, and looks nothing up. What that costs is below (Stands on: `router_cost` and
-    `render_cost`).
+    whole runtime, in a release build too, noted in one byte of the render's own. A module's URL
+    is not looked up as it is written: the path of a named `.js` or `.mjs` file is kept, once, in
+    a list of the render's own, and a page that says `<Corten handlers />` looks those up as it
+    ends; a URL found by a name from data (`find_asset`) was looked up already and notes the byte.
+    So a page that says `<Corten />` clears and reads that byte once a render, keeps each module's
+    path once, and looks nothing up. What that costs is below (Stands on: `router_cost`,
+    `asset_url_cost` and `render_cost`). A URL formatted into a string before the page renders
+    (in the handler, before `req.page`) is a string by then and says nothing: the page loads the
+    handlers runtime, the module loads the whole one beside it, which hands its calls to the
+    first and throws on one it lacks, and `corten dev` warns of that script.
 
     Raw HTML (`raw`), an app's own `Attrs` and a component's own attribute are not read as the
     page renders. The handlers build finds them instead: as it starts, one `querySelector` of the
@@ -15268,20 +15273,26 @@ rules something out.
     attribute (`html!` cannot see a route, so the compiler could check nothing); an app setting
     (one page with a link would need the whole runtime for all).
 
-    Stands on: measured (`dist/handlers.js` 11,733 bytes, 4,843 gzipped as the guides give it,
-    4,359 Brotli 11, against the whole runtime's 49,994, 18,166 and 16,470, at `9eed1188d8`;
-    the whole runtime is 23 bytes larger with Brotli than at `19d2882733`
+    Stands on: measured (`dist/handlers.js` 11,597 bytes, 4,805 gzipped as the guides give it,
+    4,314 Brotli 11, against the whole runtime's 49,863, 18,120 and 16,415, at `592d639dd6`;
+    the whole runtime is 5 bytes larger with Brotli than at `01d04dcc5c`
     ([Choice 86](#choice-modules-by-url)), and the handlers build carries that Choice's hand-over
     to the first runtime, about 180 bytes, and the fill of an empty submit key, 205); measured
     (the keyed js-framework-benchmark entry, by that benchmark's own size run at its commit
     6f78e67416: 57.5 KB uncompressed and 19.2 KB compressed with the whole runtime of
     `6ab6a7d699`, 19.3 KB and 7.1 KB with the handlers runtime at `87f8507229`, one run each,
     the same bytes as its server counts them, 58,847 and 19,634 bytes against 19,771 and 7,240;
-    about 7.8 KB with this build, estimated from the 602 more Brotli bytes, not run again);
-    measured (instructions a request, callgrind, three runs a side within 1.3 of each other, at
-    `9eed1188d8` against `19d2882733`: by `router_cost` in process, the default error page
-    19,545 to 19,567 and a rendered page 20,840 to 20,860, the byte each render clears at its
-    start and reads at its end, which the target of no measurable rise did not reach; a kept page
+    about 7.8 KB with this build, estimated from the 557 more Brotli bytes, not run again);
+    measured (instructions a request, callgrind, three runs a side within 1.2 of each other, at
+    `0b77ebe5ec` against `01d04dcc5c`: by `router_cost` in process, the default error page
+    19,545 to 19,567 and a rendered page 20,870.5 to 20,893.5, the byte each render clears at its
+    start and reads at its end, which the target of no measurable rise did not reach; by
+    `asset_url_cost`, a page that says `<Corten />` and writes the URL of a script module of its
+    own 100 times, 25,664 to 27,958, and the same page writing none 14,906 to 14,960, so each
+    such URL costs 107.6 instructions before and 130.0 after, 22.4 more, which last round's
+    lookup-free read cost too (129.6 at `223a1735a0`); the note's first versions cost 60 and 39
+    more a URL (`5eb88a7a49`, `8bc91576ef`), until it was kept inline and the first note of a
+    path apart); measured (callgrind as above, at `9eed1188d8` against `19d2882733`: a kept page
     14,833 to 14,552, where the kept path does no less work, so the drop is code layout and reads
     as unchanged; by the request-cost probe on a kept connection, `page` 28,508 to 28,525,
     `page-public` 33,340 to 33,355, `page-browser` 206,177 to 206,215, `text` 14,753 to 14,754
@@ -15294,9 +15305,10 @@ rules something out.
     2.4) before and 2.35 us (2.3 to 2.4) after, a difference smaller than a run's spread, which
     the tool's 0.1 us cannot resolve); measured (`size_of` on x86-64, at `9eed1188d8` against
     `19d2882733`: the thread-local a page's render writes at its start and takes at its end 16
-    to 16, a second of one byte, an asset's URL 32 to 40, a module's tags 56 to 88, `Assets`
-    352 to 408 and the app's shared state 448 to 472, the last three one each per app and per
-    module); measured (startup's walk back along the imports, release, a generated graph of
+    to 16, a second of one byte, an asset's URL 32 to 40 (40 at `0b77ebe5ec` too, which adds
+    two thread-locals, the module paths a page wrote and the last of them), a module's tags 56
+    to 88, `Assets` 352 to 408 and the app's shared state 448 to 472, the last three one each per
+    app and per module); measured (startup's walk back along the imports, release, a generated graph of
     2,000 modules of which 1,169 need the whole runtime: 1.00 to 1.04 ms in three runs);
     measured (card-market in release, 20 alternating starts a side, at `87f8507229` against
     `ae102c7b3a` merged with `main`: spawn to first answer, median 5.91 ms (5.48 to 10.51) before
@@ -15313,19 +15325,25 @@ rules something out.
     runs nothing and its `keep()` gives the page's state, as does the handlers build an inline
     script imports before or after the whole one; a page with a form that says `<Corten />`
     sends a form a script submits as a patch in the same turn; in Chromium, Firefox and WebKit,
-    on `9eed1188d8`, and the dev smoke's warnings of a hand-over and of a `<corten-live>` a
-    script draws there); value (fewer bytes for the pages that need fewer features, Values 1,
-    for about 20 instructions on each rendered page that does not say so, a tenth of a percent,
-    and 22 on the default error page: the byte the render clears and reads; an asset URL it
-    writes adds one read of it and no lookup).
+    on `45ecc0dee7`, and the dev smoke's warnings of a hand-over and of a `<corten-live>` a
+    script draws there); measured (a router test, on `0b77ebe5ec` and against `223a1735a0`:
+    a document whose body formats a module's URL before its markup and a page component that
+    gives its layout one as a prop get the whole runtime, and with a module that needs only the
+    handlers build keep it; on `223a1735a0`, which set the bit as the document's markup started,
+    both got the handlers runtime); value (fewer bytes for the pages that need fewer features,
+    Values 1, for about 23 instructions on each rendered page that does not say so, a tenth of a
+    percent, and 22 on the default error page: the byte the render clears and reads; and 22 for
+    each URL of a script module of its own a page writes, the note of its path, about a fifth of
+    what writing the URL costs, and no lookup).
 
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `9eed1188d8`, sizes, request cost, `render_cost`, `size_of` and the
-    smoke tests; 2026-12-15 at `099b9047a1`, the import walk; 2026-12-15 at `87f8507229`, startup,
-    memory and the jsfb entry.
+    Last checked: 2026-12-15 at `0b77ebe5ec`, sizes, `router_cost`, `asset_url_cost` and the
+    router tests, and at `45ecc0dee7` the smoke tests; 2026-12-15 at `9eed1188d8`, the request-cost probe, `render_cost`
+    and `size_of`; 2026-12-15 at `099b9047a1`, the import walk; 2026-12-15 at `87f8507229`,
+    startup, memory and the jsfb entry.
 
 ## Rules
 
