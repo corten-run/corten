@@ -122,6 +122,14 @@ test("the separate Svelte observation cannot be backdated to the original batch"
   }), "policy:registry-response-identity-mismatch");
 });
 
+test("each observed package reports when it was observed, not only the batch time", () => {
+  const input = candidateInputs(), policy = JSON.parse(input.policy), { observation } = evaluateLatestStable(input);
+  assert.equal(observation.observedAt, policy.observedAt);
+  assert.equal(policy.observations.packages.svelte.observedAt, "2026-12-16T14:19:37.986Z");
+  for (const [name, { observedAt }] of Object.entries(observation.packages))
+    assert.equal(observedAt, name === "svelte" ? policy.observations.packages.svelte.observedAt : policy.observedAt, name);
+});
+
 test("production builder recomputes candidate-specific latest targets without inventing latest-all-transitives or native qualification", () => {
   const input = candidateInputs(), result = evaluateLatestStable(input);
   assert.equal(result.schema, candidateLatestStableSchema); assert.equal(result.valid, true, JSON.stringify(result.errors));
