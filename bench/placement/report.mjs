@@ -108,7 +108,7 @@ function sizingLine(run) {
 }
 
 // Only v2 has these identity checks. Other parts have their own UUIDs.
-function checkRunRecords(dir, runId, saved, resolved, verified) {
+function checkRunRecords(dir, runId, saved, resolved, verified, hostId) {
   const optional = file => {
     try { return v2.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
@@ -185,12 +185,14 @@ function checkRunRecords(dir, runId, saved, resolved, verified) {
     const ids = lines.filter(line => line.startsWith("Run "));
     if (ids.length !== 1 || !ids[0].startsWith(`Run ${runId}, plan sha256 ${saved.plan}, inputs sha256 ${saved.inputs} `))
       invalid("report.md");
-    // The paragraph states K twice, as the run's size and in its bound, after the host's CPU
-    // and kernel text (so the last `. K = ` is the kit's). Both must be the K the record resolves to.
+    // The paragraph states K twice, as the run's size and in its bound, right after the host's
+    // CPU and kernel text from host-id.txt. Both must be the K the record resolves to, and the
+    // measurement fields are read from that anchor, not from wherever a `K = ` last appears.
     const blocks = resolved.balancedPhase ? `blocks (${resolved.P.length} placements per comparison)` : "placements";
-    const run = ids[0], rest = run.slice(run.lastIndexOf(". K = ") + 6);
+    const anchor = `; CPU ${hostId.model ?? "?"}, kernel ${hostId.kernel ?? "?"}. K = `;
+    const run = ids[0], parts = run.split(anchor), rest = parts[1] ?? "";
     const bound = ` smallest of the ${resolved.K} ${resolved.balancedPhase ? "block" : "placement"} medians and the lower bound the `;
-    if (!run.includes(". K = ") || !rest.startsWith(`${resolved.K} ${blocks}, R = `) || rest.includes(" K = ") ||
+    if (parts.length !== 2 || !rest.startsWith(`${resolved.K} ${blocks}, R = `) || rest.includes(" K = ") ||
         rest.split(" smallest of the ").length !== 2 || !rest.includes(bound))
       invalid("report.md");
     if (resolved.part === "gated" && !same(lines.filter(line => line.startsWith("K = ")), [sizingLine(saved)]))
@@ -350,7 +352,7 @@ export function read(dir, { legacy = false } = {}) {
         lines.filter(l => l.startsWith("JSON ")).length !== 1)) return false;
     try { const o = parseRecord(j.slice(5), file); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
   };
-  try { if (reader === v2) checkRunRecords(dir, runId, saved, r, used.size); }
+  try { if (reader === v2) checkRunRecords(dir, runId, saved, r, used.size, hostId); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
