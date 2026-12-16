@@ -471,6 +471,15 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         header::Entry::Occupied(entry) if typed.is_none() && entry.get() == PRIVATE && entry.iter().nth(1).is_none() => {
             (is_private, lines) = (true, 1);
         }
+        // Neither of the file policies names a restriction. Still check for personal
+        // answers below, and read every directive if middleware added another line.
+        header::Entry::Occupied(entry)
+            if typed.is_none()
+                && (entry.get() == "no-cache" || entry.get() == crate::assets::IMMUTABLE)
+                && entry.iter().nth(1).is_none() =>
+        {
+            lines = 1;
+        }
         header::Entry::Occupied(entry) => {
             if let Some(typed) =
                 typed.filter(|typed| typed.no_store && entry.get() == PRIVATE_NO_STORE && entry.iter().nth(1).is_none())
@@ -1282,7 +1291,14 @@ pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
         restrict(headers, PRIVATE_NEVER);
         return;
     }
-    let entry = headers.entry(header::CACHE_CONTROL);
+    let mut entry = headers.entry(header::CACHE_CONTROL);
+    // A refused file's lone revalidation line has neither opt-out.
+    if let header::Entry::Occupied(e) = &mut entry {
+        if e.get() == "no-cache" && e.iter().nth(1).is_none() {
+            *e.get_mut() = PRIVATE;
+            return;
+        }
+    }
     let no_store = matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
     restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
@@ -1301,7 +1317,13 @@ fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): 
             if entry.get() == ordinary && entry.iter().nth(1).is_none() {
                 return;
             }
-            let policy = if no_transform(entry.iter()) { opted_out } else { ordinary };
+            let policy = if entry.get() == "no-cache" && entry.iter().nth(1).is_none() {
+                ordinary
+            } else if no_transform(entry.iter()) {
+                opted_out
+            } else {
+                ordinary
+            };
             entry.insert(policy);
         }
     }
@@ -1440,6 +1462,10 @@ mod tests {
             (&[][..], true, "private, no-store"),
             (&["public, no-transform", "note=\"NO-STORE\""], false, "private, no-store, no-transform"),
             (&["public", "max-age=60"], false, "private, no-cache"),
+            (&["no-cache"], false, "private, no-cache"),
+            (&["no-cache"], true, "private, no-store"),
+            (&["no-cache", "no-transform, no-store"], false, "private, no-store, no-transform"),
+            (&["private, no-store", "no-transform"], true, "private, no-store, no-transform"),
         ] {
             let mut headers = HeaderMap::new();
             for &line in lines {

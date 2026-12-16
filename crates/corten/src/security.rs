@@ -2096,11 +2096,10 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
-        if let Some(origin) = origin {
-            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
-                return true;
-            }
+        // Only an explicitly allowed origin can override the browser's site classification.
+        let origin = |this: &mut Self| this.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if !allowed.is_empty() && origin(self).is_some_and(|o| allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(o))) {
+            return true;
         }
         match self.site().map(HeaderValue::as_bytes) {
             // `none`: the user started it (typed URL, bookmark); no other site can cause it.
@@ -2108,7 +2107,7 @@ impl<'a> Origin<'a> {
             Some(_) => return false,
             None => {}
         }
-        match origin {
+        match origin(self) {
             None => true,
             Some(origin) if origin.eq_ignore_ascii_case("null") => false,
             Some(origin) => origin_of_host(origin, https_only, request_host(uri, || self.host())),
@@ -4297,6 +4296,11 @@ mod tests {
         assert!(origin.site.is_none() && origin.host.is_none());
         assert!(!origin.permits(&[], false, &http::Uri::default()));
         assert!(origin.site.is_some() && origin.host.is_none());
+
+        let mut origin = Origin::new(&request);
+        assert!(!origin.permits(&[], false, &http::Uri::default()));
+        assert!(origin.value.is_none() && origin.host.is_none());
+        assert!(origin.permits(&allowed, false, &http::Uri::default()));
 
         let request = headers(&[("origin", "http://localhost"), ("host", "localhost")]);
         let mut origin = Origin::new(&request);
