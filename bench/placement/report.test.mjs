@@ -1692,8 +1692,10 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     // A second Run paragraph for another run, before or after the kit's own.
     md.replace("\n\nRun ", `\n\n${md.split("\n").find(l => l.startsWith("Run ")).replace(/sealed-v2-[0-9a-f-]+/, "sealed-v2-11111111-2222-4333-8444-555555555555").replace(size, `. K = ${K + 1} placements, R = `)}\n\nRun `),
     md + `\nRun  sealed-v2-11111111-2222-4333-8444-555555555555,\tplan sha256 0, K = ${K + 1} placements.\n`,
+    md + `\n> Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
+    md + `\n- Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
     // The same, wrapped by a Markdown soft break after the ID, after plan or after sha256.
-    ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n"].map(wrap => {
+    ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n", "\n, plan sha256 ", " , plan sha256 ", "; plan sha256 "].map(wrap => {
       const run = md.split("\n").find(l => l.startsWith("Run "));
       return md.replace("\n\nRun ", `\n\n${run.replace(", plan sha256 ", wrap).replace(size, `. K = ${K + 1} placements, R = `)}\n\nRun `);
     }),
@@ -1701,6 +1703,16 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     writeFileSync(page, changed);
     refusedMarker(dir, "report.md");
   }
+});
+
+test("retained evidence: a plan whose declared text cites a run as a Run paragraph does still reads", () => {
+  const cite = "Run sealed-v2-11111111-2222-4333-8444-555555555555, plan sha256 " + "0".repeat(64) + ", pilot-plain, stored in ./previous/results";
+  const { dir } = sealedGet(true, false, undefined, { edit: p => { p.workloads[0].declared = `${p.workloads[0].declared ?? "the plain workload"}; sized from ${cite}`; } });
+  const { exit, md, json } = report(dir);
+  assert.equal(exit, 0, JSON.stringify(json.refused));
+  assert.ok(md.includes(cite));
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, 0);
 });
 
 test("retained evidence: a pilot's own page, which names its run again in the sizing line, reads", () => {

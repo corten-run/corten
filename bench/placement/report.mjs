@@ -187,15 +187,17 @@ function checkRunRecords(dir, runId, saved, resolved, verified, run, plan) {
   if (built !== undefined && built !== `plan ${saved.plan} inputs ${saved.inputs} part ${resolved.part} workload ${resolved.workload} K ${resolved.K} dry ${resolved.dry ? 1 : 0}\n`)
     invalid("built-for.txt");
   // run.sh opens the Markdown output before invoking this reader, so an empty page or other
-  // free text is not a report. A page that names this run, opens with a Markdown heading other
-  // than a refusal's, or states a run's identity as the Run paragraph does (`Run <id>, plan
-  // sha256 `, however spaced or wrapped) is held to it: exactly one such statement, the kit's
-  // own Run paragraph standing between blank lines, so no K or bound stated in or beside it, or
-  // in a second one, can differ.
-  const lines = page?.split("\n") ?? [], stated = page?.match(/Run\s+\S+,\s+plan\s+sha256\s/g)?.length ?? 0;
-  if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page) || stated)) {
+  // free text is not a report. A page is held to the run when it names this run, opens with a
+  // Markdown heading other than a refusal's, or has a paragraph that opens with `Run` and a run
+  // ID (in a list or quote too, however the rest is spaced or wrapped). It must then have exactly
+  // one such paragraph, the kit's own, standing between blank lines, so no K or bound stated in
+  // or beside it, or in a second one, can differ. A plan's declared text or a sizing citation
+  // inside another paragraph is not a Run paragraph.
+  const lines = page?.split("\n") ?? [];
+  const runs = page?.split(/\n[ \t]*\n/).filter(block => /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*Run\s+\S*?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(block)).length ?? 0;
+  if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page) || runs)) {
     checkDry("report.md", lines[2] === dryWarning);
-    if (stated !== 1 || !page.includes(`\n\n${runLine(run, plan)}\n\n`)) invalid("report.md");
+    if (runs !== 1 || !page.includes(`\n\n${runLine(run, plan)}\n\n`)) invalid("report.md");
     if (resolved.part === "gated" && !same(lines.filter(line => /^\s*K = /.test(line)), [sizingLine(saved)]))
       invalid("report.md");
   }
