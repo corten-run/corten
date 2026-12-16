@@ -329,8 +329,7 @@ the page runs.
 Use a browser runner such as Playwright, start the app as for a browser smoke test, and interact
 with its rendered controls. A page has no import map, so a probe that runs code in the page (a
 test's `page.evaluate`, the browser console) imports the runtime by its URL, the `src` of the
-page's `corten.js` module script, and Corten's other modules by the URLs the `corten-scripts`
-meta gives. For example, against the seller-desk example:
+page's `corten.js` module script. For example, against the seller-desk example:
 
 ```js
 import assert from "node:assert/strict";

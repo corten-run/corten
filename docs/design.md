@@ -15126,14 +15126,18 @@ rules something out.
     during a rolling deploy or, for a page the old version drew, any time after it, gets a script
     that names the other runtime: the page loads it beside its own, or gets a 404 when a server of
     its own version answers that URL, which serves only its own runtime. The map had kept a page on
-    its own runtime. The second runtime does nothing: the first sets a slot on `globalThis`
-    (`Symbol.for("corten.runtime")`), and one that finds it set adds no listener, policy or element,
-    so the page's events are handled once; but the late script's calls into the runtime reach the
-    second one, which holds none of the page's state. A navigation meets the new shell key and loads
-    the whole page, which ends it, and a deploy that leaves the runtime as it was changes no URL of
-    it (`assets.rs`, the module's documentation). The pages' shared state, which every page render
-    reads, loses the map's string: `size_of` 472 bytes to 448 on 64-bit, with the default features
-    and with all of them.
+    its own runtime. The first runtime puts its exports in a slot on `globalThis`
+    (`Symbol.for("corten.runtime")`, `{ exports }`), and one that finds it set, or finds
+    `<corten-live>` defined (a runtime from before the slot), adds no listener, policy or element,
+    so the page's events are handled once. Its exports hand each call to the first's of the same
+    name: `keep()`, `subscribe()`, `patch()` and `patchRoots()` act on the page's runtime and its
+    state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
+    hand to, or one without that export (another build), a call throws an error that asks for a
+    reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
+    page drawn before it. A navigation meets the new shell key and loads the whole page, which ends
+    it, and a deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the
+    module's documentation). The pages' shared state, which every page render reads, loses the map's
+    string: `size_of` 472 bytes to 448 on 64-bit, with the default features and with all of them.
 
     Not chosen: keeping the map and naming its hash (the policy outside the app still refuses it); a
     nonce on the map (it makes every page's policy differ, so a cached page's would not match, and a
