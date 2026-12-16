@@ -575,6 +575,10 @@ rules something out.
    document's key. A navigation still skips the retained markup.
 
    Hash the executable once at the first `App` and mix it into the existing key base.
+   The hash is XXH64, written out in `page.rs` rather than taken as a dependency: the key
+   must tell builds apart and agree across replicas, not resist a chosen collision, and
+   SipHash over the whole image cost over a millisecond of every start
+   ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)).
    Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
    `current_exe()` before then can make the old process hash the new file. If reading
    fails, warn once and keep the original key. Rust-only releases then cannot invalidate
@@ -590,13 +594,19 @@ rules something out.
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
    into a full load; neither asset versions nor a document location identifies Rust markup
-   in a called component); value (one way to change the document, Values 5).
+   in a called component); measured (reading and hashing the 8.2 MB Localized Marketplace
+   release binary at startup on Linux, 60 alternating starts each: 1.385 ms median with
+   SipHash in 16 KiB reads, 0.577 ms with XXH64 in 64 KiB reads; first 200 after exec 0.795 ms
+   sooner over 160 alternating pairs, 95% interval 0.733 to 0.843 ms, on a shared host);
+   value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
    cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-12-14, repeated document expansions and different child types on
+   Last checked: 2026-12-16, the executable read and hash and Marketplace's cold start,
+   `5a474df879` against `5d34fe2454`;
+   2026-12-14, repeated document expansions and different child types on
    Rust 1.89.0 and 1.100.1;
    2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
    2026-10-25, the eight rendering runs recorded at `80c4493b`.
@@ -9405,7 +9415,13 @@ rules something out.
     during a look is not taken for what accepted. A
     named port that something already listens on is refused, before the first build and again
     before the copy starts, since that listener would answer the wait and the command in the
-    copy's place; a port the build picks is one nothing listened on when it was picked. The
+    copy's place; a port the build picks is one nothing listened on when it was picked.
+    The build has to release that port for the copy to bind it. If the copy exits during the
+    wait, another process may have taken it. Neither the exit status nor the app's own words
+    reliably identify a bind error, so the build tries once more on a different port, showing
+    both starts' output and taking the profile from the second start's directory alone. That
+    can repeat startup even for an unrelated error. A named port cannot be changed, and once
+    the command starts it is never repeated: its requests may have effects of their own. The
     first look comes after the target directory's lock is taken, so a second build there that
     names the port the first one's copy holds is told that a build is running, not to stop
     what listens; a refusal at that look has built nothing and leaves the lock's file, in a
@@ -9462,7 +9478,7 @@ rules something out.
     port number, is given without the option or names a port something listens on, another profiled
     build in the same target directory, and a Cargo configuration that may set flags the profile's flag, which has to
     go in the environment, would replace. A command that fails,
-    a copy that exits early or does not listen, a profile not written, and a package that
+    a copy that exits early on its last attempt or does not listen, a profile not written, and a package that
     builds two binaries each stop the build after the copy and before the release.
     Cargo arguments come from a closed list given before `--profile-from` (`--features`,
     `--all-features`, `--no-default-features`, `--locked`, `--package`, `--bin`), passed in
@@ -9655,7 +9671,12 @@ rules something out.
     21 and 19 of 40 connections, a third socket without the option was refused, and so was a
     second where neither set it, in three runs; and by the command's tests, a build refused
     for a named port a listener held left `lock` alone under `target/corten-profile`, in a
-    directory that had no `target` before it).
+    directory that had no `target` before it); 2026-12-16, the retry, on rustc and Cargo
+    1.100.1 on Linux 7.0 (by the command's tests in release: a copy that could not bind the port
+    the build picked, because the fixture held it on another loopback address, exited before it
+    listened and was started once more on another port; the command ran once, against the second
+    copy, and only that copy's profile was merged; a copy that exited before it listened on a
+    picked port was reported twice with each copy's output, and once on a named port).
 
 69. <a id="choice-profile-image"></a>**The starter's image is built with a profile when its build is given the
     app's script, by the same command.** `docker build --build-arg PROFILE_FROM=train.sh` has
@@ -15135,8 +15156,8 @@ rules something out.
     state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
     hand to, or one without that export (another build), a call throws an error that asks for a
     reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
-    page drawn before it. The slot and the hand-over cost the runtime 715 bytes minified, 283
-    gzipped and 255 with Brotli 11 (49,170 to 49,885 bytes, 17,882 to 18,165 and 16,155 to 16,410,
+    page drawn before it. The slot and the hand-over cost the runtime 716 bytes minified, 287
+    gzipped and 243 with Brotli 11 (49,402 to 50,118 bytes, 17,970 to 18,257 and 16,240 to 16,483,
     measured). A navigation meets the new shell key and loads the whole page, which ends it, and a
     deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the module's
     documentation). The pages' shared state, which every page render reads, loses the map's string:

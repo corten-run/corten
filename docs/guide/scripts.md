@@ -167,7 +167,12 @@ such value, a `ToJson` struct holding the list and typed by its generated declar
 the page about its JSON's size; double-quoted, each `&quot;` added 88% to 300 products
 ([why `data-on` is single-quoted](../design.md#choice-data-on-single-quoted)). One listener per event type on the
 document runs the handlers, innermost element first, and `event.stopPropagation()` stops the
-walk as it would stop bubbling. Nothing runs per element until an event reaches it. Script
+walk as it would stop bubbling. Nothing runs per element until an event reaches it, and a
+`data-on` text is parsed once for all the elements that carry it (as a list's rows drawn from
+one template do), unless an argument is a JSON object or array, which each element keeps its own
+copy of. The runtime shares up to 256 different texts' parses, the first 256 it meets, for the
+page's life; a text that comes after those, as on a first screen with more texts than that, is
+parsed for each element that carries it, never more often. Script
 modules are compiled into the binary, served at versioned URLs, loaded as module scripts by the
 pages that render them and imported when markup that names them joins later. They are served
 without their comments, each line where it was, so DevTools and a stack trace show the line you

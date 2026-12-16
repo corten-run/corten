@@ -307,7 +307,7 @@ test("the sizing check gives the counts the Choice quotes from the fourth run's 
   let placements;
   try {
     for (const [p, b] of files) { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), b); }
-    placements = readPilot(dir);
+    placements = readPilot(dir, { legacy: true });
   } finally { rmSync(dir, { recursive: true, force: true }); }
   assert.equal(placements.length, 100);
   assert.ok(placements.every((p) => p.changes.length === 8));

@@ -2,7 +2,7 @@
 // (corten-run/corten#1999, items 1 and 4). A pilot reads only the spread of its placement medians,
 // never a change's comparison, and its turns are not part of a run it sizes.
 //
-//   node size.mjs <results dir>/<comparison> [--target 5] [--K 30,60,100] [--draws 200000]
+//   node size.mjs [--legacy] <results dir>/<comparison> [--target 5] [--K 30,60,100] [--draws 200000]
 //       a pilot A/A as a placement run writes it (p01/, p02/, ... each with counts-<w>.csv or
 //       cycles-<w>.csv: pair,version,requests,cycles_u,cycles_k,...; A = the "base" rows). Prints
 //       the placement medians' spread; the failure rate of the two-reading A/A (its bound, the
@@ -14,7 +14,7 @@
 //       beside pooled residuals (low), leave-one-out residuals (high) and those rescaled, the
 //       figure this kit reads.
 //   node size.mjs --sd 1.97 [--K ...]     the normal model alone at a standard deviation (percent)
-//   node size.mjs --reproduce             the figures corten-run/corten#1999 and docs/design.md#choice-placement-runs
+//   node size.mjs --legacy --reproduce             the figures corten-run/corten#1999 and docs/design.md#choice-placement-runs
 //                                         quote, from the saved medians in prior/ (tags
 //                                         evidence/ee7b0b41 and evidence/0c0c599c); exits 1 if one
 //                                         is outside simulation error
@@ -23,9 +23,13 @@
 // Rates are seeded draws (seed 1983, as analysis/resolve-sim.mjs, whose normal draws this repeats
 // exactly), so a figure is the same every time.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { basename, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { failRateNormal, failRateResample, failRateSmoothed, fromWithin, gauss, kNeeded, mean, median, rng, sd } from "./model.mjs";
+
+import { read } from "./report.mjs";
+import { placementName } from "./placement-record.mjs";
+import { runIdPattern } from "./legacy.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** Prints each argument on its own line. */
@@ -38,7 +42,25 @@ const pct = (x, d = 2) => (x == null || !Number.isFinite(x) ? "-" : (100 * x).to
  * both; a placement stopped part way has only the first) is left out, and named in out.skipped;
  * earlier kits' placement.txt has neither line and is read as before.
  */
-export function readPilot(dir) {
+export function readPilot(dir, { legacy = false } = {}) {
+  const root = dirname(resolve(dir)), id = join(root, "run-id");
+  if (legacy !== true) {
+    const run = read(root);
+    if (run.refused) throw new Error(run.refused.join("; ") + (existsSync(id) ? "" : "; for pre-sealed-v2 counts use --legacy"));
+    if (run.dry) throw new Error("a dry run sizes nothing");
+    if (run.balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
+    const c = basename(dir);
+    if (!run.comparisons.includes(c) || !run.results[c].complete) throw new Error("expected a complete sealed-v2 comparison");
+    const out = run.results[c].placements.map(({ i, costs }) => {
+      const [a, b] = costs["cycles, user and kernel"];
+      return { name: placementName(i), changes: a.map((x, j) => b[j] / x - 1), swapped: a.map((x, j) => x / b[j] - 1) };
+    });
+    out.skipped = [];
+    return out;
+  }
+  // The sizing tag's prior/ counts predate run IDs.
+  if (existsSync(id) && !runIdPattern.test(readFileSync(id, "utf8").trim())) throw new Error("--legacy cannot read a sealed-v2 run");
+  console.error("--legacy: using main's legacy sizing checks (fe86a7594f), gaps included");
   const resolved = join(dir, "..", "plan", "resolved.json");
   if (existsSync(resolved) && JSON.parse(readFileSync(resolved, "utf8")).balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
   const out = [];
@@ -117,7 +139,7 @@ function reproduce() {
   const sds = {};
   say("Placement medians' sd from the saved counts (prior/<tag>/<comparison>), against the issue's:");
   for (const r of runs) {
-    const pl = readPilot(join(here, "prior", r.id, r.c));
+    const pl = readPilot(join(here, "prior", r.id, r.c), { legacy: true });
     const s = sd(pl.map((p) => median(p.changes)));
     sds[r.c] = s;
     say(`  ${r.c} (evidence/${r.id}): ${pl.length} placements, sd ${pct(s, 3)} -> ${(100 * s).toFixed(2)}%, issue ${r.issue.toFixed(2)}%: ${(100 * s).toFixed(2) === r.issue.toFixed(2) ? "same" : "DIFFERENT"}`);
@@ -148,7 +170,7 @@ function reproduce() {
     say(`  ${r.what}: ${pct(failRateNormal(r.K, s, N, 1983).rate, 1)} (issue ${pct(r.issue, 1)})`);
   }
   say("", "Each earlier A/A as a pilot (target 5%):", "");
-  for (const r of runs) say(printPilot(`evidence/${r.id} ${r.c}`, sizePilot(readPilot(join(here, "prior", r.id, r.c)))), "");
+  for (const r of runs) say(printPilot(`evidence/${r.id} ${r.c}`, sizePilot(readPilot(join(here, "prior", r.id, r.c), { legacy: true }))), "");
   say("analysis/output.txt (evidence/c448780e) for the same `old` and `young` A/As: a median of 8 by the normal formula about the median 1.71% and 1.78%, from pooled residuals 1.23% and 1.12%; placement.mjs's normal formula (pairs about their mean) 1.80% and 1.86%.");
 }
 
@@ -175,10 +197,14 @@ function selftest() {
 
 const main = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (main) {
-  const args = process.argv.slice(2);
+  const args = process.argv.slice(2), legacy = args.includes("--legacy");
+  if (legacy) args.splice(args.indexOf("--legacy"), 1);
   const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
   const target = Number(opt("--target", "5")) / 100, K = Ks(opt("--K", "30,60,100")), draws = Number(opt("--draws", "200000"));
-  if (args.includes("--reproduce")) reproduce();
+  if (args.includes("--reproduce")) {
+    if (!legacy) throw new Error("the sizing archive predates sealed-v2; use --legacy --reproduce");
+    reproduce();
+  }
   else if (args.includes("--selftest")) selftest();
   else if (args.includes("--sd")) {
     const s = Number(opt("--sd")) / 100;
@@ -186,9 +212,9 @@ if (main) {
     const need = kNeeded((k, d) => failRateNormal(k, s, d), target);
     console.log(`K for at most ${pct(target, 0)}: ${need ? `${need.K} (${pct(need.rate, 1)})` : "over 400"}`);
   } else if (args[0] && existsSync(args[0])) {
-    const pl = readPilot(args[0]);
+    const pl = readPilot(args[0], { legacy });
     if (pl.skipped.length) console.log(`(left out, not finished: ${pl.skipped.join(", ")})`);
     console.log(printPilot(args[0], sizePilot(pl, { target, K, draws })));
   }
-  else { console.error("usage: node size.mjs <results dir>/<comparison> | --sd <percent> | --reproduce | --selftest  [--target 5] [--K 30,60,100] [--draws 200000]"); process.exit(2); }
+  else { console.error("usage: node size.mjs [--legacy] <results dir>/<comparison> | --sd <percent> | --reproduce | --selftest  [--target 5] [--K 30,60,100] [--draws 200000]"); process.exit(2); }
 }
