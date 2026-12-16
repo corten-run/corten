@@ -16,7 +16,7 @@ test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
     const from = lines.flatMap((line, index) => line.startsWith("FROM ") ? [index] : []);
     assert.equal(lines[from[0]], `FROM ${base} AS ${suite === "fullstack" ? "php-tools" : "tools"}`, suite);
     if (suite === "fullstack") assert.deepEqual(from.slice(2).map((index) => lines[index]), ["FROM php-tools AS tools", "FROM tools"]);
-    const install = lines.slice(from[0] + 1, from[1]).find((line) => line.startsWith("RUN install-php-extensions "));
+    const install = lines.slice(from[0] + 1, from[1]).find((line) => /^(RUN|  &&) install-php-extensions /.test(line));
     assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
   }
 });
