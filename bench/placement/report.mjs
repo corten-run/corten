@@ -107,8 +107,16 @@ function sizingLine(run) {
   return dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`;
 }
 
+// The Run paragraph, as the report writes it and as the record check reads it back.
+// `run` needs runId, planSha, inputs, base, head, hostId, part, K, R, P, rank, lowerRank, seconds,
+// seed and balancedPhase. A change to this text refuses saved sealed-v2 pages written before it.
+function runLine(run, plan) {
+  const { part, K, R, balancedPhase } = run, unit = balancedPhase ? "block" : "placement";
+  return `Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`;
+}
+
 // Only v2 has these identity checks. Other parts have their own UUIDs.
-function checkRunRecords(dir, runId, saved, resolved, verified) {
+function checkRunRecords(dir, runId, saved, resolved, verified, run, plan) {
   const optional = file => {
     try { return v2.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
@@ -178,14 +186,23 @@ function checkRunRecords(dir, runId, saved, resolved, verified) {
   }
   if (built !== undefined && built !== `plan ${saved.plan} inputs ${saved.inputs} part ${resolved.part} workload ${resolved.workload} K ${resolved.K} dry ${resolved.dry ? 1 : 0}\n`)
     invalid("built-for.txt");
-  // run.sh opens the Markdown output before invoking this reader.
-  if (page?.startsWith("# ") && !page.startsWith("# Refused:")) {
-    const lines = page.split("\n");
+  // run.sh opens the Markdown output before invoking this reader, so an empty page or other
+  // free text is not a report. A page is held to the run when it names this run, opens with a
+  // Markdown heading other than a refusal's, or has a line that opens with `Run` and a run ID
+  // (in a list or quote too, the ID on the same line or the next, however the rest is spaced or
+  // wrapped). It must then have exactly one such line, the kit's own Run paragraph, standing
+  // between blank lines, so no K or bound stated in or beside it, or in a second one, can differ.
+  // A plan's declared text or a sizing citation inside another line is not a Run statement.
+  const lines = page?.split("\n") ?? [];
+  // Counted on the page with every line ending as \n, emphasis and code marks taken out and each
+  // line's leading quote, list, number, heading and table markers taken off, so a statement in
+  // any of them, wrapped or not, counts like any other. Other prose on the page is not checked.
+  const bare = page?.replace(/[*_~`]/g, "").split(/\r\n?|\n/).map(line => line.replace(/^[ \t]*(?:(?:>|[-+]|\d+[.)]|#{1,6}|\|)[ \t]*)*/, "")).join("\n");
+  const runs = bare?.match(/(?:^|\n)Run\s+\S*?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)?.length ?? 0;
+  if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page) || runs)) {
     checkDry("report.md", lines[2] === dryWarning);
-    const ids = lines.filter(line => line.startsWith("Run "));
-    if (ids.length !== 1 || !ids[0].startsWith(`Run ${runId}, plan sha256 ${saved.plan}, inputs sha256 ${saved.inputs} `))
-      invalid("report.md");
-    if (resolved.part === "gated" && !same(lines.filter(line => line.startsWith("K = ")), [sizingLine(saved)]))
+    if (runs !== 1 || !page.includes(`\n\n${runLine(run, plan)}\n\n`)) invalid("report.md");
+    if (resolved.part === "gated" && !same(lines.filter(line => /^\s*K = /.test(line)), [sizingLine(saved)]))
       invalid("report.md");
   }
   if (progress !== undefined) {
@@ -342,7 +359,7 @@ export function read(dir, { legacy = false } = {}) {
         lines.filter(l => l.startsWith("JSON ")).length !== 1)) return false;
     try { const o = parseRecord(j.slice(5), file); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
   };
-  try { if (reader === v2) checkRunRecords(dir, runId, saved, r, used.size); }
+  try { if (reader === v2) checkRunRecords(dir, runId, saved, r, used.size, { ...r, runId, planSha, inputs: list, hostId }, plan); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
@@ -538,7 +555,7 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   const unit = balancedPhase ? "block" : "placement";
   const out = [`# ${plan.name}: \`${W}\` across ${balancedPhase ? "balanced-phase blocks" : "placements"}, ${part === "pilot" ? "the pilot" : "the gated run"}`, ""];
   if (dry) out.push(dryWarning, "");
-  out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
+  out.push(runLine(run, plan), "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
   if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
