@@ -2359,7 +2359,10 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
+    Last checked: 2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
+    `http` 1.6.0: the answer still holds its header map inline, but the map now boxes its
+    extra values and collision state together on demand;
+    2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
     trailer kept its data and its trailer frame without a coding; 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
     fields and the replacement `HEAD` length; 2026-12-11, at `ba3491d8a`, tests cover case, charset, lookalike subtypes and
     pending trailers. The native HTTP/1 loopback with gzip negotiation preserves an app's
@@ -3976,7 +3979,16 @@ rules something out.
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
     Last checked: 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
-    `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-15, the four words: their placement gates as their receipts give them
+    `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-16, `bc8818d14f` against `2ce820319b` on x86-64 Linux with
+    rustc 1.100.1. In `http` 1.6.0, `HeaderMap` boxes its extra values and collision state.
+    A scope holds its lines as a slice, not a map (`a_scope_s_layout`), but `http::Request`
+    holds the map and shrank from 240 to 192 bytes. With all features, default features
+    and none, `staged_page_future_sizes` read 2,848 to 2,656 bytes for the stage in debug,
+    2,184 to 1,992 in release and 760 to 664 for the handler in both. With all features,
+    `planned_read_future_sizes` read 1,736 to 1,400 for the stage and 128 to 80 for the
+    handler in both profiles. Both tests still use one request as their margin. These are
+    smaller layouts, not a speed claim;
+    2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
     counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
@@ -5422,7 +5434,10 @@ rules something out.
     cost more than the waits they avoid. A peer that does not delay its acknowledgements is not a
     reason: the writes made while one is unacknowledged still wait a round trip.
 
-    Last checked: 2026-11-11, `bench/nodelay` with nginx 1.29.8 on Docker Desktop's Linux 6.18.58
+    Last checked: 2026-12-16, Tokio 1.54.2's `TcpListener::accept` and
+    `TcpStream::new_accepted` against the listener at `bc8818d14f`: neither sets
+    `TCP_NODELAY`;
+    2026-11-11, `bench/nodelay` with nginx 1.29.8 on Docker Desktop's Linux 6.18.58
     VM on this branch with and without the line (its Rust as at `a833b4e3`), and callgrind
     (valgrind 3.19.0, rustc 1.99.1) on `efbd210d` and the change; 2026-11-11, hyper 1.12.0 and
     hyper-util 0.1.21 (`Cargo.lock`) read for `nodelay`, with nginx's `tcp_nodelay` documentation
@@ -8325,7 +8340,7 @@ rules something out.
     database name (`America/Chicago`, `UTC`) or an offset to the minute written `±HH:MM`
     (RFC 3339's `time-numoffset`), which a browser's reported zone is one of and a `FormZone` is
     sent as;
-    RFC 5545 section 3.3.5; Jiff 1 and its bundled IANA tz database (`jiff-tzdb` 1.0.0,
+    RFC 5545 section 3.3.5; Jiff 1.1.1 and its bundled IANA tz database (`jiff-tzdb` 1.0.0,
     tzdb 2026f in the workspace lock), whose `compatible()` is checked against `at` in
     `every_change_in_every_zone_reads_as_temporal_compatible_reads_it`;
     a browser reports its zone only from a script, so `req.zone()` is UTC before the first page's
@@ -8364,7 +8379,11 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-16, `i18n/local.rs` at `bc8818d14f` against Jiff 1.1.1:
+    `compatible()` still chooses the earlier instant in a fold and moves forward across
+    a gap. The POSIX rules that find those transitions across year boundaries changed,
+    not the bundled database;
+    2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), a `datetime-local` input normalized a space to `T` and dropped zero seconds. One second
     past the minute missed the default step, then matched with that value as `min`;
     2026-11-15, the HTML standard's local dates and times microsyntax, its
@@ -8452,7 +8471,7 @@ rules something out.
     The ordinary service and hyper poll have identical instruction totals; the small HTTP
     difference is in task polling, so these counts do not establish literally zero added
     instructions. A generic ordinary service added about 30 instructions per request and was
-    replaced with the non-generic service above); platform (`http` 1.5 extensions require a cloneable, sendable, shareable owned
+    replaced with the non-generic service above); platform (`http` 1.6 extensions require a cloneable, sendable, shareable owned
     value); reasoned (selecting the ordinary service for unit data leaves no metadata insertion
     on ordinary requests; the tests exercise two connections keeping distinct stand-in
     certificates across repeated requests and `Identify`, a forged header cannot replace one,
@@ -8497,7 +8516,9 @@ rules something out.
     connection value that cannot be cheaply cloned or shared; or the framework changes its
     connection service or request-extension ownership model.
 
-    Last checked: 2026-11-17, before `6c5f17b11` (merged as `b08c48d23`), and the metadata
+    Last checked: 2026-12-16, at `bc8818d14f`, the connection value against
+    `http` 1.6.0's `Extensions::insert`: the bounds and storage are unchanged from 1.5.0;
+    2026-11-17, before `6c5f17b11` (merged as `b08c48d23`), and the metadata
     path's Rust sources matching `caebfa19d` in the counts above, the connection-info
     integration tests and handshake bounds test, the `Public` compile-fail doctest, and the
     OpenAPI test of a documented route taking it; 2026-11-25, the plain HTTP count alone, on the
@@ -13675,7 +13696,7 @@ rules something out.
     same three that fail on variant t, because they assert that a connection's first wait makes
     its timer; rewritten for the second wait, all pass.
 
-    Stands on: platform (tokio 1.54.1, the version in `Cargo.lock`: the timer wheel of a runtime
+    Stands on: platform (tokio 1.54.2, the version in `Cargo.lock`: the timer wheel of a runtime
     has one lock, which `Sleep`'s first registration and its drop take, and `Sleep::reset` to a
     time not earlier than a timer still set is a compare-and-swap that takes none, the timer
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
@@ -13764,7 +13785,12 @@ rules something out.
     show the gain measured on this form, or shows the larger one the earlier forms read; or a
     run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run.
 
-    Last checked: 2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
+    Last checked: 2026-12-16, `deadline.rs` at `bc8818d14f` against Tokio 1.54.2:
+    `runtime/time` and `time/sleep.rs` are unchanged from 1.54.1, including the wheel
+    lock and the compare-and-swap for a later deadline. The per-worker timer still
+    needs `tokio_unstable`. The waker replaced differently is a task's join waker,
+    not the timer's;
+    2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
     `4c6cdf4ad`, the thread pool's instructions on `be1192a7b` and on `69663386e` with the
     pool's module over it, and the timer's size on `6c94d5324`, results under the tag
     `evidence/deadline-timer`; 2026-11-24, instructions and allocations a request on
@@ -13827,6 +13853,12 @@ rules something out.
     name and its class for the spellings above and their lowercase forms. Other spellings go
     through `http` and get the same class. A whole `Connection: keep-alive` needs no list scan;
     a `close` on any line still wins, on HTTP/1.0 as on HTTP/1.1.
+
+    **Header names, revisited for `http` 1.6.0.** Keep the shortcuts in `field_name`.
+    The lowercase and static constructors now reject a double quote, and names longer
+    than the 64-byte scratch buffer are checked before lookup. Every spelling we match
+    directly fits that buffer and is a valid token. Other names still go through
+    `HeaderName::from_bytes`. Neither equality nor the set of standard names changed.
 
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
@@ -14677,7 +14709,11 @@ rules something out.
 
     Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification, and the order of `close` and `keep-alive` on
-    separate lines in `h1/head.rs`; 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    separate lines in `h1/head.rs`; 2026-12-16, `h1/head.rs` at `bc8818d14f` against `http` 1.6.0's
+    `header/name.rs` and `header/map.rs`: `clear` keeps the index and any storage for
+    repeated values, and the six- and twelve-slot capacities are unchanged. Tokio
+    1.54.2's `try_read` still consults cached readiness through `try_io`;
+    2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
     `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
     against 1.12.0's): with the
     lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
@@ -15093,7 +15129,11 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-15, `a5e3e295f6` against `5d34fe2454`: the copies' memory in one scope
+    Last checked: 2026-12-16, at `bc8818d14f`, Tokio 1.54.2's current-thread
+    scheduler against 1.54.1: a guard restores the driver if parking unwinds. It
+    adds no worker, changes no socket registration and leaves the shared runtime's
+    timer lock in place ([Choice 77](#choice-deadline-timer));
+    2026-12-15, `a5e3e295f6` against `5d34fe2454`: the copies' memory in one scope
     and in 256; 2026-12-15, `d9b27e7d2d` against `5c2139ad09`: the copies' memory with the
     paths' tree and policies held in place, and the router's instructions with and without the
     pointer; 2026-12-15, `f7ef99d1e4` against `6ab6a7d699`: the three alternated pipelined and baseline
