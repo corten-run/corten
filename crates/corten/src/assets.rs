@@ -140,55 +140,72 @@ impl Asset {
 #[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
     prefix: &'a str,
-    path: &'a str,
-    /// The directory that serves it, asked whether it is a script module that needs the whole
-    /// runtime ([`beyond_handlers`]) only as a document that says `<Corten handlers />` writes it:
-    /// none for a file no directory serves.
-    from: Option<&'a Assets>,
+    path: UrlPath<'a>,
+}
+
+/// An [`AssetUrl`]'s path, and what a page that writes it learns of whether it is a script module
+/// that needs the whole runtime ([`beyond_handlers`]).
+#[derive(Clone, Copy)]
+enum UrlPath<'a> {
+    /// A file named in code (`req.asset(Static::APP_JS)`), not looked up: a module's path is noted
+    /// as the page writes it, and looked up as the page ends only when it says
+    /// `<Corten handlers />` ([`crate::page::wrote_module`]).
+    Named(&'static str),
+    /// A file found by a name from data (`find`), whose lookup already said whether it is a module
+    /// that needs the whole runtime, or a file no directory serves (false).
+    Found(&'a str, bool),
 }
 
 impl std::fmt::Debug for AssetUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AssetUrl").field("prefix", &self.prefix).field("path", &self.path).finish()
+        f.debug_struct("AssetUrl").field("prefix", &self.prefix).field("path", &self.path()).finish()
     }
 }
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
     pub(crate) const fn unserved(path: &'a str) -> Self {
-        AssetUrl { prefix: "/", path, from: None }
+        AssetUrl { prefix: "/", path: UrlPath::Found(path, false) }
     }
 
-    /// It is a script module that needs the whole runtime: looked up in its directory only for a
-    /// module's path.
-    fn whole(&self) -> bool {
-        self.from.is_some_and(|assets| assets.needs_whole(self.path))
+    fn path(&self) -> &'a str {
+        match self.path {
+            UrlPath::Named(path) => path,
+            UrlPath::Found(path, _) => path,
+        }
     }
 
     fn write(&self, out: &mut String) {
         self.note_module();
         out.push_str(self.prefix);
-        crate::view::Render::render(self.path, out);
+        crate::view::Render::render(self.path(), out);
     }
 
     /// A page's own module is linked to the whole runtime at this URL, so a page that writes the
-    /// URL of one that needs it, drawn or formatted, gets it. One that takes only what the handlers
-    /// runtime has works beside it, whichever loads first
-    /// (docs/design.md#choice-runtime-per-page). Asked only while a document that says
-    /// `<Corten handlers />` renders, which says so as it starts: a page that says `<Corten />`
-    /// pays one read of a thread-local byte, and no lookup.
+    /// URL of one that needs it, drawn or formatted, as it renders (in a component's body or its
+    /// props too) gets it. One that takes only what the handlers runtime has works beside it,
+    /// whichever loads first (docs/design.md#choice-runtime-per-page). A named file is not looked
+    /// up here: a module's path is noted, and a page that says `<Corten />` pays that note and no
+    /// lookup. A URL formatted before the page renders (in the handler) is a string by then, which
+    /// says nothing; `corten dev` warns of the module it loads beside the handlers runtime.
     fn note_module(&self) {
-        if crate::page::says_handlers() && self.whole() {
-            crate::page::drew_whole(crate::page::Drew::Module);
+        match self.path {
+            UrlPath::Named(path) if is_module(path) => crate::page::wrote_module(path),
+            UrlPath::Found(_, true) => crate::page::drew_whole(crate::page::Drew::Module),
+            _ => {}
         }
     }
 }
 
+/// Whether `path` names a script module, by its extension alone.
+fn is_module(path: &str) -> bool {
+    path.ends_with(".js") || path.ends_with(".mjs")
+}
 impl std::fmt::Display for AssetUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.note_module();
         f.write_str(self.prefix)?;
-        f.write_str(self.path)
+        f.write_str(self.path())
     }
 }
 
@@ -863,18 +880,19 @@ impl Assets {
             file.owner,
             self.owner.unwrap_or("none")
         );
-        AssetUrl { prefix: &self.prefix, path: file.path, from: Some(self) }
+        AssetUrl { prefix: &self.prefix, path: UrlPath::Named(file.path) }
     }
 
     /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
-    /// for a module's path ([`AssetUrl`], as a page that says `<Corten handlers />` writes it).
-    fn needs_whole(&self, path: &str) -> bool {
-        (path.ends_with(".js") || path.ends_with(".mjs")) && self.files.get(path).is_some_and(|file| file.whole)
+    /// for a module's path, as a page that says `<Corten handlers />` ends ([`AssetUrl`]).
+    pub(crate) fn needs_whole(&self, path: &str) -> bool {
+        is_module(path) && self.files.get(path).is_some_and(|file| file.whole)
     }
 
     /// The URL of the file at `path` (`cards/item_1.svg`), a name from data, when there is one.
     pub fn find<'a>(&'a self, path: &'a str) -> Option<AssetUrl<'a>> {
-        self.files.contains_key(path).then(|| AssetUrl { prefix: &self.prefix, path, from: Some(self) })
+        let file = self.files.get(path)?;
+        Some(AssetUrl { prefix: &self.prefix, path: UrlPath::Found(path, file.whole) })
     }
 
     /// The URL for `path` (relative to the directory, like `style.css`), which must be there.
@@ -2252,10 +2270,11 @@ mod tests {
         assert_eq!(why("again"), "imports all of corten (a namespace, a default or a dynamic import)");
         // A module of the directory's own: a page that writes its URL gets the whole runtime only
         // when the module needs it.
-        assert!(assets.find("shared/deep.js").is_some_and(|url| url.whole()));
-        assert!(assets.find("shared/plain.js").is_some_and(|url| !url.whole()));
-        assert!(assets.find("scripts/fits.js").is_some_and(|url| !url.whole()));
-        assert!(assets.find("scripts/nested.js").is_some_and(|url| url.whole()));
+        let whole = |path: &str| matches!(assets.find(path).map(|url| url.path), Some(UrlPath::Found(_, true)));
+        assert!(whole("shared/deep.js") && assets.needs_whole("shared/deep.js"));
+        assert!(!whole("shared/plain.js") && !assets.needs_whole("shared/plain.js"));
+        assert!(!whole("scripts/fits.js") && !assets.needs_whole("scripts/fits.js"));
+        assert!(whole("scripts/nested.js") && assets.needs_whole("scripts/nested.js"));
         assert_eq!(resolve("scripts/lib/a.js", "../../b.js").as_deref(), Some("b.js"));
         assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
         assert_eq!(resolve("a.js", "/b.js"), None);

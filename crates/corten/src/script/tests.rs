@@ -2717,7 +2717,7 @@ fn Single<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Documen
 }
 
 /// A document that says `<Corten handlers />` after it writes the URL of a module that needs the
-/// whole runtime: it says so as it starts, so the URL is asked about all the same.
+/// whole runtime: the URL is looked up as the page ends, so it counts all the same.
 #[component]
 fn Early<'a>(req: &'a crate::Req) -> impl crate::Document {
     html! {
@@ -2731,6 +2731,50 @@ fn Early<'a>(req: &'a crate::Req) -> impl crate::Document {
             </head>
             <body><main><Tally /></main></body>
         </html>
+    }
+}
+
+/// A document whose body formats the URL of a module that needs the whole runtime before its
+/// markup, which says `<Corten handlers />`, starts.
+#[component]
+fn Formatted<'a>(req: &'a crate::Req, file: crate::assets::Asset) -> impl crate::Document {
+    let src = req.asset(file).to_string();
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body><main><Tally /><p>{src}</p></main></body>
+        </html>
+    }
+}
+
+/// A layout that says `<Corten handlers />` and writes a note it is given.
+#[component]
+fn Noted<'a>(req: &'a crate::Req, note: String, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body><main>{children}<p>{note}</p></main></body>
+        </html>
+    }
+}
+
+/// A page component that wraps that layout and gives it a module's URL, formatted, as a prop.
+#[component]
+fn Wrapped<'a>(req: &'a crate::Req, file: crate::assets::Asset) -> impl crate::Document {
+    html! {
+        <Noted req={req} note={req.asset(file).to_string()}>
+            <Tally />
+        </Noted>
     }
 }
 
@@ -2779,7 +2823,8 @@ impl Render for Waiting {
 /// which work as plain HTML, and gets the whole runtime when it draws what has none to fall back
 /// to: a `<corten-live>`, a part read later, a page to read again, a `data-corten-` attribute from
 /// a spread of pairs, the URL of a script module of its own that needs it (`req.asset`, written or
-/// formatted; one that takes only `keep` and `ready` keeps the handlers runtime), an
+/// formatted, before `<Corten handlers />`, in a document's body before its markup or in a prop a
+/// page gives its layout; one that takes only `keep` and `ready` keeps the handlers runtime), an
 /// inline module script importing the runtime (`corten::runtime_path()`), or a module its handlers
 /// call that imports more from `corten` (`subscribe`). So does a release build: nothing is looked
 /// for but what the render already holds.
@@ -2814,6 +2859,18 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
     async fn early(req: crate::Req) -> crate::HtmlResult {
         req.page(Early { req: &req })
     }
+    async fn body(req: crate::Req) -> crate::HtmlResult {
+        req.page(Formatted { req: &req, file: APP_JS })
+    }
+    async fn body_light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Formatted { req: &req, file: LIGHT_JS })
+    }
+    async fn prop(req: crate::Req) -> crate::HtmlResult {
+        req.page(Wrapped { req: &req, file: APP_JS })
+    }
+    async fn prop_light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Wrapped { req: &req, file: LIGHT_JS })
+    }
     let routes = Table::new()
         .route("/tally", single!(html! { <Tally /> }))
         .route("/link", single!(linked()))
@@ -2828,6 +2885,10 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
         .route("/light", get(light))
         .route("/formatted", get(formatted))
         .route("/early", get(early))
+        .route("/body", get(body))
+        .route("/body-light", get(body_light))
+        .route("/prop", get(prop))
+        .route("/prop-light", get(prop_light))
         .route("/inline", single!(inline()));
     let components = [Tally, feed::COMPONENT];
     let fetch = |uri: &'static str, dev: bool| {
@@ -2842,11 +2903,13 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
         body.contains(&format!(r#"<script type="module" src="{}">"#, runtime.path()))
     };
     for dev in [false, true] {
-        for uri in ["/tally", "/link", "/nav", "/form", "/light"] {
+        for uri in ["/tally", "/link", "/nav", "/form", "/light", "/body-light", "/prop-light"] {
             let body = fetch(uri, dev).await;
             assert!(loads(&body, crate::script::Runtime::Handlers), "{uri}: {body}");
         }
-        for uri in ["/feed", "/live", "/part", "/again", "/pairs", "/asset", "/formatted", "/early", "/inline"] {
+        let whole =
+            ["/feed", "/live", "/part", "/again", "/pairs", "/asset", "/formatted", "/early", "/body", "/prop", "/inline"];
+        for uri in whole {
             let body = fetch(uri, dev).await;
             assert!(loads(&body, crate::script::Runtime::Whole) && !body.contains(crate::handlers_path()), "{uri}: {body}");
             assert!(!body.contains(crate::assets::HANDLERS_DIR), "{uri}: its scripts are the whole runtime's: {body}");

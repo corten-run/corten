@@ -1,7 +1,7 @@
 //! Pages and patches: what a handler returns and how it reaches each kind of client.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     future::Future,
     hash::{Hash, Hasher},
     pin::Pin,
@@ -2488,7 +2488,7 @@ impl Req {
         // gets the whole runtime. A swap keeps the runtime the document loaded with.
         if asked & HANDLERS != 0 && !swap {
             runtime = crate::script::Runtime::Handlers;
-            if let Some(why) = self.needs_whole(Drew::of(asked), &modules, &places) {
+            if let Some(why) = self.needs_whole(Drew::of(asked), asked & WROTE_MODULE != 0, &modules, &places) {
                 runtime = crate::script::Runtime::Whole;
                 #[cfg(debug_assertions)]
                 if self.shared.dev {
@@ -3095,13 +3095,15 @@ impl Req {
 
     /// Why a document that says `<Corten handlers />` needs the whole runtime after all
     /// (docs/design.md#choice-runtime-per-page), from what its render already holds: what it drew
-    /// that has no plain HTML to fall back to (`whole`), a layout read's place or a part read, or a
-    /// script module its handlers call that reaches more of `corten` than the handlers runtime
-    /// exports, or a module Corten cannot follow (`Assets::beyond_handlers`). A link or a form
-    /// needs nothing: it works as plain HTML.
+    /// that has no plain HTML to fall back to (`whole`), a layout read's place or a part read, the
+    /// URL of a script module of its own that needs the whole runtime (`wrote`, looked up here,
+    /// [`wrote_module`]), or a script module its handlers call that reaches more of `corten` than
+    /// the handlers runtime exports, or a module Corten cannot follow (`Assets::beyond_handlers`).
+    /// A link or a form needs nothing: it works as plain HTML.
     fn needs_whole(
         &self,
         whole: Option<Drew>,
+        wrote: bool,
         modules: &[&'static str],
         places: &crate::layout::Places,
     ) -> Option<NeedsWhole<'_>> {
@@ -3112,6 +3114,11 @@ impl Req {
             return Some(NeedsWhole::Part);
         }
         let assets = self.shared.assets.as_deref()?;
+        if wrote {
+            if let Some(path) = WROTE.with_borrow(|paths| paths.iter().copied().find(|path| assets.needs_whole(path))) {
+                return Some(NeedsWhole::Url(path));
+            }
+        }
         modules.iter().find_map(|module| assets.beyond_handlers(module).map(|name| NeedsWhole::Module(module, name)))
     }
     /// The tags Corten needs in `<head>` after the page's own: script settings, the shell key,
@@ -4825,6 +4832,7 @@ fn waited_until<T>(
 enum NeedsWhole<'a> {
     Drew(&'static str),
     Part,
+    Url(&'static str),
     Module(&'static str, &'a str),
 }
 
@@ -4833,6 +4841,7 @@ impl std::fmt::Display for NeedsWhole<'_> {
         match self {
             NeedsWhole::Drew(what) => write!(f, "draws {what}"),
             NeedsWhole::Part => f.write_str("draws a part read later or a layout read's place"),
+            NeedsWhole::Url(path) => write!(f, "writes the URL of its script module {path}, which needs it (req.asset)"),
             NeedsWhole::Module(module, why) => write!(
                 f,
                 "loads script module {module}, which {why} (the handlers runtime exports {})",
@@ -4845,16 +4854,25 @@ impl std::fmt::Display for NeedsWhole<'_> {
 thread_local! {
     /// Where `<Corten />` was written in the document being rendered.
     static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
-    /// Whether the document being rendered says `<Corten handlers />` ([`HANDLERS`]), set as it
-    /// starts ([`handlers_document`]), and the first thing it drew that only the whole runtime acts
-    /// on ([`Drew`], in the bits below). Only those two and [`drew_whole`] write it, so a page that
-    /// says `<Corten />` and draws none of these pays one byte cleared and read, and one read for
-    /// each URL of an app's own file it writes ([`says_handlers`]).
+    /// Whether the document being rendered says `<Corten handlers />` ([`HANDLERS`], which that
+    /// component sets as it is drawn), whether it wrote the URL of a script module of its own by
+    /// name ([`WROTE_MODULE`]), and the first thing it drew that only the whole runtime acts on
+    /// ([`Drew`], in the bits below). A page clears it as it starts and reads it as it ends; a
+    /// render outside a page (`to_html`) leaves what it set, which only the next page's start
+    /// clears, and nothing reads before then. A page that says `<Corten />` and draws none of these
+    /// pays one byte cleared and read.
     static ASKED: Cell<u8> = const { Cell::new(0) };
+    /// The script modules of its own whose URLs the page being rendered wrote by name, each once
+    /// ([`wrote_module`]): emptied by the first a page writes, and looked up only as a page that
+    /// says `<Corten handlers />` ends.
+    static WROTE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
-
 /// [`ASKED`]'s bit for `<Corten handlers />`.
 const HANDLERS: u8 = 0x80;
+/// [`ASKED`]'s bit for a URL of a script module of the app's own written by name ([`WROTE`]).
+const WROTE_MODULE: u8 = 0x40;
+/// [`ASKED`]'s bits for what it drew ([`Drew`]).
+const DREW: u8 = !(HANDLERS | WROTE_MODULE);
 
 /// What a document drew that only the whole runtime acts on and that has no plain HTML to fall
 /// back to ([`drew_whole`]), kept in a byte as it renders.
@@ -4896,34 +4914,34 @@ impl Drew {
     fn of(asked: u8) -> Option<Drew> {
         const ALL: [Drew; 7] =
             [Drew::Live, Drew::ReadAgain, Drew::ReadFrom, Drew::ReadNow, Drew::Pairs, Drew::Module, Drew::Runtime];
-        ALL.into_iter().find(|drew| *drew as u8 == asked & !HANDLERS)
+        ALL.into_iter().find(|drew| *drew as u8 == asked & DREW)
     }
 }
 
-/// Says, as a document that says `<Corten handlers />` starts to render (`html!` calls it first),
-/// that it loads the handlers runtime, so what it writes before `<Corten handlers />` is asked
-/// whether it needs the whole runtime too, and what a page that says `<Corten />` writes is not.
-#[doc(hidden)]
-#[inline]
-pub fn handlers_document() {
-    ASKED.set(ASKED.get() | HANDLERS);
+/// Notes, as the page renders, the URL of a script module of the app's own written by name
+/// (`req.asset(Static::APP_JS)`), wherever it is written: in a document, a component's body or the
+/// props it gives a layout. Not looked up here: a page that says `<Corten handlers />` looks each
+/// up as it ends ([`Req::needs_whole`]), so a page that says `<Corten />` pays this note alone.
+/// A path is kept once, so a render outside a page keeps at most the app's named modules.
+pub(crate) fn wrote_module(path: &'static str) {
+    let asked = ASKED.get();
+    WROTE.with_borrow_mut(|paths| {
+        if asked & WROTE_MODULE == 0 {
+            paths.clear();
+        }
+        if !paths.iter().any(|seen| std::ptr::eq(*seen, path)) {
+            paths.push(path);
+        }
+    });
+    ASKED.set(asked | WROTE_MODULE);
 }
-
-/// Whether the document being rendered says `<Corten handlers />`: only then is an app's own
-/// file's URL looked up to see whether it is a module that needs the whole runtime
-/// ([`crate::assets::AssetUrl`]).
-#[inline]
-pub(crate) fn says_handlers() -> bool {
-    ASKED.get() & HANDLERS != 0
-}
-
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
 /// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
 /// A note outside a document is cleared when the next one starts.
 #[doc(hidden)]
 pub fn drew_whole(what: Drew) {
     let asked = ASKED.get();
-    if asked & !HANDLERS == 0 {
+    if asked & DREW == 0 {
         ASKED.set(asked | what as u8);
     }
 }
