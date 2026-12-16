@@ -3229,6 +3229,15 @@ rules something out.
     joins. Static values spare the map storage for a second value and, with `http` 1.6.0,
     its first box for those values. A response with other
     headers or one passed to page tagging still gets the ordinary final header checks.
+
+    On a request with at most six names, check for the absence of both `corten` and
+    `Accept` in one pass before looking up the mode. Read `Range` and `If-Range` together
+    on a file request that small with no repeated fields. Six bounds the scan at the
+    compact map's capacity, not a measured crossover. On the way out, the document
+    and compression checks read a leading `Content-Type` directly when there are no
+    repeats. Otherwise the map still chooses the first value. Give a file's immediate
+    304 and a WebSocket handshake the usual room for the app's headers up front, rather
+    than growing the map when the security policy arrives.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
     without, the same for every unstaged route ([Choice 25](#choice-axum-router), step 2).
@@ -3986,6 +3995,14 @@ rules something out.
     `planned_read_future_sizes` read 1,736 to 1,400 for the stage and 128 to 80 for the
     handler in both profiles. Both tests still use one request as their margin. These are
     smaller layouts, not a speed claim;
+    2026-12-16, the short header reads and response reservations at `a16cc04a2b`
+    against `ec34035b22` with the same lock (Request Cost on x86-64 Linux, rustc 1.100.1,
+    Callgrind 3.24.0, median of three 1,000-request windows, one allocation window).
+    The four conditional range cases saved 524 to 691 instructions a request, the two
+    zstd 304s 502 and 1,399, the two switch slots 1,109 and 1,119, and
+    `json-write-browser` 109. The direct zstd 304 and both switch slots each saved
+    two allocations. The page shell key changes with the executable. These are
+    counts, not a measurement of cycles or latency;
     2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
