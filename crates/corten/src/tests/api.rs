@@ -2053,7 +2053,10 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
 /// `String` and `/api/bytes/{id}` as `Bytes`, each answering text and counting each run before
 /// anything else. `0` then waits past the deadline and `1` panics.
 #[cfg(feature = "json")]
-pub(super) fn planned_text_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, policy: crate::security::Policy) -> App {
+pub(super) fn planned_text_write_app(
+    runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    policy: crate::security::Policy,
+) -> App {
     #[derive(crate::Route)]
     #[route("/api/text/{id}")]
     struct Text {

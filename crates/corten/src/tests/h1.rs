@@ -978,7 +978,8 @@ async fn planned_text_write_wire_matches_the_layered_service() {
         let post = format!("POST /api/{route}/7");
         let at = |id: u32| format!("POST /api/{route}/{id}");
         let chunked = |fields: &str, chunks: &str| {
-            format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Transfer-Encoding: chunked\r\n\r\n{chunks}").into_bytes()
+            format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Transfer-Encoding: chunked\r\n\r\n{chunks}")
+                .into_bytes()
         };
         let cross = "Origin: https://elsewhere.test\r\n";
         // Label, request, status, whether the plan takes it, and whether the handler runs.
@@ -1003,7 +1004,13 @@ async fn planned_text_write_wire_matches_the_layered_service() {
             ("cross-site with a cookie", fixed(&post, &format!("{cross}Cookie: a=b\r\n"), b"20"), 403, false, false),
             ("null origin", fixed(&post, "Origin: null\r\n", b"20"), 403, false, false),
             ("cross-site fetch", fixed(&post, "Sec-Fetch-Site: cross-site\r\n", b"20"), 403, false, false),
-            ("absolute target elsewhere", fixed(&post.replace("POST /", "POST http://elsewhere.test/"), "", b"20"), 421, false, false),
+            (
+                "absolute target elsewhere",
+                fixed(&post.replace("POST /", "POST http://elsewhere.test/"), "", b"20"),
+                421,
+                false,
+                false,
+            ),
             ("coding offer", fixed(&post, "Accept-Encoding: gzip\r\n", b"20"), 200, false, true),
             ("expect", fixed(&post, "Expect: 100-continue\r\n", b"20"), 200, false, true),
             ("unknown field", fixed(&post, "X-Api-Key: probe\r\n", b"20"), 200, false, true),
