@@ -21,9 +21,13 @@ fn the_executable_hash_is_xxh64() {
     // Published XXH64 values for seed 0.
     assert_eq!(hash_executable(&b""[..], 0), Some(0xEF46_DB37_51D8_E999));
     assert_eq!(hash_executable(&b"abc"[..], 3), Some(0x44BC_2CF5_AD77_0999));
-    // Checked against the low 32 bits of zstd's frame checksum, an XXH64 of the content.
+    // Checked against the Python `xxhash` package. 100,003 bytes end 3 bytes past a stripe;
+    // two 64 KiB reads plus 31 bytes cross a read boundary and end in three 8-byte words, a
+    // 4-byte word and three single bytes, so every tail round is pinned.
     let image = executable_image(100_003);
-    assert_eq!(hash_executable(image.as_slice(), image.len() as u64).map(|hash| hash as u32), Some(0xb47a_7364));
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x01D9_89A7_B47A_7364));
+    let image = executable_image(2 * crate::page::EXECUTABLE_READ + 31);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x97E4_DE06_7330_E8CC));
 }
 
 #[test]

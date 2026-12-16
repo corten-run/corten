@@ -1725,7 +1725,8 @@ const P5: u64 = 0x27D4_EB2F_1656_67C5;
 ///
 /// The key only has to tell builds apart and agree across replicas, not resist a chosen
 /// collision. SipHash made this about a millisecond of every start
-/// ([#3370](https://github.com/corten-run/corten/issues/3370)); XXH64 is a few lines, so
+/// ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370));
+/// XXH64 is a few lines, so
 /// it adds no dependency, and its four independent lanes hash over three times as fast.
 pub(crate) fn hash_executable(mut reader: impl std::io::Read, len: u64) -> Option<u64> {
     let mut bytes = vec![0; usize::try_from(len).map_or(EXECUTABLE_READ, |len| len.min(EXECUTABLE_READ))];
