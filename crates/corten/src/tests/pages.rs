@@ -9,9 +9,26 @@ fn a_new_application_build_changes_the_shell_even_without_assets() {
     assert_ne!(key(17), key(18));
 }
 
+// Bytes that differ from word to word, so a moved stripe or lane boundary shows.
+fn executable_image(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8).collect()
+}
+
+#[test]
+fn the_executable_hash_is_xxh64() {
+    use crate::page::hash_executable;
+
+    // Published XXH64 values for seed 0.
+    assert_eq!(hash_executable(&b""[..], 0), Some(0xEF46_DB37_51D8_E999));
+    assert_eq!(hash_executable(&b"abc"[..], 3), Some(0x44BC_2CF5_AD77_0999));
+    // Checked against the low 32 bits of zstd's frame checksum, an XXH64 of the content.
+    let image = executable_image(100_003);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64).map(|hash| hash as u32), Some(0xb47a_7364));
+}
+
 #[test]
 fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
-    use crate::page::hash_executable;
+    use crate::page::{hash_executable, EXECUTABLE_READ};
     use std::io::Read;
 
     struct Short<'a>(&'a [u8]);
@@ -22,21 +39,42 @@ fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
         }
     }
 
-    let mut bytes = vec![42; 32 * 1024 + 1];
-    for len in [16 * 1024 - 1, 16 * 1024, 16 * 1024 + 1, bytes.len()] {
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    for len in [0, 1, 31, 32, 33, EXECUTABLE_READ - 1, EXECUTABLE_READ, EXECUTABLE_READ + 1, bytes.len()] {
         let image = &bytes[..len];
         let expected = hash_executable(image, len as u64).unwrap();
-        assert_eq!(hash_executable(Short(image), len as u64), Some(expected));
+        assert_eq!(hash_executable(Short(image), len as u64), Some(expected), "{len} bytes");
     }
-    let len = bytes.len() as u64;
-    let before = hash_executable(bytes.as_slice(), len).unwrap();
-    *bytes.last_mut().unwrap() += 1;
-    assert_ne!(hash_executable(bytes.as_slice(), len).unwrap(), before);
+}
+
+#[test]
+fn every_changed_executable_byte_changes_the_hash() {
+    use crate::page::{hash_executable, EXECUTABLE_READ};
+
+    // 37 = four 8-byte words, a 4-byte word and one byte after the last whole stripe.
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    let hash = |bytes: &[u8]| hash_executable(bytes, bytes.len() as u64).unwrap();
+    let mut seen = std::collections::HashSet::from([hash(&bytes)]);
+    let tail = bytes.len() - 37;
+    for at in [0, 7, 8, 31, EXECUTABLE_READ - 1, EXECUTABLE_READ, bytes.len() / 2, tail, tail + 33, tail + 35, bytes.len() - 1] {
+        for bit in [0, 7] {
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 1 << bit;
+            assert!(seen.insert(hash(&flipped)), "byte {at} bit {bit}");
+        }
+    }
+    for zeros in [1, 4, 8, 32, 64] {
+        let mut longer = bytes.clone();
+        longer.resize(bytes.len() + zeros, 0);
+        assert!(seen.insert(hash(&longer)), "{zeros} more zeros");
+    }
+    assert!(seen.insert(hash(&bytes[..bytes.len() - 1])), "one byte fewer");
+    assert!(seen.insert(hash(&[0; 33])) && seen.insert(hash(&[0; 32])), "zeros of another length");
 }
 
 #[test]
 fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
-    use crate::page::{hash_executable, Shared};
+    use crate::page::{hash_executable, Shared, EXECUTABLE_READ};
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     struct Unreadable;
@@ -47,7 +85,7 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     }
 
     // An unexpected EOF after a full chunk must not contribute a partial digest either.
-    let truncated = [42; 16 * 1024];
+    let truncated = vec![42; EXECUTABLE_READ];
     assert_eq!(hash_executable(truncated.as_slice(), truncated.len() as u64 + 1), None);
     let unreadable = || hash_executable(Unreadable, 1);
     assert_eq!(unreadable(), None);
