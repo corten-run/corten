@@ -755,23 +755,11 @@ pub trait JsonKey {
 /// control characters, `\n`-style where JSON has a short form), nothing else.
 #[inline(always)]
 fn str_body(out: &mut Vec<u8>, s: &str) {
-    let bytes = s.as_bytes();
-    // At most two word tests at the field. Share the loop for longer strings.
-    let escape = if bytes.len() <= 16 {
-        crate::ascii::any(bytes, crate::ascii::json)
+    if crate::ascii::any(s.as_bytes(), crate::ascii::json) {
+        escaped(out, s.as_bytes());
     } else {
-        longer_needs_escape(bytes)
-    };
-    if escape {
-        escaped(out, bytes);
-    } else {
-        out.extend_from_slice(bytes);
+        out.extend_from_slice(s.as_bytes());
     }
-}
-
-#[inline(never)]
-fn longer_needs_escape(bytes: &[u8]) -> bool {
-    crate::ascii::any(bytes, crate::ascii::json)
 }
 
 #[cold]
