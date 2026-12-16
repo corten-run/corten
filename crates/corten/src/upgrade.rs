@@ -118,9 +118,10 @@ pub(crate) fn asks(parts: &Parts) -> bool {
 }
 
 fn connection_upgrades(headers: &HeaderMap) -> bool {
-    headers.get_all(header::CONNECTION).iter().any(|value| {
-        value.as_bytes().eq_ignore_ascii_case(b"upgrade") || crate::h1::head::has_token(value, "upgrade")
-    })
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .any(|value| value.as_bytes().eq_ignore_ascii_case(b"upgrade") || crate::h1::head::has_token(value, "upgrade"))
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
@@ -765,6 +766,7 @@ impl<W, H: Default> Offer<W, H> {
     }
 }
 
+#[inline]
 fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
     if headers.len() == headers.keys_len() {
         return headers.get(name);

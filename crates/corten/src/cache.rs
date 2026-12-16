@@ -818,7 +818,12 @@ fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
     if caller && res.extensions().get::<Personal>().is_none() {
         res.extensions_mut().insert(Personal);
     }
+    drop_unshared_headers(res, drew_key);
     let kept_out = Typed::is_no_store(res);
+    restrict_private(res.headers_mut(), kept_out);
+}
+
+fn drop_unshared_headers(res: &mut Response, drew_key: bool) {
     let drew_key = drew_key || res.extensions().get::<Unrepeatable>().is_some();
     let headers = res.headers_mut();
     if drew_key {
@@ -826,7 +831,14 @@ fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
     } else {
         drop_cdn_caching(headers);
     }
-    restrict_private(headers, kept_out);
+}
+
+/// A late file refusal always gets our no-store policy. Apply it once: no middleware
+/// runs between this write and removing the CDN headers and any keyed validators.
+pub(crate) fn settle_precondition_failed(res: &mut Response) {
+    Cache::no_store().apply(res);
+    res.extensions_mut().insert(Unshared);
+    drop_unshared_headers(res, false);
 }
 
 /// Marks and settles a refused write's answer, which goes out without [`settle`], as `settle` does
@@ -1317,13 +1329,11 @@ fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): 
             if entry.get() == ordinary && entry.iter().nth(1).is_none() {
                 return;
             }
-            let policy = if entry.get() == "no-cache" && entry.iter().nth(1).is_none() {
-                ordinary
-            } else if no_transform(entry.iter()) {
-                opted_out
-            } else {
-                ordinary
-            };
+            if entry.get() == "no-cache" && entry.iter().nth(1).is_none() {
+                *entry.get_mut() = ordinary;
+                return;
+            }
+            let policy = if no_transform(entry.iter()) { opted_out } else { ordinary };
             entry.insert(policy);
         }
     }
