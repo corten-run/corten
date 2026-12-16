@@ -105,13 +105,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
-| `page-prose` | `pages` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
+| `page-prose` | `prose` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
 | `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
 | `prefill-f32-exact` | `prefills` | `GET /prefill-f32-exact`: a large `f32` already on that grid | HTML with the unchanged native prefill `335545.25` and the same bounds |
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
-| `json-prose` | `answers` | `GET /json-prose` | `application/json`, the same four descriptions as an array of strings |
+| `json-prose` | `prose` | `GET /json-prose` | `application/json`, the same four descriptions as an array of strings |
 | `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
 | `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
@@ -149,8 +149,10 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
 
-**Long text.** Unlike the literal rows in `page`, the four descriptions in `page-prose`
-are expressions that the HTML writer checks for escapes at run time. `json-prose` sends
+**Long text.** Like `answers`, the `prose` configuration has its own route tree so its
+handlers do not change lookup in existing cases. Unlike the literal rows in `page`,
+the four descriptions in `page-prose` are expressions that the HTML writer checks
+for escapes at run time. `json-prose` sends
 the same strings through `ToJson`. Each is 182 to 189 bytes, above the 128-byte cutoff
 for testing two words at a time. Three need no escapes. The last ends with a quoted
 label containing an ampersand, so HTML and JSON must escape it differently. Each case
@@ -257,11 +259,11 @@ For an accepted refusal, `count.mjs` and `idle.mjs` print the line in place of a
 `not run:` or, with `--json`, as the run's `unsupported`; `count.mjs --answers` writes it to
 `<case>.unsupported` in place of the answer. Each goes on to the next case and exits 0.
 
-The `answers` configuration has its own route tree. It counts serialization of a `Json<i64>`
-and of the descriptions above, and both the buffered and sized-stream `Media`
+The `answers` configuration has its own route tree so the new handlers do not change lookup in
+existing cases. It counts `Json<i64>` serialization and both the buffered and sized-stream `Media`
 constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
-`--depth 16` run without `--cases` includes all four.
+`--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
 route and never takes the plan. Each of the twelve read heads and six write heads adds a capture, a depth-one instruction
