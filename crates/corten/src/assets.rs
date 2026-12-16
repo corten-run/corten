@@ -168,6 +168,7 @@ impl<'a> AssetUrl<'a> {
         AssetUrl { prefix: "/", path: UrlPath::Found(path, false) }
     }
 
+    #[inline]
     fn path(&self) -> &'a str {
         match self.path {
             UrlPath::Named(path) => path,
@@ -175,6 +176,7 @@ impl<'a> AssetUrl<'a> {
         }
     }
 
+    #[inline]
     fn write(&self, out: &mut String) {
         self.note_module();
         out.push_str(self.prefix);
