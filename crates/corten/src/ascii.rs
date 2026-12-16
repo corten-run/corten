@@ -1,6 +1,6 @@
-//! Byte-level pieces the HTML and JSON writers share: testing text for a byte to escape eight
-//! bytes at a time, integer digits two at a time, and a hash's hex digits. Safe Rust, no
-//! dependencies.
+//! Byte-level pieces the HTML and JSON writers share: testing text for a byte to escape
+//! eight bytes at a time (sixteen for text of 128 bytes or more), integer digits two at
+//! a time, and a hash's hex digits. Safe Rust, no dependencies.
 
 const ONES: u64 = u64::from_ne_bytes([1; 8]);
 const HIGH: u64 = ONES << 7;
@@ -43,13 +43,18 @@ fn half(bytes: &[u8]) -> u64 {
     u32::from_le_bytes(bytes.try_into().expect("four bytes")) as u64
 }
 
-/// Whether `hit` finds a byte in `bytes`. Eight bytes per test; the last (or only) bytes are read
-/// overlapping, so a short string is one test, not a loop over its bytes. A string shorter than
-/// four is padded with spaces, which neither set has.
+const WIDE_SCAN_MIN: usize = 128;
+
+/// Whether `hit` finds a byte in `bytes`. Test one word at a time below [`WIDE_SCAN_MIN`],
+/// two at a time from there on. The last word can overlap the one before it. Up to eight
+/// bytes take at most one test, padded below four with spaces, which neither set has.
 #[inline(always)]
 pub(crate) fn any(bytes: &[u8], hit: impl Fn(u64) -> bool) -> bool {
     let n = bytes.len();
     if n >= 8 {
+        if n >= WIDE_SCAN_MIN {
+            return any_wide(bytes, hit);
+        }
         let mut i = 0;
         while i + 8 < n {
             if hit(word(&bytes[i..i + 8])) {
@@ -64,6 +69,24 @@ pub(crate) fn any(bytes: &[u8], hit: impl Fn(u64) -> bool) -> bool {
         hit(bytes[0] as u64 | (bytes[n / 2] as u64) << 8 | (bytes[n - 1] as u64) << 16 | (ONES * b' ' as u64) << 24)
     } else {
         false
+    }
+}
+
+/// Keep the two-word loop out of the inline short-text path. Both words are tested before
+/// branching; the remaining bytes fit in one or two words overlapping the last block.
+#[inline(never)]
+fn any_wide(bytes: &[u8], hit: impl Fn(u64) -> bool) -> bool {
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    for block in blocks {
+        if hit(word(&block[..8])) | hit(word(&block[8..])) {
+            return true;
+        }
+    }
+    let n = bytes.len();
+    match tail.len() {
+        0 => false,
+        1..=8 => hit(word(&bytes[n - 8..])),
+        _ => hit(word(&bytes[n - 16..n - 8])) | hit(word(&bytes[n - 8..])),
     }
 }
 
@@ -142,6 +165,25 @@ mod tests {
         for b in 0..=255u8 {
             let alone = u64::from_le_bytes([b, b'a', b'a', b'a', b'a', b'a', b'a', b'a']);
             assert_eq!(html(alone), b"&'<>\"#".contains(&b), "{b:#x}");
+        }
+    }
+
+    #[test]
+    fn escape_scan_matches_word_predicates_at_the_cutoff_and_every_wide_tail() {
+        for len in WIDE_SCAN_MIN - 1..WIDE_SCAN_MIN + 16 {
+            let mut bytes = vec![b'a'; len];
+            assert!(!any(&bytes, html));
+            #[cfg(feature = "json")]
+            assert!(!any(&bytes, json));
+            for i in 0..len {
+                for b in 0..=u8::MAX {
+                    bytes[i] = b;
+                    assert_eq!(any(&bytes, html), b"&'<>\"#".contains(&b), "HTML: {len} {i} {b}");
+                    #[cfg(feature = "json")]
+                    assert_eq!(any(&bytes, json), b < 0x20 || b == b'"' || b == b'\\', "JSON: {len} {i} {b}");
+                }
+                bytes[i] = b'a';
+            }
         }
     }
 
