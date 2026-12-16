@@ -357,6 +357,9 @@ jobs:
       && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
       || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
+    env:
+      # With four jobs and cached dependencies, one codegen unit hit the 16 GiB limit; 32 peaked at 11.5 GiB.
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
     steps:
       - uses: actions/checkout@v7
       # The CLI integration tests run `corten check` (Clippy and rustfmt) and a profile build
@@ -366,6 +369,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --release --workspace --all-features
+        env:
+          # Keep the build override out of nested Cargo fixtures such as link_clash.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS
       # The gate's totals are pinned for each feature set. The first run keeps the workspace
       # feature selection so Cargo reuses the release suite's library harness; the second builds
       # only corten-run's library tests, with its default features.
