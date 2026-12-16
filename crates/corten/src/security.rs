@@ -3312,11 +3312,16 @@ fn source_allows(source: &str, scheme: Option<&str>, page: Option<&str>, host: &
     scheme_ok && host_ok && port_ok
 }
 
-/// Rejects a source that would break out of its directive.
+/// Rejects a source that would break out of its directive, or that a header cannot carry: a
+/// byte outside visible ASCII, which `HeaderValue` refuses and a browser would ignore anyway.
 fn checked(source: &str) -> String {
     assert!(
         !source.is_empty() && !source.contains([';', ',', '\r', '\n', ' ']),
         "a CSP source is one token without ';', ',' or spaces: {source:?}"
+    );
+    assert!(
+        source.bytes().all(|b| b.is_ascii_graphic()),
+        "a CSP source is visible ASCII; write an internationalized host in punycode, such as xn--bcher-kva.example: {source:?}"
     );
     source.to_string()
 }
@@ -4827,6 +4832,46 @@ mod tests {
     #[should_panic(expected = "a CSP source is one token")]
     fn sources_cannot_inject_directives() {
         let _ = Policy::new().script_src("https://a.com; script-src *");
+    }
+
+    /// A source outside visible ASCII is refused where it is given, naming it and the punycode
+    /// spelling, by every directive; before, `http` 1.6 refused the whole header later with a
+    /// message that blamed no source.
+    #[test]
+    fn a_source_outside_visible_ascii_is_refused_and_punycode_is_kept() {
+        const PUNYCODE: &str = "write an internationalized host in punycode, such as xn--bcher-kva.example";
+        let refusal = |add: fn(Sources, &str) -> Sources, source: &'static str| {
+            let panic = std::panic::catch_unwind(|| add(Sources::default(), source)).expect_err(source);
+            panic.downcast_ref::<String>().cloned().unwrap_or_default()
+        };
+        let adds: [fn(Sources, &str) -> Sources; 8] = [
+            Sources::script_src,
+            Sources::style_src,
+            Sources::img_src,
+            Sources::connect_src,
+            Sources::frame_src,
+            Sources::font_src,
+            Sources::form_action,
+            Sources::frame_ancestors,
+        ];
+        for add in adds {
+            for source in ["https://b\u{fc}cher.example", "https://a.example\t", "https://a\u{7f}.example"] {
+                let message = refusal(add, source);
+                assert!(message.contains(PUNYCODE) && message.contains(&format!("{source:?}")), "{message}");
+            }
+            // The old refusals keep their words.
+            assert!(refusal(add, "https://a.com; script-src *").starts_with("a CSP source is one token"));
+            assert!(refusal(add, "").starts_with("a CSP source is one token"));
+        }
+        let message = std::panic::catch_unwind(|| Policy::new().img_src("https://b\u{fc}cher.example")).expect_err("refused");
+        assert!(message.downcast_ref::<String>().is_some_and(|m| m.contains(PUNYCODE)));
+
+        let policy = Policy::new().img_src("https://xn--bcher-kva.example").frame_ancestors("https://xn--bcher-kva.example");
+        let csp = Csp::new(&policy);
+        let header = csp.without_nonce.to_str().unwrap();
+        let img = header.split("; ").find(|directive| directive.starts_with("img-src ")).unwrap();
+        assert!(img.ends_with(" https://xn--bcher-kva.example"), "{header}");
+        assert_eq!(csp.ancestors.to_str().unwrap(), "frame-ancestors https://xn--bcher-kva.example");
     }
 
     #[test]
