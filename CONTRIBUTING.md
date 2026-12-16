@@ -91,6 +91,8 @@ then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmar
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
+benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
 CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
 so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
@@ -807,7 +809,8 @@ establish a general ranking.
       rules it was declared under. Keep it with the description; do not redeclare it or use
       a later count to erase its verdict.
 
-      A change is measured when it is any of these, which a count cannot judge:
+      A count cannot judge these kinds of change. Take the measured way, except as
+      noted below for [compatible lock refreshes](#compatible-lock-refreshes):
 
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
@@ -854,6 +857,26 @@ establish a general ranking.
          change that claims only fewer instructions a request, as the kit counts them, is not
          this kind: it is counted when it is none of the others, and claims its saving in
          instructions (Counted, below). It claims no cycle, time or throughput win.
+
+      <a id="compatible-lock-refreshes"></a>**Compatible lock refreshes.** A pull request
+      that only takes compatible releases into the workspace `Cargo.lock`, with the matching
+      [benchmark lock moves](#tooling) that refresh requires, is counted with
+      Request Cost. For each upstream change of kind 1, 2, 3 or 5, name the change and
+      the kind in the description. Leave the cycle reading to the next
+      [standing trend row](bench/placement/trend/README.md) on `main` instead of running
+      placements for the refresh. An app resolves its own lock, so waiting delays Corten's
+      checks without keeping the release from the app. If the row shows a regression traced
+      to the refresh, file it against the refresh. You can hold back that crate with a reason.
+
+      A counted miss still takes the measured way: a count over budget, a rise in allocations
+      or idle memory, or a case the kit cannot count (kind 6). The exception does not cover
+      a pull request that changes a version requirement in any manifest, adds a dependency,
+      changes features or Corten source, or changes the allocator, toolchain or build
+      profile (kind 4), or one whose reason is a win in cycles, time or throughput (kind 7).
+      One source change stays inside it: lowering a test's pinned measurement, such as a
+      future size, to what the refreshed crates give, as that test directs, with its
+      assertions, margins and logic unchanged. The description gives each measurement's base
+      and head figures. A measurement that would have to rise takes the measured way.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
@@ -908,7 +931,8 @@ establish a general ranking.
       `observed` total, with nothing to compare. If either build of a case is `unavailable`,
       run the report again once; a case still without both figures decides nothing, except that
       a change to how a connection's socket is read, written, polled, timed or closed then takes
-      the measured way. The description gives the totals the run printed, `unavailable` where
+      the measured way. Both triggers follow the same [lock refresh exception](#compatible-lock-refreshes)
+      as the rest of kind 2. The description gives the totals the run printed, `unavailable` where
       it printed that. Allocator bytes decide nothing; the description names a rise in a case's
       usable bytes a request and its cause.
       [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
@@ -1050,8 +1074,8 @@ establish a general ranking.
       merged pull requests record; a pull request out of Request Cost's scope has none, which is
       missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
       Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
-      its scope, and a lock or
-      atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
+      its scope, and measured changes to locks or shared atomics use
+      [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above.
 

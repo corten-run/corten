@@ -12216,6 +12216,11 @@ rules something out.
     geometry, measure placement sensitivity and score independent archived pairs against measured
     user cycles and instructions alone before reconsidering it as a decision metric.
 
+    A [compatible workspace lock refresh](../CONTRIBUTING.md#compatible-lock-refreshes)
+    names upstream changes of kinds 1, 2, 3 and 5 but stays counted unless the count misses.
+    The next standing trend row on `main` takes the place of a run for the refresh. It
+    cannot see a cost outside its workloads or by itself attribute a rise to the refresh.
+
     The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
     `main` with the last release on its standing workloads across placements. No pull request
     waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) take a row against
@@ -12369,9 +12374,8 @@ rules something out.
     own paths, not guarantee that a 1% or 2% regression will be found within a week. The current
     paths are `plain` and `unstaged` on one serving worker, not coverage of every path or scaling.
     A future's size cannot be told from a diff. The test `staged_page_future_sizes`
-    prints the stage's and the handler's, the only futures any test in the repository sizes,
-    so a change that edits an `async` body gives those two for base and head, and that a
-    future it does not print kept its size is a bet. A saving is claimed in instructions and
+    prints the stage's and the handler's, so a change that edits an `async` body gives those
+    two for base and head, and that a future it does not print kept its size is a bet. A saving is claimed in instructions and
     not as a CPU-cost win for the same reason
     turned about: in the first placement run
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
@@ -12731,7 +12735,11 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: measured (the standing trend rows and the archived cycle evidence replayed in
+    Stands on: reasoned (Corten is a library. An app resolves its own lock and can take the
+    same compatible release on its next `cargo update` whether or not Corten's lock moves.
+    Waiting for a placement run per refresh delays Corten's checks against current releases
+    without keeping them from any app);
+    measured (the standing trend rows and the archived cycle evidence replayed in
     [Choice 72](#choice-placement-runs)); bet (the estimated fixed-class resolution generalizes
     beyond the saved models and pilots); reasoned (verified behavior, representative affected and unaffected controls
     and independent review inform a decision about the measured cost of a necessary fix,
@@ -12886,7 +12894,9 @@ rules something out.
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: two native traces of one binary differ by 10 or more calls in 1,000
+    Revisit when: a placement comparison of a merged compatible lock refresh against its
+    base, run after a trend row rises, shows the refresh cost +1% or more of cycles in a case;
+    two native traces of one binary differ by 10 or more calls in 1,000
     requests in a case, or a measured comparison shows a change with flat instructions,
     allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
     prospective simulator gets the sign wrong where measured user cycles
@@ -12973,7 +12983,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-14, the executable hash in `page.rs` at `6f26e38d89`, the
+    Last checked: 2026-12-16, the workspace lock and `crates/corten/Cargo.toml` at
+    `bc8818d14f` against the held Tokio, http and jiff releases in
+    [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554),
+    and the [standing trend](../bench/placement/trend/README.md) and its plan at that commit;
+    2026-12-14, the executable hash in `page.rs` at `6f26e38d89`, the
     [answer fixtures](../bench/placement/answers.test.mjs) for exact shell tag bytes and
     key stability on one server, and the
     [trend fixtures](../bench/placement/trend.test.mjs) for separate recorded differences
