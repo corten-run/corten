@@ -2718,6 +2718,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
             held.clone(),
             watch.clone(),
             ACCEPTS_PER_TURN,
+            ClosingWatch::clone,
         )
     });
     let stopping = async {
@@ -2734,13 +2735,13 @@ impl Connections {
             clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
-            taken: false,
             tunnels: self.tunnels,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
                 head: self.head,
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
+                closes: false,
             },
             #[cfg(test)]
             reference: self.reference,
@@ -2821,7 +2822,9 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
         loops.spawn_on(
-            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn).await },
+            async move {
+                serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn, ClosingWatch::clone).await
+            },
             worker,
         );
     }
@@ -3339,11 +3342,11 @@ fn empty_queue(socket: socket2::SockRef<'_>) -> Vec<(std::net::TcpStream, std::n
 }
 
 /// Serves on a worker the connections taken from a worker's own socket as it closed, under the
-/// server's shutdown. Each is told of it from the start, and holds for its first request until
-/// the drain's grace, the time a connection with no request is given ([`Ending::hold`]): its
-/// step (a TLS handshake) runs, bounded by the grace, and a request its client sends then is read
-/// and answered with `Connection: close`; one still silent at the grace closes then. They have
-/// the drain's time. Returns how many it cut.
+/// server's shutdown. Each has its step (a TLS handshake) and answers its client's request with
+/// `Connection: close` ([`OwnHttp1::closes`]), and is told of the shutdown at the drain's grace,
+/// the time a connection with no request is given: then a step still running ends, one still
+/// silent closes, and the rest have the drain's time. Returns once all have ended, with how many
+/// it cut.
 async fn serve_emptied<I, A, W, F, Io, E, D, S>(
     accepted: Vec<(std::net::TcpStream, std::net::SocketAddr)>,
     wrap: Arc<W>,
@@ -3372,26 +3375,25 @@ where
             Some((*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?))
         })
         .collect();
-    // Shutdown does not end the step; the grace does.
-    let grace = closing.began.checked_add(closing.drain.grace);
-    let wrap = Arc::new(move |io: I| {
-        let step = wrap(io);
-        async move {
-            match grace {
-                Some(by) => tokio::time::timeout_at(by, step).await.map_err(|_| None)?.map_err(Some),
-                None => step.await.map_err(Some),
-            }
-        }
-    });
     let (taken, all_taken) = tokio::sync::oneshot::channel();
     let (stopped, stop) = tokio::sync::watch::channel(None);
     let listener = Emptied { connections, taken: Some(taken) };
-    let held = Held { taken: true, ..held };
-    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN);
-    // Stopped only once every connection is taken: a stop ends the accepts.
+    let held = Held { http: OwnHttp1 { closes: true, ..held.http }, ..held };
+    // The same step and connection as any listener's, so the connection's code is not made
+    // twice. Told of the shutdown before its request is read, a connection would close as an
+    // idle one does; told after its answer, it would have answered without `Connection: close`.
+    // So the connections are told at the grace (`told`), and the accepts stop once every
+    // connection is taken (`stopped`; a stop ends the accepts).
+    let (told, tell) = tokio::sync::watch::channel(None);
+    let tell = move |_: &ClosingWatch| tell.clone();
+    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
     let close = async {
         let _ = all_taken.await;
         let _ = stopped.send(Some(closing));
+        if let Some(by) = closing.began.checked_add(closing.drain.grace) {
+            tokio::time::sleep_until(by).await;
+            let _ = told.send(Some(closing));
+        }
         std::future::pending::<()>().await
     };
     tokio::select! {
@@ -3493,8 +3495,6 @@ struct Held {
     open: Option<Arc<tokio::sync::Semaphore>>,
     /// Each connection keeps its request's deadline for shutdown ([`Drain::each`]).
     bounds: bool,
-    /// The connections were taken from a socket as it closed at shutdown ([`serve_emptied`]).
-    taken: bool,
     http: OwnHttp1,
     #[cfg(test)]
     reference: bool,
@@ -3510,6 +3510,10 @@ pub(crate) struct OwnHttp1 {
     pub clock: bool,
     /// Answers that can finish before a flush ([`App::strict_pipelining`]).
     pub ahead: u8,
+    /// Every answer is the connection's last (`Connection: close`): a connection taken at
+    /// shutdown ([`serve_emptied`]), told of the shutdown only at the grace, so one whose client
+    /// has not sent its request yet waits for it rather than closing as an idle one does.
+    pub closes: bool,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -3579,7 +3583,8 @@ const OWN_ACCEPTS_PER_TURN: usize = 64;
 /// HTTP, then `http` (its limits) serves it. With `held.clock`, a connection waits for a
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
 /// connection is accepted only once one of its permits is free. A worker (`PER_CORE`) accepts at
-/// most `turn` in a row before letting its connections run.
+/// most `turn` in a row before letting its connections run. Each connection hears of shutdown
+/// from what `tell` makes of `stop`: `stop` itself, or for [`serve_emptied`] a later one.
 async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     mut listener: L,
     wrap: Arc<W>,
@@ -3587,6 +3592,7 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
     turn: usize,
+    tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
 where
     L: Listener,
@@ -3655,14 +3661,14 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
+        let (alive, stop, wrap) = (alive.clone(), tell(&stop), wrap.clone());
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels, taken: held.taken };
+        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
         task.spawn(wrap, io, service.clone(), peer);
     }
     drop(listener);
@@ -3681,8 +3687,6 @@ pub(crate) use oracle::HYPER_CONNECTIONS;
 struct OwnConnection {
     http: OwnHttp1,
     tunnels: bool,
-    /// [`Held::taken`].
-    taken: bool,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -3725,20 +3729,16 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels, taken } = self;
+        let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
         async move {
             use std::task::Poll;
-            // The step, until it is done, the clock expires the connection or shutdown begins (a
-            // connection taken at shutdown has its step, which `serve_emptied` bounds).
+            // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
                 let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
-                    }
-                    if taken {
-                        return Poll::Pending;
                     }
                     stopping.as_mut().poll(cx).map(|_| None)
                 });
@@ -3747,13 +3747,12 @@ impl OwnConnection {
                     None => return,
                 }
             };
-            // The connection is told that shutdown began by `ending`, and polled again. One taken
-            // at shutdown is told from the start, and waits for its first request ([`Ending`]).
-            let ending = Ending { told: taken.into(), hold: taken.into() };
+            // The connection is told that shutdown began by `ending`, and polled again.
+            let ending = std::sync::atomic::AtomicBool::new(false);
             let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
-            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>, _>(
+            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
                 io,
                 data.service(connection),
                 http,
@@ -3771,8 +3770,7 @@ impl OwnConnection {
 
 /// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
 /// is told by `ending` and polled again, and it has until the closing's bound to end (a request
-/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`. One that holds
-/// for its first request ([`Ending::hold`]) holds until the grace, and is then polled again.
+/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`.
 ///
 /// The connection's task awaits this once, so the connection, which it lends here, is kept at
 /// one await: a future kept across several awaits has room of its own in the task, beside the
@@ -3784,7 +3782,7 @@ impl OwnConnection {
 fn until_done<'a, C, T>(
     mut conn: std::pin::Pin<&'a mut C>,
     stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
-    ending: &'a Ending,
+    ending: &'a std::sync::atomic::AtomicBool,
     bound: Option<&'a Bound>,
     alive: &'a tokio::sync::mpsc::Sender<()>,
 ) -> impl Future<Output = Option<T>> + 'a
@@ -3796,7 +3794,7 @@ where
             Ok(handed) => return handed,
             Err(closing) => closing,
         };
-        ending.told.store(true, std::sync::atomic::Ordering::Relaxed);
+        ending.store(true, std::sync::atomic::Ordering::Relaxed);
         {
             // The server gone without a shutdown: close now.
             let Some(closing) = closing else {
@@ -3804,13 +3802,9 @@ where
             };
             let until = |settled| closing.until(bound, settled);
             let mut by = until(false);
-            if ending.hold.load(std::sync::atomic::Ordering::Relaxed) {
-                by = closing.began.checked_add(closing.drain.grace).unwrap_or(by);
-            }
             loop {
                 match tokio::time::timeout_at(by, conn.as_mut()).await {
                     Ok(handed) => return handed,
-                    Err(_) if ending.hold.swap(false, std::sync::atomic::Ordering::Relaxed) => by = until(false).max(by),
                     Err(_) => match until(true) {
                         later if later > by => by = later,
                         _ => break,
@@ -3820,27 +3814,6 @@ where
         }
         let _ = alive.send(()).await;
         None
-    }
-}
-
-/// How a connection served by [`OwnConnection`] is told that shutdown began.
-struct Ending {
-    /// Shutdown began: the connection ends after the request it is in, and an idle one closes.
-    told: std::sync::atomic::AtomicBool,
-    /// Told, an idle connection still before its first request waits for it rather than
-    /// closing, until the grace: a connection taken at shutdown, whose client may not have
-    /// sent its request yet ([`serve_emptied`]). It reads as usual, and answers its first
-    /// request with `Connection: close`.
-    hold: std::sync::atomic::AtomicBool,
-}
-
-impl crate::h1::Ending for Ending {
-    fn told(&self) -> &std::sync::atomic::AtomicBool {
-        &self.told
-    }
-
-    fn holds(&self) -> bool {
-        self.hold.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
