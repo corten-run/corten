@@ -378,10 +378,10 @@ connection reports the seed, stream counts and listed-difference totals from its
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
-feature sets. Behind an unused `Upgrade` hyper drops the part of
-a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured in a Linux container held
-to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
+feature sets. Since hyper 1.13.1 the two builds list the same totals: hyper 1.12.0 dropped the
+part of a refusal it had not flushed behind an unused `Upgrade`, and `compress` changed the
+bytes of the answers before it. The current totals were measured for both builds on a Linux host
+with 32 CPUs, and are checked again in this job on its hosted runner. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
@@ -924,7 +924,9 @@ establish a general ranking.
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
       the counted way applies, which the review accepts. To get the hosted table, native syscall
       totals and requested and usable allocator bytes for the description, run
-      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with an authenticated GitHub CLI.
+      It reads the latest attempt by default and lists commands for the run's other attempts.
+      Give an attempt number to read that attempt instead.
       It prints the table whether it passed or missed and appends both reports from the same
       attempt, without editing the PR. It checks each against the checksum of the runner's
       summary file before GitHub processes it for display. A mismatch stops the record.
@@ -933,7 +935,7 @@ establish a general ranking.
       actually checked out, not from the potentially older base on the run's PR link.
       For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
-      If there are multiple runs or attempts, report them individually rather than picking one.
+      Report each run and attempt separately.
       No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the

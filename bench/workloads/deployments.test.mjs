@@ -8,17 +8,29 @@ test("deployment digests order object keys and reject non-JSON values", () => {
   for (const bad of [undefined, NaN, Infinity, { value: undefined }]) assert.throws(() => deploymentSha256(bad));
 });
 
-test("both Laravel recipes pin the PHP 8.6 base and install mbstring", () => {
+test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring", () => {
   const base = "dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe";
+  const pear = [];
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
     const lines = recipe.split(/\r?\n/);
     const from = lines.flatMap((line, index) => line.startsWith("FROM ") ? [index] : []);
     assert.equal(lines[from[0]], `FROM ${base} AS ${suite === "fullstack" ? "php-tools" : "tools"}`, suite);
     if (suite === "fullstack") assert.deepEqual(from.slice(2).map((index) => lines[index]), ["FROM php-tools AS tools", "FROM tools"]);
-    const install = lines.slice(from[0] + 1, from[1]).find((line) => line.startsWith("RUN install-php-extensions "));
-    assert.ok(install?.trim().split(/\s+/).includes("mbstring"), `${suite}: install mbstring`);
+    // Join each RUN instruction's continuation lines so the check sees the whole command.
+    const runs = lines.slice(from[0] + 1, from[1]).join("\n").split(/\n(?=[A-Z]+ )/)
+      .filter((instruction) => instruction.startsWith("RUN ")).map((instruction) => instruction.replace(/\\\n/g, " "));
+    const install = runs.find((run) => run.includes("install-php-extensions "));
+    assert.ok(install, `${suite}: install-php-extensions`);
+    const extensions = install.slice(install.indexOf("install-php-extensions ")).split("&&")[0].trim().split(/\s+/);
+    assert.ok(extensions.includes("mbstring"), `${suite}: install mbstring`);
+    const url = install.match(/https:\/\/raw\.githubusercontent\.com\/pear\/pearweb_phars\/[0-9a-f]{40}\/install-pear-nozlib\.phar/)?.[0];
+    const sha = install.match(/echo "([0-9a-f]{64})  \/tmp\/install-pear\.phar" \| sha256sum -c -/)?.[1];
+    assert.ok(url && sha, `${suite}: pinned PEAR installer and checksum`);
+    assert.ok(install.indexOf(url) < install.indexOf("install-php-extensions "), `${suite}: PEAR before extensions`);
+    pear.push([url, sha]);
   }
+  assert.deepEqual(pear[1], pear[0], "both recipes pin the same PEAR installer");
 });
 
 test("Live Rails uses the reviewed Ruby image", () => {
