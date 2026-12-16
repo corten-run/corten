@@ -15134,8 +15134,8 @@ rules something out.
     state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
     hand to, or one without that export (another build), a call throws an error that asks for a
     reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
-    page drawn before it. The slot and the hand-over cost the runtime 715 bytes minified, 283
-    gzipped and 255 with Brotli 11 (49,170 to 49,885 bytes, 17,882 to 18,165 and 16,155 to 16,410,
+    page drawn before it. The slot and the hand-over cost the runtime 716 bytes minified, 287
+    gzipped and 243 with Brotli 11 (49,402 to 50,118 bytes, 17,970 to 18,257 and 16,240 to 16,483,
     measured). A navigation meets the new shell key and loads the whole page, which ends it, and a
     deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the module's
     documentation). The pages' shared state, which every page render reads, loses the map's string:
