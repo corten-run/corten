@@ -5,9 +5,7 @@
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
 //     GET /pipeline          a route that says `unstaged`, a short str out
-//   pages, an app without an API:
-//     GET /page              a page of about 12 KB
-//     GET /text              a short str out
+//   pages: GET /page (about 12 KB), /text (a short str) and /prose (item descriptions).
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
@@ -44,6 +42,8 @@ mod pages {
 
     #[route("/text", get = crate::text)]
     pub struct Text;
+    #[route("/prose", get = crate::prose::page)]
+    pub struct Prose;
 }
 
 #[corten::routes]
@@ -431,6 +431,7 @@ fn listen(
     Ok(listener)
 }
 
+mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
@@ -443,6 +444,8 @@ mod answers {
     pub struct Streamed;
     #[route("/json", get = crate::typed_json)]
     pub struct JsonValue;
+    #[route("/json-prose", get = crate::prose::json)]
+    pub struct Prose;
 }
 
 async fn media() -> corten::Media {

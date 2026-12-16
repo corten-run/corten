@@ -1,6 +1,6 @@
-//! Byte-level pieces the HTML and JSON writers share: testing text for a byte to escape a word
-//! or two at a time, integer digits two at a time, and a hash's hex digits. Safe Rust, no
-//! dependencies.
+//! Byte-level pieces the HTML and JSON writers share: testing text for a byte to escape
+//! eight bytes at a time (sixteen for text of 128 bytes or more), integer digits two at
+//! a time, and a hash's hex digits. Safe Rust, no dependencies.
 
 const ONES: u64 = u64::from_ne_bytes([1; 8]);
 const HIGH: u64 = ONES << 7;
@@ -45,10 +45,9 @@ fn half(bytes: &[u8]) -> u64 {
 
 const WIDE_SCAN_MIN: usize = 128;
 
-/// Whether `hit` finds a byte in `bytes`. Eight bytes per test on short text, sixteen on long
-/// text; the last (or only) bytes are read overlapping, so a short string is one test,
-/// not a loop over its bytes. A string shorter than
-/// four is padded with spaces, which neither set has.
+/// Whether `hit` finds a byte in `bytes`. Test one word at a time below [`WIDE_SCAN_MIN`],
+/// two at a time from there on. The last word can overlap the one before it. Up to eight
+/// bytes take at most one test, padded below four with spaces, which neither set has.
 #[inline(always)]
 pub(crate) fn any(bytes: &[u8], hit: impl Fn(u64) -> bool) -> bool {
     let n = bytes.len();

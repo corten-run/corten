@@ -162,9 +162,26 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
 // This probe renders a literal body/main/label. Only complete double-quoted attributes
 // may vary in its generated head tags; the two setup scripts contain no literal '<'.
 const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
-const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
+const GENERATED_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main>/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + GENERATED_HEAD.source + "<label>Amount" + input.source + PREFILL_END.source);
+
+// The same four descriptions in both answers. Only the last needs escaping.
+const descriptions = [
+  "The oak writing desk has two shallow drawers and a shelf under the top for notebooks. " +
+    "There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even.",
+  "This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position " +
+    "at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it.",
+  "The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the " +
+    "boxes nest inside one another for transport. The largest has a small ink mark on the lining.",
+  "I used this folding chair at a sewing table for several years. The hinges move freely and " +
+    'the seat still has its original blue canvas. The paper label underneath reads "Hale & Sons".',
+];
+export const PROSE_MAIN = "<h1>Items</h1>" + descriptions.map(text =>
+  `<p>${text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}</p>`).join("");
+const PROSE_START = /^<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items<\/title>/;
+const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
+  PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$");
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -209,6 +226,7 @@ const off = {
   // In an app without an API: a short text answer and a page.
   text: { configuration: "pages", request: get("/text"), body: "ok" },
   page: { configuration: "pages", request: get("/page"), body: PAGE },
+  "page-prose": { configuration: "pages", request: get("/prose"), type: "text/html; charset=utf-8", body: PROSE_PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
   "prefill-f32": {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
@@ -256,6 +274,7 @@ const off = {
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
+  "json-prose": { configuration: "answers", request: get("/json-prose"), type: "application/json", body: JSON.stringify(descriptions) },
   "json-read-host": { ...jsonRead, request: get("/read/7") },
   "json-read-curl": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*"]) },
   // docs/guide/deploy.md#nginx, location /: preserve Host, add the client address, and send

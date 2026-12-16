@@ -962,14 +962,14 @@ test("release comparisons normalize only build markers proved by each side's pag
       const hash = createHash("sha256").update(map).digest("base64");
       const withMap = mapped.includes(side);
       const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "prefill-f32", "prefill-f64", "page-browser"]) {
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser"]) {
         const file = join(paths[side], "answers", `${name}.http`);
         const raw = readFileSync(file);
         const end = raw.indexOf("\r\n\r\n");
         const head = raw.latin1Slice(0, end);
         const coded = name === "page-browser";
         const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
-        const html = name === "prefill-f32" || name === "prefill-f64" ? page.replace("</head>", `${buildMarkers}</head>`)
+        const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
           : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
         const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
         const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
@@ -981,13 +981,13 @@ test("release comparisons normalize only build markers proved by each side's pag
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-browser"]);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
   assert.equal(report.importMap, undefined);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-browser"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
@@ -1037,7 +1037,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const all = readings();
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
-  for (const name of ["media", "media-stream", "json", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
+  for (const name of ["page-prose", "media", "media-stream", "json", "json-prose", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
     assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],
@@ -2159,6 +2159,17 @@ test("matching public pages with Age on both builds are not unkept readings", (t
   const { markdown, status, holds } = compare(base, head, { description: counting });
   assert.deepEqual([status, holds], [1, false]);
   assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
+});
+
+test("matching mistakes in escaped prose cannot qualify a counted comparison", (t) => {
+  const { base, head } = builds(t);
+  for (const name of ["page-prose", "json-prose"]) {
+    const wrong = answer(name).latin1Slice().replace("Hale", "Dale");
+    for (const side of [base, head]) writeFileSync(join(side, "answers", `${name}.http`), wrong, "latin1");
+  }
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  for (const name of ["page-prose", "json-prose"]) assert.ok(verdict(markdown).includes(`\`${name}\` has no answer on base and head (\`not the body`));
 });
 
 test("matching off-grid prefills cannot qualify a counted comparison", (t) => {

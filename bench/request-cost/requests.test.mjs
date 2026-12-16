@@ -249,6 +249,27 @@ test("the stalled offer capture has sixteen ordered answers and no more", () => 
   assert.match(recorded(name, Buffer.concat([answers[1], answers[0], ...answers.slice(2)])).why ?? "", /answer 1: not the body/);
 });
 
+test("prose answers keep four long descriptions and escape the label for each format", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const json = fixture("json-prose").latin1Slice().split("\r\n\r\n")[1];
+  assert.ok(json);
+  const descriptions = /** @type {string[]} */ (JSON.parse(json));
+  assert.deepEqual(descriptions.map(text => Buffer.byteLength(text)), [189, 182, 183, 182]);
+  assert.ok(json.includes('\\\"Hale & Sons\\\"'));
+  const paragraphs = descriptions.map(text => `<p>${text.replace('"Hale & Sons"', "&quot;Hale &amp; Sons&quot;")}</p>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items</title></head><body><main><h1>Items</h1>${paragraphs}</main></body></html>`;
+  for (const [name, body, type, wrong] of /** @type {const} */ ([
+    ["page-prose", page, "text/html; charset=utf-8", page.replace("&amp;", "&")],
+    ["json-prose", json, "application/json", json.replace(" & ", " &amp; ")],
+  ])) {
+    const headers = `Content-Type: ${type}\r\n`;
+    assert.equal(unexpected(name, answer(body, headers)), null);
+    assert.match(String(unexpected(name, answer(wrong, headers))), /not the body/);
+    assert.match(String(unexpected(name, answer(body.replace("even.", "even!"), headers))), /not the body/);
+    assert.match(String(unexpected(name, answer(body))), /Content-Type/);
+  }
+});
+
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
   const html = "Content-Type: text/html; charset=utf-8\r\n";
   for (const [name, field, value, min, max, step, wrong] of [
@@ -441,6 +462,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     pipeline: ["api", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "page-prose": ["pages", `GET /prose HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
@@ -463,6 +485,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "json-prose": ["answers", `GET /json-prose HTTP/1.1\r\n${host}\r\n`],
     "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
     "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
     "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
