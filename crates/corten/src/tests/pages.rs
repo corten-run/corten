@@ -1751,8 +1751,8 @@ fn an_error_says_its_message_and_status() {
 }
 
 /// A page rendered inside another's render (a component that calls `req.page`) takes the marks
-/// its `<Corten />` left, so the outer page, whose own were cleared, fails as having none rather
-/// than writing its head's tags at the inner page's place.
+/// its `<Corten />` left, so the outer page, whose own were cleared, fails with an error that names
+/// both causes, rather than writing its head's tags at the inner page's place.
 #[tokio::test]
 async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() {
     struct Inner<'a>(&'a Req);
@@ -1787,5 +1787,8 @@ async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() 
         }
     }
     let (status, _, body) = call_with(app(Table::new().route("/", get(nested)), None), "GET", "/", None, None).await;
-    assert_eq!((status, &body[..]), (StatusCode::OK, "corten: the document's <head> has no <Corten />"));
+    assert_eq!((status, &body[..]), (
+        StatusCode::OK,
+        "corten: the document's <head> has no <Corten />, or another page was rendered inside it"
+    ));
 }

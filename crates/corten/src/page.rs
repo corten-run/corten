@@ -2550,12 +2550,14 @@ impl Req {
             let (modules, vars) = crate::style::collect_vars(|| self.render_into(Parted(doc, part), &mut out, true));
             (modules?, vars, crate::layout::Places::default())
         };
-        // Taken, as `main` took the place alone: a page rendered inside this one's render (a
-        // component that calls `req.page`) leaves nothing for this page to find, which then fails
-        // as having no `<Corten />`, never inserting at the inner page's place.
+        // Taken, leaving them clear: a page rendered inside this one's render (a component that
+        // calls `req.page`) takes the marks its own `<Corten />` left, so this page finds none and
+        // fails, never writing its head's tags at the inner page's place.
         let marks = MARKS.replace(Marks::NONE);
         let Some(at) = marks.at() else {
-            return Err(Error::corten("corten: the document's <head> has no <Corten />"));
+            return Err(Error::corten(
+                "corten: the document's <head> has no <Corten />, or another page was rendered inside it",
+            ));
         };
         let asked = marks.asked;
         let mut runtime = crate::script::Runtime::Whole;
@@ -4928,8 +4930,8 @@ impl std::fmt::Display for NeedsWhole<'_> {
 
 thread_local! {
     /// What the document being rendered marked as it rendered ([`Marks`]). A page clears it as it
-    /// starts and reads it as it ends; a render outside a page (`to_html`) leaves what it set,
-    /// which only the next page's start clears, and nothing reads before then.
+    /// starts and takes it as it ends, which clears it again; a render outside a page (`to_html`)
+    /// leaves what it set, which only the next page's start clears, and nothing reads before then.
     static MARKS: Cell<Marks> = const { Cell::new(Marks::NONE) };
     /// The script modules of its own whose URLs the page being rendered wrote by name, each once
     /// ([`wrote_module`]): emptied by the first a page writes, and looked up only as a page that
@@ -4939,9 +4941,8 @@ thread_local! {
     /// module's URL again and again (a list's rows) notes it once, past two reads.
     static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
-/// Where the document being rendered wrote `<Corten />`, and what it asked of the runtime, in the
-/// two words `<Corten />`'s place alone took before: a page that says `<Corten />` and draws none
-/// of what only the whole runtime acts on clears and reads them as it did that place alone.
+/// Where the document being rendered wrote `<Corten />`, and what it asked of the runtime, in two
+/// words: a page clears them as it starts and takes them as it ends ([`MARKS`]).
 #[derive(Clone, Copy)]
 struct Marks {
     /// Where `<Corten />` was written, once [`WROTE_HEAD`] says it was.
