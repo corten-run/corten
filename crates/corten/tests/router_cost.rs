@@ -225,6 +225,7 @@ mod listed {
 
 async fn files(req: Req) -> HtmlResult {
     let count: usize = std::env::var("ROUTER_URLS").ok().map(|n| n.parse().unwrap()).unwrap_or(100);
+    let urls = Urls(req.asset(APP_JS), count);
     let page = html! {
         <html lang="en">
             <head>
@@ -232,7 +233,7 @@ async fn files(req: Req) -> HtmlResult {
                 <Corten />
             </head>
             <body>
-                <main><p>{Urls(req.asset(APP_JS), count)}</p></main>
+                <main><p>{urls}</p></main>
             </body>
         </html>
     };
