@@ -25,8 +25,9 @@
 #   record       what build.sh checked is copied into the results before any turn: the binaries'
 #                SHA-256s, each placement's layout check, each side's unpadded map and its record
 #                of sections aligned beyond 16 bytes, the second pads' lines when there are any,
-#                each placement's link seed when the link order is shuffled, the probe's source as built with the request script and the expected answer
-#                (checked again against plan/inputs.sha256), and each build's environment;
+#                each placement's link seed when the link order is shuffled, the probe's source
+#                as built with the request script and the expected answer (checked again
+#                against plan/inputs.sha256), and each build's environment;
 #                host.txt names cargo's config files outside the probe, which nothing checks
 #   verify       every placement answers as its side's unpadded binary (verify.sh); a failure
 #                stops the run
