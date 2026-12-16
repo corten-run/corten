@@ -123,6 +123,9 @@ all-features = true
 # crate Tokio's I/O driver already builds on Linux, so it adds none.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# The event loops' io_uring (App::own_loop, PROTOTYPE): system calls and the ring's layout in Rust,
+# no C library.
+io-uring = "0.7.17"
 
 [dev-dependencies]
 # The HTTP/1.1 differential gate and its Tokio adapter.

@@ -39,6 +39,26 @@ use std::time::{Duration, Instant};
 use futures_util::task::{waker_ref, ArcWake, AtomicWaker};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+mod ring;
+
+/// Whether this thread's loop reads and writes through an io_uring.
+#[cfg(test)]
+pub(crate) fn on_ring() -> bool {
+    with_local(|local| local.ring.is_some()) == Some(true)
+}
+
+/// Whether loops are asked to use an io_uring.
+#[cfg(test)]
+pub(crate) fn ring_asked() -> bool {
+    uring_asked()
+}
+
+/// Whether loops use an io_uring for their sockets (PROTOTYPE: `CORTEN_EXP_LOOP_URING=1`).
+fn uring_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("CORTEN_EXP_LOOP_URING").is_ok_and(|v| v == "1"))
+}
+
 /// Tasks a turn runs before the loop looks at its sockets and timers again: Tokio's
 /// `event_interval`.
 const BUDGET: usize = 61;
@@ -251,6 +271,8 @@ struct Local {
     epoll: OwnedFd,
     regs: RefCell<Regs>,
     pwait2: Cell<bool>,
+    /// The loop's io_uring, when it has one: its sockets' I/O and its wait.
+    ring: Option<RefCell<ring::Ring>>,
     /// Every task started and not done, so the loop's end can drop their futures here.
     tasks: RefCell<Tasks>,
 }
@@ -290,7 +312,8 @@ impl Regs {
         let index = (key & u64::from(u32::MAX)) as u32;
         if let Some(slot) = self.slots.get_mut(index as usize) {
             if u64::from(slot.0) == key >> 32 && slot.1.take().is_some() {
-                slot.0 = slot.0.wrapping_add(1);
+                // 29 bits, so a key fits above an io_uring operation's three.
+                slot.0 = slot.0.wrapping_add(1) & 0x1FFF_FFFF;
                 self.free.push(index);
             }
         }
@@ -385,6 +408,18 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
         epoll,
         regs: RefCell::new(Regs::default()),
         pwait2: Cell::new(true),
+        ring: if uring_asked() {
+            match ring::Ring::new(shared.eventfd.as_raw_fd()) {
+                Ok(ring) => Some(RefCell::new(ring)),
+                Err(error) => {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| tracing::warn!(%error, "corten: no io_uring for the event loops; they use epoll"));
+                    None
+                }
+            }
+        } else {
+            None
+        },
         tasks: RefCell::new(Tasks::default()),
     };
     LOCAL.with(|slot| slot.set(&raw const local));
@@ -420,6 +455,28 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
                 crate::time::loop_next(now).map(|at| at.saturating_duration_since(now))
             }
         };
+        if let Some(ring) = &local.ring {
+            let (wakes, polled) = {
+                let mut ring = ring.borrow_mut();
+                ring.turn(true, timeout);
+                (std::mem::take(&mut ring.wakes), std::mem::take(&mut ring.polled))
+            };
+            shared.sleeping.store(false, Ordering::Relaxed);
+            for (key, events) in polled {
+                let reg = local.regs.borrow().get(key).cloned();
+                if let Some(reg) = reg {
+                    reg.ready(events & !ring::ENDED);
+                    if events & ring::ENDED != 0 {
+                        ring.borrow_mut().repoll(reg.fd, key);
+                    }
+                }
+            }
+            for waker in wakes {
+                waker.wake();
+            }
+            local.free_dropped();
+            continue;
+        }
         let n = local.wait(&mut events, timeout);
         shared.sleeping.store(false, Ordering::Relaxed);
         let n = match n {
@@ -453,7 +510,16 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
     for task in tasks.slots.into_iter().flatten() {
         task.cancel();
     }
+    // A task started from another thread and never run holds the loop's shared part, which holds
+    // it: end those too.
+    let remote = std::mem::take(&mut *shared.remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    for task in remote {
+        task.cancel();
+    }
     let queue = std::mem::take(&mut *local.queue.borrow_mut());
+    for task in &queue {
+        task.cancel();
+    }
     drop(queue);
     drop(entered);
     Ok(())
@@ -555,6 +621,8 @@ const TICK: u64 = 4;
 
 /// A registered socket's readiness and the tasks waiting for it.
 pub(crate) struct Reg {
+    /// The socket, for an io_uring poll the kernel ended and the loop sets again.
+    fd: RawFd,
     ready: AtomicU64,
     reader: AtomicWaker,
     writer: AtomicWaker,
@@ -617,8 +685,12 @@ impl Registration {
     /// Registers `fd` with this thread's loop, `None` off a loop.
     fn new(fd: BorrowedFd<'_>, ready: u64) -> Option<io::Result<Registration>> {
         with_local(|local| {
-            let reg = Arc::new(Reg { ready: AtomicU64::new(ready), reader: AtomicWaker::new(), writer: AtomicWaker::new() });
+            let reg = Arc::new(Reg { fd: fd.as_raw_fd(), ready: AtomicU64::new(ready), reader: AtomicWaker::new(), writer: AtomicWaker::new() });
             let key = local.regs.borrow_mut().insert(reg.clone());
+            if let Some(ring) = &local.ring {
+                ring.borrow_mut().poll(fd.as_raw_fd(), key);
+                return Ok(Registration { reg, key, shared: local.shared.clone() });
+            }
             let events = (libc::EPOLLIN | libc::EPOLLOUT | libc::EPOLLRDHUP | libc::EPOLLET) as u32;
             match epoll_add(&local.epoll, fd.as_raw_fd(), events, key) {
                 Ok(()) => Ok(Registration { reg, key, shared: local.shared.clone() }),
@@ -639,6 +711,9 @@ impl Drop for Registration {
                 // runs then, so this is only ever a task's drop.
                 if let Ok(mut regs) = local.regs.try_borrow_mut() {
                     regs.remove(self.key);
+                    if let Some(Ok(mut ring)) = local.ring.as_ref().map(RefCell::try_borrow_mut) {
+                        ring.unpoll(self.key);
+                    }
                     return true;
                 }
             }
@@ -651,44 +726,82 @@ impl Drop for Registration {
 }
 
 /// A TCP connection on a loop: read and written with non-blocking system calls as its loop reports
-/// the socket ready.
+/// the socket ready, or through the loop's io_uring where it has one.
 pub(crate) struct Stream {
+    kind: Kind,
+}
+
+enum Kind {
     // Declared first: the registration leaves the loop before the socket closes.
-    io: Registration,
-    fd: OwnedFd,
+    Epoll { io: Registration, fd: OwnedFd },
+    /// A slot of the loop's ring, which owns and closes the socket once the stream is dropped and
+    /// nothing in flight names it.
+    /// `fd` stays open while the stream lives: the ring closes it only after the stream is gone.
+    Ring { idx: u32, fd: BorrowedFd<'static>, shared: Arc<Shared> },
 }
 
 impl Stream {
     /// The socket, as `socket2` reads it.
     pub(crate) fn sock(&self) -> socket2::SockRef<'_> {
-        socket2::SockRef::from(&self.fd)
+        match &self.kind {
+            Kind::Epoll { fd, .. } => socket2::SockRef::from(fd),
+            Kind::Ring { fd, .. } => socket2::SockRef::from(fd),
+        }
     }
 
     fn poll_io<T>(
-        &self,
+        io: &Registration,
+        fd: &OwnedFd,
         bit: u64,
         cx: &mut Context<'_>,
         mut call: impl FnMut(RawFd) -> io::Result<(T, bool)>,
     ) -> Poll<io::Result<T>> {
         let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
         loop {
-            let seen = std::task::ready!(self.io.reg.poll_ready(bit, cx));
-            match call(self.fd.as_raw_fd()) {
+            let seen = std::task::ready!(io.reg.poll_ready(bit, cx));
+            match call(fd.as_raw_fd()) {
                 Ok((done, short)) => {
                     if short {
                         // The kernel took or gave less than asked: the next call would find nothing.
-                        self.io.reg.clear(seen, bit);
+                        io.reg.clear(seen, bit);
                     }
                     coop.made_progress();
                     return Poll::Ready(Ok(done));
                 }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => self.io.reg.clear(seen, bit),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => io.reg.clear(seen, bit),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => {
                     coop.made_progress();
                     return Poll::Ready(Err(error));
                 }
             }
+        }
+    }
+
+    /// `f` on this stream's slot of its loop's ring.
+    fn ring<T>(idx: u32, shared: &Arc<Shared>, f: impl FnOnce(&mut ring::Ring, u32) -> Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        with_local(|local| match &local.ring {
+            Some(ring) if Arc::ptr_eq(&local.shared, shared) => f(&mut ring.borrow_mut(), idx),
+            _ => Poll::Ready(Err(io::Error::other("corten: a loop's connection was used off its loop"))),
+        })
+        .unwrap_or_else(|| Poll::Ready(Err(io::Error::other("corten: a loop's connection was used off its loop"))))
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Kind::Ring { idx, shared, .. } = &self.kind {
+            // Off its loop (or as the loop ends and its ring is gone) the slot is left: the ring
+            // closes what it holds as it drops.
+            with_local(|local| {
+                if let Some(ring) = &local.ring {
+                    if Arc::ptr_eq(&local.shared, shared) {
+                        if let Ok(mut ring) = ring.try_borrow_mut() {
+                            ring.drop_slot(*idx);
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -703,57 +816,88 @@ fn result(n: isize) -> io::Result<usize> {
 
 impl AsyncRead for Stream {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        // SAFETY: the kernel only writes into the unfilled part, which is then marked filled.
-        let unfilled = unsafe { buf.unfilled_mut() };
-        let len = unfilled.len();
-        let ptr = unfilled.as_mut_ptr();
-        let n = std::task::ready!(this.poll_io(READ, cx, |fd| {
-            // SAFETY: `ptr` has room for `len` bytes.
-            let n = result(unsafe { libc::recv(fd, ptr.cast(), len, 0) })?;
-            Ok((n, n < len))
-        }))?;
-        // SAFETY: the kernel wrote `n` bytes.
-        unsafe { buf.assume_init(n) };
-        buf.advance(n);
-        Poll::Ready(Ok(()))
+        match &self.get_mut().kind {
+            Kind::Epoll { io, fd } => {
+                // SAFETY: the kernel only writes into the unfilled part, which is then marked filled.
+                let unfilled = unsafe { buf.unfilled_mut() };
+                let len = unfilled.len();
+                let ptr = unfilled.as_mut_ptr();
+                let n = std::task::ready!(Stream::poll_io(io, fd, READ, cx, |fd| {
+                    // SAFETY: `ptr` has room for `len` bytes.
+                    let n = result(unsafe { libc::recv(fd, ptr.cast(), len, 0) })?;
+                    Ok((n, n < len))
+                }))?;
+                // SAFETY: the kernel wrote `n` bytes.
+                unsafe { buf.assume_init(n) };
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+            Kind::Ring { idx, shared, .. } => {
+                let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
+                let read = Stream::ring(*idx, shared, |ring, idx| ring.read(idx, cx, buf));
+                if read.is_ready() {
+                    coop.made_progress();
+                }
+                read
+            }
+        }
     }
 }
 
 impl AsyncWrite for Stream {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
-        self.get_mut().poll_io(WRITE, cx, |fd| {
-            // SAFETY: `data` is live for the call.
-            let n = result(unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), libc::MSG_NOSIGNAL) })?;
-            Ok((n, n < data.len()))
-        })
+        self.poll_write_vectored(cx, &[io::IoSlice::new(data)])
     }
 
     fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        let total: usize = bufs.iter().map(|buf| buf.len()).sum();
-        let count = bufs.len().min(libc::UIO_MAXIOV as usize) as libc::c_int;
-        self.get_mut().poll_io(WRITE, cx, |fd| {
-            // SAFETY: `IoSlice` is `iovec` on Unix, and `bufs` is live for the call.
-            let n = result(unsafe { libc::writev(fd, bufs.as_ptr().cast(), count) })?;
-            Ok((n, n < total))
-        })
+        match &self.get_mut().kind {
+            Kind::Epoll { io, fd } => {
+                let total: usize = bufs.iter().map(|buf| buf.len()).sum();
+                let count = bufs.len().min(libc::UIO_MAXIOV as usize) as libc::c_int;
+                Stream::poll_io(io, fd, WRITE, cx, |fd| {
+                    let n = if count == 1 {
+                        // SAFETY: the slice is live for the call.
+                        result(unsafe { libc::send(fd, bufs[0].as_ptr().cast(), bufs[0].len(), libc::MSG_NOSIGNAL) })?
+                    } else {
+                        // SAFETY: `IoSlice` is `iovec` on Unix, and `bufs` is live for the call.
+                        result(unsafe { libc::writev(fd, bufs.as_ptr().cast(), count) })?
+                    };
+                    Ok((n, n < total))
+                })
+            }
+            Kind::Ring { idx, shared, .. } => {
+                let coop = std::task::ready!(tokio::task::coop::poll_proceed(cx));
+                let wrote = Stream::ring(*idx, shared, |ring, idx| ring.write(idx, cx, bufs));
+                if wrote.is_ready() {
+                    coop.made_progress();
+                }
+                wrote
+            }
+        }
     }
 
     fn is_write_vectored(&self) -> bool {
         true
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &self.get_mut().kind {
+            Kind::Epoll { .. } => Poll::Ready(Ok(())),
+            Kind::Ring { idx, shared, .. } => Stream::ring(*idx, shared, |ring, idx| ring.flush(idx, cx)),
+        }
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        // SAFETY: an open socket.
-        let done = unsafe { libc::shutdown(self.fd.as_raw_fd(), libc::SHUT_WR) };
-        Poll::Ready(if done < 0 { Err(io::Error::last_os_error()) } else { Ok(()) })
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match &self.get_mut().kind {
+            Kind::Epoll { fd, .. } => {
+                // SAFETY: an open socket.
+                let done = unsafe { libc::shutdown(fd.as_raw_fd(), libc::SHUT_WR) };
+                Poll::Ready(if done < 0 { Err(io::Error::last_os_error()) } else { Ok(()) })
+            }
+            Kind::Ring { idx, shared, .. } => Stream::ring(*idx, shared, |ring, idx| ring.shutdown(idx, cx)),
+        }
     }
 }
-
 /// A listening TCP socket's copy on one loop, registered on its first accept.
 pub(crate) struct Listener {
     fd: OwnedFd,
@@ -804,12 +948,24 @@ impl Listener {
             // SAFETY: the kernel filled `len` bytes of an address of the listener's family.
             let addr = unsafe { socket_addr(storage.as_ptr()) };
             let _ = socket2::SockRef::from(&fd).set_tcp_nodelay(true);
+            if with_local(|local| local.ring.is_some()) == Some(true) {
+                let raw = fd.as_raw_fd();
+                let added = with_local(|local| {
+                    let ring = local.ring.as_ref().expect("checked above");
+                    (ring.borrow_mut().add(fd), local.shared.clone())
+                });
+                let (idx, shared) = added.expect("on the loop, checked above");
+                // SAFETY: the ring owns the descriptor now and closes it only after the stream is
+                // dropped.
+                let fd = unsafe { BorrowedFd::borrow_raw(raw) };
+                return Poll::Ready(Ok((Stream { kind: Kind::Ring { idx, fd, shared } }, addr)));
+            }
             let io = match Registration::new(fd.as_fd(), WRITE) {
                 Some(Ok(io)) => io,
                 Some(Err(error)) => return Poll::Ready(Err(error)),
                 None => return Poll::Ready(Err(io::Error::other("corten: a loop's listener polled off its loop"))),
             };
-            return Poll::Ready(Ok((Stream { io, fd }, addr)));
+            return Poll::Ready(Ok((Stream { kind: Kind::Epoll { io, fd } }, addr)));
         }
     }
 }
