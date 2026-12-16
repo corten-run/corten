@@ -944,7 +944,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,597 bytes, 4,805 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (11,609 bytes, 4,810 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -1012,7 +1012,9 @@ What has no plain HTML to fall back to needs the whole runtime, and gets it:
    warn in the console of a hand-over, of such a mark a script draws later, which nothing then
    acts on, and of a script on the page that loads the whole runtime as well. A second runtime on
    a page runs nothing: the first to load runs, and the second's `keep()` and `ready` are the
-   first's, so a script works whichever build it imports.
+   first's, so a script works whichever build it imports. A call the handlers runtime has no
+   export for (`subscribe()` from a module whose URL was formatted in a handler) throws an error
+   that says the page loaded the handlers-only runtime and to format the module's URL in the view.
 
 A module under `corten-handlers/` that has no copy of its own (one that imports nothing from
 `corten`, and any other file beside a script, such as a `.wasm`, JSON or CSS file it loads by a

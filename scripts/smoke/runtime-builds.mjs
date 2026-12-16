@@ -74,12 +74,23 @@ export async function runtimeBuilds(browser) {
       add.click();
       await new Promise((resolve) => setTimeout(resolve, 50));
       const count = /** @type {HTMLOutputElement} */ (document.querySelector("output"));
-      return { live: customElements.get("corten-live") === undefined, count: count.textContent, same: count.dataset.same };
+      let thrown = "";
+      try {
+        whole.patchRoots();
+      } catch (error) {
+        thrown = error instanceof Error ? error.message : String(error);
+      }
+      return { live: customElements.get("corten-live") === undefined, count: count.textContent, same: count.dataset.same, thrown };
     });
     check(
       "a second runtime a script loads beside it runs nothing, and its keep() and ready are the first's",
       second.live && second.count === "3" && second.same === "true",
       JSON.stringify(second),
+    );
+    check(
+      "a call the handlers runtime has no export for says the page loaded it and to format the module's URL in the view",
+      second.thrown.includes("this page loaded the handlers-only runtime; format the module's URL in the view"),
+      second.thrown,
     );
     check("the page's CSP allows its runtime and its scripts", problems.length === 0, problems.join("; "));
     // Its own link and form, and a form a script makes and submits as it joins the page, are the
@@ -113,7 +124,11 @@ export async function runtimeBuilds(browser) {
     check("a form a script submits there loads its answer as a page, as without the runtime", made === "document corten: -", made);
     // That load is still on its way once its request is sent: the next visit waits for it, or the
     // browser drops the visit for it.
-    await page.waitForURL((url) => url.searchParams.has("sent"), { timeout: 5000 }).catch(() => {});
+    const arrived = await page.waitForURL((url) => url.searchParams.has("sent"), { timeout: 5000 }).then(
+      () => true,
+      () => false,
+    );
+    check("that answer becomes the page", arrived, page.url());
     // A form a script copies from a template, whose submit key the server left empty so that each
     // copy is a submission of its own: the handlers runtime fills it as the form is sent, so the
     // post is not refused for an empty key (a 422).

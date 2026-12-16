@@ -42,9 +42,10 @@ import { WHOLE_ONLY } from "./marks.js";
 // an inline script that imports one by its URL) adds no listener, policy or element, and each of
 // its exports hands the call to the first's of the same name. A runtime from before the slot left
 // none, only its `<corten-live>` definition: then, as when the first has no export of that name
-// (another version, or the handlers build, which has only `keep` and `ready`), a call throws,
-// asking for a reload.
-/** @typedef {{ exports: Readonly<Record<string, unknown>> }} RuntimeSlot */
+// (another version), a call throws, asking for a reload. The handlers build says it is one
+// (`handlers: true`): beside it a call it has no export for (it has only `keep` and `ready`) is a
+// module the server did not see the page write, and the error says to format its URL in the view.
+/** @typedef {{ exports: Readonly<Record<string, unknown>>, handlers?: true }} RuntimeSlot */
 const RUNNING = Symbol.for("corten.runtime");
 const SHARED = /** @type {Record<symbol, RuntimeSlot | null | undefined>} */ (/** @type {unknown} */ (globalThis));
 const FIRST = SHARED[RUNNING];
@@ -65,7 +66,7 @@ const HANDED = FIRST === null;
 const ALONE = !HANDOVER && !FIRST && !globalThis.customElements?.get("corten-live");
 /** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
 const OWN = {};
-if (ALONE) SHARED[RUNNING] = Object.freeze({ exports: OWN });
+if (ALONE) SHARED[RUNNING] = Object.freeze(FULL ? { exports: OWN } : { exports: OWN, handlers: true });
 else if (!HANDOVER) console.warn("corten: another runtime runs this page; this one starts nothing");
 
 /**
@@ -79,7 +80,12 @@ function first(name) {
   const slot = HANDOVER ? SHARED[RUNNING] : FIRST;
   if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: this page is handed over to the whole runtime, which is still loading`);
   const to = slot?.exports?.[name];
-  if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime; reload the page`);
+  if (to === undefined)
+    throw new Error(
+      FULL && slot?.handlers
+        ?`corten: no ${name} in this page's runtime: this page loaded the handlers-only runtime; format the module's URL in the view`
+        : `corten: no ${name} in this page's runtime; reload the page`,
+    );
   return to;
 }
 

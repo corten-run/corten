@@ -2248,7 +2248,8 @@ exports hand each call to the page's runtime: `keep()`, `subscribe()`, `patch()`
 act on the page's state as the page's own would, and `ready` is the page's. A page drawn before this
 version runs a runtime with nothing to hand to (it is found by its `<corten-live>` definition), so
 there, as beside a build without that export, a call throws an error that says to reload the page,
-and `ready` rejects with it. The next navigation meets the new shell key and loads the whole page,
+and `ready` rejects with it (beside the handlers runtime, the error says to format the module's URL
+in the view instead: [Scripts](scripts.md)). The next navigation meets the new shell key and loads the whole page,
 which ends it. A deploy that leaves the runtime as it was changes none of this
 ([design Choice 86](../design.md#choice-modules-by-url)).
 
