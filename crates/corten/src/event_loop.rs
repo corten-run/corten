@@ -687,7 +687,12 @@ impl Registration {
     /// Registers `fd` with this thread's loop, `None` off a loop.
     fn new(fd: BorrowedFd<'_>, ready: u64) -> Option<io::Result<Registration>> {
         with_local(|local| {
-            let reg = Arc::new(Reg { fd: fd.as_raw_fd(), ready: AtomicU64::new(ready), reader: AtomicWaker::new(), writer: AtomicWaker::new() });
+            let reg = Arc::new(Reg {
+                fd: fd.as_raw_fd(),
+                ready: AtomicU64::new(ready),
+                reader: AtomicWaker::new(),
+                writer: AtomicWaker::new(),
+            });
             let key = local.regs.borrow_mut().insert(reg.clone());
             if let Some(ring) = &local.ring {
                 ring.borrow_mut().poll(fd.as_raw_fd(), key);
@@ -735,11 +740,18 @@ pub(crate) struct Stream {
 
 enum Kind {
     // Declared first: the registration leaves the loop before the socket closes.
-    Epoll { io: Registration, fd: OwnedFd },
+    Epoll {
+        io: Registration,
+        fd: OwnedFd,
+    },
     /// A slot of the loop's ring, which owns and closes the socket once the stream is dropped and
     /// nothing in flight names it.
     /// `fd` stays open while the stream lives: the ring closes it only after the stream is gone.
-    Ring { idx: u32, fd: BorrowedFd<'static>, shared: Arc<Shared> },
+    Ring {
+        idx: u32,
+        fd: BorrowedFd<'static>,
+        shared: Arc<Shared>,
+    },
 }
 
 impl Stream {
@@ -781,7 +793,11 @@ impl Stream {
     }
 
     /// `f` on this stream's slot of its loop's ring.
-    fn ring<T>(idx: u32, shared: &Arc<Shared>, f: impl FnOnce(&mut ring::Ring, u32) -> Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    fn ring<T>(
+        idx: u32,
+        shared: &Arc<Shared>,
+        f: impl FnOnce(&mut ring::Ring, u32) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
         with_local(|local| match &local.ring {
             Some(ring) if Arc::ptr_eq(&local.shared, shared) => f(&mut ring.borrow_mut(), idx),
             _ => Poll::Ready(Err(io::Error::other("corten: a loop's connection was used off its loop"))),

@@ -305,7 +305,8 @@ impl Ring {
         let slot = &mut self.slots[idx as usize];
         slot.canceling = true;
         let op = if slot.direct { OP_OWN } else { OP_RECV };
-        let entry = opcode::AsyncCancel::new(data(u64::from(idx), op)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
+        let entry =
+            opcode::AsyncCancel::new(data(u64::from(idx), op)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
         self.push(&entry);
     }
 
@@ -373,7 +374,8 @@ impl Ring {
                 }
                 let mut pause = false;
                 if res > 0 {
-                    let bid = if own { OWN } else { cqueue::buffer_select(flags).expect("a receive from the ring names its buffer") };
+                    let bid =
+                        if own { OWN } else { cqueue::buffer_select(flags).expect("a receive from the ring names its buffer") };
                     if slot.dropped {
                         if bid != OWN {
                             self.recycle(bid);
@@ -442,7 +444,8 @@ impl Ring {
         while buf.remaining() > 0 {
             let slot = &mut self.slots[idx as usize];
             let Some(&(bid, len)) = slot.held.front() else { break };
-            let held = if bid == OWN { &slot.own[..len as usize] } else { &self.bufs[usize::from(bid) * BUF_LEN..][..len as usize] };
+            let held =
+                if bid == OWN { &slot.own[..len as usize] } else { &self.bufs[usize::from(bid) * BUF_LEN..][..len as usize] };
             let n = buf.remaining().min(held.len() - slot.at);
             buf.put_slice(&held[slot.at..slot.at + n]);
             slot.at += n;
