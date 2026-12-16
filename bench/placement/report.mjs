@@ -188,13 +188,13 @@ function checkRunRecords(dir, runId, saved, resolved, verified, run, plan) {
     invalid("built-for.txt");
   // run.sh opens the Markdown output before invoking this reader, so an empty page or other
   // free text is not a report. A page is held to the run when it names this run, opens with a
-  // Markdown heading other than a refusal's, or has a paragraph that opens with `Run` and a run
-  // ID (in a list or quote too, however the rest is spaced or wrapped). It must then have exactly
-  // one such paragraph, the kit's own, standing between blank lines, so no K or bound stated in
-  // or beside it, or in a second one, can differ. A plan's declared text or a sizing citation
-  // inside another paragraph is not a Run paragraph.
+  // Markdown heading other than a refusal's, or has a line that opens with `Run` and a run ID
+  // (in a list or quote too, the ID on the same line or the next, however the rest is spaced or
+  // wrapped). It must then have exactly one such line, the kit's own Run paragraph, standing
+  // between blank lines, so no K or bound stated in or beside it, or in a second one, can differ.
+  // A plan's declared text or a sizing citation inside another line is not a Run statement.
   const lines = page?.split("\n") ?? [];
-  const runs = page?.split(/\n[ \t]*\n/).filter(block => /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*Run\s+\S*?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(block)).length ?? 0;
+  const runs = page?.match(/(?:^|\n)[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*Run\s+\S*?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)?.length ?? 0;
   if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page) || runs)) {
     checkDry("report.md", lines[2] === dryWarning);
     if (runs !== 1 || !page.includes(`\n\n${runLine(run, plan)}\n\n`)) invalid("report.md");

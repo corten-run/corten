@@ -1694,6 +1694,11 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md + `\nRun  sealed-v2-11111111-2222-4333-8444-555555555555,\tplan sha256 0, K = ${K + 1} placements.\n`,
     md + `\n> Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
     md + `\n- Run sealed-v2-11111111-2222-4333-8444-555555555555 used K = ${K + 1} placements.\n`,
+    // A contradictory Run line straight under the heading, with no blank line between, or with
+    // its ID wrapped to the next line, beside the untouched paragraph; and CRLF blank lines.
+    md.replace(/^(# .*)\n\n/, (_, h) => `${h}\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
+    md.replace(/^(# .*)\n\n/, (_, h) => `${h}\nRun\n${md.split("\n").find(l => l.startsWith("Run ")).slice(4).replace(size, `. K = ${K + 1} placements, R = `)}\n\n`),
+    md.replace("\n\nRun ", `\r\n\r\n${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r\n\r\nRun `),
     // The same, wrapped by a Markdown soft break after the ID, after plan or after sha256.
     ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n", "\n, plan sha256 ", " , plan sha256 ", "; plan sha256 "].map(wrap => {
       const run = md.split("\n").find(l => l.startsWith("Run "));
