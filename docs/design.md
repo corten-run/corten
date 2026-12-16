@@ -13873,12 +13873,13 @@ rules something out.
     class under hyper 1.12.0, is off the list, and its number is not reused. Hyper 1.13.1 also
     cancels an upgrade it holds when it writes a final answer that is not the switch (not a
     `101`, nor a 2xx to a `CONNECT`), so it sends a parser refusal behind an unused `Upgrade`
-    or a refused tunnel whole: the fourth class and the replays that held a cut
-    refusal fell to zero, the two feature sets now list the same totals, and the gate fails on
-    any of them. Its judging is kept until it is taken out. Hyper no longer echoes a request's
-    `close` into a `101`, which Corten's never did ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6):
-    `close` ends HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long runs
-    send answered differently.
+    or a refused tunnel whole: the fourth class and the replays that held a cut refusal fell to
+    zero at the canonical seed and the nine others, the two feature sets now list the same
+    totals, and the gate fails on any of them. Its judging code stays until a follow-up removes it. Hyper
+    no longer echoes a request's `close` into a `101`, which Corten's never did
+    ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6): `close` ends
+    HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long
+    runs send was answered differently.
 
     **Request transfer codings.** Revisited for
     [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
@@ -14414,7 +14415,16 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs` and `encode.rs` against 1.12.0's): with the
+    lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
+    answers changed (a bare LF among the trailers, a refusal behind an unused upgrade, a request's
+    `close` on a `101`), and both canonical long runs counted 256,013 streams alike and 1,805
+    listed of 257,818, none failed, with no bare-LF or cut-refusal stream and no replay, alike for
+    both feature sets (hyper 1.12.0's pins were 255,707 and 2,111 with all features, 255,739 and
+    2,079 with the default ones), and with this change both long runs, the nine more seeds (no cut
+    refusal or replay at any), the release suite and Clippy passed on a Linux host with 32 CPUs;
+    2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
     outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
