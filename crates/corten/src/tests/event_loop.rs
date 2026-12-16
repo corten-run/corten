@@ -129,7 +129,8 @@ async fn a_loop_sends_and_reads_what_does_not_fit_in_one_call() {
     let (_, body) = answer(&mut stream).await;
     assert_eq!(body.len(), 8 << 20);
     let sent = vec![b'y'; 512 << 10];
-    let head = format!("POST /len HTTP/1.1\r\nhost: localhost\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n", sent.len());
+    let head =
+        format!("POST /len HTTP/1.1\r\nhost: localhost\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n", sent.len());
     stream.write_all(head.as_bytes()).await.unwrap();
     stream.write_all(&sent).await.unwrap();
     let (head, body) = answer(&mut stream).await;
@@ -176,8 +177,7 @@ async fn a_loop_cuts_a_connection_still_answering_after_the_grace() {
             }
         }),
     );
-    let (addr, stop, server) =
-        serve(routes, |app| app.deadline(None).shutdown_grace(Duration::from_millis(50))).await;
+    let (addr, stop, server) = serve(routes, |app| app.deadline(None).shutdown_grace(Duration::from_millis(50))).await;
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     while calls.load(SeqCst) == 0 {

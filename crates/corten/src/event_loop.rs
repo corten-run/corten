@@ -61,7 +61,6 @@ fn with_local<R>(f: impl FnOnce(&Local) -> R) -> Option<R> {
     (!local.is_null()).then(|| f(unsafe { &*local }))
 }
 
-
 /// The part of a loop other threads reach: its remote queue and its eventfd.
 pub(crate) struct Shared {
     remote: Mutex<Vec<Arc<dyn Run>>>,
@@ -220,7 +219,6 @@ impl<F: Future<Output = ()> + Send + 'static> Run for Task<F> {
                 if self.state.compare_exchange(RUNNING, IDLE, Ordering::AcqRel, Ordering::Acquire).is_err() {
                     // Woken while it ran.
                     self.state.store(SCHEDULED, Ordering::Release);
-                    drop(waker);
                     let run: Arc<dyn Run> = self;
                     with_local(|local| local.queue.borrow_mut().push_back(run));
                 }
@@ -254,7 +252,13 @@ struct Local {
     regs: RefCell<Regs>,
     pwait2: Cell<bool>,
     /// Every task started and not done, so the loop's end can drop their futures here.
-    tasks: RefCell<(Vec<Option<Arc<dyn Run>>>, Vec<usize>)>,
+    tasks: RefCell<Tasks>,
+}
+
+#[derive(Default)]
+struct Tasks {
+    slots: Vec<Option<Arc<dyn Run>>>,
+    free: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -381,7 +385,7 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
         epoll,
         regs: RefCell::new(Regs::default()),
         pwait2: Cell::new(true),
-        tasks: RefCell::new((Vec::new(), Vec::new())),
+        tasks: RefCell::new(Tasks::default()),
     };
     LOCAL.with(|slot| slot.set(&raw const local));
     let entered = Entered;
@@ -445,8 +449,8 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
     }
     // Ends every task here, on its thread: a task waiting on a socket is held by that socket's
     // registration, which its own future holds, so nothing else would.
-    let (tasks, _) = std::mem::take(&mut *local.tasks.borrow_mut());
-    for task in tasks.into_iter().flatten() {
+    let tasks = std::mem::take(&mut *local.tasks.borrow_mut());
+    for task in tasks.slots.into_iter().flatten() {
         task.cancel();
     }
     let queue = std::mem::take(&mut *local.queue.borrow_mut());
@@ -458,14 +462,14 @@ fn run(shared: Arc<Shared>, ready: &std::sync::mpsc::Sender<io::Result<()>>) -> 
 impl Local {
     fn list(&self, task: Arc<dyn Run>) -> usize {
         let mut tasks = self.tasks.borrow_mut();
-        match tasks.1.pop() {
+        match tasks.free.pop() {
             Some(index) => {
-                tasks.0[index] = Some(task);
+                tasks.slots[index] = Some(task);
                 index
             }
             None => {
-                tasks.0.push(Some(task));
-                tasks.0.len() - 1
+                tasks.slots.push(Some(task));
+                tasks.slots.len() - 1
             }
         }
     }
@@ -473,9 +477,9 @@ impl Local {
     fn unlist(&self, index: usize) {
         let gone = {
             let mut tasks = self.tasks.borrow_mut();
-            let gone = tasks.0.get_mut(index).and_then(Option::take);
+            let gone = tasks.slots.get_mut(index).and_then(Option::take);
             if gone.is_some() {
-                tasks.1.push(index);
+                tasks.free.push(index);
             }
             gone
         };
@@ -510,7 +514,15 @@ impl Local {
             let spec_ptr = spec.as_ref().map_or(std::ptr::null(), |spec| spec as *const libc::timespec);
             // SAFETY: `ptr` has room for `max` events; `spec` lives across the call.
             let n = unsafe {
-                libc::syscall(libc::SYS_epoll_pwait2, self.epoll.as_raw_fd(), ptr, max, spec_ptr, std::ptr::null::<libc::sigset_t>(), 0usize)
+                libc::syscall(
+                    libc::SYS_epoll_pwait2,
+                    self.epoll.as_raw_fd(),
+                    ptr,
+                    max,
+                    spec_ptr,
+                    std::ptr::null::<libc::sigset_t>(),
+                    0usize,
+                )
             };
             if n >= 0 {
                 return Ok(n as usize);
@@ -757,7 +769,8 @@ impl Listener {
 
     fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<(Stream, std::net::SocketAddr)>> {
         if self.io.is_none() {
-            let registered = Registration::new(self.fd.as_fd(), READ).unwrap_or_else(|| Err(io::Error::other("corten: a loop's listener polled off its loop")));
+            let registered = Registration::new(self.fd.as_fd(), READ)
+                .unwrap_or_else(|| Err(io::Error::other("corten: a loop's listener polled off its loop")));
             match registered {
                 Ok(io) => self.io = Some(io),
                 Err(error) => return Poll::Ready(Err(error)),
@@ -770,7 +783,12 @@ impl Listener {
             let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
             // SAFETY: `storage` has room for `len` bytes, which the kernel updates.
             let fd = unsafe {
-                libc::accept4(self.fd.as_raw_fd(), storage.as_mut_ptr().cast(), &mut len, libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC)
+                libc::accept4(
+                    self.fd.as_raw_fd(),
+                    storage.as_mut_ptr().cast(),
+                    &mut len,
+                    libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                )
             };
             if fd < 0 {
                 let error = io::Error::last_os_error();

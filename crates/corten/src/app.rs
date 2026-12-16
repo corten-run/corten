@@ -2897,7 +2897,12 @@ async fn serve_loops<S>(
         });
         loops.push(ended);
     }
-    let owned = if owned { sockets } else { drop(sockets); Vec::new() };
+    let owned = if owned {
+        sockets
+    } else {
+        drop(sockets);
+        Vec::new()
+    };
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     let stopping = async {
         stop.await;
