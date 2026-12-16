@@ -537,7 +537,9 @@ async fn a_request_close_option_does_not_stop_the_switch() {
             .unwrap();
         let switched = head(&mut client).await;
         assert!(switched.starts_with("HTTP/1.1 101 "), "own={own}: {switched}");
-        assert_eq!(switched.contains("connection: upgrade, close\r\n"), !own, "{switched}");
+        // Neither echoes `close` into the 101 (RFC 9112, 9.6): `close` ends HTTP persistence, not the
+        // upgraded stream. hyper 1.12 added it; hyper 1.13.1 leaves a 101's `Connection` alone.
+        assert!(switched.contains("connection: upgrade\r\n") && !switched.contains("close"), "own={own}: {switched}");
         assert_eq!(tail(&mut client).await, b"switched");
         server.stop().await;
     }

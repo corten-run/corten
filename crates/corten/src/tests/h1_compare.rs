@@ -3,7 +3,7 @@
 
 use super::h1::{find, undated, Dice};
 use super::h1_fuzz::{
-    app, class_by_bytes, exchange, judge, last_request, mix, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict, BARE_LF,
+    app, class_by_bytes, exchange, judge, last_request, mix, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict,
     BOTH_FRAMINGS, CHUNK_LINE, EXTRA_CODING, WIDE,
 };
 use super::{header, http, Duration, OuterFn, Request, ServiceExt, StatusCode};
@@ -387,7 +387,7 @@ async fn staged_pipeline(
 
 #[tokio::test(start_paused = true)]
 async fn mixed_pipeline_ends_around_the_first_read_sizes() {
-    // Corten's FIRST and locked hyper 1.12.0's INIT_BUFFER_SIZE, respectively.
+    // Corten's FIRST and locked hyper 1.13.1's INIT_BUFFER_SIZE, respectively.
     const CORTEN_READ: usize = 2_560;
     const HYPER_READ: usize = 8_192;
     let servers = Server::observed_pair(HEAD_LIMIT);
@@ -554,7 +554,6 @@ async fn compare_listed(
     let hyper = exchange(&servers[0].connect, &stream).await;
     let counts = || {
         (
-            crate::h1::body::BARE_LFS.get(),
             crate::h1::head::BOTH_FRAMINGS.get(),
             crate::h1::body::SIZE_LINES.get(),
             crate::h1::head::UNSUPPORTED_CODINGS.get(),
@@ -563,11 +562,10 @@ async fn compare_listed(
     let before = counts();
     let own = exchange(&servers[1].connect, &stream).await;
     let after = counts();
-    let counted = match (after.0 - before.0, after.1 - before.1, after.2 - before.2, after.3 - before.3) {
-        (1, 0, 0, 0) => Some(BARE_LF),
-        (0, 1, 0, 0) => Some(BOTH_FRAMINGS),
-        (0, 0, 1, 0) => Some(CHUNK_LINE),
-        (0, 0, 0, 1) => Some(EXTRA_CODING),
+    let counted = match (after.0 - before.0, after.1 - before.1, after.2 - before.2) {
+        (1, 0, 0) => Some(BOTH_FRAMINGS),
+        (0, 1, 0) => Some(CHUNK_LINE),
+        (0, 0, 1) => Some(EXTRA_CODING),
         _ => None,
     };
     assert_eq!(counted, Some(class), "{label}: own's count of the class's refusals");
@@ -693,18 +691,19 @@ async fn two_edits_that_each_change_framing_or_refusal() {
     )
     .await;
     // A bare LF among the trailers, behind an extension of a control byte: Corten's connection
-    // fails the body at that size line, which RFC 9112 7.1.1's grammar does not have, and closes,
-    // and hyper's takes the extension and reads the request behind it as trailers (the sixth
-    // class, a size line outside the grammar, before the second is reached).
-    compare_listed(
+    // fails the body at that size line, which RFC 9112 7.1.1's grammar does not have, and hyper's
+    // takes the extension and fails the body at the bare LF (hyper 1.13.1 refuses one among the
+    // trailers). Both answer the body's failure and close with the same bytes, and neither reads
+    // the request behind as trailers.
+    let size_lines = crate::h1::body::SIZE_LINES.get();
+    compare(
         &servers,
         "an extension of a control byte, then a trailer with a bare LF",
-        &post("c4", te, "5;\x01\r\nhello\r\n0\r\nx-t: 1\n\r\n"),
-        CHUNK_LINE,
-        (&[("prior", Json), ("c4", read("c4"))], false),
+        &stream(vec![post("c4", te, "5;\x01\r\nhello\r\n0\r\nx-t: 1\n\r\n").into_bytes()]),
         &[("prior", Json), ("c4", Failed)],
     )
     .await;
+    assert_eq!(crate::h1::body::SIZE_LINES.get() - size_lines, 1, "own refuses the size line, before the trailer");
 }
 
 #[tokio::test(start_paused = true)]

@@ -374,10 +374,10 @@ connection reports the seed, stream counts and listed-difference totals from its
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
-feature sets. Behind an unused `Upgrade` hyper drops the part of
-a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured in a Linux container held
-to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
+feature sets. Since hyper 1.13.1 the two builds list the same totals: hyper 1.12.0 dropped the
+part of a refusal it had not flushed behind an unused `Upgrade`, and `compress` changed the
+bytes of the answers before it. The current totals were measured for both builds on a Linux host
+with 32 CPUs, and are checked again in this job on its hosted runner. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
