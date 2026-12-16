@@ -402,6 +402,13 @@ for event in $(printf '%s' "$events" | tr ',' ' '); do printf '12345,,%s,1000,10
   // Only a fixture with synthetic load and counters can share the driver's and load's CPU.
   // Keep the declared plan valid and remap the driver only in this dry-run shell handoff.
   if (cpus.length === 2) shell = shell.replace(`CPU_DRIVER='${driver}'`, `CPU_DRIVER='${cpus[1]}'`);
+  // A plan 2's class of pads alone stops before any placement is linked where, as here, neither
+  // side has code aligned beyond 16 bytes.
+  writeFileSync(resolved, `${shell}PADS_ALONE='1'\n`);
+  const alone = run("sh", [join(kit, "build.sh"), work]);
+  assert.equal(alone.status, 1, alone.stdout + alone.stderr);
+  assert.match(alone.stderr, /a plan 2 reads a class of pads alone only where one does: declare the shuffled class/);
+  assert.ok(!readdirSync(join(work, "bin")).some((x) => /-p\d+$/.test(x)), "a placement was linked");
   writeFileSync(resolved, shell);
   assert.match(ok("sh", join(kit, "build.sh"), work), /BUILD-DONE$/);
   const { P, Q } = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));

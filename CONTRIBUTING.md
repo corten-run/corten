@@ -242,6 +242,10 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The placement tests (`bench/placement/*.test.mjs`) read their fixtures' historical base commits,
+such as the example plan's, from the checkout, since the kit refuses a fixed-class plan 1 whose
+base it cannot read. Run them in a full clone, or fetch those commits first.
+
 The hosted Rust checks also build the public API docs with warnings denied. Run the same check
 on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
 
@@ -949,8 +953,15 @@ establish a general ranking.
 
       <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
       the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
-      server work fit the class. The
+      [Choice 72](docs/design.md#choice-placement-runs). A new plan is `"plan": 2` and declares
+      a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
+      `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
+      where a side has code aligned beyond 16 bytes, which the kit checks from each side's
+      record and refuses otherwise. A plan 1 with a fixed class is refused where its base's kit
+      already has plan 2 or the checkout cannot read the base. A plan written as plan 1 with
+      `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request
+      reading. A reading already decided stands under the class it was read with.
+      State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -1321,6 +1332,20 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
+         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         varies the neighbours too: each placement is its pad and a link order, every `.text.*`
+         input section after the pad in the order LLD's seeded shuffle gives for a seed derived
+         from the plan's seed and the pad's size. Base and head at one pad share that seed, which
+         gives them one order only when their lists of `.text.*` sections match (any change to the
+         list gives them unrelated orders), and the A/A's two sides never share one. The kit lays
+         each link twice and stops the build when the two are not byte-identical; the run records
+         each placement's link seed (`link-orders.txt`) and, in place of "every function moved by
+         exactly the pad's size" and every neighbour kept, its layout check: that each function
+         lies after the pad at its unpadded address modulo 16 (or
+         its input section's alignment, when that is less) and that at most half of the
+         neighbours are still next to each other in order. Its other checks stand. Such a class
+         takes no second pad, so a side with code aligned beyond 16 bytes is read with a class of
+         pads alone.
       2. Pairs: R recorded pairs per placement after one that is not, every turn on a freshly
          started build, as above, so a placement and a process start are told apart.
       3. The statistic: per placement, the median of its R per-pair changes in user plus kernel

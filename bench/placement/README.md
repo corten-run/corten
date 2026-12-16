@@ -23,7 +23,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 | Field | What it is |
 | --- | --- |
-| `plan` | `1`, the format this kit reads. |
+| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class is refused by `plan.mjs` and on replay where its base's kit already has plan 2 (the base's `plan.mjs` defines `PLAN_VERSIONS`) or the checkout cannot read the base. A new pull request's plan written as plan 1 with `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request reading. |
 | `name` | The run's name: lowercase letters, digits and hyphens. |
 | `base`, `head` | The two commits the plan reads, each a full 40-digit id. A plan without them is not declared, and `plan.mjs` refuses it. |
 | `probe.dir` | The probe's crate, a path from the plan file. Its binary is named `probe`, and its `Cargo.toml` takes Corten from `../work/crates/corten`: `build.sh` puts each side's tree at `../work`, and each side's `Cargo.lock` in the crate's copy, so the directory holds none of its own. It holds no symbolic link and is not one: `plan.mjs` refuses a link, since what it points at lies outside what the plan names. |
@@ -46,7 +46,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].K` | In a new plan, a [shuffled class](#link-order), or `"brotli"`; a class of pads alone only where a side has code aligned beyond 16 bytes. For a previously declared plan or standing trend (plan 1), `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
 | `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
@@ -272,8 +272,13 @@ by completed requests once. Compare the change against its own two-direction
 
 ## Fixed PR classes
 
-For a new measured PR, use `"K": "ordinary"`, `"delay"`, `"pipeline"` or `"brotli"` as
-[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Set `R` to 4 and use
+For a new measured PR, declare `"plan": 2` and use `"K": "ordinary-shuffled"`,
+`"delay-shuffled"`, `"pipeline-shuffled"` ([Link order](#link-order)) or `"brotli"` as
+[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Use `"ordinary"`, `"delay"`
+or `"pipeline"`, the classes of pads alone, only where a side has code aligned beyond 16 bytes:
+for a plan 2, `build.sh` stops before any placement is linked, and `report.mjs` refuses the
+results, when neither side's `record-<side>.json` has such code. A plan 1, declared before the
+shuffled classes, keeps the class it declared, and its readings replay as before. Set `R` to 4 and use
 three-second turns of `wrk -t2 -c64`. For one host set `host.cpuModel` to `null` and report
 its recorded model. A split plan still records the assigned hosts and their common model.
 Declare `"margin"` in `reads`, with `"reduction"` as well
@@ -292,6 +297,43 @@ and records the first report's SHA-256 in the resolved retry plan. Keep both rep
 checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>` (add `--legacy` for pre-v2 reports).
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
 Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
+
+### Link order
+
+`"ordinary-shuffled"`, `"pipeline-shuffled"` and `"delay-shuffled"` are the same classes read
+across placements that differ in link order as well as in pad
+([Choice 72](../../docs/design.md#choice-placement-runs) gives their K and why). Everything above
+applies to them. A placement is then a pad and a link order: `build.sh` relinks it with the pad
+first, as before, and every `.text.*` input section after it in the order LLD's
+`--shuffle-sections=.text.*=<seed>` gives for that pad's link seed. The seed is derived from the
+workload's `seed` and the pad's size (`links.mjs`), so base and head at one pad share a link
+seed, the A/A's two sides never do, and a plan names every link it makes. A seed orders a side's
+own list of `.text.*` sections: base and head get one order only when their lists match, and a
+change that adds, removes or renames a section gives them unrelated orders. `plan.mjs` writes the
+seeds to `plan/link-seeds.txt` and prints their SHA-256 in the declaration.
+
+For each placement `build.sh` links it twice and refuses two links that differ, then checks it
+with `layout.mjs --shuffled` against its side's unpadded binary and map: the same functions and
+the pad, the pad first and nothing before its end, each function at its unpadded address modulo
+16, or modulo its input section's alignment when that is less (LLD may place a section aligned to
+1, 4 or 8 bytes at any multiple of its alignment), and at most half of the unpadded binary's
+neighbours still next to each other in order. `verify.sh` then checks every placement's answers
+against its unpadded binary, as for any class. `report.mjs` refuses a placement whose recorded
+link seed is not its pad's or whose layout check was not the shuffled one. These classes take no
+second pad: `build.sh` refuses (`REFUSED`, exit 3) a side with code aligned beyond 16 bytes,
+which is read with a class of pads alone. A fixed class's report says which order it read,
+"Link order: shuffled" or "Link order: pads alone" (a `--legacy` replay prints the page it
+always did). Brotli has no shuffled class: no shuffled Brotli run has
+been made to check one, and the K the model asks for it (113, 170 for a retry) would take
+about 150 minutes of turns.
+
+A shuffled class runs more placements, so a gated part takes longer. With the kit at
+`eddf416f6a`, whose shuffled classes had K = 51 and 60, on c-16 hosts a `multiworker` part of
+`ordinary-shuffled` took 82 to 86 minutes of turns and a `pipelined` part of
+`pipeline-shuffled` took 95, each with 3 to 4.5 minutes to build and link and 4 to 5 to verify
+(measured). The same `pipelined` part read with `pipeline` (K = 33) on the same host took 52
+minutes of turns, 3 to build and 2.5 to verify. At this kit's K of 53 and 62, the same
+per-placement times give about 85 to 89 and 98 minutes of turns (estimated).
 
 ## Balanced-phase blocks
 
@@ -385,7 +427,10 @@ space outside the checkout.
    [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
    because a commit holds it (such as the probe's source) is listed with how to restore it.
    `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
-   same files. For pre-v2 runs add `--legacy` and work on a copy.
+   same files. For pre-v2 runs add `--legacy` and work on a copy. The checkout must be able to
+   read the plan's base commit: a plan 1 with a fixed PR class whose base it cannot read is
+   refused, and the fix is to fetch the plan's base commit, never to edit a plan whose digest
+   the results record.
    An incomplete or refused replay never replaces an existing
    `report.json`: its run identity is evidence for the next read.
 
@@ -727,6 +772,7 @@ while it ran.
 | The record from the unpadded map | `map.mjs record` | Each input section of `.text` aligned beyond 16 bytes and each side's list, for the report. |
 | The three refusals | `map.mjs refuse`, `build.sh` | A side the fifth point gives no reading across placements stops before anything is turned: for a section aligned beyond 64 bytes or a Rust-named section, before any placement is linked; for a placement none of the four second pads fits, as the placements are linked. |
 | Functions moved by the pad | `layout.mjs` | A placement has its side's functions and the pad, the pad first, each moved by the pad, neighbours in order. |
+| A shuffled link order | `links.mjs`, `relink.mjs`, `build.sh`, `layout.mjs --shuffled`, `report.mjs` | For a [shuffled class](#link-order), each placement is linked from its pad's seed, the same link run twice is byte-identical, and it has its side's functions after the pad, each at its unpadded address modulo its step, in an order other than the unshuffled one. |
 | The second pad | `build.sh`, `map.mjs data` | With aligned code, the smallest of 16, 32, 48 and 64 bytes that puts `.data` where the rule says, with a line a placement. |
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
@@ -910,7 +956,10 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 fixture that runs the full dry-run pipeline skips without a valid `/etc/machine-id`. Two test
 files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
-`git fetch` that brings them ([`tags.mjs`](tags.mjs)).
+`git fetch` that brings them ([`tags.mjs`](tags.mjs)). The tests also read their fixtures'
+historical base commits, such as the example plan's `e2d0c464e`, from the checkout, since the kit
+refuses a fixed-class plan 1 whose base it cannot read: run them in a full clone, or fetch those
+commits first.
 
 `trend.test.mjs` keeps a full-size mock schedule for the end-to-end run. The malformed-report
 and single-record refusal cases use smaller valid schedules, with the same saved-evidence readers.
