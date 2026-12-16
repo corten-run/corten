@@ -1,6 +1,7 @@
-//! Integration tests against real Postgres and NATS (JetStream). They run when
-//! `CORTEN_TEST_DATABASE_URL` and `CORTEN_TEST_NATS_URL` are set and are skipped otherwise; see
-//! CONTRIBUTING.md for the containers. Each test uses its own feed keys, so they can share a database,
+//! Integration tests against real Postgres and NATS (JetStream). Most need
+//! `CORTEN_TEST_DATABASE_URL` and `CORTEN_TEST_NATS_URL`. The capped retry test uses
+//! `CORTEN_TEST_NATS_CAPPED_URL` instead of the ordinary broker. See CONTRIBUTING.md for setup.
+//! Each test uses its own feed keys, so they can share a database,
 //! but the relay lease is one row, so run them with `--test-threads=1`.
 
 use std::{
@@ -1079,10 +1080,19 @@ async fn disconnect_and_recover(db: &str, nats: &str) {
     let (reconnecting, replacement) = oneshot::channel();
     let (resume, allow_reconnect) = oneshot::channel();
     let proxy = tokio::spawn(async move {
-        let (mut client, _) = listener.accept().await.unwrap();
-        let mut server = advertise_payload(&mut client, &upstream, advertised).await;
-        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-        drop(client);
+        {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let server = advertise_payload(&mut client, &upstream, advertised).await;
+            // Close both sockets on the first EOF or error. On a clean broker EOF,
+            // copy_bidirectional waits for the client's EOF, but async-nats keeps
+            // that socket until we complete the replacement handshake below.
+            let (mut from_client, mut to_client) = client.split();
+            let (mut from_server, mut to_server) = tokio::io::split(server);
+            tokio::select! {
+                _ = tokio::io::copy(&mut from_client, &mut to_server) => {}
+                _ = tokio::io::copy(&mut from_server, &mut to_client) => {}
+            }
+        }
         let (mut client, _) = listener.accept().await.unwrap();
         reconnecting.send(()).unwrap();
         allow_reconnect.await.unwrap();
@@ -1110,7 +1120,10 @@ async fn disconnect_and_recover(db: &str, nats: &str) {
         let failed = tokio::time::timeout(Duration::from_secs(15), failed);
         tokio::pin!(failed);
         tokio::select! {
-            result = &mut failed => panic!("relay stopped before reconnect: {result:?}"),
+            result = &mut failed => match result {
+                Ok(()) => panic!("relay entered standby before reconnect"),
+                Err(_) => panic!("timed out waiting for the proxy to accept the reconnect"),
+            },
             () = async {
                 // Only let patch 2 reach the old socket after the prefix is acknowledged.
                 eventually("the acknowledged patch prefix", || {
