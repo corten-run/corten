@@ -185,12 +185,13 @@ function checkRunRecords(dir, runId, saved, resolved, verified) {
     const ids = lines.filter(line => line.startsWith("Run "));
     if (ids.length !== 1 || !ids[0].startsWith(`Run ${runId}, plan sha256 ${saved.plan}, inputs sha256 ${saved.inputs} `))
       invalid("report.md");
-    // The paragraph states K twice, once as the run's size and once in its bound; the older
-    // wording has only the first. Both must be the K the record resolves to.
+    // The paragraph states K twice, as the run's size and in its bound, after the host's CPU
+    // and kernel text (so the last `. K = ` is the kit's). Both must be the K the record resolves to.
     const blocks = resolved.balancedPhase ? `blocks (${resolved.P.length} placements per comparison)` : "placements";
-    const medians = ids[0].split(" smallest of the ");
-    if (ids[0].split(" K = ").length !== 2 || !ids[0].includes(`. K = ${resolved.K} ${blocks}, R = `) || medians.length > 2 ||
-        (medians.length === 2 && !medians[1].startsWith(`${resolved.K} ${resolved.balancedPhase ? "block" : "placement"} medians`)))
+    const run = ids[0], rest = run.slice(run.lastIndexOf(". K = ") + 6);
+    const bound = ` smallest of the ${resolved.K} ${resolved.balancedPhase ? "block" : "placement"} medians and the lower bound the `;
+    if (!run.includes(". K = ") || !rest.startsWith(`${resolved.K} ${blocks}, R = `) || rest.includes(" K = ") ||
+        rest.split(" smallest of the ").length !== 2 || !rest.includes(bound))
       invalid("report.md");
     if (resolved.part === "gated" && !same(lines.filter(line => line.startsWith("K = ")), [sizingLine(saved)]))
       invalid("report.md");

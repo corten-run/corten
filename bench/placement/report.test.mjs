@@ -1664,7 +1664,7 @@ test("retained evidence: conflicting build markers and another dry run's page re
   refusedMarker(dir, "report.md");
 });
 
-test("retained evidence: the Run paragraph's K is the run's K in both places it is stated", () => {
+test("retained evidence: the Run paragraph's K is the run's K in both places it is stated, however the page is spaced", () => {
   const { dir } = sealedGet(true, false);
   const { K } = JSON.parse(readFileSync(join(dir, "plan/resolved.json")));
   const page = join(dir, "report.md"), { md } = report(dir);
@@ -1676,10 +1676,26 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md.replace(size, `. K = ${K + 1} placements, R = `),
     md.replace(bound, ` smallest of the ${K + 1} placement medians`),
     md.replace(size, size + `K = ${K}, `),
+    md.replace(bound, ` smallest of the  ${K + 1} placement medians`),
+    md.replace(bound, `\nsmallest of the ${K + 1} placement medians`),
+    md.replace(bound, ` smallest of the ${K} placement medians and the smallest of the ${K} placement medians`),
   ]) {
     writeFileSync(page, changed);
     refusedMarker(dir, "report.md");
   }
+});
+
+test("retained evidence: a host's CPU text that reads like K does not refuse the kit's own page", () => {
+  const { dir } = sealedGet(true, false, undefined, { edit: p => {
+    p.host.cpuModel = "Model K = 99";
+    p.host.split = true;
+  } });
+  const host = join(dir, "host-id.txt");
+  writeFileSync(host, readFileSync(host, "utf8").replace("Made-up CPU", "Model K = 99"));
+  const { exit, md, json } = report(dir);
+  assert.equal(exit, 0, JSON.stringify(json.refused));
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, 0);
 });
 
 test("retained evidence: standalone sizing refuses a dry comparison", () => {
