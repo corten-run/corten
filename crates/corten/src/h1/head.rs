@@ -296,8 +296,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// all, and with the usual capitals (including `WebSocket`). That spares `http` lowering each
 /// byte and allocating for names it has no constant for. Every other name and spelling is
 /// `http`'s to read and to refuse. The [archived header-name observations] cover ordinary reads.
-/// `Expect`,
-/// which a client that holds an upload's body back until it is told to send it adds (curl with
+/// `Expect`, which a client that holds an upload's body back until it is told to send it adds (curl with
 /// the capital, a front end that lowers every name without), is taken by its bytes too, so that
 /// the class every plan gives it costs no more than its bytes' match. The same goes for a
 /// write's `Origin`, conditional ranges and the WebSocket handshake.

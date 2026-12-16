@@ -14648,9 +14648,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-16, the range, write and switch names against `HeaderName::from_bytes`
+    Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification, and the order of `close` and `keep-alive` on
-    separate lines in `h1/head.rs`; hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    separate lines in `h1/head.rs`; 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
     `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
     against 1.12.0's): with the
     lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
