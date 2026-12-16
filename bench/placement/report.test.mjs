@@ -1686,9 +1686,20 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     " " + md.replace(size, `. K = ${K + 1} placements, R = `),
     md.replace(/^# .*$/m, "").replace(size, `. K = ${K + 1} placements, R = `),
     "# Refused: these results are not read\n\n" + md.split("\n").find(l => l.startsWith("Run ")) + "\n",
+    md.replace("of the turn.\n", `of the turn.\nThis run used K = ${K + 1} placements, R = 2.\n`),
+    md.replace("of the turn.\n", `of the turn.\nThe bound is the 2nd smallest of the ${K + 1} placement medians.\n`),
+    md.replace(/^# .*\n\n/, "").replace("Run ", "Run\t").replace(size, `. K = ${K + 1} placements, R = `),
   ]) {
     writeFileSync(page, changed);
     refusedMarker(dir, "report.md");
+  }
+});
+
+test("retained evidence: report.md free text that names no run and has no heading is not a report", () => {
+  const { dir } = sealedGet(true, false);
+  for (const note of ["#1234: pending comparison\n", "Run cancelled before measurement.\n", ""]) {
+    writeFileSync(join(dir, "report.md"), note);
+    assert.equal(report(dir).exit, 0, note);
   }
 });
 

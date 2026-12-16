@@ -187,14 +187,13 @@ function checkRunRecords(dir, runId, saved, resolved, verified, run, plan) {
   if (built !== undefined && built !== `plan ${saved.plan} inputs ${saved.inputs} part ${resolved.part} workload ${resolved.workload} K ${resolved.K} dry ${resolved.dry ? 1 : 0}\n`)
     invalid("built-for.txt");
   // run.sh opens the Markdown output before invoking this reader, so an empty page or other
-  // free text is not a report. A page that reads as one, even indented, is held to the run.
-  const lines = page?.split("\n") ?? [], ids = lines.filter(line => /^\s*Run /.test(line));
-  if (page !== undefined && /^\s*# Refused:/.test(page)) {
-    if (ids.length) invalid("report.md");
-  } else if (page !== undefined && (/^\s*#/.test(page) || ids.length)) {
+  // free text is not a report. A page that names this run, or opens with a Markdown heading
+  // other than a refusal's, is held to it: the run's ID once, inside the kit's own Run paragraph,
+  // which stands between blank lines, so no K or bound stated in or beside it can differ.
+  if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page))) {
+    const lines = page.split("\n");
     checkDry("report.md", lines[2] === dryWarning);
-    // The kit's formatter gives the whole paragraph, so no K stated in it can differ.
-    if (ids.length !== 1 || ids[0] !== runLine(run, plan)) invalid("report.md");
+    if (page.split(runId).length !== 2 || !page.includes(`\n\n${runLine(run, plan)}\n\n`)) invalid("report.md");
     if (resolved.part === "gated" && !same(lines.filter(line => /^\s*K = /.test(line)), [sizingLine(saved)]))
       invalid("report.md");
   }
