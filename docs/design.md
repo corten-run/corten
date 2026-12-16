@@ -2720,8 +2720,10 @@ rules something out.
     `identity` without `compress`.
 
     The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
-    followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
-    app with no kept answers (only the stages count a write against them). Admission adds
+    followed by Corten's own `Json<T>`, `String` or `Bytes`, answered with buffered `Json<T>` or
+    text (`String`, `&'static str`), in the same scopes, in an app with no kept answers (only the
+    stages count a write against them). The text readers read the body alone, as `Json<T>` does,
+    with the scope's limit; they read no field, so `Content-Type` is theirs to ignore. Admission adds
     `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
     has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
     `identity`: a write that offers a coding the stages can apply goes to them before its fields

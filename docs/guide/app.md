@@ -1545,14 +1545,15 @@ with outer layers or an access log, and scopes with middleware or CORS (allowed 
 also use the ordinary stages. `App::router()` and `App::test()` always use those stages; use
 a running server to test the planned wire response.
 
-A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, and returns
-`Json<T>`, is planned the same way on a native HTTP/1.1 connection. The write must pass the
+A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, `String` or
+`Bytes`, and returns `Json<T>` or text (`String`, `&'static str`), is planned the same way on a
+native HTTP/1.1 connection. The write must pass the
 host check and then the same-origin check the stages make for every write, with the app's
 allowed origins and its HTTPS-only setting. A write the host check refuses takes the ordinary
 stages; one the same-origin check refuses gets the same 403 the stages send. Its handler never
 runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
-413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
-the stages. Besides the read's fields the
+413, one that stops arriving a 408, one that is not JSON a 415, 400 or 422 for `Json<T>` and one
+that is not UTF-8 a 400 for `String`, answered as on the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. Neither reader
 can read the credentials, and a cross-site write that carries them is refused before the
 handler like any other. `Expect` and coding offers take the stages.

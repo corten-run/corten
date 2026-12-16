@@ -4392,8 +4392,8 @@ pub(crate) type ReadOffer = Option<crate::compress::Winner>;
 #[cfg(not(feature = "compress-rust"))]
 pub(crate) type ReadOffer = Option<std::convert::Infallible>;
 
-/// The read plans offered to the methods in one scope, and the JSON write plan where the app
-/// counts no writes, used only at startup: the planned shapes of the scope's stack
+/// The read plans offered to the methods in one scope, and the JSON and text write plans where
+/// the app counts no writes, used only at startup: the planned shapes of the scope's stack
 /// (`stack::Stack::staged`, which decides whether it has them).
 #[derive(Clone)]
 pub(crate) struct ReadPlans {
@@ -4401,6 +4401,9 @@ pub(crate) struct ReadPlans {
     json: Arc<PlannedRead>,
     #[cfg(feature = "json")]
     write: Option<Arc<PlannedWrite>>,
+    /// The write plan for a buffered text answer, beside `write`.
+    #[cfg(feature = "json")]
+    write_text: Option<Arc<PlannedWrite>>,
     text: Arc<PlannedRead>,
     pub(crate) stages: Arc<dyn crate::router::Stages>,
 }
@@ -4416,12 +4419,13 @@ impl ReadPlans {
         }
     }
 
-    /// The write plan for a handler whose answer is `kind`: buffered JSON alone.
+    /// The write plan for a handler whose answer is `kind`: buffered JSON or text.
     #[cfg(feature = "json")]
     pub(crate) fn for_write(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedWrite>> {
         match kind {
             crate::answer::sealed::Read::Json => self.write.as_ref(),
-            _ => None,
+            crate::answer::sealed::Read::Text => self.write_text.as_ref(),
+            crate::answer::sealed::Read::Ordinary => None,
         }
     }
 }
@@ -4764,9 +4768,10 @@ impl PlannedWrite {
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
     /// a JSON write brings: its type and framing, which the native parser has already checked and
     /// the body reader reads, and `Origin`, which the same-origin check reads.
-    /// Neither `Params` nor `Json` can read `Cookie` or `Authorization`, and no stage before or
-    /// after this handler shape answers differently for them: with no CORS origins the
-    /// same-origin check does not read them, a buffered `Json<T>` carries no `Cache` mark, so
+    /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
+    /// `Authorization`, and no stage before or after this handler shape answers differently for them:
+    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
+    /// answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.

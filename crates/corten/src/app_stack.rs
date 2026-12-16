@@ -307,18 +307,25 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             |content_type| PlannedRead::new(layer, scope, headers.lines, self.floor.hosts.clone(), deadline, code, content_type);
         #[cfg(feature = "json")]
         let json = plan(crate::api::JSON)?;
-        Some(ReadPlans {
-            #[cfg(feature = "json")]
-            write: (!self.counts_writes && self.without.is_empty()).then(|| {
+        let text = plan(crate::response::TEXT)?;
+        #[cfg(feature = "json")]
+        let write = |read: &Arc<PlannedRead>| {
+            (!self.counts_writes && self.without.is_empty()).then(|| {
                 Arc::new(super::PlannedWrite {
-                    read: json.clone(),
+                    read: read.clone(),
                     allowed: layer.policy.allowed_origins().into(),
                     hsts: self.floor.hsts,
                 })
-            }),
+            })
+        };
+        Some(ReadPlans {
+            #[cfg(feature = "json")]
+            write: write(&json),
+            #[cfg(feature = "json")]
+            write_text: write(&text),
             #[cfg(feature = "json")]
             json,
-            text: plan(crate::response::TEXT)?,
+            text,
             stages: Arc::new(At::<S, true> {
                 layer: layer.clone(),
                 scope: Some(scope.clone()),
