@@ -1790,6 +1790,8 @@ fn gnu_build_id(image: &mut (impl std::io::Read + std::io::Seek), len: u64) -> O
             image.read_exact(&mut note).ok()?;
             let namesz = u64::from(u32::from_le_bytes(note[..4].try_into().ok()?));
             let descsz = u64::from(u32::from_le_bytes(note[4..8].try_into().ok()?));
+            // Pads to 4 as GNU ID notes are; an 8-aligned segment with an odd-sized
+            // descriptor loses step and falls back to the whole image, never a wrong ID.
             let desc = name.checked_add(namesz.next_multiple_of(4))?;
             pos = desc.checked_add(descsz.next_multiple_of(4))?;
             if pos > limit {

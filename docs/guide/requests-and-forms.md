@@ -110,8 +110,9 @@ one does), the deploy and its layout, and when a navigation answers with a diffe
 
 The deploy includes the runtime, assets, configured head and the application build,
 read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
-from `/proc/self/exe` when available. Don't reuse a fixed ID across builds. Without a
-usable ID, and on other platforms, Corten hashes the whole executable.
+from `/proc/self/exe` when available. Don't fix the ID across builds (a linker argument such
+as `-Wl,--build-id=0x...`) or change the executable's code after linking: Rust-only
+changes would then keep the old key. Without a usable ID, and on other platforms, Corten hashes the whole executable.
 Outside Linux, replacing the file at `current_exe()` before that first
 `App` can make the old process hash the new file. If the executable is unreadable,
 Corten warns once on stderr and omits the build from the key. Replicas with the same
