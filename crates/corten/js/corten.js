@@ -34,12 +34,31 @@ import { patchOf, snapshotOf } from "./feed.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
 
-// Another runtime already runs on this page (a script imported after a deploy that changed the
-// runtime names the new one's URL, and loading it runs it beside this one): this one does nothing,
-// so the page has one runtime, the first. Its exports still load, and touch only its own state.
+// One runtime a page. The first puts `{ exports }` under `Symbol.for("corten.runtime")` on
+// `globalThis`: its exports by name, frozen. Another loaded beside it (a script imported after a
+// deploy that changed the runtime names the new one's URL) adds no listener, policy or element, and
+// each of its exports hands the call to the first's of the same name. A runtime from before the
+// slot left none, only its `<corten-live>` definition: then, as when the first has no export of
+// that name (another build), a call throws, asking for a reload.
+/** @typedef {{ exports: Readonly<Record<string, unknown>> }} RuntimeSlot */
 const RUNNING = Symbol.for("corten.runtime");
-const SHARED = /** @type {Record<symbol, boolean>} */ (/** @type {unknown} */ (globalThis));
-const ALONE = !SHARED[RUNNING] && (SHARED[RUNNING] = true);
+const SHARED = /** @type {Record<symbol, RuntimeSlot | undefined>} */ (/** @type {unknown} */ (globalThis));
+const FIRST = SHARED[RUNNING];
+const ALONE = !FIRST && !globalThis.customElements?.get("corten-live");
+/** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
+const OWN = {};
+if (ALONE) SHARED[RUNNING] = Object.freeze({ exports: OWN });
+else console.warn("corten: another runtime runs this page (a deploy changed it), so this one hands its calls to that one");
+
+/**
+ * The first runtime's export `name`, which this one's hands a call to.
+ * @param {string} name
+ */
+function first(name) {
+  const to = FIRST?.exports[name];
+  if (to === undefined) throw new Error(`corten: the runtime this page runs has no ${name} (another version); reload the page`);
+  return to;
+}
 
 // Trusted Types (the CSP's `require-trusted-types-for 'script'`, `trusted-types corten`): markup and
 // the worker's URL reach the DOM only through this policy, which only this module holds, so it
@@ -414,6 +433,7 @@ let running = null;
  * @returns {T}
  */
 export function keep(init) {
+  if (!ALONE) return /** @type {typeof keep} */ (first("keep"))(init);
   if (!running) throw new Error("corten: keep() outside a handler");
   const root = scopeOf(running[0], running[1].home);
   if (states.has(root)) return /** @type {T} */ (states.get(root));
@@ -448,6 +468,7 @@ let replacements;
  * @internal
  */
 export function patchRoots() {
+  if (!ALONE) return /** @type {typeof patchRoots} */ (first("patchRoots"))();
   const roots = replacements ??= new Map();
   return [(el) => {
     for (; el; el = parentElementOf(el)) {
@@ -871,6 +892,7 @@ if (ALONE) observer.observe(document.documentElement, { childList: true, subtree
  * @returns {void}
  */
 export function subscribe(url, handlers, { signal } = {}) {
+  if (!ALONE) return /** @type {typeof subscribe} */ (first("subscribe"))(url, handlers, { signal });
   if (signal?.aborted) return;
   // A retained subscription must keep its feed when a same-document navigation changes the URL.
   const base = baseURIOf(document);
@@ -1107,8 +1129,10 @@ function modulesOf(node) {
  * text yourself and passing it to patch() does not. See docs/guide/scripts.md#reading-a-part-again.
  * @param {TrustedHTML} html
  * @param {AbortSignal} [signal] Nothing changes once it aborts.
+ * @returns {Promise<void>}
  */
 export function patch(html, signal) {
+  if (!ALONE) return /** @type {typeof patch} */ (first("patch"))(html, signal);
   // Not through the runtime's policy: under Trusted Types a script's string is refused here as
   // at any other sink, so markup still comes only from the server.
   return apply(html, signal, null, undefined, false);
@@ -3866,8 +3890,24 @@ if (ALONE) {
   if (metas.querySelector("[data-corten-part]")) readParts();
 }
 
-/** Resolves once the script modules the first page's handlers use are imported. */
-export const ready = Promise.all(loading.values()).then(() => undefined);
+/**
+ * Resolves once the script modules the first page's handlers use are imported: in a runtime loaded
+ * beside another, the first's `ready`.
+ * @type {Promise<undefined>}
+ */
+export const ready = ALONE ? Promise.all(loading.values()).then(() => undefined) : handedReady();
+if (ALONE) Object.freeze(Object.assign(OWN, { keep, patchRoots, subscribe, patch, ready }));
+
+/** The first runtime's `ready`, or, with none to hand to, a rejection only an `await` reports. */
+function handedReady() {
+  try {
+    return Promise.resolve(/** @type {Promise<undefined>} */ (first("ready")));
+  } catch (error) {
+    const refused = Promise.reject(error);
+    refused.catch(() => {});
+    return refused;
+  }
+}
 
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.

@@ -205,7 +205,7 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  A 17.5 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). A page with only views and
+  A 17.8 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). A page with only views and
   handlers loads it all too: navigation and form handling must be ready for markup a script adds
   and uses at once. A views-and-handlers-only prototype entry measured 3,288 bytes against the
   runtime's 16,155 (Brotli 11, at `d0c99eda31`), but the prototype that loaded the rest on first
