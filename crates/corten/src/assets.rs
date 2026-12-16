@@ -117,12 +117,15 @@ pub trait Embed {
 pub struct Asset {
     owner: &'static str,
     path: &'static str,
+    /// Whether it is a script module, by its extension ([`is_module`]): fixed as the constant is
+    /// made, so writing the URL of any other file (a stylesheet, an image) notes nothing.
+    module: bool,
 }
 
 impl Asset {
     #[doc(hidden)]
     pub const fn __embedded(owner: &'static str, path: &'static str) -> Self {
-        Asset { owner, path }
+        Asset { owner, path, module: is_module(path) }
     }
 
     /// Its path in the directory, `icons/192.png`.
@@ -147,12 +150,13 @@ pub struct AssetUrl<'a> {
 /// that needs the whole runtime ([`beyond_handlers`]).
 #[derive(Clone, Copy)]
 enum UrlPath<'a> {
-    /// A file named in code (`req.asset(Static::APP_JS)`), not looked up: a module's path is noted
-    /// as the page writes it, and looked up as the page ends only when it says
+    /// A script module named in code (`req.asset(Static::APP_JS)`), not looked up: its path is
+    /// noted as the page writes it, and looked up as the page ends only when it says
     /// `<Corten handlers />` ([`crate::page::wrote_module`]).
     Named(&'static str),
     /// A file found by a name from data (`find`), whose lookup already said whether it is a module
-    /// that needs the whole runtime, or a file no directory serves (false).
+    /// that needs the whole runtime; or one that is not, as a file named in code that is no script
+    /// module ([`Asset`] says so) and a file no directory serves (false), which note nothing.
     Found(&'a str, bool),
 }
 
@@ -200,10 +204,10 @@ impl<'a> AssetUrl<'a> {
     }
 }
 
-/// Whether `path` names a script module, by its extension alone: compared byte by byte, as a page
-/// asks it of each URL of its own it writes.
+/// Whether `path` names a script module, by its extension alone: compared byte by byte, and asked
+/// as an [`Asset`] constant is made, so a page that writes its URL does not ask it.
 #[inline]
-pub(crate) fn is_module(path: &str) -> bool {
+pub(crate) const fn is_module(path: &str) -> bool {
     matches!(path.as_bytes(), [.., b'.', b'j', b's'] | [.., b'.', b'm', b'j', b's'])
 }
 impl std::fmt::Display for AssetUrl<'_> {
@@ -887,7 +891,8 @@ impl Assets {
             file.owner,
             self.owner.unwrap_or("none")
         );
-        AssetUrl { prefix: &self.prefix, path: UrlPath::Named(file.path) }
+        let path = if file.module { UrlPath::Named(file.path) } else { UrlPath::Found(file.path, false) };
+        AssetUrl { prefix: &self.prefix, path }
     }
 
     /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
@@ -2286,6 +2291,25 @@ mod tests {
         assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
         assert_eq!(resolve("a.js", "/b.js"), None);
         assert_eq!(resolve("a.js", "./b.js?v=1"), None);
+    }
+
+    /// A file's constant says whether it is a script module as it is made, so a page that writes
+    /// the URL of any other file (a stylesheet, an image) notes nothing.
+    #[test]
+    fn a_file_constant_knows_whether_it_is_a_script_module() {
+        const SCRIPT: Asset = Asset::__embedded("shop::Static", "app.js");
+        const MODULE: Asset = Asset::__embedded("shop::Static", "lib/x.mjs");
+        const STYLE: Asset = Asset::__embedded("shop::Static", "style.css");
+        const JSON: Asset = Asset::__embedded("shop::Static", "data.json");
+        const BARE: Asset = Asset::__embedded("shop::Static", "js");
+        assert!(SCRIPT.module && MODULE.module);
+        assert!(!STYLE.module && !JSON.module && !BARE.module);
+        let files = vec![("app.js".to_string(), Bytes::from_static(b"")), ("style.css".to_string(), Bytes::from_static(b"a{}"))];
+        let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
+        assets.owner = Some("shop::Static");
+        assert!(matches!(assets.asset(SCRIPT).path, UrlPath::Named("app.js")));
+        assert!(matches!(assets.asset(STYLE).path, UrlPath::Found("style.css", false)));
+        assert_eq!(assets.asset(STYLE).to_string(), format!("{}style.css", assets.prefix()));
     }
 
     /// On a generated graph of 2,000 modules, each importing up to three others (cycles included),

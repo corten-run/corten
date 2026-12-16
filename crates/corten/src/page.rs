@@ -4893,7 +4893,8 @@ pub enum Drew {
     ReadNow,
     /// A `data-corten-` attribute from a spread of pairs.
     Pairs,
-    /// The URL of a script module of the app's own that needs the whole runtime (`req.asset`).
+    /// The URL of a script module of the app's own that needs the whole runtime, found by a name
+    /// from data (`req.find_asset`); one named in code is looked up as the page ends.
     Module,
     /// The runtime's URL (`corten::runtime_path`), which a script imports.
     Runtime,
@@ -4908,7 +4909,7 @@ impl Drew {
             Drew::ReadFrom => "a part to read again (ReadAgain::from)",
             Drew::ReadNow => "a part to read now (ReadAgain::now)",
             Drew::Pairs => "a data-corten- attribute from a spread",
-            Drew::Module => "the URL of a script module of its own that needs the whole runtime (req.asset)",
+            Drew::Module => "the URL of a script module of its own that needs the whole runtime, found by name (req.find_asset)",
             Drew::Runtime => "an import of the runtime (corten::runtime_path)",
         }
     }
@@ -4921,18 +4922,17 @@ impl Drew {
     }
 }
 
-/// Notes, as the page renders, the URL of a file of the app's own written by name, when it is a
-/// script module (`req.asset(Static::APP_JS)`), wherever it is written: in a document, a
-/// component's body or the props it gives a layout. Not looked up here: a page that says `<Corten handlers />` looks each
-/// up as it ends ([`Req::needs_whole`]), so a page that says `<Corten />` pays this note alone.
-/// A path is kept once, so a render outside a page keeps at most the app's named modules.
+/// Notes, as the page renders, the URL of a script module of the app's own written by name
+/// (`req.asset(Static::APP_JS)`), wherever it is written: in a document, a component's body or the
+/// props it gives a layout. The URL of any other file notes nothing: its constant says it is no
+/// module ([`crate::assets::Asset`]). Not looked up here: a page that says `<Corten handlers />`
+/// looks each up as it ends ([`Req::needs_whole`]), so a page that says `<Corten />` pays this
+/// note alone. A path is kept once, so a render outside a page keeps at most the app's named
+/// modules.
 #[inline]
 pub(crate) fn wrote_module(path: &'static str) {
     let asked = ASKED.get();
-    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
-        return;
-    }
-    if crate::assets::is_module(path) {
+    if asked & WROTE_MODULE == 0 || !LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
         keep_module(asked, path);
     }
 }
