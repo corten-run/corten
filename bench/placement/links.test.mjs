@@ -215,7 +215,30 @@ test("a plan 2 takes only a fixed class; a plan 1 with one is refused on a base 
   // The example's base predates plan 2, so a fixed class declared on it as a plan 1 stands.
   assert.equal(planOneProblem(fixed("ordinary")), null);
   // A base git cannot read is refused rather than taken for an old one.
-  has([planOneProblem({ ...late, base: "f".repeat(40) }) ?? ""], "cannot read its base");
+  has([planOneProblem({ ...late, base: "f".repeat(40) }) ?? ""], 'fetch the base, or declare "plan": 2');
+  // A replay names only the fetch: its plan cannot change without breaking the recorded digest.
+  const replayed = planOneProblem({ ...late, base: "f".repeat(40) }, { replay: true });
+  has([replayed ?? ""], "fetch the plan's base commit");
+  assert.doesNotMatch(replayed, /declare "plan"/);
+  assert.doesNotMatch(planOneProblem(late, { replay: true }), /"plan": 2/);
+  // A tree that lists the kit's plan.mjs whose file git cannot read (a partial clone that cannot
+  // fetch it) is refused, not read as a base without plan 2; a base without the file stands.
+  const repo = join(tmp, "partial"), g = (...a) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  mkdirSync(join(repo, "bench", "placement"), { recursive: true });
+  g("init", "-q");
+  writeFileSync(join(repo, "README.md"), "no kit\n");
+  g("add", "README.md");
+  g("commit", "-q", "-m", "no kit");
+  const old = g("rev-parse", "HEAD").stdout.trim();
+  writeFileSync(join(repo, "bench", "placement", "plan.mjs"), "export const PLAN_VERSIONS = [1, 2];\n");
+  g("add", "bench/placement/plan.mjs");
+  g("commit", "-q", "-m", "kit");
+  const kit = g("rev-parse", "HEAD").stdout.trim();
+  has([planOneProblem({ ...late, base: kit }, { repo }) ?? ""], 'a new plan is "plan": 2');
+  assert.equal(planOneProblem({ ...late, base: old }, { repo }), null);
+  const blob = g("rev-parse", `${kit}:bench/placement/plan.mjs`).stdout.trim();
+  rmSync(join(repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)), { force: true });
+  has([planOneProblem({ ...late, base: kit }, { repo }) ?? ""], "cannot read its base");
   // The standing trend's plans are plan 1 of "pilot" or numbers, on a release that will hold plan 2.
   assert.equal(planOneProblem({ ...EXAMPLE, base: head }), null);
   assert.equal(planOneProblem({ ...EXAMPLE, base: "f".repeat(40) }), null);
@@ -232,5 +255,5 @@ test("a plan 2 takes only a fixed class; a plan 1 with one is refused on a base 
     put(join("plan", "plan.json"), bytes);
     put(join("plan", "resolved.json"), JSON.stringify({ ...j, plan: createHash("sha256").update(bytes).digest("hex") }));
   }, fixed("ordinary"));
-  assert.deepEqual(report(res, { legacy: true }).json.refused, [`plan.json: ${planOneProblem(late)}`]);
+  assert.deepEqual(report(res, { legacy: true }).json.refused, [`plan.json: ${planOneProblem(late, { replay: true })}`]);
 });

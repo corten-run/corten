@@ -55,19 +55,26 @@ export const PLAN_VERSIONS = Object.freeze([1, 2]);
  * Why a plan 1 is not one this kit takes, or null. One that declares a fixed PR class on a base
  * whose own kit already has plan 2 (its bench/placement/plan.mjs names PLAN_VERSIONS, which
  * plan 2 brought) was written after plan 2 and is a new plan. The base's tree decides, not its
- * history, so a shallow clone with the base fetched and a squash or rebase merge read alike; a
- * base whose tree git cannot read is refused, since nothing then says the plan is an old one. A
- * plan 1 of numbers or "pilot" alone, as the standing trend's, is not held to it.
+ * history, so a shallow clone with the base fetched and a squash or rebase merge read alike. A
+ * base without that file has no kit and the plan stands; a base whose commit, tree or file git
+ * cannot read (one not fetched, or a partial clone that cannot fetch the file) is refused, since
+ * nothing then says the plan is an old one. A plan 1 of numbers or "pilot" alone, as the
+ * standing trend's, is not held to it. `replay` words the refusal for results already run, whose
+ * plan cannot change without breaking its recorded digest; `repo` is the checkout git reads.
  */
-export function planOneProblem(plan) {
+export function planOneProblem(plan, { replay = false, repo = here } = {}) {
   if (plan.plan !== 1 || !plan.workloads.some((w) => fixedClass(w.K))) return null;
-  const git = (...args) => spawnSync("git", ["-C", here, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
-  if (typeof plan.base !== "string" || git("cat-file", "-e", `${plan.base}^{commit}`).status !== 0) {
-    return `"plan": 1 with a fixed PR class, and this checkout cannot read its base (${plan.base}), so nothing shows it was declared before plan 2: fetch the base, or declare "plan": 2`;
-  }
-  const kit = git("show", `${plan.base}:bench/placement/plan.mjs`);
-  return kit.status === 0 && kit.stdout.includes("PLAN_VERSIONS")
-    ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) whose kit already has plan 2: a new plan is "plan": 2`
+  const git = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const unreadable = () => `"plan": 1 with a fixed PR class, and this checkout cannot read its base (${plan.base}), so nothing shows it was declared before plan 2: ${replay ? "fetch the plan's base commit" : 'fetch the base, or declare "plan": 2'}`;
+  if (typeof plan.base !== "string" || !/^[0-9a-f]{40}$/.test(plan.base) || git("cat-file", "-e", `${plan.base}^{commit}`).status !== 0) return unreadable();
+  const entry = git("ls-tree", "--full-tree", plan.base, "--", "bench/placement/plan.mjs");
+  if (entry.status !== 0) return unreadable();
+  const blob = entry.stdout.match(/^\d+ blob ([0-9a-f]{40,64})\t/)?.[1];
+  if (!blob) return null;
+  const kit = git("cat-file", "blob", blob);
+  if (kit.status !== 0) return unreadable();
+  return kit.stdout.includes("PLAN_VERSIONS")
+    ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) whose kit already has plan 2: ${replay ? "this kit does not read such results" : 'a new plan is "plan": 2'}`
     : null;
 }
 /** Whether a plan's workload is read with pads alone where a shuffled class exists for it. */

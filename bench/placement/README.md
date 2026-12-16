@@ -23,7 +23,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 | Field | What it is |
 | --- | --- |
-| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class is refused by `plan.mjs` and on replay where its base's kit already has plan 2 (the base's `plan.mjs` defines `PLAN_VERSIONS`) or the checkout cannot read the base. A new pull request's plan written as plan 1 with `"pilot"` or a number reads at the trend's +1% margin and is not a gated reading. |
+| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class is refused by `plan.mjs` and on replay where its base's kit already has plan 2 (the base's `plan.mjs` defines `PLAN_VERSIONS`) or the checkout cannot read the base. A new pull request's plan written as plan 1 with `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request reading. |
 | `name` | The run's name: lowercase letters, digits and hyphens. |
 | `base`, `head` | The two commits the plan reads, each a full 40-digit id. A plan without them is not declared, and `plan.mjs` refuses it. |
 | `probe.dir` | The probe's crate, a path from the plan file. Its binary is named `probe`, and its `Cargo.toml` takes Corten from `../work/crates/corten`: `build.sh` puts each side's tree at `../work`, and each side's `Cargo.lock` in the crate's copy, so the directory holds none of its own. It holds no symbolic link and is not one: `plan.mjs` refuses a link, since what it points at lies outside what the plan names. |
@@ -427,7 +427,10 @@ space outside the checkout.
    [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
    because a commit holds it (such as the probe's source) is listed with how to restore it.
    `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
-   same files. For pre-v2 runs add `--legacy` and work on a copy.
+   same files. For pre-v2 runs add `--legacy` and work on a copy. The checkout must be able to
+   read the plan's base commit: a plan 1 with a fixed PR class whose base it cannot read is
+   refused, and the fix is to fetch the plan's base commit, never to edit a plan whose digest
+   the results record.
    An incomplete or refused replay never replaces an existing
    `report.json`: its run identity is evidence for the next read.
 
@@ -953,7 +956,10 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 fixture that runs the full dry-run pipeline skips without a valid `/etc/machine-id`. Two test
 files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
-`git fetch` that brings them ([`tags.mjs`](tags.mjs)).
+`git fetch` that brings them ([`tags.mjs`](tags.mjs)). The tests also read their fixtures'
+historical base commits, such as the example plan's `e2d0c464e`, from the checkout, since the kit
+refuses a fixed-class plan 1 whose base it cannot read: run them in a full clone, or fetch those
+commits first.
 
 `trend.test.mjs` keeps a full-size mock schedule for the end-to-end run. The malformed-report
 and single-record refusal cases use smaller valid schedules, with the same saved-evidence readers.

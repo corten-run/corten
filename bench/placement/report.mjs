@@ -13,7 +13,8 @@
 //   - a K checked from an A/A read on another CPU model than this run's host;
 //   - a plan 2 that reads a class with pads alone where neither side's record has a section of
 //     .text aligned beyond 16 bytes (its shuffled class reads such a workload), and a plan 1 with
-//     a fixed PR class whose base already holds plan 2 (plan.mjs's planOneProblem);
+//     a fixed PR class whose base's kit already has plan 2 or whose base this checkout cannot
+//     read (plan.mjs's planOneProblem: fetch the plan's base commit);
 //   - a side without its unpadded link's map or its record from that map, a record that is not
 //     what the map gives, or a map that shows the side has no reading across placements;
 //   - a binary a comparison reads that was not verified against its side's unpadded binary, has
@@ -268,7 +269,7 @@ export function read(dir, { legacy = false } = {}) {
   if (reader === v2 && (!saved || typeof saved !== "object" || Array.isArray(saved))) return { refused: ["invalid plan/resolved.json"] };
   const bad = problems(plan, { historical: reader === historical });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
-  const newer = planOneProblem(plan);
+  const newer = planOneProblem(plan, { replay: true });
   if (newer) return { refused: [`plan.json: ${newer}`] };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
   // What the plan names by path, as the results hold it, against the list plan.mjs resolved.

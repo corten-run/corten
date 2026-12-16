@@ -11674,9 +11674,12 @@ rules something out.
     shuffled reading on an 8358 is made, which checks the bet that the shuffle changes verdicts
     on such hosts; a shuffled reading's change spread (the spread of its placements' change
     medians) is above the combined spread its class is sized at (3.15% `ordinary-shuffled`,
-    3.41% `pipeline-shuffled`, 3.91% `delay-shuffled`) on a second pair, #3360's relink being
-    the first, so that K is sized from change spreads as well as the A/A's (#3360's own reading
-    under this kit is one such reading); LLD changes the order
+    3.41% `pipeline-shuffled`, 3.91% `delay-shuffled`) on a second pair, so that K is sized
+    from change spreads as well as the A/A's (#3360's relink counts as the first pair: it
+    measured link order alone, a change spread of 3.02%, 2.98% without each seed's own noise,
+    which with each class's pad spread added, sqrt(s_K² + 2.98²), is 3.61%, 3.84% and 4.29%,
+    above every class's combined spread, and #3360's own reading under this kit can be the
+    second); LLD changes the order
     `--shuffle-sections` gives a seed (a placement laid again is then not the plan's) or stops
     keeping an ordering file's sections ahead of shuffled ones (the layout check failing); or a
     side a pull request needs read has code aligned beyond 16 bytes often enough that the
