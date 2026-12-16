@@ -14,3 +14,14 @@
 export function show(out, text, value, said, held) {
   out.textContent = JSON.stringify([text, value, Array.from(said.values()), Array.from(held.values())]);
 }
+
+/**
+ * Adds to the JSON array it was given and writes it into the element: each element with the same
+ * `data-on` text keeps its own array, so another's clicks do not show in it.
+ * @param {HTMLElement} button
+ * @param {number[]} list
+ */
+export function push(button, list) {
+  list.push(list.length);
+  button.textContent = JSON.stringify(list);
+}

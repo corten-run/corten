@@ -266,8 +266,9 @@ const scrollOf = (el, side) => Reflect.get(elementOwn, side, el);
 const queryAll = (root, selector) => (root instanceof Element ? elementOwn.querySelectorAll.call(root, selector) : root.querySelectorAll(selector));
 
 /**
- * Each element's parsed `data-on`, until the attribute changes, for a text with a JSON object or
- * array argument: the handler gets that value itself, so each element keeps its own.
+ * Each element's parsed `data-on`, until the attribute changes, for a text `shared` does not hold:
+ * one with a JSON object or array argument (the handler gets that value itself, so each element
+ * keeps its own), or one that came after `shared` filled.
  * @type {WeakMap<Element, { source: string, list: Binding[] }>}
  */
 const parsed = new WeakMap();
@@ -275,13 +276,17 @@ const parsed = new WeakMap();
 /**
  * The parse of each `data-on` text with no such argument, shared by every element that carries
  * it: nothing in it reaches a handler that could change it, so rows cloned from one template hold
- * no parse of their own. Emptied when full, so texts that each carry a row's own values do not
- * pile up.
+ * no parse of their own. It is never emptied: once full, a new text is kept per element, as
+ * every text was before, so no text is parsed more often than that.
  * @type {Map<string, Binding[]>}
  */
 const shared = new Map();
 
-/** Texts `shared` holds before it is emptied. */
+/**
+ * Texts `shared` holds. The largest example app has 99 handler calls in its markup (deck-builder,
+ * with corten-ui's), so this leaves each room for several sets of arguments; texts that carry a
+ * row's own values fill the rest and then stay per element. A full map holds about SHARED_KB KB.
+ */
 const SHARED_TEXTS = 512;
 
 /** Whether an argument, or one in its group, is a JSON object or array. @param {Arg} arg @returns {boolean} */
@@ -291,27 +296,27 @@ const ownValue = (arg) => (arg.kind === "v" ? typeof arg.value === "object" && a
 function bindings(el) {
   const source = attrOf(el, "data-on") ?? "";
   const common = shared.get(source);
-  if (common) return common;
-  let entry = parsed.get(el);
-  if (!entry || entry.source !== source) {
-    entry = { source, list: parseOn(source) };
-    for (const b of entry.list) {
-      /** @type {string[]} */
-      const extra = [];
-      if (b.args.some(takes("f"))) extra.push(FORMAT);
-      if (b.args.some(takes("~"))) extra.push(FIELD);
-      if (extra.length) needs.set(b, [b.module, ...extra]);
-      if (b.type === PROGRESS) load(UPLOAD);
-    }
-    if (!entry.list.some((b) => b.args.some(ownValue))) {
-      if (shared.size >= SHARED_TEXTS) shared.clear();
-      shared.set(source, entry.list);
-      parsed.delete(el);
-      return entry.list;
-    }
-    parsed.set(el, entry);
+  if (common) {
+    // An entry of the element's from an earlier text it carried.
+    parsed.delete(el);
+    return common;
   }
-  return entry.list;
+  const entry = parsed.get(el);
+  if (entry?.source === source) return entry.list;
+  const list = parseOn(source);
+  for (const b of list) {
+    /** @type {string[]} */
+    const extra = [];
+    if (b.args.some(takes("f"))) extra.push(FORMAT);
+    if (b.args.some(takes("~"))) extra.push(FIELD);
+    if (extra.length) needs.set(b, [b.module, ...extra]);
+    if (b.type === PROGRESS) load(UPLOAD);
+  }
+  if (shared.size < SHARED_TEXTS && !list.some((b) => b.args.some(ownValue))) {
+    shared.set(source, list);
+    parsed.delete(el);
+  } else parsed.set(el, { source, list });
+  return list;
 }
 
 /**

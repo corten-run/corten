@@ -408,6 +408,9 @@ fn Quoted() -> impl Render {
     html! {
         <div>
             <output id={QuotedId} on:connect={js::show(target, QUOTED, [QUOTED], said, held)}></output>
+            // Two elements with one data-on text and a JSON array: each handler call gets its own.
+            <button type="button" data-push="first" on:click={js::push(target, [0])}>"push"</button>
+            <button type="button" data-push="second" on:click={js::push(target, [0])}>"push"</button>
             <ul>
                 <li ref={said.with(QUOTED)}>{QUOTED}</li>
                 <li ref={said.with("plain")}>"plain"</li>
