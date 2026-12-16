@@ -92,11 +92,10 @@ exactly (`=`) keeps its pin, and any other divergence is named in the pull reque
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
-Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
-Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
-remain warnings: setting them to `deny` in the manifests would introduce warnings on the
-supported Rust floor, and `-D warnings` here applies to rustc and Clippy, not Cargo.
-Revisit `deny` when the Rust floor reaches 1.100.
+CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
+so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
+fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
+`unused_dependencies` lint does not cover dev-dependencies.
 
 ## Checks
 
@@ -243,12 +242,16 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The placement tests (`bench/placement/*.test.mjs`) read their fixtures' historical base commits,
+such as the example plan's, from the checkout, since the kit refuses a fixed-class plan 1 whose
+base it cannot read. Run them in a full clone, or fetch those commits first.
+
 The hosted Rust checks also build the public API docs with warnings denied. Run the same check
 on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -374,10 +377,10 @@ connection reports the seed, stream counts and listed-difference totals from its
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
-feature sets. Behind an unused `Upgrade` hyper drops the part of
-a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured in a Linux container held
-to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
+feature sets. Since hyper 1.13.1 the two builds list the same totals: hyper 1.12.0 dropped the
+part of a refusal it had not flushed behind an unused `Upgrade`, and `compress` changed the
+bytes of the answers before it. The current totals were measured for both builds on a Linux host
+with 32 CPUs, and are checked again in this job on its hosted runner. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
@@ -662,7 +665,8 @@ feed patch over TLS. It does not test TLS discovery or failover.
 
 Set `CORTEN_TEST_NATS_CAPPED_URL` to a separate JetStream broker configured with
 `max_subscriptions: 3` to also check that the relay retires a partially acknowledged batch
-after reconnecting with a 64-entry subscription queue.
+after reconnecting with a 64-entry subscription queue. CI's `rust-checks` job runs this test against
+such a broker; the other broker-backed integration tests remain opt-in.
 
 The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its header.
 
@@ -821,8 +825,9 @@ establish a general ranking.
          for the exact base and the checked candidate tree. Pull request CI checks the
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
-         is unavailable, run locally on x86-64 Linux:
-         `cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
+         is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
+         (its summary names them):
+         `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
@@ -920,7 +925,9 @@ establish a general ranking.
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
       the counted way applies, which the review accepts. To get the hosted table, native syscall
       totals and requested and usable allocator bytes for the description, run
-      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with an authenticated GitHub CLI.
+      It reads the latest attempt by default and lists commands for the run's other attempts.
+      Give an attempt number to read that attempt instead.
       It prints the table whether it passed or missed and appends both reports from the same
       attempt, without editing the PR. It checks each against the checksum of the runner's
       summary file before GitHub processes it for display. A mismatch stops the record.
@@ -929,7 +936,7 @@ establish a general ranking.
       actually checked out, not from the potentially older base on the run's PR link.
       For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
-      If there are multiple runs or attempts, report them individually rather than picking one.
+      Report each run and attempt separately.
       No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
@@ -946,8 +953,15 @@ establish a general ranking.
 
       <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
       the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
-      server work fit the class. The
+      [Choice 72](docs/design.md#choice-placement-runs). A new plan is `"plan": 2` and declares
+      a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
+      `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
+      where a side has code aligned beyond 16 bytes, which the kit checks from each side's
+      record and refuses otherwise. A plan 1 with a fixed class is refused where its base's kit
+      already has plan 2 or the checkout cannot read the base. A plan written as plan 1 with
+      `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request
+      reading. A reading already decided stands under the class it was read with.
+      State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -1318,6 +1332,20 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
+         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         varies the neighbours too: each placement is its pad and a link order, every `.text.*`
+         input section after the pad in the order LLD's seeded shuffle gives for a seed derived
+         from the plan's seed and the pad's size. Base and head at one pad share that seed, which
+         gives them one order only when their lists of `.text.*` sections match (any change to the
+         list gives them unrelated orders), and the A/A's two sides never share one. The kit lays
+         each link twice and stops the build when the two are not byte-identical; the run records
+         each placement's link seed (`link-orders.txt`) and, in place of "every function moved by
+         exactly the pad's size" and every neighbour kept, its layout check: that each function
+         lies after the pad at its unpadded address modulo 16 (or
+         its input section's alignment, when that is less) and that at most half of the
+         neighbours are still next to each other in order. Its other checks stand. Such a class
+         takes no second pad, so a side with code aligned beyond 16 bytes is read with a class of
+         pads alone.
       2. Pairs: R recorded pairs per placement after one that is not, every turn on a freshly
          started build, as above, so a placement and a process start are told apart.
       3. The statistic: per placement, the median of its R per-pair changes in user plus kernel

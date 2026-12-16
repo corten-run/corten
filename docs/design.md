@@ -8862,7 +8862,12 @@ rules something out.
     reclaims unanswered publish registrations without a healthy-path regression
     ([nats-io/nats.rs #1641 Prune abandoned requests from the multiplexer](https://github.com/nats-io/nats.rs/pull/1641)).
 
-    Last checked: 2026-11-20, the `corten-cluster` integration tests at `4225a2837` on
+    Last checked: 2026-12-16, the `corten-cluster` integration tests at `5647a65f20` on
+    PostgreSQL 19.0 and NATS 2.15.3 with async-nats 0.53.0 and the ordinary, TLS and capped
+    brokers set: 41 passed, and recovery after a partial timeout on the three-subscription broker
+    passed 20 runs in a row once its test proxy closed both sockets on the first EOF
+    ([#3390 corten-cluster's capped-subscription retry test fails about two runs in five](https://github.com/corten-run/corten/issues/3390));
+    2026-11-20, the `corten-cluster` integration tests at `4225a2837` on
     PostgreSQL 19.0 and NATS 2.15.3 with async-nats 0.53.0 and SQLx 0.8.6: 36 passed, the opt-in
     TLS and capped-subscription tests among them returning early without their brokers, and the
     four `#[ignore]`d benchmarks not run. A generated 1,024-byte key was inserted into both
@@ -11223,6 +11228,106 @@ rules something out.
     the two A/A lower bounds. A short run's
     confidence interval cannot reliably distinguish each individual +1% regression.
 
+    **Shuffled link order.** `ordinary-shuffled`, `pipeline-shuffled` and `delay-shuffled` read
+    the same classes across placements that differ in link order as well as in pad, and are
+    the classes a new plan (`"plan": 2`) declares. A plan 2 reads `ordinary`, `pipeline` or
+    `delay`, the classes of pads alone, only where a side has code aligned beyond 16 bytes,
+    which takes a second pad that a shuffled order would move: the kit stops such a plan before
+    any placement is linked, and refuses its results, where neither side's record of its
+    unpadded link has such code. A plan declared before these classes (`"plan": 1`) keeps the
+    class it declared, and a decided reading stands under the class it was read with; a fixed
+    class's report says which link order its reading used. Separately, the maintainer decided,
+    in the campaign conversation on 2026-12-15, to read
+    [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)
+    again under this kit when it ships; that is a decision for that pull request, not a rule
+    for others. A placement is a pad and a link order: the pad first, then every `.text.*`
+    input section in LLD's `--shuffle-sections` order for a seed taken from the workload's seed
+    and the pad's size. Base and head at one pad share that seed, and the A/A's two sides never
+    do; a seed orders a side's own list of `.text.*` sections, so base and head get one order
+    only when their lists match, and any change to the list (a section added, removed or
+    renamed) gives them unrelated orders. Each link is reproduced from the plan alone (the kit
+    links each twice and refuses two that differ). Brotli has no shuffled class: no shuffled
+    Brotli run has been made to check one, and the model below asks K = 113 for it (170 for a
+    retry), about 150 minutes of turns by its class's estimate, so it keeps K = 80 with pads
+    alone until one is.
+
+    | Plan's `K` | Fixed placements per comparison | Predeclared retry | Implied spread of the class above | With the order's spread | Estimated paired turn time |
+    | --- | ---: | ---: | ---: | ---: | ---: |
+    | `ordinary-shuffled` | 53 | 80 | 2.04% | 3.15% | 69–71 min |
+    | `pipeline-shuffled` | 62 | 93 | 2.42% | 3.41% | 81–83 min |
+    | `delay-shuffled` | 82 | 123 | 3.08% | 3.91% | 108 min |
+
+    The arithmetic, under the normal model above (200,000 draws, seed 1983, at most 10,000
+    failing A/As at +2%): a class's K passes up to a placement-median spread s_K (the largest
+    spread its K passes: 23 at 2.04%, 33 at 2.42%, 51 at 3.08%). A pad keeps every function's
+    neighbours, so the class spreads hold none of the spread a link order adds, s_order. K is
+    sized for the A/A, which must resolve, and whose two sides each carry an order of their own:
+    its spread is taken as sqrt(s_K² + s_order²), with s_order the spread two independent orders
+    add, and the smallest K the same model passes at it is the table's. s_order is 2.40%,
+    sqrt(2) × 1.70%, from 12 shuffle seeds of one pair: each side's per-seed medians spread
+    1.76% (base) and 1.50% (head), 1.70% and 1.43% once each seed's own three-pair noise (0.8% a
+    pair) is taken out, and the larger is taken for both sides. That the change's spread is no
+    wider than the A/A's is a bet (Stands on), and the relink K is sized from contradicts it: on
+    #3360's pair the per-seed change medians spread 3.02%, wider than the 2.40% K is sized at,
+    because base and head under one seed moved against each other (their per-seed costs
+    correlate at -0.69). Each seed's own noise taken out as for the sides above, 0.8% a pair
+    over three pairs, leaves 2.98%; the change's own spread between a seed's three pairs, 2.03%
+    a pair (measured), taken out instead leaves 2.78%. That is one pair. K is kept, and authors
+    bear the cost: with the order's spread at 2.78% to 2.98%, the model (seed 1983, 200,000
+    draws) fails a true zero 3.6% to 6.3% of the time across the three classes, against 2.2%
+    to 2.3% at 2.40%. Such a fail is a false fail, never a false pass. It gets no retry, since a
+    retry is only for an A/A that does not resolve, and K is not widened by retrying a change
+    that failed, which would read until one passed; it stands as the reading's miss, which only
+    the maintainer can waive. The Revisit-when below resizes K if shuffled readings show such
+    spreads. The retry is 1.5 times K, rounded up, as for every fixed class. The time is the class's
+    estimate above scaled by the new K, turns only; the runs of #3360 took longer a placement
+    (48.8 s `multiworker`, 45.8 s `pipelined`, measured), which at these K is 86 and 95
+    minutes, and the evidence below took 82 to 86 minutes at K = 51 on `multiworker`.
+
+    Power, as modelled (normal placement medians from `model.mjs`'s `rng(1983)` and `gauss`,
+    200,000 draws a point, the bound the kit's rank): with the change's placement medians
+    spread 1.2%, as the changes of the controls below on the 8168 were (1.19% and 1.21%
+    measured, 0.77% on the 8358), K = 53 misses the gate on a true +2% change 95.1% of the
+    time and on +3% every time, on +1.5% 22.7% of the time and on +1% 0.1%; at a spread of 2%
+    it misses +1.5% 58.0% and +1% 11.0% of the time. It is a gate
+    at +2%, not a test that tells +1.7% from +1.4%. The controls below are on `ordinary-shuffled`
+    alone: no control has been run on `pipeline-shuffled` or `delay-shuffled`. The evidence
+    below checks that the A/As resolve at the K they were run with and that the kit passes a
+    change near +1% and fails one well past +2%.
+
+    The evidence (measured, 2026-12-16, the kit at `eddf416f6a` with K = 51 and 60, before the K
+    above, rustc 1.100.1 and its LLD, Debian 13 with Linux 6.12.117, each run on its own fresh
+    c-16, base `5d34fe2454` throughout; every run's results, the relink's rows and the scripts
+    that laid and read them are under
+    [`evidence/placement-links`](https://github.com/corten-run/corten/tree/evidence/placement-links/placement-links),
+    commit `178a096eb6`, on that kit, which replays them). The controls are base with a fixed
+    spin of dependent multiply-rotate steps on every planned read, commits made for this, not
+    merged and each kept by its own evidence tag; `multiworker` is #3360's two-worker GET and
+    `pipelined` its batches of 16.
+
+    | Run | Class, K | CPU | A/A bounds (recorded, swapped) | A/A SD | Change median, bound | Verdict | Turns |
+    | --- | --- | --- | --- | ---: | --- | --- | ---: |
+    | spin 90 steps (`64bb5a0221`), `multiworker` | `ordinary-shuffled`, 51 | 8168 | +0.23%, +0.28% | 1.13% | +0.67%, +0.91% | pass | 85.5 min |
+    | spin 165 steps (`cae8d1b314`), `multiworker` | `ordinary-shuffled`, 51 | 8168 | +0.10%, +0.56% | 1.01% | +1.43%, +1.64% | pass | 85.5 min |
+    | spin 275 steps (`c777ad8b14`), `multiworker` | `ordinary-shuffled`, 51 | 8358 | -0.03%, +0.20% | 0.57% | +4.69%, +4.92% | miss | 82.2 min |
+    | #3360's pair (`cd869d77e3`), `pipelined`, a demonstration | `pipeline-shuffled`, 60 | 8168 | +0.70%, +0.27% | 2.48% | -0.68%, -0.19% | pass | 95.1 min |
+    | the same pair and host, pads alone | `pipeline`, 33 | 8168 | +0.71%, +0.95% | 2.32% | +0.44%, +1.33% | pass | 52.3 min |
+
+    Every shuffled placement answered byte for byte as its unpadded binary (153 and 180 a
+    run), every link laid twice was the same, and each kept 5 to 11 of 3,863 neighbours. The
+    spin steps were sized from the 165-step run's counts (29,679 cycles a request, about 3.3 a
+    step on the 8168), and the 275-step run drew an 8358, on which it read larger than the +3%
+    aimed at. The pipelined A/A's spread with a shuffled order against its spread with pads alone
+    on the same host gives a per-side link-order spread of 0.62%, sqrt((2.48² - 2.32²) / 2),
+    against the 1.70% the K assumes, and on `multiworker` the shuffled A/As spread no more than
+    #3360's pads-only one (0.83% on an 8358), so on these runs the K is larger than they needed;
+    it is sized from the 12-seed relink, which measured the larger spread, until archived
+    shuffled A/As size it again (Revisit when). On this 8168 the pads alone also passed #3360's
+    pair, so the demonstration shows the shuffled classes reading it, not the shuffle turning
+    that host's verdict; the +3.96% was read on an 8358, and that the shuffle changes verdicts
+    on hosts like it is a bet (Stands on) that the first shuffled reading on an 8358 checks.
+    The demonstration is not #3360's reading.
+
     What is given up is sizing on the current setup and the pilot's binding independence and
     zero-centering screen. Ten of the 46 archived pilots were ineligible, nine on their lag-1
     or run-order tests. The fixed-class report runs the same eligibility diagnostics on the
@@ -11261,9 +11366,17 @@ rules something out.
     With a 64% to 85% base kernel share it is about +5.6% to +13.3% of base user cycles if
     the kernel cost is unchanged. Report the equivalent for the actual run beside the margin.
 
-    Relink the same objects with never-called pads rather than shuffle function order or compile
-    each placement afresh: the draw we want to vary is where the linker puts the code, not its
-    neighbours or what the compiler emits. The run's own A/A tests whether it can resolve
+    Relink the same objects rather than compile each placement afresh: the draw we want to vary
+    is where the linker puts the code, not what the compiler emits. This entry first held the
+    neighbours fixed too, varying a pad alone, and that proved too narrow. A pad moves all of
+    `.text` together, so every placement keeps one relative layout of the request path: on
+    #3360's `pipelined` workload about 6 KB of start-up code added ahead of the path moved it
+    for every placement at once, and the change read +3.96% (bound +4.43%) on user plus kernel
+    cycles while instructions fell 0.3% and DSB hits fell from 1,113 to 207 a request. Relinking
+    that pair with the shuffle at 12 seeds read each seed's median change from -4.79% to +6.41%,
+    a mean of +0.51%, and `#[cold]` on the start-up code did not move it. A pad-only reading there measured one
+    layout's luck, so the shuffled classes vary the order with the pad. The run's own A/A tests
+    whether it can resolve
     the margin. Reading the same pairs in both directions prevents a fast pad list from lending
     the comparison apparent resolution. A [layout floor](#choice-layout-floor) is not the answer:
     the changed code can cost cycles on flat instructions. An outside-band single-build result
@@ -11469,7 +11582,28 @@ rules something out.
     beyond 7 either way is estimated in about 4% to 7% of 16-pair comparisons), and an
     invocation took 40.1 s. Its `report.json`,
     ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
-    8168); value
+    8168); measured (for the shuffled classes: #3360's `pipelined` reading with pads alone,
+    +3.96%, bound +4.43%, on a c-16 Xeon Platinum 8358, and a diagnostic relink of the same
+    pair with LLD's shuffle at 12 seeds, three alternated pairs each, on one c-16-intel host on
+    2026-12-16, each seed's median change -4.79% to +6.41% and each side's per-seed spread 1.76%
+    and 1.50% as its rows and `gseeds.mjs` under `evidence/placement-links` give them, the source
+    of the 2.40% link-order spread; the five runs in the shuffled-order table above, each one run
+    on one host, with no second run of any workload and three hosts of two CPU models between
+    them; the power and the false fails above, modelled); reasoned (each side of an A/A carries
+    orders of its own, independent of the other side's, so its spread holds two orders' spread,
+    and K is sized at it; base and head at one pad share a seed, which gives them one order
+    when their lists of `.text.*` sections match and unrelated orders when the lists differ; a
+    change spread wider than K is sized for costs false fails, never false passes, and those
+    fails get no retry: authors bear them); bet (a change's spread is no wider than its A/A's,
+    which #3360's pair contradicts: its per-seed change medians spread 3.02%, 2.78% to 2.98%
+    without their own noise, with base and head correlating at -0.69 across seeds; the 12 seeds of one pair stand for the
+    spread a link order adds on other workloads and changes; the normal model sizes K for that
+    spread as it did for the pads'; LLD's
+    seeded random orders of `.text.*` stand for the layouts a release build gets, which no
+    reading here samples; and the shuffle changes verdicts on hosts like the 8358, where #3360's
+    +3.96% was read with pads alone, which no run here tested, since the demonstration's 8168 read
+    the pair within the margin with pads alone too: the first shuffled reading on an 8358 checks
+    it); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
@@ -11565,9 +11699,46 @@ rules something out.
     diagnostic repeats the same change, workload and placement schedule on matched hosts and
     finds conflicting verdicts with both A/As resolved, or an audit finds that a reading was
     accepted with a machine or boot ID that does not match its posted assignment; or the
-    release binary's own placement is asked to be checked.
+    release binary's own placement is asked to be checked. For the shuffled classes: a
+    workload's link order is measured to spread its placement medians by more than the 1.70% a
+    side their K assumes, enough that the normal model asks a larger K at sqrt(s_K² + s_order²);
+    the archived shuffled A/As of a class, replayed with the same model, pass a smaller K for
+    every one of them, so that K can be sized downward from them (under a new class name, as
+    the table's names keep their K); a shuffled A/A on a workload that a class of pads alone
+    resolved does not resolve; a positive control near +3% passes, or one near +1% fails, in a
+    later run, or a control is run on `pipeline-shuffled` or `delay-shuffled`; the first
+    shuffled reading on an 8358 is made, which checks the bet that the shuffle changes verdicts
+    on such hosts; a shuffled reading's change spread (the spread of its placements' change
+    medians) is above the combined spread its class is sized at (3.15% `ordinary-shuffled`,
+    3.41% `pipeline-shuffled`, 3.91% `delay-shuffled`) on a second pair, so that K is sized
+    from change spreads as well as the A/A's (#3360's relink counts as the first pair: it
+    measured link order alone, a change spread of 3.02%, 2.98% without each seed's own noise,
+    which with each class's pad spread added, sqrt(s_K² + 2.98²), is 3.61%, 3.84% and 4.29%,
+    above every class's combined spread; the second must be a pair other than #3360's, so that
+    it is independent of the first); LLD changes the order
+    `--shuffle-sections` gives a seed (a placement laid again is then not the plan's) or stops
+    keeping an ordering file's sections ahead of shuffled ones (the layout check failing); or a
+    side a pull request needs read has code aligned beyond 16 bytes often enough that the
+    pads-only classes, which such a side keeps, decide readings the shuffled ones would not.
 
-    Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
+    Last checked: 2026-12-16, reopened by
+    [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)'s
+    `pipelined` reading, a +3.96% cost across a pad-only placement set that relinks in shuffled
+    orders did not reproduce: added the shuffled classes, their K worked out by the normal model at
+    sqrt(s_K² + 2.22²), and the five runs in that table, the kit at `eddf416f6a`, and after review
+    the same day K worked out again at the A/A's 2.40% (53, 62 and 82), new plans made plan 2,
+    which takes a class of pads alone only for a side with code aligned beyond 16 bytes, and the
+    runs' results and the relink's rows kept under `evidence/placement-links` (commit
+    `178a096eb6`), their archives by SHA-256: `b32e25dfe0477b9e4ff9ab286fded95dfbc52bff7633323a42771d6651246bc6`
+    (90 and 165 steps), `10710f852c5d3ba9709c8b582fa49c6e7f65608d6643c749cbee8aae00e78650`
+    (the pair, both classes) and `d9192c31cdb15cbc6884579f2d572ccda25fe3a476adac002e5daac77fa34e3a`
+    (275 steps). After a confirming review the same day, the change-spread premise became a bet
+    the relink contradicts, with its false fails, the power was drawn again with the kit's
+    generator, a plan 2 took only fixed classes and a plan 1 with one was refused on a base
+    whose kit has plan 2, and after a second review the retry claim was corrected (a false fail
+    from a wide change spread gets no retry), the noise behind the change spread was stated and
+    the change-spread Revisit-when was given its measure. The classes of pads alone keep their K, and every other rule here is unchanged;
+    2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
     and after its review the same day the slow invocations, the slow-load rule and what the
@@ -13897,16 +14068,33 @@ rules something out.
     side closed.
 
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
-    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
-    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    complete answers behind a half-close (the ninth class); narrowly proved answers after
-    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
+    (simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
+    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel,
+    which no run may now contain; complete answers behind a half-close (the ninth class);
+    narrowly proved answers after hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. Where a class uses captured input,
     it checks the bytes accepted by that transport's pipe, not what the server had already parsed
     or what only the other pipe took. The delayed 400 instead checks the planned stream. The
     unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
-    replay requirements and feature-specific pins belong to the judge.
+    replay requirements and pins belong to the judge.
+
+    The test reference is hyper 1.13.1. It refuses a bare LF among a chunked body's trailers at
+    the byte where Corten's connection does. [RFC 9112 section 7.1.2](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.2)
+    ends each trailer field line with CRLF, and [section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2)
+    only lets a recipient take a lone LF for a line end; hyper 1.12.0 took it for a byte of a
+    trailer instead, and read on through the next request. That difference, the gate's second
+    class under hyper 1.12.0, is off the list, and its number is not reused. Hyper 1.13.1 also
+    cancels an upgrade it holds when it writes a final answer that is not the switch (not a
+    `101`, nor a 2xx to a `CONNECT`), so it sends a parser refusal behind an unused `Upgrade`
+    or a refused tunnel whole: the fourth class and the replays that held a cut refusal fell to
+    zero at the canonical seed and the nine others, the two feature sets now list the same
+    totals, and the gate fails on any of them; the code that judged a cut refusal is left in place,
+    and no passing run reaches it. Hyper
+    no longer echoes a request's `close` into a `101`, which Corten's never did
+    ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6): `close` ends
+    HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long
+    runs send was answered differently.
 
     **Request transfer codings.** Revisited for
     [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
@@ -13973,8 +14161,9 @@ rules something out.
       to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
     - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
       class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
-    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
-      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+    - **Cut refusals after an unused Upgrade** (under hyper 1.12.0; 1.13.1 sends these
+      refusals whole, so they list with no replay). At 15791, 80187 and 235475 hyper's cut was
+      the first 64 bytes of its 431; Corten now sends a full 400. These move from
       the cut-refusal class to the head-limit class. Widening the pipe for replay also
       changed hyper's status to 400. Sending the same bytes in pieces no larger than the
       original pipe, with room for the full reply, recovers its 431. Both original and replay
@@ -14024,8 +14213,10 @@ rules something out.
     **Gate limits.** Generated streams do not cover all framing compositions, splits, head
     limits, long bodies, failed or malformed app responses, body-bearing committed switches or
     arbitrary switched traffic. The generator restricts bodies over small pipes to handlers
-    that read them, without random edits to those streams, because hyper 1.12.0 can misorder
-    or stall a reply behind an unread body there. It compares the wire, not every dispatch or
+    that read them, without random edits to those streams, because hyper 1.12.0 could misorder
+    or stall a reply behind an unread body there. Hyper 1.13.1 moves a `100 Continue` behind a
+    queued answer but writes its own `400` as 1.12.0 did, and was not run without the
+    restriction. It compares the wire, not every dispatch or
     the trailer map the handler receives, and does not reach the 16-answer batching limit.
     Fixed tests cover those observations and targeted compositions, a bodied switch, larger
     buffers, injected IO errors and close, shutdown and multi-connection boundaries. They
@@ -14389,9 +14580,10 @@ rules something out.
     `gzip` label;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
-    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
-    a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a head with both
+    a `Content-Length` and a `Transfer-Encoding`, which takes the gate's third class off its
+    list; hyper again cuts a refusal behind an upgrade it holds, which the gate now fails on, or
+    the fourth class's judging is taken out; hyper refuses or decodes earlier
     transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
@@ -14439,7 +14631,17 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
+    against 1.12.0's): with the
+    lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
+    answers changed (a bare LF among the trailers, a refusal behind an unused upgrade, a request's
+    `close` on a `101`), and both canonical long runs counted 256,013 streams alike and 1,805
+    listed of 257,818, none failed, with no bare-LF or cut-refusal stream and no replay, alike for
+    both feature sets (hyper 1.12.0's pins were 255,707 and 2,111 with all features, 255,739 and
+    2,079 with the default ones), and with this change at `95bcd11922` both long runs, the nine more seeds (no cut
+    refusal or replay at any), the release suite and Clippy passed on a Linux host with 32 CPUs;
+    2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
     outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;

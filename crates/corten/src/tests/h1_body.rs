@@ -399,7 +399,7 @@ const CHUNKED: &str = "transfer-encoding: chunked\r\n";
 const HELLO: &str = "5\r\nhello\r\n0\r\n\r\n";
 
 /// How a request frames its body, in its head: every line a client can say it with, and get it
-/// wrong with. Both connections read a head's framing by the same rules (hyper 1.12's
+/// wrong with. Both connections read a head's framing by the same rules (hyper 1.13.1's
 /// `Server::parse`), but for conflicting framing and extra codings (tested separately).
 /// RFC 9112, section 6.3: a `Transfer-Encoding` whose last coding is
 /// `chunked` frames the body; one whose last coding is not `chunked` is a 400; a
@@ -664,8 +664,8 @@ async fn an_http_1_0_request_with_a_body_is_read_and_ends_its_connection() {
 /// A chunked body is read by both connections to the same end, and what is wrong in one fails
 /// its body at the same place: the app's read of it fails (a 400 here), and the connection is
 /// closed behind the answer. RFC 9112, section 7.1: a chunk's size is hexadecimal digits and
-/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is the
-/// next test's.
+/// nothing else, and each line ends in CRLF. What hyper takes that the grammar does not is
+/// `a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it`'s.
 #[tokio::test(start_paused = true)]
 async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
     let pair = pair();
@@ -752,17 +752,16 @@ async fn a_chunked_body_is_read_and_refused_as_hyper_does() {
     wrong.none();
 }
 
-/// The one rule on which the two differ: an LF with no CR before it among a body's trailers.
-/// hyper reads a trailer to the next CR and hands what it gathered to `httparse`, which takes a
-/// bare LF for a line end; so to hyper `0\r\na: b\n\r\n` is not a whole body, and it reads on
-/// through the next request, to that request's empty line, and gives the app the first trailer
-/// alone. The request behind the body is never answered: it was read as trailers. A proxy in
-/// front that takes a bare LF for a line end, as many parsers do, takes the body to end at that
-/// `\n\r\n` and sends the next client's request behind it; hyper would answer the one after that
-/// in its place. Corten's connection fails the body at the LF: the app's read fails, and the
-/// connection is closed behind its answer, with nothing behind the body read.
+/// An LF with no CR before it among a body's trailers fails the body on both connections, at the
+/// LF. RFC 9112 7.1.2 has the trailers be field lines, each ended by CRLF, and section 2.2 lets a
+/// recipient take a lone LF for a line end: a proxy in front that does has the body end at that
+/// `\n\r\n` and sends the next client's request behind it, while a recipient that takes the LF
+/// for a byte of a trailer, as hyper 1.12 did, reads on through that request to its empty line.
+/// Refusing the LF leaves no reading to disagree on; hyper 1.13.1 refuses it too. The app's
+/// read fails, the connection is closed behind its answer, and the request behind the body is
+/// neither answered nor read as trailers.
 #[tokio::test(start_paused = true)]
-async fn a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on() {
+async fn a_bare_lf_among_the_trailers_fails_the_body_on_both_connections() {
     let pair = pair();
     let get = "GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     for trailers in ["a: b\n\r\n", "\n", "a: b\nc: d\r\n\r\n", "a: b\r\n\n"] {
@@ -771,20 +770,15 @@ async fn a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on() {
         // Corten's: the body fails, nothing behind it is answered, and the connection closes.
         assert_eq!(did(&ours), Does::Fails.did(), "{trailers:?}: {ours:?}");
         assert!(find(&ours.before.0, b"failed after 5").is_some(), "{trailers:?}: {ours:?}");
-        // hyper's: no answer to the `GET`, which it read as trailers: of the two requests sent,
-        // one is answered at the most.
-        let all = [&theirs.before.0[..], &theirs.after.0[..]].concat();
-        assert!(find(&all, b"\r\n\r\nhi").is_none(), "hyper's, {trailers:?}: {theirs:?}");
-        assert!(answers(&theirs.before.0).len() <= 1, "hyper's, {trailers:?}: {theirs:?}");
+        let all = [&ours.before.0[..], &ours.after.0[..]].concat();
+        assert!(find(&all, b"\r\n\r\nhi").is_none(), "{trailers:?}: {ours:?}");
+        assert_eq!(answers(&ours.before.0).len(), 1, "{trailers:?}: {ours:?}");
+        // hyper's: the same bytes and the same close.
+        assert_eq!(ours, theirs, "{trailers:?}: hyper's {theirs:?}");
     }
-    // What hyper makes of the first: one request, with one trailer, where two were sent.
-    let request = format!("{POST}{CHUNKED}\r\n5\r\nhello\r\n0\r\na: b\n\r\n{get}");
-    let (theirs, _) = pair.send(&[&request], false).await;
-    assert!(find(&theirs.before.0, b"body=5 trailers=[\"a=b\"]").is_some(), "{theirs:?}");
-    assert_eq!(did(&theirs), Does::Answers.did(), "{theirs:?}");
 }
 
-/// The other rule on which the two differ: a size line RFC 9112 7.1.1 does not have. hyper reads
+/// The rule on which the two still differ in a body: a size line RFC 9112 7.1.1 does not have. hyper reads
 /// any byte but CR and LF behind a `;` as an extension's, and spaces and tabs behind a size to the
 /// line's end, and counts neither the zeros before a size nor the spaces behind it; Corten's
 /// connection holds the line to the grammar, fails the body at the first byte it has no place

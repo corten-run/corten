@@ -2,7 +2,7 @@
 //!
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
-//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12), or,
+//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.13.1), or,
 //! for the names a browser usually sends and `Expect`, the same `HeaderName` taken by its bytes
 //! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
 //! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
@@ -44,7 +44,7 @@
 //! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
 //! protocol switch or open a tunnel for a registered [`crate::App::connect`] endpoint.
 //!
-//! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
+//! The answer's head is written as hyper 1.13.1 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
 //! them, `connection`, `content-length`, `transfer-encoding` and `date` chosen the same way.
 //! What hyper writes and this does not: a `Trailer` line, since the trailers it announces are

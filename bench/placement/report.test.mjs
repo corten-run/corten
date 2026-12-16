@@ -151,7 +151,7 @@ test("304 replay reconstructs the counted rows from its exact sequence of raw tu
 test("the example plan is usable, and each field that is not is named", () => {
   assert.deepEqual(problems(EXAMPLE), []);
   const bad = (change, word) => has(problems(plan(change)), word);
-  assert.deepEqual(problems({}), ['"plan": 1 is missing: not a plan this kit reads']);
+  assert.deepEqual(problems({}), ['"plan": 2 is missing: not a plan this kit reads (a plan declared before the shuffled classes is "plan": 1)']);
   bad((p) => { p.base = "29c349018"; }, "base: a full commit id");
   bad((p) => { p.probe.binary = "release/server"; }, "named probe");
   bad((p) => { p.probe.start = "$BIN 8080"; }, "probe.start");
@@ -1254,6 +1254,16 @@ test("a refused CLI replay preserves conflicting report bytes across repeated re
   rmSync(join(dir, at, "B.body"));
   assert.deepEqual([cli().status, recompute(dir).status], [1, 1]);
   assert.equal(readFileSync(file, "utf8"), saved);
+});
+
+test("a fixed class read with pads alone says so, and a plan 2 may only where a side has code aligned beyond 16 bytes", () => {
+  const old = sealedGet(true, false, undefined, { edit: fixed() }).dir, r = report(old);
+  assert.equal(r.exit, 0, r.md);
+  assert.match(r.md, /\nLink order: pads alone\. Each placement is its side's link with its pad first, every function's neighbours as in the unpadded link; a plan 1, declared before ordinary-shuffled, keeps the class it declared\.\n/);
+  assert.equal(r.json.linkOrder, undefined);
+  // The fixture's sides have no code aligned beyond 16 bytes, so a plan 2 may not read ordinary.
+  const two = sealedGet(true, false, undefined, { edit: (p) => { fixed()(p); p.plan = 2; } }).dir;
+  has(report(two).json.refused ?? [], "plan.json is a plan 2 and reads ordinary with pads alone");
 });
 
 test("duplicate binary digest entries cannot shadow an earlier digest", () => {
