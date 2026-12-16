@@ -753,7 +753,7 @@ pub trait JsonKey {
 
 /// The escaped contents of a JSON string, without its quotes: what serde_json escapes (`"`, `\` and
 /// control characters, `\n`-style where JSON has a short form), nothing else.
-#[inline]
+#[inline(always)]
 fn str_body(out: &mut Vec<u8>, s: &str) {
     if crate::ascii::any(s.as_bytes(), crate::ascii::json) {
         escaped(out, s.as_bytes());
@@ -1339,7 +1339,7 @@ pub mod __private {
     use super::ToJson;
 
     /// A string value whose quotes the derive wrote around it.
-    #[inline]
+    #[inline(always)]
     pub fn str_body(out: &mut Vec<u8>, s: &str) {
         super::str_body(out, s)
     }
