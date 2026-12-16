@@ -272,6 +272,7 @@ jobs:
             docker exec "$pg" pg_isready -h "$db" -U postgres && break
             sleep 1
           done
+          docker exec "$pg" pg_isready -h "$db" -U postgres
           CORTEN_TEST_DATABASE_URL="postgres://postgres:postgres@$db/feeds" CORTEN_TEST_NATS_CAPPED_URL="nats://$broker:4222" \
             cargo test --locked --workspace --all-features --lib -- --test-threads=1 a_partial_timeout
       - run: cargo test -p corten-run --no-default-features
