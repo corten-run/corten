@@ -1629,11 +1629,11 @@ pub(crate) struct Shared {
     /// A custom error page, a layout read or the app's locales can use the original language.
     pub error_page_language: bool,
     pub assets: Option<Arc<Assets>>,
-    pub scripts_dir: String,
-    /// The scripts linked to the handlers runtime, for a page that loads it
-    /// ([`crate::script::Runtime::Handlers`]): the same scripts, with `corten` at
+    /// Each build of the runtime's URL and the directory of the scripts linked to it, indexed by
+    /// [`crate::script::Runtime`] as `usize`: made once, so a page's head reads both with no
+    /// branch. The handlers build's scripts are the same scripts, with `corten` at
     /// [`crate::handlers_path`].
-    pub handlers_scripts_dir: String,
+    pub runtimes: [(&'static str, Box<str>); 2],
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
@@ -1814,13 +1814,18 @@ impl Shared {
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
         head_extra.hash(&mut hasher);
+        // In the order of `Runtime`'s variants, which index it.
+        let runtimes: [(&'static str, Box<str>); 2] =
+            [(crate::handlers_path(), handlers_scripts_dir.into()), (crate::runtime_url(), scripts_dir.into())];
+        debug_assert!([crate::script::Runtime::Handlers, crate::script::Runtime::Whole]
+            .iter()
+            .all(|runtime| runtimes[*runtime as usize].0 == runtime.path()));
         Shared {
             error_page,
             error_page_language: true,
             finishing: Arc::default(),
             assets,
-            scripts_dir,
-            handlers_scripts_dir,
+            runtimes,
             head_extra,
             key_base: hasher.finish(),
             offline: None,
@@ -3191,9 +3196,9 @@ impl Req {
     /// map: the scripts import Corten's modules by URL ([`crate::script::link`]), so a page that
     /// loads the handlers runtime takes the scripts linked to it.
     fn head_tags(&self, modules: &[&'static str], key: &str, runtime: crate::script::Runtime, out: &mut String) {
-        let handlers = runtime == crate::script::Runtime::Handlers;
+        let (runtime_url, scripts_dir) = &self.shared.runtimes[runtime as usize];
         out.push_str(r#"<meta name="corten-scripts" content=""#);
-        out.push_str(if handlers { &self.shared.handlers_scripts_dir } else { &self.shared.scripts_dir });
+        out.push_str(scripts_dir);
         out.push_str(r#""><meta name="corten-shell" content=""#);
         out.push_str(key);
         out.push_str(r#"">"#);
@@ -3207,7 +3212,7 @@ impl Req {
         out.push_str(&self.shared.head_extra);
         self.section_links(out);
         out.push_str(r#"<script type="module" src=""#);
-        out.push_str(runtime.path());
+        out.push_str(runtime_url);
         out.push_str(r#""></script>"#);
         part_preload(modules, out);
         // The modules the page's handlers call, fetched with the runtime rather than on first use.
