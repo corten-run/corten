@@ -2302,8 +2302,8 @@ mod tests {
         const STYLE: Asset = Asset::__embedded("shop::Static", "style.css");
         const JSON: Asset = Asset::__embedded("shop::Static", "data.json");
         const BARE: Asset = Asset::__embedded("shop::Static", "js");
-        assert!(SCRIPT.module && MODULE.module);
-        assert!(!STYLE.module && !JSON.module && !BARE.module);
+        const { assert!(SCRIPT.module && MODULE.module) };
+        const { assert!(!STYLE.module && !JSON.module && !BARE.module) };
         let files = vec![("app.js".to_string(), Bytes::from_static(b"")), ("style.css".to_string(), Bytes::from_static(b"a{}"))];
         let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
         assets.owner = Some("shop::Static");
