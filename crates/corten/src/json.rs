@@ -755,11 +755,17 @@ pub trait JsonKey {
 /// control characters, `\n`-style where JSON has a short form), nothing else.
 #[inline(always)]
 fn str_body(out: &mut Vec<u8>, s: &str) {
-    if crate::ascii::any(s.as_bytes(), crate::ascii::json) {
+    if needs_escape(s.as_bytes()) {
         escaped(out, s.as_bytes());
     } else {
         out.extend_from_slice(s.as_bytes());
     }
+}
+
+// Share the scan across fields without carrying the output buffer through it.
+#[inline(never)]
+fn needs_escape(bytes: &[u8]) -> bool {
+    crate::ascii::any(bytes, crate::ascii::json)
 }
 
 #[cold]
