@@ -2915,6 +2915,22 @@ fn link_replaces_only_a_string_that_names_a_module() {
         // Text that is not ASCII, in strings, comments and names.
         ("const é = \"ü\"; // ö\nimport { a } from \"corten\";", "const é = \"ü\"; // ö\nimport { a } from \"/rt.js\";"),
         ("importé \"corten\"; ñfrom \"corten\";", "importé \"corten\"; ñfrom \"corten\";"),
+        // A name in a comment is none, and the import after it is read.
+        (
+            "// import \"corten\"\n/* from \"corten\" */ import \"corten\";",
+            "// import \"corten\"\n/* from \"corten\" */ import \"/rt.js\";",
+        ),
+        // An escaped quote does not end a string.
+        (
+            "const s = \"a\\\" import \\\"corten\";\nimport \"corten\";",
+            "const s = \"a\\\" import \\\"corten\";\nimport \"/rt.js\";",
+        ),
+        // A `/` in a regular expression's class does not end it.
+        ("const r = /[/]\"corten\"/;\nimport \"corten\";", "const r = /[/]\"corten\"/;\nimport \"/rt.js\";"),
+        // No space around the keyword.
+        ("import{a}from\"corten\";export*from'corten/views'", "import{a}from\"/rt.js\";export*from'./views.js'"),
+        // A template inside a template's `${..}`.
+        ("const t = `a${`b${c}` + \"`\"}d`;\nimport \"corten\";", "const t = `a${`b${c}` + \"`\"}d`;\nimport \"/rt.js\";"),
         // A name `url` gives no URL for stays as written.
         ("import \"corten/keys\";", "import \"corten/keys\";"),
     ];
