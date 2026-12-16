@@ -2516,8 +2516,7 @@ impl Req {
         let swap = self.mode.swaps() && !(self.mode == Mode::Action && self.whole_action);
         let (part, size) = if swap { (Part::Swap, &SWAP) } else { (Part::Full, &FULL) };
         let mut out = String::with_capacity(size.load(Ordering::Relaxed));
-        HEAD_AT.set(None);
-        ASKED.set(0);
+        MARKS.set(Marks::NONE);
         crate::view::SHELL.set(0);
         let drawing = crate::form::Drawing::start();
         // A full page's custom properties (`style={..}`) go in one style block its CSP allows by
@@ -2541,10 +2540,11 @@ impl Req {
             let (modules, vars) = crate::style::collect_vars(|| self.render_into(Parted(doc, part), &mut out, true));
             (modules?, vars, crate::layout::Places::default())
         };
-        let Some(at) = HEAD_AT.take() else {
+        let marks = MARKS.get();
+        let Some(at) = marks.at() else {
             return Err(Error::corten("corten: the document's <head> has no <Corten />"));
         };
-        let asked = ASKED.get();
+        let asked = marks.asked;
         let mut runtime = crate::script::Runtime::Whole;
         // A page that says `<Corten handlers />` and drew what has no plain HTML to fall back to
         // gets the whole runtime. A swap keeps the runtime the document loaded with.
@@ -4914,16 +4914,10 @@ impl std::fmt::Display for NeedsWhole<'_> {
 }
 
 thread_local! {
-    /// Where `<Corten />` was written in the document being rendered.
-    static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
-    /// Whether the document being rendered says `<Corten handlers />` ([`HANDLERS`], which that
-    /// component sets as it is drawn), whether it wrote the URL of a script module of its own by
-    /// name ([`WROTE_MODULE`]), and the first thing it drew that only the whole runtime acts on
-    /// ([`Drew`], in the bits below). A page clears it as it starts and reads it as it ends; a
-    /// render outside a page (`to_html`) leaves what it set, which only the next page's start
-    /// clears, and nothing reads before then. A page that says `<Corten />` and draws none of these
-    /// pays one byte cleared and read.
-    static ASKED: Cell<u8> = const { Cell::new(0) };
+    /// What the document being rendered marked as it rendered ([`Marks`]). A page clears it as it
+    /// starts and reads it as it ends; a render outside a page (`to_html`) leaves what it set,
+    /// which only the next page's start clears, and nothing reads before then.
+    static MARKS: Cell<Marks> = const { Cell::new(Marks::NONE) };
     /// The script modules of its own whose URLs the page being rendered wrote by name, each once
     /// ([`wrote_module`]): emptied by the first a page writes, and looked up only as a page that
     /// says `<Corten handlers />` ends.
@@ -4932,12 +4926,37 @@ thread_local! {
     /// module's URL again and again (a list's rows) notes it once, past two reads.
     static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
-/// [`ASKED`]'s bit for `<Corten handlers />`.
+/// Where the document being rendered wrote `<Corten />`, and what it asked of the runtime, in the
+/// two words `<Corten />`'s place alone took before: a page that says `<Corten />` and draws none
+/// of what only the whole runtime acts on clears and reads them as it did that place alone.
+#[derive(Clone, Copy)]
+struct Marks {
+    /// Where `<Corten />` was written, once [`WROTE_HEAD`] says it was.
+    at: usize,
+    /// Whether it wrote `<Corten />` ([`WROTE_HEAD`]), says `<Corten handlers />` ([`HANDLERS`],
+    /// which that component sets as it is drawn) and wrote the URL of a script module of its own
+    /// by name ([`WROTE_MODULE`]), and the first thing it drew that only the whole runtime acts on
+    /// ([`Drew`], in the bits below).
+    asked: u8,
+}
+
+impl Marks {
+    const NONE: Marks = Marks { at: 0, asked: 0 };
+
+    /// Where `<Corten />` was written, if it was.
+    fn at(self) -> Option<usize> {
+        (self.asked & WROTE_HEAD != 0).then_some(self.at)
+    }
+}
+
+/// [`Marks::asked`]'s bit for `<Corten handlers />`.
 const HANDLERS: u8 = 0x80;
-/// [`ASKED`]'s bit for a URL of a script module of the app's own written by name ([`WROTE`]).
+/// [`Marks::asked`]'s bit for a URL of a script module of the app's own written by name ([`WROTE`]).
 const WROTE_MODULE: u8 = 0x40;
-/// [`ASKED`]'s bits for what it drew ([`Drew`]).
-const DREW: u8 = !(HANDLERS | WROTE_MODULE);
+/// [`Marks::asked`]'s bit for `<Corten />`, written at [`Marks::at`].
+const WROTE_HEAD: u8 = 0x20;
+/// [`Marks::asked`]'s bits for what it drew ([`Drew`]).
+const DREW: u8 = !(HANDLERS | WROTE_MODULE | WROTE_HEAD);
 
 /// What a document drew that only the whole runtime acts on and that has no plain HTML to fall
 /// back to ([`drew_whole`]), kept in a byte as it renders.
@@ -4993,9 +5012,9 @@ impl Drew {
 /// modules.
 #[inline]
 pub(crate) fn wrote_module(path: &'static str) {
-    let asked = ASKED.get();
-    if asked & WROTE_MODULE == 0 || !LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
-        keep_module(asked, path);
+    let marks = MARKS.get();
+    if marks.asked & WROTE_MODULE == 0 || !LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
+        keep_module(marks, path);
     }
 }
 
@@ -5003,26 +5022,26 @@ pub(crate) fn wrote_module(path: &'static str) {
 /// written again stays a few instructions inline.
 #[cold]
 #[inline(never)]
-fn keep_module(asked: u8, path: &'static str) {
+fn keep_module(marks: Marks, path: &'static str) {
     LAST.set(Some(path));
     WROTE.with_borrow_mut(|paths| {
-        if asked & WROTE_MODULE == 0 {
+        if marks.asked & WROTE_MODULE == 0 {
             paths.clear();
         }
         if !paths.iter().any(|seen| std::ptr::eq(*seen, path)) {
             paths.push(path);
         }
     });
-    ASKED.set(asked | WROTE_MODULE);
+    MARKS.set(Marks { asked: marks.asked | WROTE_MODULE, ..marks });
 }
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
 /// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
 /// A note outside a document is cleared when the next one starts.
 #[doc(hidden)]
 pub fn drew_whole(what: Drew) {
-    let asked = ASKED.get();
-    if asked & DREW == 0 {
-        ASKED.set(asked | what as u8);
+    let marks = MARKS.get();
+    if marks.asked & DREW == 0 {
+        MARKS.set(Marks { asked: marks.asked | what as u8, ..marks });
     }
 }
 
@@ -5146,7 +5165,7 @@ pub struct Corten;
 impl Render for Corten {
     #[inline]
     fn render(&self, out: &mut String) {
-        HEAD_AT.set(Some(out.len()));
+        MARKS.set(Marks { at: out.len(), asked: MARKS.get().asked | WROTE_HEAD });
     }
 }
 
@@ -5159,7 +5178,8 @@ impl<C: Render> Render for HandlersOnly<C> {
     #[inline]
     fn render(&self, out: &mut String) {
         self.0.render(out);
-        ASKED.set(ASKED.get() | HANDLERS);
+        let marks = MARKS.get();
+        MARKS.set(Marks { asked: marks.asked | HANDLERS, ..marks });
     }
 }
 
