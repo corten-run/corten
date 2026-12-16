@@ -569,8 +569,8 @@ test("GET starts compare raw bodies at capture and replay, and seal both origina
   assert.equal(pass.status, 0, pass.stderr);
   const replay = text => {
     writeFileSync(join(at, "starts.txt"), text);
-    writeFileSync(join(dir, "verify.log"), text);
-    replayStarts(dir, w, null, run);
+    writeFileSync(join(dir, "verify.log"), text + "verify: 0 placements answer as their unpadded binary\n");
+    replayStarts(dir, w, null, run, 0);
   };
   replay(pass.stdout);
   const fail = check(c);

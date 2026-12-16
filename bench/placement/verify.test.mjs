@@ -263,7 +263,7 @@ test("verify.sh's starts and turns.sh's comparison send the one request, Host an
   assert.equal(JSON.parse(seal).verification, `${runId} ${base} base-p1 ${pad}`);
   assert.deepEqual(JSON.parse(seal).wire, answerProof(workload));
   writeFileSync(join(r.work, "verify.log"), r.stdout);
-  replayStarts(r.work, workload, null, runId);
+  replayStarts(r.work, workload, null, runId, 1);
   assert.match(readFileSync(join(r.work, "verify", "base-p1.log"), "utf8"), new RegExp(`^turns: plain: handoff sha256 ${sha256(seal)}$`, "m"));
 });
 
@@ -466,7 +466,7 @@ test("verify.sh and turns.sh take complete batches and use both starts' last rep
   assert.equal(pass.status, 0, pass.said);
   assert.deepEqual(lines(join(pass.work, "slot")), Array.from({ length: 5 }, () => [1, 2, 3]).flat());
   writeFileSync(join(pass.work, "verify.log"), pass.stdout);
-  replayStarts(pass.work, workload, wireProof(request), runId);
+  replayStarts(pass.work, workload, wireProof(request), runId, 1);
   const ans = join(pass.work, "verify", "base-p1", "answers");
   const seal = JSON.parse(readFileSync(join(ans, "handoff.json")));
   const base = sha256(readFileSync(join(pass.work, "bin", "base"))), pad = sha256(readFileSync(join(pass.work, "bin", "base-p1")));

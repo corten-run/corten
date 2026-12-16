@@ -299,15 +299,17 @@ function wireStarts(w, wire, captures) {
   }
 }
 
+export const verificationSummary = n => `verify: ${n} placements answer as their unpadded binary`;
+
 /** Recheck both starts for every v2 workload, including an empty mask. */
-export function replayStarts(dir, w, wire, run) {
+export function replayStarts(dir, w, wire, run, verified) {
   const at = join(dir, "verify");
   const saved = recordText(join(at, "starts.txt"));
   const sums = / sha256 ([a-f0-9]{64}) ([a-f0-9]{64})\n$/.exec(saved)?.slice(1);
   if (!validStartRun(run) || !sums || saved !== startLine(w.mask) + "\n" + sealedStartRecord(run, w, sums) + "\n")
     refuse("verify/starts.txt is not the ordered mask proof for this request");
-  const log = recordText(join(dir, "verify.log")).replace(/\nverify: \d+ placements answer as their unpadded binary\n$/, "\n");
-  if (log !== saved) refuse("verify.log does not confirm the saved two-start mask proof for this sealed run ID");
+  if (recordText(join(dir, "verify.log")) !== saved + verificationSummary(verified) + "\n")
+    refuse("verify.log does not confirm the saved two-start mask proof and verification count for this sealed run ID");
   const captures = sums.map((sum, i) => [join(at, `start-${i + 1}${wire ? "" : ".raw-headers"}`), sum]);
   if (wire) wireStarts(w, wire, captures);
   else getStarts(w.mask, captures, w.status);

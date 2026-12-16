@@ -33,9 +33,15 @@ export function verificationRecord(dir, binary, workload, wire, shas, run = null
   const a = shas.get(side), b = shas.get(binary);
   if (run && (!shaPattern.test(a ?? "") || !shaPattern.test(b ?? ""))) throw new Error("no SHA-256 in sha256.txt for the verification pair");
   const verification = run ? `${run} ${a} ${binary} ${b}` : null;
-  return checkedVerdict(join(dir, "verify", binary, "answers"),
-    recordText(join(dir, "verify", `${binary}.log`)),
-    `turns: ${workload}`, ["same"], wire, { verification, status, mask });
+  const answers = join(dir, "verify", binary, "answers");
+  const log = recordText(join(dir, "verify", `${binary}.log`));
+  const verdict = checkedVerdict(answers, log, `turns: ${workload}`, ["same"], wire, { verification, status, mask });
+  if (recordText === strict.recordText) {
+    const confirmation = log.split("\n").find(line => line.startsWith(`turns: ${workload}: handoff `));
+    if (recordText(join(answers, "confirmed.txt")) !== confirmation + "\n")
+      throw new Error("confirmed.txt does not match the verified handoff");
+  }
+  return verdict;
 }
 
 export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run, plan, shas, sealed }, { placementLines } = strict) {

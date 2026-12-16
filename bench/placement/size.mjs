@@ -47,6 +47,7 @@ export function readPilot(dir, { legacy = false } = {}) {
   if (legacy !== true) {
     const run = read(root);
     if (run.refused) throw new Error(run.refused.join("; ") + (existsSync(id) ? "" : "; for pre-sealed-v2 counts use --legacy"));
+    if (run.dry) throw new Error("a dry run sizes nothing");
     if (run.balancedPhase) throw new Error("size.mjs reads individual placements; use pilot.mjs on the balanced-phase results directory");
     const c = basename(dir);
     if (!run.comparisons.includes(c) || !run.results[c].complete) throw new Error("expected a complete sealed-v2 comparison");

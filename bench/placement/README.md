@@ -162,9 +162,14 @@ for sizing, phase admission and retry. V2 replay applies the same plan checks as
 a fresh run, including `countStatus: 304` for a timed 304. Fresh plans and v2 text records require
 UTF-8 without a leading BOM or NUL bytes and unique JSON keys. Verification
 and confirmation records must be complete, unique and newline-terminated.
+The verification count must match the planned binaries, and each binary's
+confirmation must match its own verified handoff.
 The host identity must have unique keys and one nonempty CPU model matching
 the plan. The dry-run markers in any retained `host.txt`, `built-for.txt`,
 `plan/resolved.sh` and run reports must agree with `DRYRUN` and the resolved plan.
+The saved reports and shell settings must agree with the plan on K and
+whether the kit checked it. A dry run cannot size another run or give a
+standalone sizing recommendation.
 
 For runs made before v2 (bare IDs and `sealed-v1-`), **the operator must
 explicitly choose** `node report.mjs --legacy <results dir>` or

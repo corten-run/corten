@@ -48,7 +48,7 @@ import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
-import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, resolve, setup } from "./plan.mjs";
+import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, quote, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { checkTurn } from "./workers.mjs";
@@ -101,8 +101,14 @@ function readPairs(bytes, workerCpus, dir, placement, reader) {
 
 const dryWarning = "**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**";
 
+function sizingLine(run) {
+  const { K, dry } = run;
+  const fixedSize = run.retry ? `K = ${K} is the retry size for PR class ${run.fixedK} (class K = ${PR_PLACEMENTS[run.fixedK]}).` : `K = ${K} is fixed by the declared PR class ${run.fixedK}; there is no separate pilot.`;
+  return dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`;
+}
+
 // Only v2 has these identity checks. Other parts have their own UUIDs.
-function checkRunRecords(dir, runId, saved, resolved) {
+function checkRunRecords(dir, runId, saved, resolved, verified) {
   const optional = file => {
     try { return v2.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
@@ -126,6 +132,8 @@ function checkRunRecords(dir, runId, saved, resolved) {
       throw new Refusal(`${file}: no usable sizing record from a separate A/A for K = ${resolved.K}`);
   };
   references("plan/resolved.json", saved.sized, saved.phaseAdmission, saved.retryAdmission);
+  if (saved.declaredK !== resolved.declaredK || saved.sizedFrom !== resolved.sizedFrom || saved.sized === undefined)
+    invalid("plan/resolved.json");
   const report = optional("report.json");
   if (report !== undefined) {
     let r;
@@ -134,6 +142,16 @@ function checkRunRecords(dir, runId, saved, resolved) {
     if (!refusal && r?.run !== runId) invalid("report.json");
     if (!refusal || r.dry !== undefined) checkDry("report.json", r.dry);
     references("report.json", r.sized, r.phaseAdmission, r.gated?.retryAdmission);
+    if (!refusal) {
+      if (r.K !== resolved.K || r.sizedFrom !== resolved.sizedFrom || r.part !== resolved.part ||
+          !isDeepStrictEqual(r.sized, resolved.part === "gated" ? saved.sized : undefined) ||
+          r.gated?.fixedK !== resolved.fixedK) invalid("report.json");
+      for (const word of [r.gated?.reading, r.gated?.win]) {
+        if (word !== undefined && word !== "not read" &&
+            (typeof word !== "string" || word.endsWith("; K not checked by the kit") !== (!saved.sized && !resolved.fixedK)))
+          invalid("report.json");
+      }
+    }
   }
   const host = optional("host.txt"), progress = optional("progress.log");
   if (host !== undefined) {
@@ -143,22 +161,38 @@ function checkRunRecords(dir, runId, saved, resolved) {
     checkDry("host.txt", dry);
     if (dry) lines.pop();
     if (lines.pop() !== `run ${runId}` || lines.some(line => /^(run |DRY RUN:)/.test(line))) invalid("host.txt");
+    const plans = lines.filter(line => line.startsWith("plan "));
+    const unit = resolved.balancedPhase ? `balanced-phase blocks (${resolved.P.length} placements per comparison)` : "placements";
+    if (plans.length && (plans.length !== 1 || !plans[0].startsWith(`plan ${saved.plan}, inputs ${saved.inputs}: part ${resolved.part}, workload ${resolved.workload}, K=${resolved.K} ${unit}, `)))
+      invalid("host.txt");
   }
   const shell = optional("plan/resolved.sh"), built = optional("built-for.txt"), page = optional("report.md");
   if (shell !== undefined) {
-    const markers = shell.split("\n").filter(l => l.startsWith("DRY="));
+    const lines = shell.split("\n");
+    const markers = lines.filter(l => l.startsWith("DRY="));
     if (markers.length !== 1 || !/^DRY='[01]'$/.test(markers[0])) invalid("plan/resolved.sh");
     checkDry("plan/resolved.sh", markers[0] === "DRY='1'");
+    for (const [key, value] of [["SIZED_MODEL", saved.sized?.model ?? ""], ["K", resolved.K]]) {
+      if (!same(lines.filter(l => l.startsWith(key + "=")), [key + "=" + quote(value)])) invalid("plan/resolved.sh");
+    }
   }
-  if (built !== undefined) {
-    if (!/ dry [01]\n$/.test(built)) invalid("built-for.txt");
-    checkDry("built-for.txt", built.endsWith(" dry 1\n"));
-  }
+  if (built !== undefined && built !== `plan ${saved.plan} inputs ${saved.inputs} part ${resolved.part} workload ${resolved.workload} K ${resolved.K} dry ${resolved.dry ? 1 : 0}\n`)
+    invalid("built-for.txt");
   // run.sh opens the Markdown output before invoking this reader.
-  if (page?.startsWith("# ") && page.includes("\nRun " + runId + ", plan sha256 "))
-    checkDry("report.md", page.split("\n")[2] === dryWarning);
+  if (page?.startsWith("# ") && !page.startsWith("# Refused:")) {
+    const lines = page.split("\n");
+    checkDry("report.md", lines[2] === dryWarning);
+    const ids = lines.filter(line => line.startsWith("Run "));
+    if (ids.length !== 1 || !ids[0].startsWith(`Run ${runId}, plan sha256 ${saved.plan}, inputs sha256 ${saved.inputs} `))
+      invalid("report.md");
+    if (resolved.part === "gated" && !same(lines.filter(line => line.startsWith("K = ")), [sizingLine(saved)]))
+      invalid("report.md");
+  }
   if (progress !== undefined) {
     const [first, ...rest] = progress.split("\n");
+    const summaries = rest.filter(line => line.startsWith("verify:"));
+    if (summaries.length && !same(summaries, [v2.verificationSummary(verified)]))
+      invalid("progress.log");
     const prefix = `== run ${runId}: ${saved.part} ${saved.workload}, plan ${saved.plan}; verify start `;
     if (!rest.length || !first.startsWith(prefix) || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(first.slice(prefix.length)) ||
         rest.some(line => line.startsWith("==") && !line.startsWith("== turns start "))) invalid("progress.log");
@@ -257,6 +291,8 @@ export function read(dir, { legacy = false } = {}) {
     if (part === "gated" && (saved.sized?.K !== K || saved.sized.balancedPhase !== true)) refused.push("a balanced-phase gated run needs a K checked from a balanced-phase A/A");
   }
   const workload = plan.workloads.find((x) => x.name === W);
+  const used = new Set();
+  for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
   let wire, proof, expected;
   try {
     wire = checkScript(workload.request, script);
@@ -264,7 +300,7 @@ export function read(dir, { legacy = false } = {}) {
     if (!wire && markedAnswers) checkGetInputs(workload, workload.request.path, saved.status,
       regularBytes(join(dir, "plan", "headers.txt")), regularBytes(join(dir, "plan", "mask.json")));
     proof = markedAnswers ? answerProof(workload) : wire;
-    replayStarts(dir, workload, wire, markedAnswers ? runId : undefined);
+    replayStarts(dir, workload, wire, markedAnswers ? runId : undefined, used.size);
     if ((wire || markedAnswers) && workload.expect) expected = regularBytes(expect);
   } catch (e) { return { refused: [...refused, `${W}: ${e.message}`] }; }
   const sealedAnswers = Boolean(wire || markedAnswers);
@@ -306,9 +342,7 @@ export function read(dir, { legacy = false } = {}) {
         lines.filter(l => l.startsWith("JSON ")).length !== 1)) return false;
     try { const o = parseRecord(j.slice(5), file); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
   };
-  const used = new Set();
-  for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
-  try { if (reader === v2) checkRunRecords(dir, runId, saved, r); }
+  try { if (reader === v2) checkRunRecords(dir, runId, saved, r, used.size); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
@@ -514,8 +548,7 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
     : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
   const unchecked = run.sized || run.fixedK ? "" : "; K not checked by the kit";
-  const fixedSize = run.retry ? `K = ${K} is the retry size for PR class ${run.fixedK} (class K = ${PR_PLACEMENTS[run.fixedK]}).` : `K = ${K} is fixed by the declared PR class ${run.fixedK}; there is no separate pilot.`;
-  if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
+  if (part === "gated") out.push(sizingLine(run), "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (balancedPhase) {

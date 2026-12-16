@@ -244,7 +244,7 @@ export function expectProblem(text) {
   return `does not end with one bodies line as turns.sh writes it, "bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>" or "bodies same: <N> bytes, sha256 <its>", each SHA-256 in full (${odd !== undefined ? `its line "${odd.slice(0, 120)}" is neither` : text === "" ? "it is empty" : !lines.some((l) => l.startsWith("bodies ")) ? "it has no bodies line" : "its bodies line is not its only one, or not its last line ended by a newline"}): record the difference again with this kit`;
 }
 
-const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+export const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;

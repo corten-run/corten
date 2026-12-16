@@ -959,8 +959,18 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
 }
 
 function verificationLines(res, put, bins) {
+  put("verify.log", readFileSync(join(res, "verify/starts.txt"), "utf8") + verificationSummary(bins.size));
+  for (const b of bins) put(join("verify", b, "answers/confirmed.txt"), readFileSync(join(res, "verify", b + ".log")));
   put("verify/verdicts.txt", [...bins].map(b =>
     `${b} as ${b.split("-")[0]}: answers: same; ${readFileSync(join(res, "verify", b, "answers/bodies.txt"))}`).join(""));
+}
+
+const verificationSummary = n => `verify: ${n} placements answer as their unpadded binary\n`;
+
+// The ordinary K=5 gated fixture verifies ten base pads and five head pads.
+function replaceStarts(dir, text, v2 = true) {
+  writeFileSync(join(dir, "verify/starts.txt"), text);
+  writeFileSync(join(dir, "verify.log"), text + (v2 ? verificationSummary(15) : ""));
 }
 
 // Run both readers on exactly the same evidence, without letting either
@@ -1103,10 +1113,9 @@ for (const v2 of [false, true]) test(`sealed GET v${v2 ? 2 : 1} checks its own v
     [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
   ]) {
     put(headerFile, second);
-    put(maskProof, starts(head1, second, run));
-    put("verify.log", starts(head1, second, run));
+    replaceStarts(dir, starts(head1, second, run), v2);
     try { const r = report(dir, { legacy: !v2 }); assert.equal(r.exit, 2); has(r.json.refused, message); }
-    finally { put(headerFile, head2); put(maskProof, starts(head1, head2)); put("verify.log", starts(head1, head2)); }
+    finally { put(headerFile, head2); replaceStarts(dir, starts(head1, head2), v2); }
   }
   tamper("verify.log", "", "does not confirm the saved two-start mask proof");
   put("host.txt", `run sealed-v${v2 ? 1 : 2}-${RUN}\n`);
@@ -1280,11 +1289,11 @@ function progress(dir, id) {
 test("direct replay, report and digest check unmasked v2 GET bodies too", () => {
   const { dir, runId } = sealedGet(true, false);
   const w = JSON.parse(readFileSync(join(dir, "plan", "plan.json"))).workloads[0];
-  replayStarts(dir, w, null, runId);
+  replayStarts(dir, w, null, runId, 15);
   assert.equal(report(dir).exit, 0);
   assert.equal(recompute(dir).status, 0);
   writeFileSync(join(dir, "verify", "start-2.body"), "no");
-  assert.throws(() => replayStarts(dir, w, null, runId), /its start recorded/);
+  assert.throws(() => replayStarts(dir, w, null, runId, 15), /its start recorded/);
   refusedMarker(dir, "its start recorded");
 });
 
@@ -1328,7 +1337,7 @@ test(`masked WebSocket GET starts and handoffs replay under ${v2 ? "v2" : "v1"}$
   });
   const prefix = i => join(dir, "verify", "start-" + i);
   const save = proof => {
-    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), proof);
+    replaceStarts(dir, proof, v2);
   };
   const heads = [header(1), header(2)];
   if (process.platform === "linux") {
@@ -1438,7 +1447,7 @@ for (const v2 of [false, true]) test("HTTP/1.0 masked GET starts replay with " +
   const save = (one, two) => {
     writeFileSync(join(dir, "verify/start-1.raw-headers"), one);
     writeFileSync(join(dir, "verify/start-2.raw-headers"), two);
-    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(one, two));
+    replaceStarts(dir, starts(one, two), v2);
   };
   save(...heads);
   assert.deepEqual([report(dir, { legacy: !v2 }).exit, recompute(dir, !v2).status], [0, 0]);
@@ -1458,7 +1467,7 @@ test("resealed 200 GET starts check the final length against the captured body",
   const save = second => {
     writeFileSync(join(dir, "verify/start-1.raw-headers"), first);
     writeFileSync(join(dir, "verify/start-2.raw-headers"), second);
-    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(first, second));
+    replaceStarts(dir, starts(first, second));
   };
   for (const field of ["Content-Length: 2", "Connection: close", "Transfer-Encoding: chunked"]) {
     save(raw(field));
@@ -1477,7 +1486,7 @@ test("report and digest refuse a missing final blank line in either GET start or
   const save = (one, two) => {
     writeFileSync(join(dir, "verify/start-1.raw-headers"), one);
     writeFileSync(join(dir, "verify/start-2.raw-headers"), two);
-    for (const file of ["verify/starts.txt", "verify.log"]) writeFileSync(join(dir, file), starts(one, two));
+    replaceStarts(dir, starts(one, two));
   };
   save(incomplete, complete);
   refusedMarker(dir, "blank line");
@@ -1593,6 +1602,73 @@ test(`v2 consistency: resealed ${name}.${field} contradicts same`, () => {
   refusedMarker(dir, bin);
 });
 
+test("retained evidence: checked sizing cannot replace an unchecked plan", () => {
+  const dir = freshResults({}), pilot = freshResults({ part: "pilot", change: even() });
+  const checked = freshResults({ sizedFrom: pilot });
+  const unchecked = report(dir);
+  assert.equal(unchecked.json.gated.reading, "pass; K not checked by the kit");
+  const save = (file, bytes) => writeFileSync(join(dir, file), bytes);
+  const replace = file => save(file, readFileSync(join(checked, file)));
+  save("report.json", JSON.stringify(unchecked.json));
+  save("report.md", unchecked.md);
+  assert.equal(report(dir).exit, 0);
+  replace("plan/resolved.json");
+  refusedMarker(dir, "report.json");
+  const good = report(checked);
+  save("report.json", JSON.stringify(good.json));
+  refusedMarker(dir, "resolved.sh");
+  replace("plan/resolved.sh");
+  refusedMarker(dir, "report.md");
+  save("report.md", good.md);
+  assert.equal(report(dir).exit, 0);
+  save("report.json", JSON.stringify({ ...good.json, gated: unchecked.json.gated }));
+  refusedMarker(dir, "report.json");
+  save("report.json", JSON.stringify(good.json));
+  save("host.txt", `plan ${good.json.plan}, inputs ${good.json.inputs}: part gated, workload plain, K=6 placements, R=2 recorded pairs each\nrun ${good.json.run}\n`);
+  refusedMarker(dir, "host.txt");
+});
+
+test("retained evidence: verification count and each binary's own confirmation are required", () => {
+  const { dir, bins } = sealedGet(true, false);
+  const log = join(dir, "verify.log"), starts = readFileSync(join(dir, "verify/starts.txt"), "utf8");
+  const summary = verificationSummary(bins.size);
+  assert.equal(report(dir).exit, 0);
+  for (const suffix of [verificationSummary(bins.size + 1), "", summary + summary]) {
+    writeFileSync(log, starts + suffix);
+    refusedMarker(dir, "verify.log");
+  }
+  writeFileSync(log, starts + summary);
+  const [file, donor] = [...bins].map(b => join(dir, "verify", b, "answers/confirmed.txt"));
+  const line = readFileSync(file, "utf8");
+  for (const bytes of [line + line, line.slice(0, -1), readFileSync(donor)]) {
+    writeFileSync(file, bytes);
+    refusedMarker(dir, "confirmed.txt");
+  }
+  rmSync(file);
+  refusedMarker(dir, "confirmed.txt");
+});
+
+test("retained evidence: conflicting build markers and another dry run's page refuse", () => {
+  const { dir, runId } = sealedGet(true, false, undefined, { dry: {} });
+  const { plan, inputs, K } = JSON.parse(readFileSync(join(dir, "plan/resolved.json")));
+  const built = join(dir, "built-for.txt"), page = join(dir, "report.md");
+  const prefix = `plan ${plan} inputs ${inputs} part gated workload plain K ${K} dry `;
+  const { md } = report(dir);
+  writeFileSync(page, md);
+  writeFileSync(built, prefix + "1\n");
+  assert.equal(report(dir).exit, 0);
+  writeFileSync(built, prefix + "0\n" + prefix + "1\n");
+  refusedMarker(dir, "built-for.txt");
+  writeFileSync(built, prefix + "1\n");
+  writeFileSync(page, md.replace(runId, runId.slice(0, -1) + "f"));
+  refusedMarker(dir, "report.md");
+});
+
+test("retained evidence: standalone sizing refuses a dry comparison", () => {
+  const dir = freshResults({ dry: {} });
+  assert.throws(() => readPilot(join(dir, "aa-plain")), /a dry run sizes nothing/);
+});
+
 test("v2 consistency: no retained dry witness can turn into a measurement", () => {
   const { dir, runId } = sealedGet(true, false, undefined, {
     dry: { DRY_K: "5", DRY_R: "2", DRY_TURN: String(EXAMPLE.load.seconds) },
@@ -1658,9 +1734,9 @@ for (const wire of [false, true]) test(`v2 consistency: range on both ${wire ? "
     });
     const proofText = "two starts of base: every header the plan masks differs between them (Age)\n" +
       `starts ${runId} ${hash(JSON.stringify(proof))} sha256 ${sums.join(" ")}\n`;
-    for (const f of ["verify/starts.txt", "verify.log"]) put(f, proofText);
+    replaceStarts(dir, proofText);
     const cli = spawnSync(process.execPath, [join(here, "answers.mjs"), wire ? "starts-wire" : "starts-get", "test", ...args, runId], { encoding: "utf8" });
-    const replay = () => replayStarts(dir, w, wire ? proof : null, runId);
+    const replay = () => replayStarts(dir, w, wire ? proof : null, runId, 15);
     if (x && y === 3) {
       assert.equal(cli.stdout, proofText, cli.stderr);
       replay();
@@ -1714,8 +1790,14 @@ test("a v2 sizing record needs a distinct source and passing counts for its K an
     refusedMarker(dir, "plan/resolved.json");
   }
   save({});
+  setSizedModel(dir, sized.model);
   assert.equal(report(dir).json.gated.reading, "pass");
 });
+
+function setSizedModel(dir, model) {
+  const file = join(dir, "plan/resolved.sh");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^SIZED_MODEL=.*$/m, `SIZED_MODEL='${model}'`));
+}
 
 test("replay checks decoded sizing, phase and retry references and the saved report's own run", () => {
   const { dir, runId } = sealedGet(true, false);
@@ -1724,6 +1806,7 @@ test("replay checks decoded sizing, phase and retry references and the saved rep
   const sized = { model: "Made-up CPU", K: 5, models: ["smoothed"], counts: [{ model: "smoothed", failing: 0, rank: 5 }], from: runId.slice(0, -1) + "f" };
   const save = fields => writeFileSync(path, JSON.stringify({ ...saved, ...fields }).replace("sealed-", "\\u0073ealed-"));
   save({ sized });
+  setSizedModel(dir, sized.model);
   assert.equal(report(dir).exit, 0);
   save({ sized: { ...sized, from: other } });
   refusedMarker(dir, file);
@@ -1734,6 +1817,7 @@ test("replay checks decoded sizing, phase and retry references and the saved rep
     refusedMarker(dir, file);
   }
   save({});
+  setSizedModel(dir, "");
   const json = report(dir).json;
   for (const fields of [{ run: sized.from }, { sized: { ...sized, from: other } }, { gated: { retryAdmission: { run: other } } }]) {
     writeFileSync(join(dir, "report.json"), JSON.stringify({ ...json, ...fields }));
@@ -1757,7 +1841,7 @@ test("v2 parsed records refuse noncanonical separators and encodings", () => {
   const proof = starts(head1, head2), field = runId;
   for (const [file, text, label] of [
     ["verify/starts.txt", proof, field],
-    ["verify.log", proof, field],
+    ["verify.log", proof + verificationSummary(15), field],
     ["host.txt", `run ${runId}\n`, runId],
     ["progress.log", progress(dir, runId), runId],
     ["run-id", runId + "\n", runId],
@@ -1779,7 +1863,7 @@ test("unmasked v2 GET replay and digest require matching run identities", () => 
   const other = `sealed-v1-${RUN}`;
   const markers = (id) => ({
     "verify/starts.txt": starts(head1, head2, id),
-    "verify.log": starts(head1, head2, id),
+    "verify.log": starts(head1, head2, id) + verificationSummary(15),
     "host.txt": `run ${id}\n`,
     "progress.log": progress(dir, id),
   });
@@ -1905,7 +1989,7 @@ function wireStartPair(put, runId, wire, headers, body = "") {
   const starts = "two starts of base: every header the plan masks differs between them (none masked)\n" +
     `starts ${runId} ${sha(JSON.stringify(wire))} sha256 ${sums.join(" ")}\n`;
   put("verify/starts.txt", starts);
-  put("verify.log", starts);
+  put("verify.log", starts + (runId.startsWith("sealed-v2-") ? verificationSummary(15) : ""));
 }
 
 test("resealed 200 declarative starts require exactly one length matching the body and no transfer coding", async t => {
