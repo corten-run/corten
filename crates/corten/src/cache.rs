@@ -614,8 +614,21 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         }
     }
     if !typed.named {
-        headers.append(header::VARY, VARY_COOKIE);
+        vary_on_cookie(headers);
     }
+}
+
+fn vary_on_cookie(headers: &mut HeaderMap) {
+    // A lone page line can name the cookie too, without allocating for a repeated field.
+    if headers.len() == headers.keys_len() {
+        if let Some(line) =
+            headers.get_mut(header::VARY).filter(|v| !v.is_sensitive() && v.as_bytes() == crate::page::VARY.as_bytes())
+        {
+            *line = const { HeaderValue::from_static(crate::page::VARY_COOKIE) };
+            return;
+        }
+    }
+    headers.append(header::VARY, VARY_COOKIE);
 }
 
 /// `Vary: cookie`, made at compile time: `from_static` checks its bytes when it runs.

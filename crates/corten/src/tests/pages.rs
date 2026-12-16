@@ -1,5 +1,7 @@
 use super::*;
 
+const PAGE_VARY: &str = if cfg!(feature = "compress-rust") { "corten, accept, accept-encoding" } else { "corten, accept" };
+
 #[test]
 fn a_new_application_build_changes_the_shell_even_without_assets() {
     use crate::page::Shared;
@@ -265,13 +267,20 @@ async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
     assert!(body.contains(r#"<html lang="en">"#));
     assert_eq!(plain[http::header::CACHE_CONTROL], "private, no-cache");
     assert!(!plain.contains_key(http::header::CONTENT_LANGUAGE));
-    assert_eq!(plain[http::header::VARY], "corten, accept");
+    assert_eq!(plain[http::header::VARY], PAGE_VARY);
     let (_, body) = nope(App::new(Routes::from(Table::new())).error_page(in_lang, ()).router()).await;
     assert!(body.contains("<p>in fr</p>"), "the app's error page, without App::messages: {body}");
     let (headers, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
     assert!(body.contains(r#"<html lang="fr">"#), "Corten's, with locales: {body}");
     assert_eq!(headers[http::header::CONTENT_LANGUAGE], "fr");
-    assert_eq!(headers[http::header::VARY], "corten, accept, accept-language");
+    assert_eq!(
+        headers[http::header::VARY],
+        if cfg!(feature = "compress-rust") {
+            "corten, accept, accept-language, accept-encoding"
+        } else {
+            "corten, accept, accept-language"
+        }
+    );
     let seen = Seen::default();
     let (_, body) = nope(App::new(Routes::from(Table::new())).layout_read(seen.clone()).router()).await;
     assert!(body.contains(r#"<html lang="en">"#), "{body}");
@@ -635,7 +644,7 @@ async fn a_page_varies_as_its_request_does_and_a_patch_as_every_patch_does() {
 async fn the_app_renders_the_page_s_document_without_an_unused_nonce() {
     let (status, headers, body) = call(app(routes(), None), "GET", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["vary"], "corten, accept");
+    assert_eq!(headers["vary"], PAGE_VARY);
     assert!(body.starts_with(r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">"#), "{body}");
     assert!(body.contains(r#"<title>A &amp; B</title><meta name="description" content="About A" data-corten-head>"#));
     assert!(body.contains(&format!(r#"<script type="module" src="{}"></script>"#, runtime_path())));
@@ -684,7 +693,7 @@ async fn screen_is_html_for_browsers_and_json_for_data_clients() {
     let (status, headers, body) = call_with(router, "GET", "/", None, Some("application/json; charset=utf-8")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "application/json");
-    assert_eq!(headers["vary"], "corten, accept");
+    assert_eq!(headers["vary"], PAGE_VARY);
     assert_eq!(body, r#"{"title":"A & B","data":{"text":"<b>"}}"#);
 }
 
@@ -1501,7 +1510,7 @@ async fn a_notice_sent_back_on_a_read_again_is_drawn_again() {
     ] {
         let res = at(method, path, notice, Some("same-origin"), None).await.unwrap();
         assert!(res.headers().get("corten-notice").is_none(), "{method} {path} {notice}");
-        assert_eq!(res.headers()[header::VARY], "corten, accept", "{method} {path} {notice}");
+        assert_eq!(res.headers()[header::VARY], PAGE_VARY, "{method} {path} {notice}");
     }
     // The path as the browser escapes it names the same page.
     let routes = Table::new().route("/items/{id}", get(page));
@@ -1520,7 +1529,7 @@ async fn a_notice_sent_back_on_a_read_again_is_drawn_again() {
     let cookie = format!("__Host-corten-notice=p={}&m=Deleted.", crate::page::path_key("/done"));
     let res = read("p=%2Fdone&m=Saved", Some("same-origin"), Some(cookie)).await.unwrap();
     assert_eq!(res.headers()["corten-notice"], "m=Deleted.&d");
-    assert_eq!(res.headers()[header::VARY], "corten, accept");
+    assert_eq!(res.headers()[header::VARY], PAGE_VARY);
     assert_eq!(res.headers().get_all(header::SET_COOKIE).iter().count(), 1);
 }
 

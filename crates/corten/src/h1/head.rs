@@ -299,7 +299,8 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// and to refuse. The [archived header-name observations] name who sends each spelling. `Expect`,
 /// which a client that holds an upload's body back until it is told to send it adds (curl with
 /// the capital, a front end that lowers every name without), is taken by its bytes too, so that
-/// the class every plan gives it costs no more than its bytes' match.
+/// the class every plan gives it costs no more than its bytes' match. The same goes for a
+/// write's Origin, conditional ranges and the WebSocket handshake.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
@@ -328,6 +329,30 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         }
         b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
+        b"origin" | b"Origin" => {
+            *names |= OUT;
+            header::ORIGIN
+        }
+        b"range" | b"Range" => {
+            *names |= OUT;
+            header::RANGE
+        }
+        b"if-match" | b"If-Match" => {
+            *names |= OUT;
+            header::IF_MATCH
+        }
+        b"upgrade" | b"Upgrade" => {
+            *names |= OUT;
+            header::UPGRADE
+        }
+        b"sec-websocket-key" | b"Sec-WebSocket-Key" => {
+            *names |= OUT;
+            header::SEC_WEBSOCKET_KEY
+        }
+        b"sec-websocket-version" | b"Sec-WebSocket-Version" => {
+            *names |= OUT;
+            header::SEC_WEBSOCKET_VERSION
+        }
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
             *names |= OUT;
             header::UPGRADE_INSECURE_REQUESTS

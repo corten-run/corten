@@ -68,6 +68,8 @@ const NOTICE_MAX: usize = 500;
 pub(crate) const VARY: &str = "corten, accept";
 /// The same, for an answer whose locale follows `Accept-Language`.
 pub(crate) const VARY_LANGUAGE: &str = "corten, accept, accept-language";
+/// The default page line after a shared answer adds the cookie dependency.
+pub(crate) const VARY_COOKIE: &str = "corten, accept, cookie";
 
 /// Settles the answer's dependency on `Accept-Language` as it leaves the app, whatever made it: a
 /// page, JSON, a redirect, the error page, or a middleware that read messages after `next` or put
