@@ -14522,12 +14522,12 @@ rules something out.
     grace, the time a connection with no request is given: until then its step (a TLS handshake)
     runs and it reads as any connection does, and then a step still running ends and one still
     silent closes. Told at once, one still in its handshake ended unanswered, and over TLS that
-    was every one of them. Told only once its client's first byte came (a wrapper around each
-    one's IO), one silent client kept the rest on keep-alive answers until the grace, and the
-    wrapper made a second copy of the HTTP/1.1 connection code and kept a request pipelined
-    behind a closing answer from the look that keeps a reset from cutting off that answer
-    (`try_close_read`). Told at once but holding for its first request (a flag the connection
-    read), with its step bounded by a wrapper of its own, every connection paid for it, 24
+    was every one of them. Told all together once each had read (`bd30910b44`), one silent
+    client kept the rest on keep-alive answers until the grace. Told each once its client's
+    first byte came (a wrapper around each one's IO), the wrapper made a second copy of the
+    HTTP/1.1 connection code and kept a request pipelined behind a closing answer from the look
+    that keeps a reset from cutting off that answer (`try_close_read`). Told at once but holding
+    for its first request (a flag the connection read), with its step bounded by a wrapper of its own, every connection paid for it, 24
     instructions a request (callgrind, `get-own`): the connection's wait for shutdown, called
     from a second step type, was no longer inlined (22), and the flag's type cost 2. Taken
     connections now share every type with any listener's. One that arrives between the
@@ -14728,10 +14728,14 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, at `c7b4089d50`, the same tests (they fail without the tell at
-    the grace, without `closes`, and told at once), the kit's counts on the mini PC against
-    `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own` +3
-    instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
+    Last checked: 2026-12-15, on the code of `c7b4089d50`,
+    `per_core_sockets_answer_a_taken_connection_whose_next_request_comes_as_it_closes` (it fails
+    when the close reads through the runtime rather than looking at the socket). At
+    `c7b4089d50`, `per_core_sockets_close_a_silent_taken_connection_at_the_grace` and
+    `per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it` (they fail without
+    the tell at the grace, without `closes`, and told at once), the kit's counts on the mini PC
+    against `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own`
+    +3 instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
     7,637,936 (+65,256, +0.9%).
     2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
     nothing is closed at the grace while the others taken with it, asking once or twice in one

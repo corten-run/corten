@@ -2093,7 +2093,7 @@ async fn per_core_sockets_give_waiting_connections_their_handshake_at_shutdown()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_sockets_close_a_silent_taken_connection_at_the_grace() {
-    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n", false).await;
 }
 
 /// The same with two requests written together on each connection that asks: the first is
@@ -2101,11 +2101,24 @@ async fn per_core_sockets_close_a_silent_taken_connection_at_the_grace() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it() {
-    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET / HTTP/1.1\r\nhost: localhost\r\n\r\n", false)
+        .await;
 }
 
+/// The same with one more taken connection whose next request reaches the server while its first
+/// is answered, after the connection's last read, so its runtime has not heard of it when the
+/// connection closes: the close looks at the socket itself, reads past what is there and closes
+/// cleanly, and the client, reading a while later, has its answer and no reset.
 #[cfg(target_os = "linux")]
-async fn check_silent_taken_connection(request: &'static [u8]) {
+#[tokio::test]
+async fn per_core_sockets_answer_a_taken_connection_whose_next_request_comes_as_it_closes() {
+    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n", true).await;
+}
+
+/// With `behind`, a client whose request's handler writes the client's next request into its
+/// socket (as `a_closing_tcp_probe_sees_queued_bytes_before_tokio_is_notified` does in `h1`).
+#[cfg(target_os = "linux")]
+async fn check_silent_taken_connection(request: &'static [u8], behind: bool) {
     use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -2121,7 +2134,21 @@ async fn check_silent_taken_connection(request: &'static [u8]) {
     let addr = listeners[0].local_addr().unwrap();
     let (started, mut began) = tokio::sync::mpsc::unbounded_channel();
     let released = Arc::new(AtomicBool::new(false));
-    let routes = Table::new().route("/", get(|| async { "answered" })).route(
+    let next: Arc<std::sync::Mutex<Option<std::net::TcpStream>>> = Arc::default();
+    let write_next = {
+        let next = next.clone();
+        move || {
+            let next = next.lock().unwrap().take();
+            async move {
+                // In the handler's first poll, after the connection's read of this request.
+                if let Some(mut client) = next {
+                    std::io::Write::write_all(&mut client, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
+                }
+                "answered"
+            }
+        }
+    };
+    let routes = Table::new().route("/", get(|| async { "answered" })).route("/next", get(write_next)).route(
         "/block",
         get({
             let released = released.clone();
@@ -2179,11 +2206,33 @@ async fn check_silent_taken_connection(request: &'static [u8]) {
         let client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
         asking.push(tokio::spawn(ask(client, request)));
     }
+    let mut asks_next = None;
+    if behind {
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        *next.lock().unwrap() = Some(client.try_clone().unwrap());
+        client.set_nonblocking(true).unwrap();
+        let mut client = TcpStream::from_std(client).unwrap();
+        client.write_all(b"GET /next HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+        asks_next = Some(client);
+    }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let stopping = Instant::now();
     stop.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     released.store(true, Ordering::Release);
+    if let Some(mut client) = asks_next {
+        // Long enough for a reset to arrive before the client reads.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut got = String::new();
+        timeout(PER_CORE_WAIT, client.read_to_string(&mut got)).await.unwrap().expect("not reset");
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered") && got.matches("HTTP/1.1").count() == 1, "{got:?}");
+        assert!(got.to_ascii_lowercase().contains("\r\nconnection: close\r\n"), "{got:?}");
+        assert!(next.lock().unwrap().is_none(), "the handler wrote the next request");
+        // A reset that comes after the server's FIN lets the reads end as cleanly, but leaves its
+        // error on the socket (`EPIPE` on Linux, which has had the FIN).
+        let error = client.take_error().unwrap();
+        assert!(error.is_none(), "reset: {error:?}");
+    }
     for client in asking {
         let (got, at) = timeout(PER_CORE_WAIT, client).await.unwrap().unwrap();
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered") && got.matches("HTTP/1.1").count() == 1, "{got:?}");

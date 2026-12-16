@@ -3510,9 +3510,11 @@ pub(crate) struct OwnHttp1 {
     pub clock: bool,
     /// Answers that can finish before a flush ([`App::strict_pipelining`]).
     pub ahead: u8,
-    /// Every answer is the connection's last (`Connection: close`): a connection taken at
-    /// shutdown ([`serve_emptied`]), told of the shutdown only at the grace, so one whose client
-    /// has not sent its request yet waits for it rather than closing as an idle one does.
+    /// The connection ends after its first answer, which says so (`Connection: close`) except
+    /// where a request body left unread is given up, as on any connection (`Conn::pass`): a
+    /// connection taken at shutdown ([`serve_emptied`]), told of the shutdown only at the grace,
+    /// so one whose client has not sent its request yet waits for it rather than closing as an
+    /// idle one does.
     pub closes: bool,
 }
 
