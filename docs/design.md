@@ -15234,20 +15234,26 @@ rules something out.
     each import is visited once (relative paths, nested and `../` ones included, and Corten's own
     modules); what it cannot follow counts as needing the whole runtime, and the answer is kept
     on the module's tag. A page that says `<Corten handlers />` and has any of these gets the
-    whole runtime, in a release build too, noted in one byte of the render's own. A module's URL
-    is not looked up as it is written: a file's constant (`Static::APP_JS`, a `const fn`) says as
-    it is made whether it is a `.js` or `.mjs` file, so the URL of any other file (a stylesheet,
-    an image) notes nothing; a module's path is kept, once, in a list of the render's own, and a
-    page that says `<Corten handlers />` looks those up as it ends; a URL found by a name from
-    data (`find_asset`) was looked up already and notes the byte. So a page that says
-    `<Corten />` clears and reads that byte once a render, keeps each module's path once, and
-    looks nothing up. What that costs is below (Stands on: `router_cost`, `asset_url_cost` and
-    `render_cost`). A URL formatted into a string before the page renders (in the handler, before
-    `req.page`) is a string by then and says nothing: the page loads the handlers runtime, the
-    module loads the whole one beside it, which hands its calls to the first, and `corten dev`
-    warns of that script. The handlers build marks the slot it fills as its own, so a call it has
-    no export for throws an error that says the page loaded the handlers-only runtime and to
-    format the module's URL in the view, not to reload.
+    whole runtime, in a release build too, noted in a byte beside where the page wrote
+    `<Corten />`, in the two words a render already cleared as it started and read as it ended. A
+    module's URL is not looked up as it is written: a file's constant (`Static::APP_JS`, a
+    `const fn`) says as it is made whether it is a `.js` or `.mjs` file, and the URL carries that
+    in the variant of its path, copied with no branch, so the URL of any other file (a
+    stylesheet, an image) notes nothing; a module's path is kept, once, in a list of the render's
+    own, and a page that says `<Corten handlers />` looks those up as it ends; a URL found by a
+    name from data (`find_asset`) was looked up already and notes the byte. The constant is four
+    words, as on `main`, its owner a thin reference, so a release build still refuses a PWA's
+    file of another directory at startup; the URL is five, one more than on `main`, since a thin
+    reference to its prefix made each URL the markup writes dearer (below). So a page that says
+    `<Corten />` clears and reads what it did before, keeps each
+    module's path once, and looks nothing up. What that costs is below (Stands on: `router_cost`,
+    `asset_url_cost` and `render_cost`). A URL formatted into a string before the page renders
+    (in the handler, before `req.page`) is a string by then and says nothing: the page loads the
+    handlers runtime, the module loads the whole one beside it, which hands its calls to the
+    first, and `corten dev` warns of that script. The handlers build marks the slot it fills as
+    its own, so a call it has no export for throws an error that says the page loaded the
+    handlers-only runtime and to write the module's URL with `req.asset` in the page's markup,
+    not in the handler, not to reload.
 
     Raw HTML (`raw`), an app's own `Attrs` and a component's own attribute are not read as the
     page renders. The handlers build finds them instead: as it starts, one `querySelector` of the
@@ -15299,35 +15305,41 @@ rules something out.
     (one page with a link would need the whole runtime for all).
 
     Stands on: measured (`dist/handlers.js` 11,829 bytes, 4,911 gzipped and 4,395 Brotli 11,
-    against the whole runtime's 50,194, 18,307 and 16,539, at `299b1cfe9f`, gzip at its default
-    level 6 throughout, as the guides give it; the whole runtime is 76 bytes, 50 gzipped and 56
-    Brotli larger than on `main` at `c5158b9719`, chiefly the error that names the handlers
-    runtime and the slot's mark for it ([Choice 86](#choice-modules-by-url)), and the handlers build
-    carries that Choice's hand-over to the first runtime, about 180 bytes, and the fill of an
-    empty submit key, 205); measured
+    against the whole runtime's 50,237, 18,321 and 16,563, at `a444d19843`, gzip at its default
+    level 6 throughout, as the guides give it, and KB of 1,024 bytes; the whole runtime is 119
+    bytes, 64 gzipped and 80 Brotli larger than on `main` at `c5158b9719`, chiefly the error that
+    names the handlers runtime and the slot's mark for it ([Choice 86](#choice-modules-by-url)),
+    and the handlers build carries that Choice's hand-over to the first runtime, about 180 bytes,
+    and the fill of anempty submit key, 205); measured
     (the keyed js-framework-benchmark entry, by that benchmark's own size run at its commit
     6f78e67416: 57.5 KB uncompressed and 19.2 KB compressed with the whole runtime of
     `6ab6a7d699`, 19.3 KB and 7.1 KB with the handlers runtime at `87f8507229`, one run each,
     the same bytes as its server counts them, 58,847 and 19,634 bytes against 19,771 and 7,240;
-    about 7.9 KB with this build, estimated from the 638 more Brotli bytes, not run again);
-    measured (instructions a request, callgrind, three runs a side within 1.5 of each other, at
-    `299b1cfe9f` against `main` at `c5158b9719`: by `router_cost` in process, the default error
-    page 19,545 to 19,567 and a rendered page 20,870.5 to 20,893.5, the byte each render clears
-    at its start and reads at its end, which the target of no measurable rise did not reach; by
+    about 7.7 KB with this build, estimated from the 638 more Brotli bytes, not run again);
+    measured (instructions a request, callgrind, three runs a side within 0.5 of each other, at
+    `0809da59fb` against `main` at `c5158b9719`, the round before, `c2773a3d50`, beside: by
+    `router_cost` in process, the default error page 19,545.0 to 19,562.0 (19,567.0 before) and a
+    rendered page 20,870.6 to 20,889.5 (20,893.6), 17.0 and 18.9 more; on the error page, by
+    function, 11 of the 17 in writing the head's tags, which pick the scripts' directory and the
+    runtime's URL for the page's build, 2 in the render, which clears and reads the byte of what
+    the page asked beside where it wrote `<Corten />`, the two words it cleared and read on `main`
+    (two thread-locals before, 22 and 23 more), and 4 in `memcmp`, not traced to a caller; by
     `asset_url_cost`, a page that says `<Corten />` and writes 16 URLs from its markup, each made
-    where it is written, two runs a side with the test of `9a86217e19`: a stylesheet's 91.1
-    instructions a URL to 93.4, 2.3 more, the URL 8 bytes larger, and a script module's 70.6 to
-    86.1, 15.5 more, the note of its path; a loop of the app's own that writes one URL 100
-    times, a module's 108.6 to 141.6 (33.0 more) and a stylesheet's 129.3 to 147.3 (18.0 more),
-    and 16 different modules' URLs, each the first of its path, 123.9 to 235.3, 111.4 more, the
-    path kept in the render's list; the same page with no URL 16,185.6 to 16,334.6, as it makes
-    18 such URLs. The file's constant says whether it is a module (`40db385391`): against
+    where it is written: a stylesheet's 17,679.6 a page to 17,745.6, 66.0 more, 2.9 a URL past the
+    page's own 18.9, and a script module's 17,350.7 to 17,684.9, 334.2 more, 19.7 a URL, the first
+    keeping the module's path and each after it noting it; with the URL's prefix a thin reference
+    to its `String` (the URL a word smaller, at `a444d19843`), 17,816.6 and 17,756.0, 71 more a
+    page each; a loop of the app's own that writes one URL 100 times, a module's 106.9
+    instructions a URL to 143.1 (36.2 more) and a stylesheet's 126.5 to 143.5 (17.0 more), and 16
+    different modules' URLs, each the first of its path, 124.4 to 245.2, 120.8 more, the path kept
+    in the render's list; the same page with no URL written, which makes 17 such URLs, 16,221.7
+    to 16,220.7. The file's constant says whether it is a module (`40db385391`): against
     `84a62e7b0b` on the same base, which asked each URL's path, the loop's module URL 148.7 to
     141.6, its stylesheet URL 158.3 to 147.3 and a first module URL 250.9 to 235.3. What a
-    stylesheet's URL still pays in the loop is the loop's code around the note, not the note: at
-    `299b1cfe9f` with no note at all, 131.4, 2.1 over `main`; with the note after the write,
-    149.3; out of line behind a test of a field, 145.2; with the path apart from the note,
-    146.2); measured (callgrind as above, at `9eed1188d8` against `19d2882733`: a kept page
+    stylesheet's URL still pays in the loop is the note, inlined into the loop's code though it
+    does nothing for a stylesheet: at `299b1cfe9f`, 147.3 with it and 131.4 with no note at all,
+    2.1 over `main`; with the note after the write, 149.3; out of line behind a test of a field,
+    145.2; with the path apart from the note, 146.2); measured (callgrind as above, at `9eed1188d8` against `19d2882733`: a kept page
     14,833 to 14,552, where the kept path does no less work, so the drop is code layout and reads
     as unchanged; by the request-cost probe on a kept connection, `page` 28,508 to 28,525,
     `page-public` 33,340 to 33,355, `page-browser` 206,177 to 206,215, `text` 14,753 to 14,754
@@ -15335,17 +15347,18 @@ rules something out.
     in each and the same growth of live allocator bytes idle, 31,978,400 over 5,000
     connections, in three runs a side); measured (card-market's `render_cost` of the item page,
     which writes `req.asset` URLs on a page that says `<Corten />`, release, ten alternating runs
-    a side on one CPU, at `299b1cfe9f` against `c5158b9719`, with a fixture of the 12 demo items
+    a side on one CPU, at `0809da59fb` against `c5158b9719`, with a fixture of the 12 demo items
     repeated to 500: rendering `<main>` 0.6 us in every run of both, the whole document 2.3 us
-    median (2.3 to 2.5) before and 2.35 us (2.3 to 2.4) after, and a navigation's 2.2 us (2.2 to
-    2.3) in both, differences smaller than a run's spread, which the tool's 0.1 us cannot
-    resolve); measured (`size_of` on x86-64, at `9eed1188d8` against
-    `19d2882733`: the thread-local a page's render writes at its start and takes at its end 16
-    to 16, a second of one byte, an asset's URL 32 to 40 (at `299b1cfe9f` against `c5158b9719`,
-    40 against 32, and a file's constant 32 to 40, which carries whether it is a module; two
-    thread-locals, the module paths a page wrote and the last of them), a module's tags 56
-    to 88, `Assets` 352 to 408 and the app's shared state 448 to 472, the last three one each per
-    app and per module); measured (startup's walk back along the imports, release, a generated graph of
+    median (2.3 to 2.4) before and 2.3 us in every run after, a navigation's 2.2 us in every run
+    of both, and the document with Brotli 1,482 bytes before and 1,483 after, differences no
+    larger than a run's spread, which the tool's 0.1 us cannot resolve); measured (`size_of` on x86-64, at `9eed1188d8` against
+    `19d2882733`, a module's tags 56 to 88, `Assets` 352 to 408 and the app's shared state 448 to
+    472, the three one each per app and per module; and at `0809da59fb` against `c5158b9719`, by
+    a test that holds them to it, a file's constant 32 to 32 (four words, its owner a thin
+    reference) and an asset's URL 32 to 40; by their types, the thread-local a page's render
+    clears at its start and reads at its end 16 to 16, the byte of what it asked folded into it,
+    and two new thread-locals, the module paths a page wrote and the last of them, 32 and 16
+    bytes); measured (startup's walk back along the imports, release, a generated graph of
     2,000 modules of which 1,169 need the whole runtime: 1.00 to 1.04 ms in three runs);
     measured (card-market in release, 20 alternating starts a side, at `87f8507229` against
     `ae102c7b3a` merged with `main`: spawn to first answer, median 5.91 ms (5.48 to 10.51) before
@@ -15362,28 +15375,29 @@ rules something out.
     runs nothing and its `keep()` gives the page's state, as does the handlers build an inline
     script imports before or after the whole one; a page with a form that says `<Corten />`
     sends a form a script submits as a patch in the same turn; a call the handlers runtime has no
-    export for says to format the module's URL in the view; in Chromium, Firefox and WebKit, on
-    `9a86217e19`, and the dev smoke's warnings of a hand-over and of a `<corten-live>` a
-    script draws there); measured (a router test, on `0b77ebe5ec` and against `223a1735a0`:
-    a document whose body formats a module's URL before its markup and a page component that
+    export for says to write the module's URL with `req.asset` in the page's markup; in Chromium,
+    Firefox and WebKit, on `0809da59fb`, and the dev smoke's warnings of a hand-over and of a
+    `<corten-live>` a script draws there); measured (a router test, on `0b77ebe5ec` and against
+    `223a1735a0`: a document whose body formats a module's URL before its markup and a page component that
     gives its layout one as a prop get the whole runtime, and with a module that needs only the
     handlers build keep it; on `223a1735a0`, which set the bit as the document's markup started,
     both got the handlers runtime); value (fewer bytes for the pages that need fewer features,
-    Values 1, for about 23 instructions on each rendered page that does not say so, a tenth of a
-    percent, and 22 on the default error page: the byte the render clears and reads; 15 for each
-    URL of a script module of its own its markup writes again, the note of its path, and 111 the
-    first time it writes each module's URL, the path kept, with no lookup either way; 2 for a
+    Values 1, for about 19 instructions on each rendered page that does not say so, under a tenth
+    of a percent, and 17 on the default error page, most of it the choice of the runtime's URL and
+    scripts' directory as the head's tags are written; about 20 a URL when the markup writes a
+    module's URL 16 times, the first keeping its path and the rest noting it, and 121 the first
+    time a page writes each module's URL in a loop, with no lookup either way; 3 for a
     stylesheet's or an image's URL in markup, which notes nothing; in a loop that writes one URL
-    many times, 33 a module's URL and 18 another file's, the loop's code around the note).
+    many times, 36 a module's URL and 17 another file's, the note inlined into the loop).
 
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-16 at `299b1cfe9f` (`main` merged), sizes, `router_cost`,
-    `asset_url_cost`, `render_cost` and the `size_of` of a file's URL and constant, and at
-    `9a86217e19` the markup cases and the smoke tests; 2026-12-15 at `0b77ebe5ec`, the router
-    tests; 2026-12-15 at `9eed1188d8`, the request-cost probe and the other `size_of` figures;
+    Last checked: 2026-12-16 at `0809da59fb`, `router_cost`, `asset_url_cost`, `render_cost`, the
+    `size_of` of a file's URL and constant and the smoke tests, and at `a444d19843` the sizes;
+    2026-12-16 at `299b1cfe9f`, the loop variants of the note; 2026-12-15 at `0b77ebe5ec`, the
+    router tests; 2026-12-15 at `9eed1188d8`, the request-cost probe and the other `size_of` figures;
     2026-12-15 at `099b9047a1`, the import walk; 2026-12-15 at `87f8507229`, startup, memory and
     the jsfb entry.
 
