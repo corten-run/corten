@@ -1,0 +1,2 @@
+functions in both: 4005; names defined more than once in a binary, left out of the shift and the order: 32; moved by exactly the pad: 5 (not asked: link order shuffled with seed 3946812805); at their unpadded address modulo their step: 4005 (297 in input sections aligned to less than 16 bytes); neighbours kept: 5 of 3903; only in the placement: corten_layout_pad
+JSON {"ok":true,"why":[],"pad":31408,"second":false,"shuffle":3946812805,"step":4005,"coarse":297,"functions":4005,"repeated":32,"exact":5,"neighbours":3903,"neighboursKept":5,"onlyA":0,"onlyB":["corten_layout_pad"]}

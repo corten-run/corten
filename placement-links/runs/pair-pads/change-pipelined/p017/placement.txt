@@ -1,0 +1,10 @@
+comparison change-pipelined placement 17 workload pipelined
+A base-p36160 ce13919f61653b1db36f0b87ca7da0ee50332bf56ed6a2adbc0ffbf2e59812c2
+B head-p36160 567e64e866988bbb5fb6eed6dfba39d627fd7c425ea7d21e52eaa4f440044984
+run sealed-v1-6122a503-3354-4f10-a672-391258bd00c5
+plan 1eaf40bb1e6e59abd96d613b483d8d6a25b6626e6bac6c8e7da33c62a4f9b79a
+seq 19
+started 2026-12-16T05:32:19Z
+answers sha256 22ceaa6181b723bdc36209f14511abbe1c6c6f0f9c8cb16b7f6e0afdc474812f
+counts sha256 1ea6abe593ccf1e03ef5da9f0d058417506a255aca28eaa595693e4dfb86efb4
+ended 2026-12-16T05:33:07Z

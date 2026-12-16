@@ -1,0 +1,3 @@
+answers: same
+turns: multiworker: handoff sha256 adc6ae5fa96d38b85e2a21ffc2cbb724ed3ba6f7d96154fd81670165311edeed
+multiworker: done, /root/work/mw-plan-spin275/results/verify/head-p15888/counts-multiworker.csv

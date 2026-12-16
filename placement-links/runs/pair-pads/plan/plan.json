@@ -1,0 +1,61 @@
+{
+  "plan": 1,
+  "name": "links-demo-3360-pads",
+  "base": "5d34fe2454a75fec70c128c0aae851b39c25b1e9",
+  "head": "cd869d77e328f179440ea92fd0ade6e454a9eba0",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "pipelined",
+      "declared": "GET /api/json in batches of 16 written together on each of 64 kept connections, to one per-core worker on one server CPU: #3360's pipelined workload and pair. A demonstration of the placement kit, not #3360's official reading. The current kit's pipeline class (pads alone), for its time and spread on the same host. Reads the +2% margin only.",
+      "request": {
+        "path": "/api/json",
+        "headers": [],
+        "batch": 16
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline",
+      "seed": 2026121604,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+turns: pipelined: handoff sha256 a5e01aa9a46b74aadcab55d1118d2938106e055fbcc301085255a07fd6fe6e7c

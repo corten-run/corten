@@ -1,0 +1,10 @@
+comparison change-multiworker placement 50 workload multiworker
+A base-p32528 e52c3e072b6e2469da9fd871b27f3bad92b7a7c875a20a02d594debe0db57de9
+B head-p32528 cf06e0f1d4691b1757a9c2f2e4e12447394aae44a978d31cc2bac2304b54306d
+run sealed-v1-5db6aacd-fa7c-4120-8cc7-fe4671819ef5
+plan 4b00f94d65a3b109e95d62e12d6d0045416a0aebf7e91e38c04f630248931412
+seq 66
+started 2026-12-16T05:12:51Z
+answers sha256 2571ef8c685d67931f6461ac7b101f6974b3bee0db3f6a5e9ae1cb01dde83cdf
+counts sha256 efefaf7a5f982ee84507afdeb5b507ccf95bdadb97ce82be1a6586b576f73cde
+ended 2026-12-16T05:13:40Z

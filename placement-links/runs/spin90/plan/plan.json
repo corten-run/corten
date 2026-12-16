@@ -1,0 +1,61 @@
+{
+  "plan": 1,
+  "name": "links-control-spin90",
+  "base": "5d34fe2454a75fec70c128c0aae851b39c25b1e9",
+  "head": "64bb5a02216b3a03a213b431cf5379c85c2265da",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /api/json, one request at a time on each of 64 kept connections, to one app shared by two per-core workers: the multiworker workload of #3360's plan. A positive control of the placement kit, not a pull request's reading: head is base with 90 dependent multiply-rotate steps on every planned read, sized from the spin165 run's counts (about 3.3 cycles a step on 29,679 cycles a request) to cost about +1% of this GET's cycles (crates/corten/src/h1/head.rs, Written::planned). Ordinary class, link order shuffled. Reads the +2% margin only.",
+      "request": {
+        "path": "/api/json",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121606,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

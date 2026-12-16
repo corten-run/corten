@@ -1,0 +1,6 @@
+ALLOCATOR jemalloc
+ALLOCATOR jemalloc
+ALLOCATOR jemalloc
+ALLOCATOR jemalloc
+ALLOCATOR jemalloc
+ALLOCATOR jemalloc

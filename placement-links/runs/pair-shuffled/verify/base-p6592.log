@@ -1,0 +1,3 @@
+answers: same
+turns: pipelined: handoff sha256 30ef55635a97523bc81c29497a4bf922ee2512b45ad71fd889b04fc586965fe4
+pipelined: done, /root/work/pl-plan/results/verify/base-p6592/counts-pipelined.csv

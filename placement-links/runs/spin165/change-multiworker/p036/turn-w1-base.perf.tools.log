@@ -1,0 +1,3 @@
+a053ea5fad0d93d6d7d55dc7605aada5c5c499b612d88f627913ed0912e40807 w1 base
+{"cpus":"2,3","workers":[{"tid":"69997","start":"144652","ticks":0,"served":0},{"tid":"70000","start":"144652","ticks":0,"served":0}]}
+{"cpus":"2,3","workers":[{"tid":"69997","start":"144652","ticks":298,"served":334000},{"tid":"70000","start":"144652","ticks":286,"served":300039}]}

@@ -1,0 +1,10 @@
+comparison aa-multiworker placement 31 workload multiworker
+A base-p1504 1874b22bfeee3fb7a38dc2c058682c9c7608e0b1df095c0ee104fb9914bd0a75
+B base-p20528 f0901ff662c67860b5e4dcbaf3048aacec95a7cb86bc4e8e108c0aa05bb7ae00
+run sealed-v1-c4d7a725-c48c-4bb8-9704-0eabf00c6a44
+plan 4fab4d040c1846dd8ca0448dd4bf5d242381fd1ff66f38c7047d80bcfd7876ba
+seq 64
+started 2026-12-16T06:03:41Z
+answers sha256 06ea564feb84d3371206b8e93c6579b786a4c558436d96d6b7d88b42746a3c96
+counts sha256 37a1429b13d2be851f6b264c10e18acac3ab3d2badd3c8d63c72cac54fa3c910
+ended 2026-12-16T06:04:31Z

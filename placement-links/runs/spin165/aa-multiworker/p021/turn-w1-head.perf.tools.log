@@ -1,0 +1,3 @@
+bca1b0e40f0af814b7093216353f73a7d676b8a0615fa5b36c11ca5a873e1a8e w1 head
+{"cpus":"2,3","workers":[{"tid":"101796","start":"255734","ticks":0,"served":0},{"tid":"101798","start":"255734","ticks":0,"served":0}]}
+{"cpus":"2,3","workers":[{"tid":"101796","start":"255734","ticks":297,"served":347201},{"tid":"101798","start":"255734","ticks":278,"served":287183}]}

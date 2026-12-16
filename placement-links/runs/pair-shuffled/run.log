@@ -1,0 +1,360 @@
+answers: same
+turns: pipelined: handoff sha256 053ab4c326e729f7b8b6b377991bc6da809bfef7a7eab20509211abb6e52884e
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p053/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 5742e0337efe7552cfdd70eb0c3a869678beec352c90139b112a36266aa6c5c5
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p053/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0caa31d6be384899fa3c7f699c349bdf62892b63ce1068d325b6b71982b8f58a
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p034/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 cb608cb4092a8706be24f9568eaeffc68f531db262d5f1daf067fe75acc8dbb9
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p034/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 ba1a86a5484279fca49efdfd517dff12ef1ae12ea3407572ff549b3fd9c40b31
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p037/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 73679ea478ed11448b80c37df25ee228a215324c005005adb8abc2c9b7b28b62
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p037/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 05546b8f37c0fa561538bc26548fb9d1f9c4725f2fc188f731648b9118865934
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p031/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 9bdd281fd62f32ea29df2bbf283f20bbc35e92bfac008fe589fca2247ca28972
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p031/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3594fb521c50bf67f015b2d729a7b32189fe9f46c6566e592d7383a3825b8b5b
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p044/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 255228b63c16cd6f5b40bfdeef3d9166e7530a55af6e8b19d1fd945c4482c003
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p044/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 2180e1a512dcc7afeeb602e057c6a364ee559242b64984ed79b350677e89bf24
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p048/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0821b79d97094c53fedf8d488d3ac1673d390b82368b440bacd48457ba7b8393
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p048/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 67a4df565cc22e8b927c297355280f38690e300390d179b84c9afde7c75543a6
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p036/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 99cb4869dff70d500c3c4e4e0ed947942f4bda552f1ea8191066ec559138448a
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p036/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 fe09f50960616e62577d0643322a272dea49c5b9d88f99285fedf1ad12b2d98e
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p046/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 63d9856798a9b2904091f8a3ddaa0b8608dbcf4d48bef2670e79b0131066087c
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p046/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 32eb0552b063f673ad630b4327d448cd1ddb9f8f545930304ec518a16155f122
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p030/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 a84f2991e5636f7636f87dffdd143639a148ffced1707f000defe82ad399a5f5
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p030/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 838bd479b5fd0d325a679ffa8a90d126026bf895513ced4604be47fa210ba4c3
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p003/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 6b6300439979a42bdd443d20cdcb01ab54264c2dac7a19b08ccc2c314041d963
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p003/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 d7ccf8f8f745d8254f63974ffd828ec5b27b732bdcbc6ff093ae7caf5dbd7897
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p011/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 195f0c5297fd40cf2374442fa5c992e573f577c38667f7368c0be311b6229236
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p011/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 59b79238310b5594015d1ac44ff6b6ed95b21a9a3b3da1bbab430faaabe629f0
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p041/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 7f802845a5aba8969a78290bba4764d57ffc84087957d309c55f54d567a15aaf
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p041/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 2b4f7f6ce484b1e7015e02de9a8fb82e2eaf7a0a719c70d16a56d36379f24033
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p004/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f4442e0e9d16f8f2439ed442fae9fd4fb95d01f36b573f8225418cc4cf1d6a25
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p004/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 4be5c8f52e8705f9343341b3d2bc1e98a00fe33625974d10c851dddc9c3dc17e
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p020/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 b3ba9521a5a6a696c8bf3578b7e9bfc4c0cc6fdb419de67f87327ce670b3e396
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p020/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 4790c5d5853d9ba5763e9006aee1ccd7d495685207ce7a5f7adf925065d9129d
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p056/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 a66536a37cbdfa85376859bddbcf0ff4d739686329c718cef288d9aeb08528df
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p056/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e1dbfcb7be14ed454dbbb5be19def12d2f2e125cceebc65b9d7ddb6ad595ab51
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p039/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 45532ab40277ae7285afee917e0f6548773f1ac262d40561a7c72b5ee6d6c4a7
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p039/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 4d36f8b0a4fbe68963e1dc051ed9d4acb6de7f528f631ef8e0d73aa3a578b980
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p042/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 d7a67cfbcb42aa6e41ec49ef6aeb1c8a5da41fee73aa38c9c17cd0ba8c17fe26
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p042/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 065158cb7c7cdcc35b10ded0910db7917fe9b3ea68685f9b8a240c13ce797655
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p023/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 06770cd32af35f7aae017033b349e87ab86a008557062ec3533f0c890ee91839
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p023/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 b4283bcbdddf0877975e7905055b645f66cbaad7612c6f5eec4f3e2794c3baa0
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p047/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e5269bcb0b2ad4d72ee687f959ec20316f0c1ecaff274733e21bd7bd0606e295
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p047/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 ef6e9ce0377c3a32cb14739c1181ea9bbef5c714ba34357c51cb55b8c0b7121b
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p040/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 43251e37d7d6611b620e6d8f2acab9da8bca77415601db75ee6cfb3618f35664
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p040/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 bd2091ca1b637c7e22f022296b424eb498694107afe54a8a97f0a888524f807d
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p013/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 b7695fe34a820b4bf9751b7b6d48c091b92048cbdd96cc6b450de20840297145
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p013/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 1c886e8582545a396262a4072657df95516ffff002b87d88632a050c5751cc14
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p049/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 d5161f1ade0968aab27906975d5de020455b0d75f67c5e5cc3f209180364600f
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p049/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 eeffa0f4af4efd7c0f641cc681de5e46c76f305d663845a0d5e5841fe61ec253
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p007/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3b2e341201cf0bc02b97c98875525b139b4098fe6a717e71a4abbbfc4519c233
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p007/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0d2bdec83108a2bae7d30959a0149fa4a6c8ea5a7231c494af35e38476a31b6d
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p015/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 7111ad8c1c59b3c82ff76abbf3cbcd7967ca604f46b8f7451b892e2293bb6360
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p015/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 aae1db3f98c178d60e06a0bd01c43308173ee2b7ba3a5f37b410cc27b6685859
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p059/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 a1e1e999aed980c4b424661ec53ade877a23c0252c6f2c4612ad0cf8e0b9c345
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p059/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 9248f766c01d9fbc39585fbc94b42fd9316d0e024f1c7632615a567e0f144954
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p008/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 11f8c2a98747a06d60c911069b65a62ec25a60338c1f3c7a85bf160af183db53
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p008/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 15e008c7bdb92c0ab1325b215629028e8cfef5921beed60ca89bdc9b8fcfc944
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p055/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e74ea4e90012e054fdbb4d67c630dd90d6e6bfd868aa2de80e53826e5886a927
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p055/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 6c6a3b1e5c60d2ae0e03f320fea034c9b0aef26cde6943a911451d5b5d8c342a
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p054/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e228cc42af3daec8ba5d201aa633852074b99c530497aaba36f8b559f78d8a94
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p054/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 edafa96f96b76798cb6e19bf7413eb9abb4830624a46538ca481a7fc248c2b6b
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p017/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 de2538d7fd3a02e1b88d4deecc852f6ab2b6cb16906901237d86b0dd469d8892
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p017/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 7510ac9f6b1617f63cdf28585c904e6d5ec00a4689c1258de74744ba5dc4a263
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p009/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 733c45b13b71eea7adb47514c8e850a53a426e4deb5f1fec318123bdb4a91b26
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p009/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 6137699b9a57d1a158241353308f049cf22f8e5cda0dde4379b7e96c63da4a42
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p019/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f422690ae04776ad56c09c805bc07da933ee27fda4aecb99704ddf76f9a4d076
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p019/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 64dbc26eca88e3cd2be3d277307bc3e59668866fe4cf55a6eb8f9603720135a3
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p043/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 8418ed93e1e447afa0b44ce1a202ac022e75c1ac463b78c540ab39acd92ae492
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p043/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 8fc446a2fadd6be42ead05b7b064170f0d90db4a1bed49bbba156c610495114c
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p005/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 9311c2dcfb9ec9d56f3d7615149704d46bbcc2e983d6429d01e6375c5e7ed3cf
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p005/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 5c2476373ca33f0077299f07dc5cb5621c22e34b6ab3210d5e02f782ce559fee
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p035/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3685f5afb55b2a64cb5fa85ab10244dc696809c6a9db27dc7292957f208237a5
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p035/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 fa5fba194ca1390704f12b70f36772f707bb810e7dbe3d44555fd741ada200f1
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p022/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f1ad8c053690795d85cacf550aaadb6b84325e55fcbe9cee203a442995b82afa
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p022/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e704646d72746fa5235eb6070bfda9dc84bd86f7e0c85192aa4efdd08b327e7c
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p027/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 c171a51c2d365a6599723dfcfbf612d2270512f3be5df87f84be64fac9763d04
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p027/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 c53e9f70d9b1b0b4e9094ac46ed8b75830af758034f6ccf0e05bc3f2d4ad92c4
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p033/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 81d4139df9d250a2293b858fdbd7b29852e40151e5868779b73c8d8a0371bcca
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p033/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 1589a6b4fbb200f55354791508992b78c45f66fc1317c46dc49f0404adcba598
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p016/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 4d7efc90dba2bf86e6090a878b6746d4e6938b948b53b3b586dd6c1e3f89065a
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p016/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 8c79fea45b05118a35ffdbebdff6df392098af3060f5f9e1a6b46e4afdf2050a
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p052/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f49a064d15a92bf3697e6a1156397d0d7c721bde74372958bd255119098d51b3
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p052/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e4c4bd14fd852864c930c8ff19bbba1465f88ef9643370069b19b2cfb544a912
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p026/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 91ae75699872e88421815494a9c6c53a7eca4f2dedc3076b168bdaf62b6097d2
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p026/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 5cadbcdd460cc2d337841472a385475294ac135155f82dfc267dcd183ac8cdd1
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p002/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 16a40c4ba267d4c26259af2dd01219967763efe46510bca47e4e8112fad10857
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p002/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 e853c2ae6308ed027232330432de98ffc3f10f68f33724f7a4b09f4da2862168
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p058/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 86fa282b1fe2f017197892780a4945d9af61ed4de79f7c5c9dac4c2bdf4a064c
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p058/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 32ae234b27abf42c3cda9aaa6bfc5e4959543d19f2a9c1ff87ab3b2984a5ac6a
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p060/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 b30184146bf9292be20d031503010b07fe12ff86c3e4c728485765c3729e815a
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p060/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 1c3798d4233a016ea476feec1a095529e41ff3c37ab813d28446f84ace67f46b
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p057/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 5253e5e9d733dc66f16ef48fa76da6be8dda2a57832b95c55a03a8072deba490
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p057/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 aa8d65bfbf73d0ae9806ba65f64e99046ac050de6703a1830386b65fb537fb56
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p051/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3cbbfb94eb73c490861f8779b869893e968c3f3d5b17bb6722fd6f65d72eb6de
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p051/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0000a8bb48ad7606b7943896616dce69ea6f16fe294d517cccbdbc77659a45ed
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p045/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 ec0fb5ac63be27cc813a22721d0a5149b631bc67b60ce7646562848aa3297c11
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p045/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 abc1240520b24ed9479ff8aff81e2a94215faaf3fc4b0e6018248f5692026c23
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p025/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 078cbebb4af1385dac3f79d662d2a9a8a19a3f1461a0a032812a223aa7c7fb3b
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p025/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f0ee85023b321b0464876e56f239eb109e38345d519e547b6cc508305862bb69
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p006/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 bd91bb0dfc0a4fcd1e6e542510b8cc7939f365fc34678f21e8bc746aabe9a838
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p006/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 87369c107e5af67f37e3c105499ac9a6f444cf5ec702cc3bd40dbce3ccd98f90
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p038/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 8fbcaf177c9c57e896cca9667fd466e6930b0c7f3148e645a4b912dbb810ded0
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p038/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 5b2d5a31d988fd0c7bfa18474b8f1ed730292d38d04384fc90e6d59ad4135a52
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p012/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 c4569bbbc010fa18435c9a230da860b1c16eb20071c2ee38f85f72b5d7ea40d7
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p012/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 ece6398ec8b5398fc5e2b0a31345c6e0728c7e797716deb61c6b5072825068ff
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p014/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f9064daaa51fb4e651045b096ad7aa15953c41bebc2b2b2e3ae926c7960cc270
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p014/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 a94fcb6f4acec61f17d49768d5556e49eff81c546b1c59e3e2f6ab17c331c40a
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p010/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 4e61891e11d2d8ba1d31e140df2320abecf9c426b42e7a40c3170b3cba05a032
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p010/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 83bed0bdc79934fef8f4f00048e8e91bc8029f4635244599377b2ee9a9feab88
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p001/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 13428b4c1e6ed49e19885071c5a19c3f572262d188a7d175fffa67421fede8ea
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p001/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 93b51134684f553844505fd9080c54602387ad6c3316dd4bbd9281f6e13ca8d4
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p024/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 11b2ce8d0fcf034b65cb72acc96e25ca40005e04be14fc91e287cd5883e8467a
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p024/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3ef2a1b36f43fe608e7367f7220ae0b1908b1c2c31423662d55a97285db15ee4
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p028/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 8efe1a010e69670dd6bcd30b99d719cee52fad5ba377d10c693f26909d85b031
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p028/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 adc1a22d5c9b9c9f313b35e9e11e772084411404c0c9868c1ae1fedb51a05800
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p029/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 39bb1ddebe73eb4452577d19a6178202e8417f13ca7c30ab3aad178fc85c6e11
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p029/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0f6a17f0fdd17b52f8a15ec21d238d74d600d70af2dc3a826fac8e6af42da2d5
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p021/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 3078c0df3ec7d6be89f50b3eadd066ce95039feb2a9b13900456fbe0809f5400
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p021/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 d0b7b0e63ea13a4ed89ed24e6c120852fef2a3cb76aabe6af0682d68a7e67e06
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p050/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 ef87fcd48ff867bdc1ec8e9bbd7425f6ee977481771bb5598132cc3fc2ef4e3f
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p050/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 f3bd05653aecbf98010984c2691d30f34cc098b2a9ba98547dc55de4427f03f9
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p032/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 349ea380db69b022a45fc3a9f1107490d6203a9a7007cae88d5d3a8989fdf4f3
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p032/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 1d2d6a2790dc141bcd5c49c4cd30069470909c685890f8a056e57b3415f17a5e
+pipelined: done, /root/work/pl-plan/results/change-pipelined/p018/counts-pipelined.csv
+answers: same
+turns: pipelined: handoff sha256 0bb67d52e375dbb0faaaee7a3d11b83f430cb0ec7dbf587dc66ce8b71159cfd4
+pipelined: done, /root/work/pl-plan/results/aa-pipelined/p018/counts-pipelined.csv

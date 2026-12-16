@@ -1,0 +1,3 @@
+db760c0e546d3699257f1e5e3ddf1fd799bc24350cdbd01d01a5e8bd62443f06 w1 base
+{"cpus":"2,3","workers":[{"tid":"252981","start":"697806","ticks":0,"served":0},{"tid":"252984","start":"697807","ticks":0,"served":0}]}
+{"cpus":"2,3","workers":[{"tid":"252981","start":"697806","ticks":260,"served":264780},{"tid":"252984","start":"697807","ticks":278,"served":318299}]}

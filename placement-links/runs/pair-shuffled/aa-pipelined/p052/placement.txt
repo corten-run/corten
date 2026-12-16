@@ -1,0 +1,10 @@
+comparison aa-pipelined placement 52 workload pipelined
+A base-p12976 543bbf9aca4e3bfd33e83845a43c332d7ba110f3fa8316153180f226dda94dd9
+B base-p16256 fb6edb4521c47a6ae3588e2c5c0a5882a04ebd39b28300a8cfdb1c4312c473f0
+run sealed-v1-171ea28c-4b8c-4d0b-a83a-ee7776605f85
+plan fb7a3785f8c6634067c47bb7820fb331b11141c9b3edd53ad026df34280f0955
+seq 77
+started 2026-12-16T04:37:41Z
+answers sha256 8c79fea45b05118a35ffdbebdff6df392098af3060f5f9e1a6b46e4afdf2050a
+counts sha256 76b32c871ede0cb29db730c5f26bacf50e7655fff5a30ae9cc90bb22710eada5
+ended 2026-12-16T04:38:28Z

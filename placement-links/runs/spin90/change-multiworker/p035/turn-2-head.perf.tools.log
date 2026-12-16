@@ -1,0 +1,3 @@
+e4095416f07952e5e5e700c4e41c45294c2bfaf6b8c5359921a1339d9b906fc8 2 head
+{"cpus":"2,3","workers":[{"tid":"263296","start":"734898","ticks":0,"served":0},{"tid":"263298","start":"734898","ticks":0,"served":0}]}
+{"cpus":"2,3","workers":[{"tid":"263296","start":"734898","ticks":296,"served":343010},{"tid":"263298","start":"734898","ticks":279,"served":291612}]}

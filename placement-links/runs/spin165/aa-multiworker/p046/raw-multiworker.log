@@ -1,0 +1,160 @@
+## pair w1 base
+# started on Wed Dec 16 04:44:05 2026
+
+4373294323,,cycles:u,5767401913,100.00,,
+14396032724,,cycles:k,5767401913,100.00,,
+5368855564,,instructions:u,5767401913,100.00,1.23,insn per cycle
+551992170,,L1-icache-load-misses,5767401913,100.00,,
+Running 3s test @ http://127.0.0.1:18081/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   211.91us  282.19us   4.57ms   98.72%
+    Req/Sec   106.10k     7.27k  108.77k    96.67%
+  633249 requests in 3.03s, 186.61MB read
+Requests/sec: 209273.34
+Transfer/sec:     61.67MB
+RESULT 633249 0 0 0 0 0
+## pair w1 head
+# started on Wed Dec 16 04:44:10 2026
+
+4500308536,,cycles:u,5841987184,100.00,,
+14526742994,,cycles:k,5841987184,100.00,,
+5424167942,,instructions:u,5841987184,100.00,1.21,insn per cycle
+557409755,,L1-icache-load-misses,5841987184,100.00,,
+Running 3s test @ http://127.0.0.1:18082/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   205.34us   74.87us 567.00us   56.04%
+    Req/Sec   108.10k     1.34k  109.84k    73.33%
+  645355 requests in 3.02s, 190.18MB read
+Requests/sec: 214032.62
+Transfer/sec:     63.07MB
+RESULT 645355 0 0 0 0 0
+## pair 1 base
+# started on Wed Dec 16 04:44:15 2026
+
+4283574647,,cycles:u,5803952790,100.00,,
+14487210641,,cycles:k,5803952790,100.00,,
+5408548212,,instructions:u,5803952790,100.00,1.26,insn per cycle
+571248055,,L1-icache-load-misses,5803952790,100.00,,
+Running 3s test @ http://127.0.0.1:18081/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   184.29us   71.92us   1.42ms   65.92%
+    Req/Sec   106.87k     0.99k  108.24k    73.33%
+  637876 requests in 3.04s, 187.97MB read
+Requests/sec: 210160.22
+Transfer/sec:     61.93MB
+RESULT 637876 0 0 0 0 0
+## pair 1 head
+# started on Wed Dec 16 04:44:20 2026
+
+4002919504,,cycles:u,5332824690,100.00,,
+13247204409,,cycles:k,5332824690,100.00,,
+4887107102,,instructions:u,5332824690,100.00,1.22,insn per cycle
+505705763,,L1-icache-load-misses,5332824690,100.00,,
+Running 3s test @ http://127.0.0.1:18082/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   389.35us  732.69us   8.47ms   93.35%
+    Req/Sec    97.09k    21.60k  108.54k    83.33%
+  579618 requests in 3.02s, 170.80MB read
+Requests/sec: 191996.74
+Transfer/sec:     56.58MB
+RESULT 579618 0 0 0 0 0
+## pair 2 head
+# started on Wed Dec 16 04:44:25 2026
+
+4171865000,,cycles:u,5585716244,100.00,,
+13847499815,,cycles:k,5585716244,100.00,,
+5182599322,,instructions:u,5585716244,100.00,1.24,insn per cycle
+517929858,,L1-icache-load-misses,5585716244,100.00,,
+Running 3s test @ http://127.0.0.1:18082/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   277.13us  513.48us   8.42ms   96.81%
+    Req/Sec   102.90k    14.34k  109.33k    93.33%
+  613743 requests in 3.02s, 180.86MB read
+Requests/sec: 203239.75
+Transfer/sec:     59.89MB
+RESULT 613743 0 0 0 0 0
+## pair 2 base
+# started on Wed Dec 16 04:44:29 2026
+
+4535533510,,cycles:u,5939767501,100.00,,
+14702267035,,cycles:k,5939767501,100.00,,
+5361862071,,instructions:u,5939767501,100.00,1.18,insn per cycle
+613587206,,L1-icache-load-misses,5939767501,100.00,,
+Running 3s test @ http://127.0.0.1:18081/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   251.64us    1.06ms  27.78ms   99.57%
+    Req/Sec   104.32k    11.30k  108.06k    93.44%
+  633221 requests in 3.10s, 186.60MB read
+Requests/sec: 204228.54
+Transfer/sec:     60.18MB
+RESULT 633221 0 0 0 0 0
+## pair 3 base
+# started on Wed Dec 16 04:44:34 2026
+
+4541774395,,cycles:u,5861490791,100.00,,
+14601226215,,cycles:k,5861490791,100.00,,
+5396530905,,instructions:u,5861490791,100.00,1.19,insn per cycle
+614362151,,L1-icache-load-misses,5861490791,100.00,,
+Running 3s test @ http://127.0.0.1:18081/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   191.37us   72.83us 568.00us   60.90%
+    Req/Sec   107.18k     1.92k  109.03k    91.67%
+  639629 requests in 3.02s, 188.49MB read
+Requests/sec: 211511.79
+Transfer/sec:     62.33MB
+RESULT 639629 0 0 0 0 0
+## pair 3 head
+# started on Wed Dec 16 04:44:39 2026
+
+4446232907,,cycles:u,5918651149,100.00,,
+14616059074,,cycles:k,5918651149,100.00,,
+5434958888,,instructions:u,5918651149,100.00,1.22,insn per cycle
+562438254,,L1-icache-load-misses,5918651149,100.00,,
+Running 3s test @ http://127.0.0.1:18082/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   242.99us    1.04ms  27.45ms   99.58%
+    Req/Sec   105.45k     8.16k  109.02k    95.08%
+  639464 requests in 3.10s, 188.44MB read
+Requests/sec: 206289.16
+Transfer/sec:     60.79MB
+RESULT 639464 0 0 0 0 0
+## pair 4 head
+# started on Wed Dec 16 04:44:44 2026
+
+4373762769,,cycles:u,5821646721,100.00,,
+14306378107,,cycles:k,5821646721,100.00,,
+5333229121,,instructions:u,5821646721,100.00,1.22,insn per cycle
+542098251,,L1-icache-load-misses,5821646721,100.00,,
+Running 3s test @ http://127.0.0.1:18082/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   190.14us  114.02us   4.24ms   95.71%
+    Req/Sec   105.32k     5.64k  110.07k    91.67%
+  627725 requests in 3.02s, 184.98MB read
+Requests/sec: 207619.05
+Transfer/sec:     61.18MB
+RESULT 627725 0 0 0 0 0
+## pair 4 base
+# started on Wed Dec 16 04:44:49 2026
+
+4222853402,,cycles:u,5747868810,100.00,,
+14199992502,,cycles:k,5747868810,100.00,,
+5325804595,,instructions:u,5747868810,100.00,1.26,insn per cycle
+579542779,,L1-icache-load-misses,5747868810,100.00,,
+Running 3s test @ http://127.0.0.1:18081/api/json
+  2 threads and 64 connections
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   209.57us  254.73us   8.33ms   99.72%
+    Req/Sec   105.95k     2.59k  108.54k    78.33%
+  632494 requests in 3.02s, 186.39MB read
+Requests/sec: 209770.38
+Transfer/sec:     61.82MB
+RESULT 632494 0 0 0 0 0

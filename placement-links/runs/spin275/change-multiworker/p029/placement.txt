@@ -1,0 +1,10 @@
+comparison change-multiworker placement 29 workload multiworker
+A base-p16960 cbcf83592e8c01e09f3a7771309b99d5ec52f3a9ead0ea71b0c2d5c9ede37b13
+B head-p16960 1a43f9c6aa0602e0f2daf71e0d98b35a77b77b02a627c69068dab1fe9f26bc25
+run sealed-v1-5db6aacd-fa7c-4120-8cc7-fe4671819ef5
+plan 4b00f94d65a3b109e95d62e12d6d0045416a0aebf7e91e38c04f630248931412
+seq 31
+started 2026-12-16T04:44:39Z
+answers sha256 87bc90fc6ae0d366b45d66de0732344dba3a0da8cb7802bda47cf998cd5ba1c6
+counts sha256 ae824c90b7940583c061cfdc31181d7292f42bf1990d5b80a3d77dbebd8fc007
+ended 2026-12-16T04:45:28Z

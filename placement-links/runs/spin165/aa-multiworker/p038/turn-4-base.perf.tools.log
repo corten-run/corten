@@ -1,0 +1,3 @@
+1d515b1326ff3a53aa1818f740c5f265b72a79dd95af6361242ba97a21666f71 4 base
+{"cpus":"2,3","workers":[{"tid":"96992","start":"239515","ticks":0,"served":0},{"tid":"96995","start":"239516","ticks":0,"served":0}]}
+{"cpus":"2,3","workers":[{"tid":"96992","start":"239515","ticks":287,"served":314838},{"tid":"96995","start":"239516","ticks":288,"served":315902}]}

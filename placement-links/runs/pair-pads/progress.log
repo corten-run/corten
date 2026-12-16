@@ -1,0 +1,72 @@
+== run sealed-v1-6122a503-3354-4f10-a672-391258bd00c5: gated pipelined, plan 1eaf40bb1e6e59abd96d613b483d8d6a25b6626e6bac6c8e7da33c62a4f9b79a; verify start 05:15:32
+verify: 99 placements answer as their unpadded binary
+== turns start 05:18:03; 66 placements to run
+1 aa-pipelined p020 ok 05:18:51
+2 change-pipelined p020 ok 05:19:38
+3 change-pipelined p031 ok 05:20:25
+4 aa-pipelined p031 ok 05:21:13
+5 aa-pipelined p002 ok 05:22:01
+6 change-pipelined p002 ok 05:22:48
+7 change-pipelined p018 ok 05:23:36
+8 aa-pipelined p018 ok 05:24:24
+9 aa-pipelined p023 ok 05:25:12
+10 change-pipelined p023 ok 05:25:59
+11 change-pipelined p025 ok 05:26:46
+12 aa-pipelined p025 ok 05:27:34
+13 aa-pipelined p001 ok 05:28:22
+14 change-pipelined p001 ok 05:29:09
+15 change-pipelined p011 ok 05:29:56
+16 aa-pipelined p011 ok 05:30:44
+17 aa-pipelined p027 ok 05:31:31
+18 change-pipelined p027 ok 05:32:19
+19 change-pipelined p017 ok 05:33:07
+20 aa-pipelined p017 ok 05:33:54
+21 aa-pipelined p032 ok 05:34:42
+22 change-pipelined p032 ok 05:35:29
+23 change-pipelined p010 ok 05:36:17
+24 aa-pipelined p010 ok 05:37:04
+25 aa-pipelined p022 ok 05:37:52
+26 change-pipelined p022 ok 05:38:39
+27 change-pipelined p016 ok 05:39:27
+28 aa-pipelined p016 ok 05:40:14
+29 aa-pipelined p028 ok 05:41:02
+30 change-pipelined p028 ok 05:41:49
+31 change-pipelined p008 ok 05:42:37
+32 aa-pipelined p008 ok 05:43:24
+33 aa-pipelined p030 ok 05:44:12
+34 change-pipelined p030 ok 05:44:59
+35 change-pipelined p029 ok 05:45:47
+36 aa-pipelined p029 ok 05:46:34
+37 aa-pipelined p009 ok 05:47:22
+38 change-pipelined p009 ok 05:48:09
+39 change-pipelined p026 ok 05:48:57
+40 aa-pipelined p026 ok 05:49:44
+41 aa-pipelined p019 ok 05:50:32
+42 change-pipelined p019 ok 05:51:19
+43 change-pipelined p021 ok 05:52:07
+44 aa-pipelined p021 ok 05:52:54
+45 aa-pipelined p033 ok 05:53:42
+46 change-pipelined p033 ok 05:54:30
+47 change-pipelined p024 ok 05:55:18
+48 aa-pipelined p024 ok 05:56:05
+49 aa-pipelined p006 ok 05:56:52
+50 change-pipelined p006 ok 05:57:40
+51 change-pipelined p004 ok 05:58:27
+52 aa-pipelined p004 ok 05:59:15
+53 aa-pipelined p012 ok 06:00:03
+54 change-pipelined p012 ok 06:00:50
+55 change-pipelined p005 ok 06:01:38
+56 aa-pipelined p005 ok 06:02:25
+57 aa-pipelined p003 ok 06:03:13
+58 change-pipelined p003 ok 06:04:01
+59 change-pipelined p013 ok 06:04:48
+60 aa-pipelined p013 ok 06:05:35
+61 aa-pipelined p015 ok 06:06:23
+62 change-pipelined p015 ok 06:07:11
+63 change-pipelined p007 ok 06:07:58
+64 aa-pipelined p007 ok 06:08:46
+65 aa-pipelined p014 ok 06:09:33
+66 change-pipelined p014 ok 06:10:21
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

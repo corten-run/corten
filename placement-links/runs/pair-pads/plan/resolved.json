@@ -1,0 +1,567 @@
+{
+ "name": "links-demo-3360-pads",
+ "part": "gated",
+ "workload": "pipelined",
+ "dry": null,
+ "K": 33,
+ "declaredK": "pipeline",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026121604,
+ "rank": 22,
+ "lowerRank": 12,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    9,
+    8,
+    8,
+    8
+   ],
+   "pageQuarters": [
+    8,
+    8,
+    9,
+    8
+   ],
+   "pages": [
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    3
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    9,
+    8,
+    8,
+    8
+   ],
+   "pageQuarters": [
+    8,
+    7,
+    9,
+    9
+   ],
+   "pages": [
+    3,
+    3,
+    4,
+    3,
+    3,
+    4,
+    3,
+    3,
+    3,
+    4
+   ],
+   "min": 1440,
+   "max": 39424
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192
+  ],
+  "distinctDiffs": 33,
+  "diffQuarters": [
+   9,
+   8,
+   8,
+   8
+  ]
+ },
+ "fixedK": "pipeline",
+ "margin": 0.02,
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-pipelined",
+  "change-pipelined"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-pipelined",
+   "i": 20
+  },
+  {
+   "seq": 2,
+   "comparison": "change-pipelined",
+   "i": 20
+  },
+  {
+   "seq": 3,
+   "comparison": "change-pipelined",
+   "i": 31
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-pipelined",
+   "i": 31
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-pipelined",
+   "i": 2
+  },
+  {
+   "seq": 6,
+   "comparison": "change-pipelined",
+   "i": 2
+  },
+  {
+   "seq": 7,
+   "comparison": "change-pipelined",
+   "i": 18
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-pipelined",
+   "i": 18
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-pipelined",
+   "i": 23
+  },
+  {
+   "seq": 10,
+   "comparison": "change-pipelined",
+   "i": 23
+  },
+  {
+   "seq": 11,
+   "comparison": "change-pipelined",
+   "i": 25
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-pipelined",
+   "i": 25
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-pipelined",
+   "i": 1
+  },
+  {
+   "seq": 14,
+   "comparison": "change-pipelined",
+   "i": 1
+  },
+  {
+   "seq": 15,
+   "comparison": "change-pipelined",
+   "i": 11
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-pipelined",
+   "i": 11
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-pipelined",
+   "i": 27
+  },
+  {
+   "seq": 18,
+   "comparison": "change-pipelined",
+   "i": 27
+  },
+  {
+   "seq": 19,
+   "comparison": "change-pipelined",
+   "i": 17
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-pipelined",
+   "i": 17
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-pipelined",
+   "i": 32
+  },
+  {
+   "seq": 22,
+   "comparison": "change-pipelined",
+   "i": 32
+  },
+  {
+   "seq": 23,
+   "comparison": "change-pipelined",
+   "i": 10
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-pipelined",
+   "i": 10
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-pipelined",
+   "i": 22
+  },
+  {
+   "seq": 26,
+   "comparison": "change-pipelined",
+   "i": 22
+  },
+  {
+   "seq": 27,
+   "comparison": "change-pipelined",
+   "i": 16
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-pipelined",
+   "i": 16
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-pipelined",
+   "i": 28
+  },
+  {
+   "seq": 30,
+   "comparison": "change-pipelined",
+   "i": 28
+  },
+  {
+   "seq": 31,
+   "comparison": "change-pipelined",
+   "i": 8
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-pipelined",
+   "i": 8
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-pipelined",
+   "i": 30
+  },
+  {
+   "seq": 34,
+   "comparison": "change-pipelined",
+   "i": 30
+  },
+  {
+   "seq": 35,
+   "comparison": "change-pipelined",
+   "i": 29
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-pipelined",
+   "i": 29
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-pipelined",
+   "i": 9
+  },
+  {
+   "seq": 38,
+   "comparison": "change-pipelined",
+   "i": 9
+  },
+  {
+   "seq": 39,
+   "comparison": "change-pipelined",
+   "i": 26
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-pipelined",
+   "i": 26
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-pipelined",
+   "i": 19
+  },
+  {
+   "seq": 42,
+   "comparison": "change-pipelined",
+   "i": 19
+  },
+  {
+   "seq": 43,
+   "comparison": "change-pipelined",
+   "i": 21
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-pipelined",
+   "i": 21
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-pipelined",
+   "i": 33
+  },
+  {
+   "seq": 46,
+   "comparison": "change-pipelined",
+   "i": 33
+  },
+  {
+   "seq": 47,
+   "comparison": "change-pipelined",
+   "i": 24
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-pipelined",
+   "i": 24
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-pipelined",
+   "i": 6
+  },
+  {
+   "seq": 50,
+   "comparison": "change-pipelined",
+   "i": 6
+  },
+  {
+   "seq": 51,
+   "comparison": "change-pipelined",
+   "i": 4
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-pipelined",
+   "i": 4
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-pipelined",
+   "i": 12
+  },
+  {
+   "seq": 54,
+   "comparison": "change-pipelined",
+   "i": 12
+  },
+  {
+   "seq": 55,
+   "comparison": "change-pipelined",
+   "i": 5
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-pipelined",
+   "i": 5
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-pipelined",
+   "i": 3
+  },
+  {
+   "seq": 58,
+   "comparison": "change-pipelined",
+   "i": 3
+  },
+  {
+   "seq": 59,
+   "comparison": "change-pipelined",
+   "i": 13
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-pipelined",
+   "i": 13
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-pipelined",
+   "i": 15
+  },
+  {
+   "seq": 62,
+   "comparison": "change-pipelined",
+   "i": 15
+  },
+  {
+   "seq": 63,
+   "comparison": "change-pipelined",
+   "i": 7
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-pipelined",
+   "i": 7
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-pipelined",
+   "i": 14
+  },
+  {
+   "seq": 66,
+   "comparison": "change-pipelined",
+   "i": 14
+  }
+ ],
+ "base": "5d34fe2454a75fec70c128c0aae851b39c25b1e9",
+ "head": "cd869d77e328f179440ea92fd0ade6e454a9eba0",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /api/json in batches of 16 written together on each of 64 kept connections, to one per-core worker on one server CPU: #3360's pipelined workload and pair. A demonstration of the placement kit, not #3360's official reading. The current kit's pipeline class (pads alone), for its time and spread on the same host. Reads the +2% margin only.",
+ "plan": "1eaf40bb1e6e59abd96d613b483d8d6a25b6626e6bac6c8e7da33c62a4f9b79a",
+ "inputs": "f540839d8e46a4a3d3779350034901cab191e759b3b586289f13d84898ce6b41",
+ "sized": null,
+ "request": {
+  "path": "/api/json",
+  "headers": [],
+  "batch": 16
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}
