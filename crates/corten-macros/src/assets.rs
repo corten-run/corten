@@ -93,7 +93,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
         names.push((constant.clone(), url.clone()));
         let file = file.to_str().ok_or_else(|| (path.span(), format!("{}: the path is not UTF-8", file.display())))?;
         consts.extend(q(
-            "#[doc = __A0] pub const __A1: ::corten::assets::Asset = ::corten::assets::Asset::__embedded(<Self as ::corten::assets::Embed>::OWNER, __A2);",
+            "#[doc = __A0] pub const __A1: ::corten::assets::Asset = ::corten::assets::Asset::__embedded(&<Self as ::corten::assets::Embed>::OWNER, __A2);",
             &[
                 literal(&format!(" `{relative}/{url}`")),
                 TokenTree::Ident(proc_macro::Ident::new(&constant, path.span())).into(),

@@ -3028,8 +3028,8 @@ impl crate::assets::Embed for Modules {
     ];
 }
 
-const APP_JS: crate::assets::Asset = crate::assets::Asset::__embedded(<Modules as crate::assets::Embed>::OWNER, "app.js");
-const LIGHT_JS: crate::assets::Asset = crate::assets::Asset::__embedded(<Modules as crate::assets::Embed>::OWNER, "light.js");
+const APP_JS: crate::assets::Asset = crate::assets::Asset::__embedded(&<Modules as crate::assets::Embed>::OWNER, "app.js");
+const LIGHT_JS: crate::assets::Asset = crate::assets::Asset::__embedded(&<Modules as crate::assets::Embed>::OWNER, "light.js");
 
 fn own_module(req: &crate::Req, file: crate::assets::Asset) -> impl Render + '_ {
     html! {

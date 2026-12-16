@@ -115,7 +115,10 @@ pub trait Embed {
 /// `req.asset(file)` is its versioned URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Asset {
-    owner: &'static str,
+    /// The `embed!` struct's path ([`Embed::OWNER`]), by a thin reference to it, so the constant
+    /// is four words with the flag below. A release build reads it too: a PWA's file of another
+    /// directory is a startup panic in every build.
+    owner: &'static &'static str,
     path: &'static str,
     /// Whether it is a script module, by its extension ([`is_module`]): fixed as the constant is
     /// made, so writing the URL of any other file (a stylesheet, an image) notes nothing.
@@ -124,7 +127,7 @@ pub struct Asset {
 
 impl Asset {
     #[doc(hidden)]
-    pub const fn __embedded(owner: &'static str, path: &'static str) -> Self {
+    pub const fn __embedded(owner: &'static &'static str, path: &'static str) -> Self {
         Asset { owner, path, module: is_module(path) }
     }
 
@@ -139,25 +142,31 @@ impl Asset {
     }
 }
 
-/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`.
+/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`. Four
+/// words: the prefix by a thin reference, and the path, whose variant is what the page learns.
 #[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
-    prefix: &'a str,
+    prefix: &'a String,
     path: UrlPath<'a>,
 }
 
 /// An [`AssetUrl`]'s path, and what a page that writes it learns of whether it is a script module
-/// that needs the whole runtime ([`beyond_handlers`]).
+/// that needs the whole runtime ([`beyond_handlers`]). Each variant holds the path alone, so the
+/// variant is a byte beside it: `req.asset` copies a file's [`Asset::module`] into it, with no
+/// branch.
 #[derive(Clone, Copy)]
 enum UrlPath<'a> {
+    /// A file that notes nothing: one named in code that is no script module ([`Asset`] says so),
+    /// one found by a name from data (`find`) that is not a module needing the whole runtime, and
+    /// one no directory serves.
+    Plain(&'a str),
     /// A script module named in code (`req.asset(Static::APP_JS)`), not looked up: its path is
     /// noted as the page writes it, and looked up as the page ends only when it says
     /// `<Corten handlers />` ([`crate::page::wrote_module`]).
     Named(&'static str),
-    /// A file found by a name from data (`find`), whose lookup already said whether it is a module
-    /// that needs the whole runtime; or one that is not, as a file named in code that is no script
-    /// module ([`Asset`] says so) and a file no directory serves (false), which note nothing.
-    Found(&'a str, bool),
+    /// A file found by a name from data (`find`) whose lookup already said it is a module that
+    /// needs the whole runtime.
+    Whole(&'a str),
 }
 
 impl std::fmt::Debug for AssetUrl<'_> {
@@ -168,15 +177,15 @@ impl std::fmt::Debug for AssetUrl<'_> {
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
-    pub(crate) const fn unserved(path: &'a str) -> Self {
-        AssetUrl { prefix: "/", path: UrlPath::Found(path, false) }
+    pub(crate) fn unserved(path: &'a str) -> Self {
+        static ROOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "/".to_string());
+        AssetUrl { prefix: &ROOT, path: UrlPath::Plain(path) }
     }
 
     #[inline]
     fn path(&self) -> &'a str {
         match self.path {
-            UrlPath::Named(path) => path,
-            UrlPath::Found(path, _) => path,
+            UrlPath::Plain(path) | UrlPath::Named(path) | UrlPath::Whole(path) => path,
         }
     }
 
@@ -197,9 +206,9 @@ impl<'a> AssetUrl<'a> {
     #[inline]
     fn note_module(&self) {
         match self.path {
+            UrlPath::Plain(_) => {}
             UrlPath::Named(path) => crate::page::wrote_module(path),
-            UrlPath::Found(_, true) => crate::page::drew_whole(crate::page::Drew::Module),
-            _ => {}
+            UrlPath::Whole(_) => crate::page::drew_whole(crate::page::Drew::Module),
         }
     }
 }
@@ -701,7 +710,7 @@ impl Assets {
         let beyond = beyond_handlers(&sources);
         let mut handlers = Vec::new();
         for (url, body) in sources.iter_mut() {
-            if !(url.ends_with(".js") || url.ends_with(".mjs")) {
+            if !is_module(url) {
                 continue;
             }
             let depth = url.matches('/').count();
@@ -885,26 +894,27 @@ impl Assets {
     /// The URL of `file`. One of another app's directory is a bug, found in debug builds.
     pub fn asset(&self, file: Asset) -> AssetUrl<'_> {
         debug_assert!(
-            self.owner == Some(file.owner),
+            self.owner == Some(file.owner()),
             "corten: {} is a file of {}, and this app's static directory is {} (App::assets)",
             file.path,
-            file.owner,
+            file.owner(),
             self.owner.unwrap_or("none")
         );
-        let path = if file.module { UrlPath::Named(file.path) } else { UrlPath::Found(file.path, false) };
+        let path = if file.module { UrlPath::Named(file.path) } else { UrlPath::Plain(file.path) };
         AssetUrl { prefix: &self.prefix, path }
     }
 
     /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
-    /// for a module's path, as a page that says `<Corten handlers />` ends ([`AssetUrl`]).
+    /// for a module's path, as a page that says `<Corten handlers />` ends ([`AssetUrl`]), and only
+    /// a module is marked so ([`File::whole`]).
     pub(crate) fn needs_whole(&self, path: &str) -> bool {
-        is_module(path) && self.files.get(path).is_some_and(|file| file.whole)
+        self.files.get(path).is_some_and(|file| file.whole)
     }
 
     /// The URL of the file at `path` (`cards/item_1.svg`), a name from data, when there is one.
     pub fn find<'a>(&'a self, path: &'a str) -> Option<AssetUrl<'a>> {
         let file = self.files.get(path)?;
-        Some(AssetUrl { prefix: &self.prefix, path: UrlPath::Found(path, file.whole) })
+        Some(AssetUrl { prefix: &self.prefix, path: if file.whole { UrlPath::Whole(path) } else { UrlPath::Plain(path) } })
     }
 
     /// The URL for `path` (relative to the directory, like `style.css`), which must be there.
@@ -1934,7 +1944,6 @@ pub(crate) fn content_type(path: &str) -> &'static str {
 /// modules and their imports.
 fn beyond_handlers(sources: &[(String, Bytes)]) -> HashMap<String, Box<str>> {
     let served: std::collections::HashSet<&str> = sources.iter().map(|(url, _)| url.as_str()).collect();
-    let is_module = |url: &str| url.ends_with(".js") || url.ends_with(".mjs");
     // Each module with a reason of its own, and the modules that import each module.
     let mut own: Vec<(&str, String)> = Vec::new();
     let mut importers: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -2282,7 +2291,7 @@ mod tests {
         assert_eq!(why("again"), "imports all of corten (a namespace, a default or a dynamic import)");
         // A module of the directory's own: a page that writes its URL gets the whole runtime only
         // when the module needs it.
-        let whole = |path: &str| matches!(assets.find(path).map(|url| url.path), Some(UrlPath::Found(_, true)));
+        let whole = |path: &str| matches!(assets.find(path).map(|url| url.path), Some(UrlPath::Whole(_)));
         assert!(whole("shared/deep.js") && assets.needs_whole("shared/deep.js"));
         assert!(!whole("shared/plain.js") && !assets.needs_whole("shared/plain.js"));
         assert!(!whole("scripts/fits.js") && !assets.needs_whole("scripts/fits.js"));
@@ -2297,18 +2306,22 @@ mod tests {
     /// the URL of any other file (a stylesheet, an image) notes nothing.
     #[test]
     fn a_file_constant_knows_whether_it_is_a_script_module() {
-        const SCRIPT: Asset = Asset::__embedded("shop::Static", "app.js");
-        const MODULE: Asset = Asset::__embedded("shop::Static", "lib/x.mjs");
-        const STYLE: Asset = Asset::__embedded("shop::Static", "style.css");
-        const JSON: Asset = Asset::__embedded("shop::Static", "data.json");
-        const BARE: Asset = Asset::__embedded("shop::Static", "js");
+        const SCRIPT: Asset = Asset::__embedded(&"shop::Static", "app.js");
+        const MODULE: Asset = Asset::__embedded(&"shop::Static", "lib/x.mjs");
+        const STYLE: Asset = Asset::__embedded(&"shop::Static", "style.css");
+        const JSON: Asset = Asset::__embedded(&"shop::Static", "data.json");
+        const BARE: Asset = Asset::__embedded(&"shop::Static", "js");
         const { assert!(SCRIPT.module && MODULE.module) };
         const { assert!(!STYLE.module && !JSON.module && !BARE.module) };
         let files = vec![("app.js".to_string(), Bytes::from_static(b"")), ("style.css".to_string(), Bytes::from_static(b"a{}"))];
         let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
         assets.owner = Some("shop::Static");
         assert!(matches!(assets.asset(SCRIPT).path, UrlPath::Named("app.js")));
-        assert!(matches!(assets.asset(STYLE).path, UrlPath::Found("style.css", false)));
+        assert!(matches!(assets.asset(STYLE).path, UrlPath::Plain("style.css")));
+        // The constant and the URL are four words each: a thin reference to the owner (the
+        // prefix), a path and a flag (the variant).
+        assert_eq!(std::mem::size_of::<Asset>(), 4 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<AssetUrl<'_>>(), 4 * std::mem::size_of::<usize>());
         assert_eq!(assets.asset(STYLE).to_string(), format!("{}style.css", assets.prefix()));
     }
 
@@ -2801,7 +2814,7 @@ mod tests {
         assert_eq!(url, format!("{}cards/item-1.svg", assets.prefix()));
         assert!(assets.find("cards/item-2.svg").is_none());
         assets.owner = Some("shop::Static");
-        let file = Asset::__embedded("shop::Static", "cards/item-1.svg");
+        let file = Asset::__embedded(&"shop::Static", "cards/item-1.svg");
         assert_eq!(assets.asset(file).to_string(), url);
     }
 
@@ -2812,7 +2825,7 @@ mod tests {
         let files = vec![("style.css".to_string(), Bytes::from_static(b"a{}"))];
         let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
         assets.owner = Some("shop::Static");
-        let _ = assets.asset(Asset::__embedded("admin::Static", "style.css"));
+        let _ = assets.asset(Asset::__embedded(&"admin::Static", "style.css"));
     }
 
     #[test]

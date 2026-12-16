@@ -220,7 +220,7 @@ impl corten::assets::Embed for Modules {
 }
 
 const fn file(path: &'static str) -> corten::assets::Asset {
-    corten::assets::Asset::__embedded(<Modules as corten::assets::Embed>::OWNER, path)
+    corten::assets::Asset::__embedded(&<Modules as corten::assets::Embed>::OWNER, path)
 }
 
 const APP_JS: corten::assets::Asset = file("app.js");

@@ -896,8 +896,8 @@ self.addEventListener("fetch", (event) => {
 mod tests {
     use super::*;
 
-    const ICON: Asset = Asset::__embedded("shop::Static", "icons/192.png");
-    const PUSH: Asset = Asset::__embedded("shop::Static", "sw-push.js");
+    const ICON: Asset = Asset::__embedded(&"shop::Static", "icons/192.png");
+    const PUSH: Asset = Asset::__embedded(&"shop::Static", "sw-push.js");
 
     fn assets() -> Assets {
         let files = ["icons/192.png", "sw-push.js"].map(|f| (f.to_string(), bytes::Bytes::from_static(b"x"))).to_vec();
@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "of admin::Static, and the app's static directory is shop::Static")]
     fn another_apps_screenshot_panics_in_every_build() {
-        let other = Asset::__embedded("admin::Static", "icons/192.png");
+        let other = Asset::__embedded(&"admin::Static", "icons/192.png");
         let _ = Pwa::new(Manifest::new("A", "A").screenshot(Screenshot::new(other, "192x192"))).resolve(Some(&assets()));
     }
 
@@ -1043,7 +1043,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "of admin::Static, and the app's static directory is shop::Static")]
     fn another_apps_file_panics_in_every_build() {
-        let other = Asset::__embedded("admin::Static", "icons/192.png");
+        let other = Asset::__embedded(&"admin::Static", "icons/192.png");
         let _ = Pwa::new(Manifest::new("A", "A").icon(other, "192x192")).resolve(Some(&assets()));
     }
 
