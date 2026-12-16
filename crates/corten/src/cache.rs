@@ -471,6 +471,15 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         header::Entry::Occupied(entry) if typed.is_none() && entry.get() == PRIVATE && entry.iter().nth(1).is_none() => {
             (is_private, lines) = (true, 1);
         }
+        // Neither of the file policies names a restriction. Still check for personal
+        // answers below, and read every directive if middleware added another line.
+        header::Entry::Occupied(entry)
+            if typed.is_none()
+                && (entry.get() == "no-cache" || entry.get() == crate::assets::IMMUTABLE)
+                && entry.iter().nth(1).is_none() =>
+        {
+            lines = 1;
+        }
         header::Entry::Occupied(entry) => {
             if let Some(typed) =
                 typed.filter(|typed| typed.no_store && entry.get() == PRIVATE_NO_STORE && entry.iter().nth(1).is_none())
@@ -809,7 +818,12 @@ fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
     if caller && res.extensions().get::<Personal>().is_none() {
         res.extensions_mut().insert(Personal);
     }
+    drop_unshared_headers(res, drew_key);
     let kept_out = Typed::is_no_store(res);
+    restrict_private(res.headers_mut(), kept_out);
+}
+
+fn drop_unshared_headers(res: &mut Response, drew_key: bool) {
     let drew_key = drew_key || res.extensions().get::<Unrepeatable>().is_some();
     let headers = res.headers_mut();
     if drew_key {
@@ -817,7 +831,14 @@ fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
     } else {
         drop_cdn_caching(headers);
     }
-    restrict_private(headers, kept_out);
+}
+
+/// A late file refusal always gets our no-store policy. Apply it once: no middleware
+/// runs between this write and removing the CDN headers and any keyed validators.
+pub(crate) fn settle_precondition_failed(res: &mut Response) {
+    Cache::no_store().apply(res);
+    res.extensions_mut().insert(Unshared);
+    drop_unshared_headers(res, false);
 }
 
 /// Marks and settles a refused write's answer, which goes out without [`settle`], as `settle` does
@@ -1282,7 +1303,14 @@ pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
         restrict(headers, PRIVATE_NEVER);
         return;
     }
-    let entry = headers.entry(header::CACHE_CONTROL);
+    let mut entry = headers.entry(header::CACHE_CONTROL);
+    // A refused file's lone revalidation line has neither opt-out.
+    if let header::Entry::Occupied(e) = &mut entry {
+        if e.get() == "no-cache" && e.iter().nth(1).is_none() {
+            *e.get_mut() = PRIVATE;
+            return;
+        }
+    }
     let no_store = matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
     restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
@@ -1299,6 +1327,10 @@ fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): 
         }
         header::Entry::Occupied(mut entry) => {
             if entry.get() == ordinary && entry.iter().nth(1).is_none() {
+                return;
+            }
+            if entry.get() == "no-cache" && entry.iter().nth(1).is_none() {
+                *entry.get_mut() = ordinary;
                 return;
             }
             let policy = if no_transform(entry.iter()) { opted_out } else { ordinary };
@@ -1440,6 +1472,10 @@ mod tests {
             (&[][..], true, "private, no-store"),
             (&["public, no-transform", "note=\"NO-STORE\""], false, "private, no-store, no-transform"),
             (&["public", "max-age=60"], false, "private, no-cache"),
+            (&["no-cache"], false, "private, no-cache"),
+            (&["no-cache"], true, "private, no-store"),
+            (&["no-cache", "no-transform, no-store"], false, "private, no-store, no-transform"),
+            (&["private, no-store", "no-transform"], true, "private, no-store, no-transform"),
         ] {
             let mut headers = HeaderMap::new();
             for &line in lines {
@@ -1625,6 +1661,35 @@ mod tests {
         }
         settle(&mut res, seen, "/x", true);
         res.headers()[header::CACHE_CONTROL].to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn unmarked_file_policies_do_not_share_personal_or_keyed_answers() {
+        for policy in [HeaderValue::from_static("no-cache"), crate::assets::IMMUTABLE] {
+            for (request, cookie, keyed) in [
+                (seen(), true, false),
+                (Seen { nonce: true, ..seen() }, false, false),
+                (Seen { caller: true, ..seen() }, false, false),
+                (seen(), false, true),
+            ] {
+                let mut res = "x".into_response();
+                res.headers_mut().insert(header::CACHE_CONTROL, policy.clone());
+                for name in CDN_CACHING {
+                    res.headers_mut().insert(name, HeaderValue::from_static("public"));
+                }
+                if cookie {
+                    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
+                }
+                if keyed {
+                    res.extensions_mut().insert(Unrepeatable);
+                }
+                settle(&mut res, request, "/x", true);
+                assert_eq!(res.headers().get_all(header::CACHE_CONTROL).iter().collect::<Vec<_>>(), ["private, no-cache"]);
+                for name in CDN_CACHING {
+                    assert!(!res.headers().contains_key(name), "{name} survived {policy:?}");
+                }
+            }
+        }
     }
 
     /// An answer at a URL that names it keeps its year with a request's cookies, but not with a

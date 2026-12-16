@@ -2076,7 +2076,7 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        static SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
         *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
@@ -2096,17 +2096,22 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
-        if let Some(origin) = origin {
-            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
-                return true;
+        // Only an explicitly allowed origin can override the browser's site classification.
+        // `none`: the user started it (typed URL, bookmark); no other site can cause it.
+        let site = |this: &mut Self| this.site().map(|v| matches!(v.as_bytes(), b"same-origin" | b"none"));
+        if allowed.is_empty() {
+            if let Some(permits) = site(self) {
+                return permits;
             }
         }
-        match self.site().map(HeaderValue::as_bytes) {
-            // `none`: the user started it (typed URL, bookmark); no other site can cause it.
-            Some(b"same-origin" | b"none") => return true,
-            Some(_) => return false,
-            None => {}
+        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if !allowed.is_empty() {
+            if origin.is_some_and(|o| allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(o))) {
+                return true;
+            }
+            if let Some(permits) = site(self) {
+                return permits;
+            }
         }
         match origin {
             None => true,
@@ -4302,6 +4307,11 @@ mod tests {
         assert!(origin.site.is_none() && origin.host.is_none());
         assert!(!origin.permits(&[], false, &http::Uri::default()));
         assert!(origin.site.is_some() && origin.host.is_none());
+
+        let mut origin = Origin::new(&request);
+        assert!(!origin.permits(&[], false, &http::Uri::default()));
+        assert!(origin.value.is_none() && origin.host.is_none());
+        assert!(origin.permits(&allowed, false, &http::Uri::default()));
 
         let request = headers(&[("origin", "http://localhost"), ("host", "localhost")]);
         let mut origin = Origin::new(&request);

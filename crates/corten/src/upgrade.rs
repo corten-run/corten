@@ -118,7 +118,13 @@ pub(crate) fn asks(parts: &Parts) -> bool {
 }
 
 fn connection_upgrades(headers: &HeaderMap) -> bool {
-    headers.get_all(header::CONNECTION).iter().any(|value| crate::h1::head::has_token(value, "upgrade"))
+    let upgrades =
+        |value: &HeaderValue| value.as_bytes().eq_ignore_ascii_case(b"upgrade") || crate::h1::head::has_token(value, "upgrade");
+    if headers.len() == headers.keys_len() {
+        headers.get(header::CONNECTION).is_some_and(upgrades)
+    } else {
+        headers.get_all(header::CONNECTION).iter().any(upgrades)
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
@@ -511,12 +517,10 @@ enum Selection {
 
 impl Selection {
     fn from_headers(headers: &HeaderMap) -> Self {
-        let lines = headers.get_all(header::UPGRADE);
-        let mut values = lines.iter();
-        if values.next().is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) && values.next().is_none() {
+        if single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) {
             Self::WebSocket
         } else {
-            Self::Lines(lines.iter().cloned().collect())
+            Self::Lines(headers.get_all(header::UPGRADE).iter().cloned().collect())
         }
     }
 
@@ -763,7 +767,11 @@ impl<W, H: Default> Offer<W, H> {
     }
 }
 
+#[inline]
 fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+    if headers.len() == headers.keys_len() {
+        return headers.get(name);
+    }
     let mut values = headers.get_all(name).iter();
     let first = values.next()?;
     values.next().is_none().then_some(first)
@@ -1119,6 +1127,20 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Switched<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_switch_field_can_have_repeated_neighbors_but_not_another_line() {
+        let mut headers = HeaderMap::new();
+        let version = HeaderValue::from_static("13");
+        headers.insert(header::SEC_WEBSOCKET_VERSION, version.clone());
+        assert_eq!(single_header(&headers, header::SEC_WEBSOCKET_VERSION), Some(&version));
+        headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        headers.append(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+        assert!(connection_upgrades(&headers));
+        assert_eq!(single_header(&headers, header::SEC_WEBSOCKET_VERSION), Some(&version));
+        headers.append(header::SEC_WEBSOCKET_VERSION, version);
+        assert_eq!(single_header(&headers, header::SEC_WEBSOCKET_VERSION), None);
+    }
 
     #[test]
     fn refuse_switch_replaces_the_entire_response_head() {

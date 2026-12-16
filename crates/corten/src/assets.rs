@@ -1392,18 +1392,32 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     *res.body_mut() = crate::http::Body::empty();
     let headers = res.headers_mut();
     headers.remove(header::CONTENT_TYPE);
-    headers.remove(header::CONTENT_LENGTH);
-    // A coding selected by compress::finish already proves that neither is present.
-    if !encoded {
-        headers.remove(header::CONTENT_ENCODING);
-        headers.remove(header::CONTENT_RANGE);
+    // Ordinary files have none of these. Check a small map once before doing up to
+    // five separate lookups. Keep the removal order for fields added by middleware.
+    if headers.keys_len() > crate::response::APP_HEADERS
+        || headers.keys().any(|name| {
+            matches!(
+                *name,
+                header::CONTENT_LENGTH
+                    | header::CONTENT_ENCODING
+                    | header::CONTENT_RANGE
+                    | header::ACCEPT_RANGES
+                    | header::TRANSFER_ENCODING
+            )
+        })
+    {
+        headers.remove(header::CONTENT_LENGTH);
+        if !encoded {
+            headers.remove(header::CONTENT_ENCODING);
+            headers.remove(header::CONTENT_RANGE);
+        }
+        headers.remove(header::ACCEPT_RANGES);
+        if refused {
+            headers.remove(header::TRANSFER_ENCODING);
+        }
     }
-    headers.remove(header::ACCEPT_RANGES);
     if refused {
-        // The refusal does not send the app's body, so it cannot use that body's transfer coding.
-        headers.remove(header::TRANSFER_ENCODING);
-        crate::cache::Cache::no_store().apply(res);
-        crate::cache::settle_refused(res);
+        crate::cache::settle_precondition_failed(res);
         res.extensions_mut().insert(crate::page::AsIs);
     }
     true
@@ -1450,10 +1464,27 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
     // Range describes representation bytes, not bytes already transfer-coded by middleware.
     // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || crate::http::transfer_coded(headers)
-    {
+    // Look for all four names together on an ordinary response. Middleware can
+    // supply a length or a bare chunked coding; remove those only on the paths below.
+    let mut length = false;
+    let mut transfer = false;
+    if headers.keys_len() <= crate::response::APP_HEADERS {
+        for name in headers.keys() {
+            match *name {
+                header::CONTENT_ENCODING | header::CONTENT_RANGE => return false,
+                header::CONTENT_LENGTH => length = true,
+                header::TRANSFER_ENCODING => transfer = true,
+                _ => {}
+            }
+        }
+    } else {
+        if headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE) {
+            return false;
+        }
+        length = true;
+        transfer = true;
+    }
+    if transfer && crate::http::transfer_coded(headers) {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };
@@ -1471,7 +1502,9 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
                 *body = crate::http::Body::from(bytes);
             }
             let headers = res.headers_mut();
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.insert(header::CONTENT_RANGE, at);
         }
         Err(()) => {
@@ -1479,9 +1512,13 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             *res.body_mut() = crate::http::Body::empty();
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_TYPE);
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.remove(header::ETAG);
-            headers.remove(header::TRANSFER_ENCODING);
+            if transfer {
+                headers.remove(header::TRANSFER_ENCODING);
+            }
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
@@ -2161,6 +2198,104 @@ mod tests {
             assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
             assert_eq!(res.headers()[header::ETAG], expected);
             assert_eq!(res.headers()[header::ETAG].is_sensitive(), already_weak);
+        }
+    }
+
+    #[test]
+    fn late_ranges_keep_the_same_middleware_headers_in_small_and_large_maps() {
+        for extra in [0, crate::response::APP_HEADERS] {
+            for (range, coding, status) in [
+                ("bytes=1-2", "chunked", StatusCode::PARTIAL_CONTENT),
+                ("bytes=4-", "chunked", StatusCode::RANGE_NOT_SATISFIABLE),
+                ("bytes=1-2", "chunked", StatusCode::PRECONDITION_FAILED),
+                ("bytes=1-2", "gzip, chunked", StatusCode::OK),
+            ] {
+                let mut res = "body".into_response();
+                let headers = res.headers_mut();
+                let tag = etag(42, None);
+                headers.insert(header::ETAG, tag.clone());
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("4"));
+                headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static(coding));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                headers.insert("cdn-cache-control", HeaderValue::from_static("public"));
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-field-{n}").as_bytes()).unwrap();
+                    headers.insert(name, HeaderValue::from_static("kept"));
+                }
+                let refused = status == StatusCode::PRECONDITION_FAILED;
+                let answer = if refused {
+                    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    headers.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/8"));
+                    ConditionalAnswer::Whole
+                } else {
+                    ConditionalAnswer::Range(HeaderValue::from_static(range))
+                };
+                assert_eq!(headers.keys_len() > crate::response::APP_HEADERS, extra != 0);
+                let mut expected = headers.clone();
+                let condition = PendingMatch { strong: refused.then_some(FileMatch::Miss), answer, etag: tag };
+                assert_eq!(finish_match(&condition, &mut res, false), status != StatusCode::OK);
+                assert_eq!(res.status(), status);
+                if status != StatusCode::OK {
+                    expected.remove(header::CONTENT_LENGTH);
+                }
+                if status == StatusCode::PARTIAL_CONTENT {
+                    expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 1-2/4"));
+                } else if refused || status == StatusCode::RANGE_NOT_SATISFIABLE {
+                    expected.remove(header::CONTENT_TYPE);
+                    expected.remove(header::TRANSFER_ENCODING);
+                    expected.remove("cdn-cache-control");
+                    if refused {
+                        expected.remove(header::CONTENT_ENCODING);
+                        expected.remove(header::CONTENT_RANGE);
+                        expected.remove(header::ACCEPT_RANGES);
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+                    } else {
+                        expected.remove(header::ETAG);
+                        expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes */4"));
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                    }
+                }
+                assert_eq!(res.headers(), &expected, "{status}, {extra} extra fields");
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_412_keeps_the_same_fields_and_cache_restrictions() {
+        for extra in [0, 1, 20] {
+            let tag = etag(42, None);
+            let make = || {
+                let mut res = "body".into_response();
+                let headers = res.headers_mut();
+                headers.insert(header::ETAG, tag.clone());
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                headers.insert("cdn-cache-control", HeaderValue::from_static("public"));
+                if extra > 0 {
+                    headers.append(header::CACHE_CONTROL, HeaderValue::from_static("public, no-transform"));
+                    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("4"));
+                    headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+                    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                }
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-field-{n}").as_bytes()).unwrap();
+                    headers.insert(name, HeaderValue::from_static("kept"));
+                }
+                res
+            };
+            let mut before = make();
+            for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ACCEPT_RANGES, header::TRANSFER_ENCODING] {
+                before.headers_mut().remove(name);
+            }
+            crate::cache::Cache::no_store().apply(&mut before);
+            crate::cache::settle_refused(&mut before);
+            let mut res = make();
+            let condition = PendingMatch { strong: Some(FileMatch::Miss), answer: ConditionalAnswer::Whole, etag: tag };
+            assert!(finish_match(&condition, &mut res, false));
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(res.headers().iter().collect::<Vec<_>>(), before.headers().iter().collect::<Vec<_>>());
+            assert!(crate::cache::Typed::is_no_store(&res));
+            assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
         }
     }
 
