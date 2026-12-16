@@ -66,7 +66,7 @@ const ALONE = !HANDOVER && !FIRST && !globalThis.customElements?.get("corten-liv
 /** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
 const OWN = {};
 if (ALONE) SHARED[RUNNING] = Object.freeze({ exports: OWN });
-else if (!HANDOVER) console.warn("corten: another runtime runs this page (a deploy changed it), so this one hands its calls to that one");
+else if (!HANDOVER) console.warn("corten: another runtime runs this page; this one starts nothing");
 
 /**
  * The first runtime's export `name`, which this one's hands a call to: read when called, so the
@@ -74,12 +74,12 @@ else if (!HANDOVER) console.warn("corten: another runtime runs this page (a depl
  * @param {string} name
  */
 function first(name) {
-  const slot = SHARED[RUNNING];
-  // Handed over and not yet loaded: the whole runtime fills the slot as it starts. Only the
-  // handlers build hands over, so the whole build leaves the message out.
-  if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: the page is still loading the whole runtime`);
-  const to = slot?.exports[name];
-  if (to === undefined) throw new Error(`corten: the runtime this page runs has no ${name} (another version); reload the page`);
+  // Handed over (the handlers build only): the slot is null until the whole runtime it loads fills
+  // it, so it is read when called. Otherwise the slot as this runtime found it.
+  const slot = HANDOVER ? SHARED[RUNNING] : FIRST;
+  if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: this page is handed over to the whole runtime, which is still loading`);
+  const to = slot?.exports?.[name];
+  if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime; reload the page`);
   return to;
 }
 
@@ -3921,34 +3921,23 @@ if (FULL && ALONE) {
  * whole runtime's once it loads.
  * @type {Promise<undefined>}
  */
-export const ready = ALONE ? Promise.all(loading.values()).then(() => undefined) : HANDOVER ? handOver() : handedReady();
+export const ready = ALONE
+  ? Promise.all(loading.values()).then(() => undefined)
+  : HANDOVER
+    ? import(WHOLE).then(
+        () => /** @type {Promise<undefined>} */ (first("ready")),
+        (error) => {
+          console.error("corten: the whole runtime this page needs did not load, so its handlers do not run", error);
+          throw error;
+        },
+      )
+    : new Promise((resolve) => resolve(/** @type {Promise<undefined>} */ (first("ready"))));
 // The handlers build's own exports alone, so the build leaves the rest out.
 if (ALONE) Object.freeze(Object.assign(OWN, FULL ? { keep, patchRoots, subscribe, patch, ready } : { keep, ready }));
+// With nothing to hand to, or a whole runtime that did not load, it rejects, which only an `await`
+// of it reports.
+else ready.catch(() => {});
 
-/**
- * Loads the whole runtime the handlers build hands the page to, and its `ready`. A failed load is
- * reported in the console, as nothing runs the page without it, and `ready` rejects with it.
- * @returns {Promise<undefined>}
- */
-function handOver() {
-  const loaded = import(WHOLE).then(handedReady, (error) => {
-    console.error("corten: the whole runtime this page needs did not load, so its handlers do not run", error);
-    throw error;
-  });
-  loaded.catch(() => {});
-  return loaded;
-}
-
-/** The first runtime's `ready`, or, with none to hand to, a rejection only an `await` reports. */
-function handedReady() {
-  try {
-    return Promise.resolve(/** @type {Promise<undefined>} */ (first("ready")));
-  } catch (error) {
-    const refused = Promise.reject(error);
-    refused.catch(() => {});
-    return refused;
-  }
-}
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
 if (ALONE) try {
