@@ -1711,17 +1711,79 @@ fn executable_hash() -> Option<u64> {
     hash_executable(file, len)
 }
 
-pub(crate) fn hash_executable(mut reader: impl std::io::Read, mut remaining: u64) -> Option<u64> {
-    let mut bytes = [0; 16 * 1024];
-    let mut hash = std::hash::DefaultHasher::new();
-    // Give the hasher identical writes even when the OS returns short reads.
-    while remaining != 0 {
+/// How much of the executable [`hash_executable`] reads at a time: a whole number of
+/// XXH64 stripes. Of 16 KiB to 1 MiB, 64 KiB read and hashed an 8 MB image fastest.
+pub(crate) const EXECUTABLE_READ: usize = 64 * 1024;
+
+const P1: u64 = 0x9E37_79B1_85EB_CA87;
+const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
+const P3: u64 = 0x1656_67B1_9E37_79F9;
+const P4: u64 = 0x85EB_CA77_C2B2_AE63;
+const P5: u64 = 0x27D4_EB2F_1656_67C5;
+
+/// XXH64 with seed 0 of the `len` bytes `reader` gives, or `None` if it cannot give them all.
+///
+/// The key only has to tell builds apart and agree across replicas, not resist a chosen
+/// collision. SipHash made this about a millisecond of every start
+/// ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370));
+/// XXH64 is a few lines, so
+/// it adds no dependency, and its four independent lanes hash over three times as fast.
+pub(crate) fn hash_executable(mut reader: impl std::io::Read, len: u64) -> Option<u64> {
+    let mut bytes = vec![0; usize::try_from(len).map_or(EXECUTABLE_READ, |len| len.min(EXECUTABLE_READ))];
+    let mut lanes = [P1.wrapping_add(P2), P2, 0, P1.wrapping_neg()];
+    let mut remaining = len;
+    loop {
+        // Every read but the last fills the buffer, a whole number of stripes, so the
+        // digest is the same however the OS splits the reads.
         let n = remaining.min(bytes.len() as u64) as usize;
-        reader.read_exact(&mut bytes[..n]).ok()?;
-        hash.write(&bytes[..n]);
+        let chunk = &mut bytes[..n];
+        reader.read_exact(chunk).ok()?;
         remaining -= n as u64;
+        let (stripes, tail) = chunk.as_chunks::<32>();
+        for stripe in stripes {
+            for (lane, word) in lanes.iter_mut().zip(stripe.as_chunks::<8>().0) {
+                *lane = xxh64_round(*lane, u64::from_le_bytes(*word));
+            }
+        }
+        if remaining == 0 {
+            return Some(xxh64_finish(lanes, len, tail));
+        }
     }
-    Some(hash.finish())
+}
+
+fn xxh64_round(lane: u64, word: u64) -> u64 {
+    lane.wrapping_add(word.wrapping_mul(P2)).rotate_left(31).wrapping_mul(P1)
+}
+
+fn xxh64_finish(lanes: [u64; 4], len: u64, tail: &[u8]) -> u64 {
+    let mut hash = if len >= 32 {
+        let [a, b, c, d] = lanes;
+        let mut hash =
+            a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
+        for lane in lanes {
+            hash = (hash ^ xxh64_round(0, lane)).wrapping_mul(P1).wrapping_add(P4);
+        }
+        hash
+    } else {
+        P5
+    };
+    hash = hash.wrapping_add(len);
+    let (words, mut rest) = tail.as_chunks::<8>();
+    for word in words {
+        hash = (hash ^ xxh64_round(0, u64::from_le_bytes(*word))).rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+    }
+    if let Some((four, after)) = rest.split_first_chunk::<4>() {
+        hash = (hash ^ u64::from(u32::from_le_bytes(*four)).wrapping_mul(P1)).rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
+        rest = after;
+    }
+    for &byte in rest {
+        hash = (hash ^ u64::from(byte).wrapping_mul(P5)).rotate_left(11).wrapping_mul(P1);
+    }
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(P2);
+    hash ^= hash >> 29;
+    hash = hash.wrapping_mul(P3);
+    hash ^ (hash >> 32)
 }
 
 impl Shared {

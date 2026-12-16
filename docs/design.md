@@ -575,6 +575,10 @@ rules something out.
    document's key. A navigation still skips the retained markup.
 
    Hash the executable once at the first `App` and mix it into the existing key base.
+   The hash is XXH64, written out in `page.rs` rather than taken as a dependency: the key
+   must tell builds apart and agree across replicas, not resist a chosen collision, and
+   SipHash over the whole image cost over a millisecond of every start
+   ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)).
    Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
    `current_exe()` before then can make the old process hash the new file. If reading
    fails, warn once and keep the original key. Rust-only releases then cannot invalidate
@@ -590,13 +594,19 @@ rules something out.
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
    into a full load; neither asset versions nor a document location identifies Rust markup
-   in a called component); value (one way to change the document, Values 5).
+   in a called component); measured (reading and hashing the 8.2 MB Localized Marketplace
+   release binary at startup on Linux, 60 alternating starts each: 1.385 ms median with
+   SipHash in 16 KiB reads, 0.577 ms with XXH64 in 64 KiB reads; first 200 after exec 0.795 ms
+   sooner over 160 alternating pairs, 95% interval 0.733 to 0.843 ms, on a shared host);
+   value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
    cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-12-14, repeated document expansions and different child types on
+   Last checked: 2026-12-16, the executable read and hash and Marketplace's cold start,
+   `5a474df879` against `5d34fe2454`;
+   2026-12-14, repeated document expansions and different child types on
    Rust 1.89.0 and 1.100.1;
    2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
    2026-10-25, the eight rendering runs recorded at `80c4493b`.
