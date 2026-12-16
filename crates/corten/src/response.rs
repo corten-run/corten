@@ -287,6 +287,17 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
     }
 }
 
+/// Corten's typed answers put the type first. If a layer changed the order or
+/// repeated a field, let the map select the first value as usual.
+#[inline]
+pub(crate) fn content_type(headers: &HeaderMap) -> Option<&HeaderValue> {
+    match headers.iter().next() {
+        None => None,
+        Some((name, value)) if name == header::CONTENT_TYPE && headers.len() == headers.keys_len() => Some(value),
+        _ => headers.get(header::CONTENT_TYPE),
+    }
+}
+
 /// `body` as a response with `content_type`.
 #[inline]
 pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
@@ -649,6 +660,21 @@ tuples!(T1, T2, T3, T4, T5, T6, T7, T8);
 mod tests {
     use super::*;
     use http::header::LOCATION;
+
+    #[test]
+    fn the_response_type_is_the_maps_first_value() {
+        for before in [false, true] {
+            let mut headers = HeaderMap::new();
+            if before {
+                headers.insert(LOCATION, HeaderValue::from_static("/"));
+            }
+            assert_eq!(content_type(&headers), None);
+            for kind in ["text/html", "application/json"] {
+                headers.append(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                assert_eq!(content_type(&headers), headers.get(header::CONTENT_TYPE));
+            }
+        }
+    }
 
     #[test]
     fn a_status_with_parts_sets_the_status_and_the_headers() {

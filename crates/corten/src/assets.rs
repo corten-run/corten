@@ -1566,7 +1566,7 @@ fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) ->
         return None;
     }
     // Read both names together on short requests. Keep first-line semantics for repeats.
-    if headers.len() <= crate::response::COMPACT_HEADERS && headers.len() == headers.keys_len() {
+    if headers.keys_len() <= crate::response::COMPACT_HEADERS && headers.len() == headers.keys_len() {
         let mut range = None;
         for (name, value) in headers {
             match *name {
@@ -2570,8 +2570,6 @@ mod tests {
         assert_eq!(content_type("captions/en.vtt"), "text/vtt; charset=utf-8");
     }
 
-    /// One range of bytes, as RFC 9110 writes it; a range past the end is unsatisfiable, and what
-    /// is not one range of bytes is ignored, so the whole body is sent.
     #[test]
     fn range_selection_uses_the_first_line_of_each_name_in_either_order() {
         let tag = HeaderValue::from_static("\"current\"");
@@ -2600,6 +2598,8 @@ mod tests {
         }
     }
 
+    /// One range of bytes, as RFC 9110 writes it; a range past the end is unsatisfiable, and what
+    /// is not one range of bytes is ignored, so the whole body is sent.
     #[test]
     fn a_range_is_one_span_of_bytes() {
         let at = |value: &str| byte_range(value.as_bytes(), 100);
