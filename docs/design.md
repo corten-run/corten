@@ -14517,16 +14517,20 @@ rules something out.
     that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
     socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
     the socket it bound), without waiting, just before it closes that socket, and serves them
-    under the shutdown's drain. Each is told of the shutdown from the start, so its first answer
-    has `Connection: close`, but holds for its first request until the grace, the time a
-    connection with no request is given: its step (a TLS handshake) runs, bounded by the grace,
-    and it reads as any connection does; one still silent at the grace closes then. Told and
-    closing as an idle connection does, one still in its handshake ended unanswered, and over
-    TLS that was every one of them. Told only once its client's first byte came (a wrapper
-    around each one's IO), one silent client kept the rest on keep-alive answers until the grace,
-    and the wrapper made a second copy of the HTTP/1.1 connection code and kept a request
-    pipelined behind a closing answer from the look that keeps a reset from cutting off that
-    answer (`try_close_read`). One that arrives between the
+    under the shutdown's drain. Each answers with `Connection: close` and closes after its
+    answer, as one whose request asked to close does, and is told of the shutdown only at the
+    grace, the time a connection with no request is given: until then its step (a TLS handshake)
+    runs and it reads as any connection does, and then a step still running ends and one still
+    silent closes. Told at once, one still in its handshake ended unanswered, and over TLS that
+    was every one of them. Told only once its client's first byte came (a wrapper around each
+    one's IO), one silent client kept the rest on keep-alive answers until the grace, and the
+    wrapper made a second copy of the HTTP/1.1 connection code and kept a request pipelined
+    behind a closing answer from the look that keeps a reset from cutting off that answer
+    (`try_close_read`). Told at once but holding for its first request (a flag the connection
+    read), with its step bounded by a wrapper of its own, every connection paid for it, 24
+    instructions a request (callgrind, `get-own`): the connection's wait for shutdown, called
+    from a second step type, was no longer inlined (22), and the flag's type cost 2. Taken
+    connections now share every type with any listener's. One that arrives between the
     taking and the close is reset, and cancellation resets all of them. With one socket shared
     by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
     its connections. A supervisor or a replacement server gets only those
@@ -14724,7 +14728,12 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
+    Last checked: 2026-12-15, at `c7b4089d50`, the same tests (they fail without the tell at
+    the grace, without `closes`, and told at once), the kit's counts on the mini PC against
+    `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own` +3
+    instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
+    7,637,936 (+65,256, +0.9%).
+    2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
     nothing is closed at the grace while the others taken with it, asking once or twice in one
     write, are answered at once with `Connection: close` and no reset (they fail without the
     grace, without the hold, and the single request's without telling from the start), and
