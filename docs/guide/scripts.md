@@ -944,7 +944,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`corten-light` (10,946 bytes, 4,544 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (11,733 bytes, 4,843 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -966,8 +966,9 @@ fn Counter() -> impl Document {
 ```
 
 The handlers runtime has handlers, refs, `keep()`, views, typed events, the page's notice, the
-checks under `corten dev`, the client zone and the service worker. It has no navigation, form
-submits, patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
+checks under `corten dev`, the client zone, the service worker and the fill of an empty submit
+key (`SubmitKey::template_field`) as a form is sent. It has no navigation, `data-patch` submits,
+patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
 `corten`. Nothing loads on first use: a page has what it said it needs when it loads. A page
 that says `<Corten />` loads the whole runtime, as every page does unless it says otherwise.
 

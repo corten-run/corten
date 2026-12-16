@@ -4845,10 +4845,11 @@ impl std::fmt::Display for NeedsWhole<'_> {
 thread_local! {
     /// Where `<Corten />` was written in the document being rendered.
     static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
-    /// Whether the document being rendered said `<Corten handlers />` ([`HANDLERS`]), and the first
-    /// thing it drew that only the whole runtime acts on ([`Drew`], in the bits below). Only
-    /// `HandlersOnly` and [`drew_whole`] write it, so a page that says `<Corten />` and draws none of
-    /// these pays one byte cleared and read.
+    /// Whether the document being rendered says `<Corten handlers />` ([`HANDLERS`]), set as it
+    /// starts ([`handlers_document`]), and the first thing it drew that only the whole runtime acts
+    /// on ([`Drew`], in the bits below). Only those two and [`drew_whole`] write it, so a page that
+    /// says `<Corten />` and draws none of these pays one byte cleared and read, and one read for
+    /// each URL of an app's own file it writes ([`says_handlers`]).
     static ASKED: Cell<u8> = const { Cell::new(0) };
 }
 
@@ -4897,6 +4898,23 @@ impl Drew {
             [Drew::Live, Drew::ReadAgain, Drew::ReadFrom, Drew::ReadNow, Drew::Pairs, Drew::Module, Drew::Runtime];
         ALL.into_iter().find(|drew| *drew as u8 == asked & !HANDLERS)
     }
+}
+
+/// Says, as a document that says `<Corten handlers />` starts to render (`html!` calls it first),
+/// that it loads the handlers runtime, so what it writes before `<Corten handlers />` is asked
+/// whether it needs the whole runtime too, and what a page that says `<Corten />` writes is not.
+#[doc(hidden)]
+#[inline]
+pub fn handlers_document() {
+    ASKED.set(ASKED.get() | HANDLERS);
+}
+
+/// Whether the document being rendered says `<Corten handlers />`: only then is an app's own
+/// file's URL looked up to see whether it is a module that needs the whole runtime
+/// ([`crate::assets::AssetUrl`]).
+#[inline]
+pub(crate) fn says_handlers() -> bool {
+    ASKED.get() & HANDLERS != 0
 }
 
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says

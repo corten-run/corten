@@ -122,6 +122,12 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 q("let key = ::corten::view::__private::with_root(key, __A0);", &[literal(name)])
             });
             let mut body = gen.finish();
+            // A document that says `<Corten handlers />` says so before it writes anything, so a URL
+            // it writes is asked whether it needs the whole runtime, and one a page that says
+            // `<Corten />` writes is not (`corten::assets::AssetUrl`).
+            if document_says_handlers(&nodes) {
+                body = q("::corten::view::__private::handlers_document(); __A0", &[body]);
+            }
             if scope.is_some() {
                 // A document can run a let-else before writing its first tag.
                 // Require the part itself to finish, not just its caller.
@@ -3378,6 +3384,19 @@ fn whole_only(nodes: &[Node]) -> Option<String> {
         }
     }
     None
+}
+
+/// True when a document (checked by [`check_document`]) says `<Corten handlers />` in its `<head>`.
+fn document_says_handlers(nodes: &[Node]) -> bool {
+    nodes.iter().any(|root| match root {
+        Node::Element { children, .. } => children.iter().any(|n| match n {
+            Node::Element { name, children, .. } if name == "head" => children.iter().any(|n| {
+                matches!(n, Node::Component { path, props, .. } if is_corten(path) && matches!(says_handlers(props), Some(Ok(true))))
+            }),
+            _ => false,
+        }),
+        _ => false,
+    })
 }
 
 /// True when the markup is a document: `<!DOCTYPE html>` (optional) and `<html>`.

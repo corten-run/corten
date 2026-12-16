@@ -28,3 +28,11 @@ export function bump(count, list, row) {
 export function heard(event, heard) {
   heard.value = String(twice(event.n));
 }
+
+/**
+ * Puts a copy of the form in `sender` into `place`: its submit key is empty until it is sent.
+ * @param {HTMLTemplateElement} sender @param {HTMLDivElement} place
+ */
+export function copy(sender, place) {
+  place.replaceChildren(sender.content.cloneNode(true));
+}

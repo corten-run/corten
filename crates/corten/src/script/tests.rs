@@ -2716,6 +2716,24 @@ fn Single<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Documen
     }
 }
 
+/// A document that says `<Corten handlers />` after it writes the URL of a module that needs the
+/// whole runtime: it says so as it starts, so the URL is asked about all the same.
+#[component]
+fn Early<'a>(req: &'a crate::Req) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <link rel="modulepreload" href={req.asset(APP_JS)}>
+                <Corten handlers />
+            </head>
+            <body><main><Tally /></main></body>
+        </html>
+    }
+}
+
 /// The same layout, loading the whole runtime.
 #[component]
 fn Bare<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Document {
@@ -2793,6 +2811,9 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
     async fn formatted(req: crate::Req) -> crate::HtmlResult {
         req.page(Single { req: &req, children: formatted_module(&req) })
     }
+    async fn early(req: crate::Req) -> crate::HtmlResult {
+        req.page(Early { req: &req })
+    }
     let routes = Table::new()
         .route("/tally", single!(html! { <Tally /> }))
         .route("/link", single!(linked()))
@@ -2806,6 +2827,7 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
         .route("/asset", get(asset))
         .route("/light", get(light))
         .route("/formatted", get(formatted))
+        .route("/early", get(early))
         .route("/inline", single!(inline()));
     let components = [Tally, feed::COMPONENT];
     let fetch = |uri: &'static str, dev: bool| {
@@ -2824,7 +2846,7 @@ async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_act
             let body = fetch(uri, dev).await;
             assert!(loads(&body, crate::script::Runtime::Handlers), "{uri}: {body}");
         }
-        for uri in ["/feed", "/live", "/part", "/again", "/pairs", "/asset", "/formatted", "/inline"] {
+        for uri in ["/feed", "/live", "/part", "/again", "/pairs", "/asset", "/formatted", "/early", "/inline"] {
             let body = fetch(uri, dev).await;
             assert!(loads(&body, crate::script::Runtime::Whole) && !body.contains(crate::handlers_path()), "{uri}: {body}");
             assert!(!body.contains(crate::assets::HANDLERS_DIR), "{uri}: its scripts are the whole runtime's: {body}");

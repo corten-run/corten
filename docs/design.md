@@ -15178,9 +15178,11 @@ rules something out.
     HTML, and what has no such fallback gives the page the whole runtime as it renders, with
     nothing scanned.**
     `npm run build:js` builds the runtime twice from one source: `dist/corten.js`, and
-    `dist/handlers.js` with a build constant that drops navigation, form submits, patches,
-    `<corten-live>`, feeds, part reads, prefetch and scroll keeping. The handlers build exports
-    `keep` and `ready` only. A document whose `<head>` says `<Corten handlers />` loads it;
+    `dist/handlers.js` with a build constant that drops navigation, `data-patch` submits, patches,
+    `<corten-live>`, feeds, part reads, prefetch and scroll keeping. It keeps handlers, refs, views,
+    typed events, the page's notice, the dev checks, the client zone, the service worker and the
+    fill of an empty submit key (`SubmitKey::template_field`) as a form is sent, which a document
+    submit needs as much as a patch. The handlers build exports `keep` and `ready` only. A document whose `<head>` says `<Corten handlers />` loads it;
     `<Corten />` loads the whole runtime, as every page did.
 
     A link or a form needs nothing of the runtime to work: without it a link loads a whole page

@@ -18,8 +18,8 @@ pub const HANDLERS_EXPORTS: &[&str] = &["keep", "ready"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Runtime {
     /// [`crate::HANDLERS_JS`]: handlers, refs, `keep()` and views, the page's notice, dev checks,
-    /// the client zone and the service worker. No navigation, form submits, patches, live
-    /// fragments, feeds or part reads.
+    /// the client zone, the service worker and an empty submit key's fill. No navigation, patch
+    /// submits, patches, live fragments, feeds or part reads.
     Handlers,
     /// [`crate::RUNTIME_JS`]: everything.
     Whole,

@@ -172,8 +172,10 @@ pub mod url {
     /// page to read again itself, and `live` a `<corten-live>` written as raw HTML: neither is seen
     /// as the page renders, so the handlers runtime hands the page to the whole one. `inline` adds
     /// an inline module script that imports the handlers runtime by its URL
-    /// (`corten::handlers_path()`), after `<Corten .. />` or, with `first`, before it.
-    #[route("/smoke/handlers", get = handlers_page)]
+    /// (`corten::handlers_path()`), after `<Corten .. />` or, with `first`, before it. A form a
+    /// script copies from a template there posts a submit key the handlers runtime filled, and the
+    /// post answers with this page again, saying `sent`.
+    #[route("/smoke/handlers", get = handlers_page, post = handlers_sent)]
     #[derive(Default)]
     pub struct HandlersPage {
         pub form: Option<bool>,
@@ -182,6 +184,7 @@ pub mod url {
         pub live: Option<bool>,
         pub inline: Option<bool>,
         pub first: Option<bool>,
+        pub sent: Option<bool>,
     }
 }
 
@@ -395,6 +398,12 @@ pub const COMPONENTS: &[corten::Component] = &[
 #[derive(Id)]
 struct HandlersCountId;
 
+/// What the copied form posts: only its submit key, which a `SubmitKey` refuses empty.
+#[derive(Fields)]
+struct HandlersSent {
+    submit: SubmitKey,
+}
+
 /// A count a handler bumped, said to the page around it.
 #[corten::script::event]
 pub struct HandlersBumped {
@@ -416,8 +425,10 @@ script!(mod handlers_twice = "handlers_twice.js");
 /// one). Its link and its form work as plain HTML: a whole page load and a document submit. `again`
 /// and `live` add what only the whole runtime acts on, written where the server does not see it.
 #[component(js)]
-pub(crate) fn HandlersOnly(whole: bool, again: bool, live: bool, before: String, after: String) -> impl Document {
+pub(crate) fn HandlersOnly(whole: bool, again: bool, live: bool, sent: bool, before: String, after: String) -> impl Document {
     let count = refs();
+    let sender = refs();
+    let place = refs();
     let list = refs();
     let row = refs();
     let heard = refs();
@@ -442,6 +453,17 @@ pub(crate) fn HandlersOnly(whole: bool, again: bool, live: bool, before: String,
                     <template ref={row}><HandlersRow n={0} /></template>
                     <a href={url::HandlersPage { form: Some(false), ..Default::default() }}>"Again"</a>
                     <form method="get"><button name="form" value="false">"Send"</button></form>
+                    <template ref={sender}>
+                        <form method="post">
+                            {SubmitKey::template_field(HandlersSent::FIELDS.submit)}
+                            <button>"Post the copy"</button>
+                        </form>
+                    </template>
+                    <button type="button" on:click={js::copy(sender, place)}>"Copy the form"</button>
+                    <div ref={place}></div>
+                    if sent {
+                        <p>"Sent"</p>
+                    }
                     if live {
                         {raw(LIVE_TRADES)}
                     }
@@ -509,9 +531,15 @@ async fn handlers_page(req: Req, Params(page): Params<url::HandlersPage>) -> Htm
         whole: on(page.whole),
         again: on(page.again),
         live: on(page.live),
+        sent: on(page.sent),
         before: before.unwrap_or_default(),
         after: after.unwrap_or_default(),
     })
+}
+
+/// The copied form's post: refused (422) when its submit key came empty, else this page again.
+async fn handlers_sent(req: Req, Form(_sent): Form<HandlersSent>) -> HtmlResult {
+    req.redirect(&url::HandlersPage { sent: Some(true), ..Default::default() })
 }
 
 #[derive(Id)]

@@ -54,7 +54,11 @@ const WHOLE = "./corten.js";
 // see as it rendered the page (marks.js), or on a page that loads the whole runtime after it (an
 // inline script that imports this build ran first): it loads the whole runtime and hands the page
 // to it, as a runtime loaded beside it would. It leaves the slot null, so the whole runtime knows
-// the page's modules may have run before it.
+// the page's modules may have run before it. The script check finds only a `<script src>` that
+// names the whole runtime beside this build by its path, as Corten writes it: not one written as a
+// whole URL (with the origin), one of another version, a `modulepreload` link or a script's
+// dynamic import, which load the whole runtime as a second runtime that hands its calls to this one
+// (a call it has no export for throws); `corten dev` warns of each script that loads it.
 const HANDOVER = !FULL && !FIRST && !!document.querySelector(`${WHOLE_ONLY},script[src="${new URL(WHOLE, import.meta.url).pathname}"]`);
 if (HANDOVER) SHARED[RUNNING] = null;
 const HANDED = FIRST === null;
@@ -70,7 +74,11 @@ else if (!HANDOVER) console.warn("corten: another runtime runs this page (a depl
  * @param {string} name
  */
 function first(name) {
-  const to = SHARED[RUNNING]?.exports[name];
+  const slot = SHARED[RUNNING];
+  // Handed over and not yet loaded: the whole runtime fills the slot as it starts. Only the
+  // handlers build hands over, so the whole build leaves the message out.
+  if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: the page is still loading the whole runtime`);
+  const to = slot?.exports[name];
   if (to === undefined) throw new Error(`corten: the runtime this page runs has no ${name} (another version); reload the page`);
   return to;
 }
@@ -3502,12 +3510,11 @@ const sentEntries = (data) => {
 // On the window, so it runs after every other handler of the submit (an `on:submit` listens on
 // the document, and calls it itself when one stops the submit's propagation): one that cancels
 // it stops the form, as it would without the runtime.
-if (FULL && ALONE) {
-  addEventListener("submit", patchSubmit);
-  // An empty submit key is filled first of all, in the window's capture phase: every handler of the
-  // submit, and whatever sends the form, sees the key.
-  addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
-}
+if (FULL && ALONE) addEventListener("submit", patchSubmit);
+// An empty submit key is filled first of all, in the window's capture phase: every handler of the
+// submit, and whatever sends the form, sees the key. In the handlers build too, whose forms submit
+// as documents: a key a script's copy left empty would otherwise post empty and be refused.
+if (ALONE) addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
 
 /** Sends a `data-patch` form's submit as a patch, unless a handler cancelled it. @param {Event} event */
 function patchSubmit(event) {
@@ -3914,9 +3921,23 @@ if (FULL && ALONE) {
  * whole runtime's once it loads.
  * @type {Promise<undefined>}
  */
-export const ready = ALONE ? Promise.all(loading.values()).then(() => undefined) : HANDOVER ? import(WHOLE).then(handedReady) : handedReady();
+export const ready = ALONE ? Promise.all(loading.values()).then(() => undefined) : HANDOVER ? handOver() : handedReady();
 // The handlers build's own exports alone, so the build leaves the rest out.
 if (ALONE) Object.freeze(Object.assign(OWN, FULL ? { keep, patchRoots, subscribe, patch, ready } : { keep, ready }));
+
+/**
+ * Loads the whole runtime the handlers build hands the page to, and its `ready`. A failed load is
+ * reported in the console, as nothing runs the page without it, and `ready` rejects with it.
+ * @returns {Promise<undefined>}
+ */
+function handOver() {
+  const loaded = import(WHOLE).then(handedReady, (error) => {
+    console.error("corten: the whole runtime this page needs did not load, so its handlers do not run", error);
+    throw error;
+  });
+  loaded.catch(() => {});
+  return loaded;
+}
 
 /** The first runtime's `ready`, or, with none to hand to, a rejection only an `await` reports. */
 function handedReady() {

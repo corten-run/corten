@@ -111,6 +111,25 @@ export async function runtimeBuilds(browser) {
       }),
     );
     check("a form a script submits there loads its answer as a page, as without the runtime", made === "document corten: -", made);
+    // A form a script copies from a template, whose submit key the server left empty so that each
+    // copy is a submission of its own: the handlers runtime fills it as the form is sent, so the
+    // post is not refused for an empty key (a 422).
+    await page.goto(`${base}/smoke/handlers`);
+    await page.evaluate(`(${runtimeOf})().then((corten) => corten.ready)`);
+    await page.getByRole("button", { name: "Copy the form" }).click();
+    const postOf = (/** @type {import("@playwright/test").Request} */ r) => r.method() === "POST" && new URL(r.url()).pathname === "/smoke/handlers";
+    const posted = page.waitForRequest(postOf, { timeout: 5000 }).catch(() => null);
+    const answered = page.waitForResponse((r) => postOf(r.request()), { timeout: 5000 }).catch(() => null);
+    await page.getByRole("button", { name: "Post the copy" }).click();
+    const [post, answer] = await Promise.all([posted, answered]);
+    const key = new URLSearchParams(post?.postData() ?? "").get("submit") ?? "";
+    await page.waitForURL((url) => url.searchParams.get("sent") === "true", { timeout: 5000 }).catch(() => {});
+    const shown = await page.getByText("Sent", { exact: true }).count();
+    check(
+      "a form a script copies from a template there posts the submit key the handlers runtime filled, and is not refused",
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key) && [302, 303].includes(answer?.status() ?? 0) && shown === 1,
+      `key ${key || "(empty)"}, answered ${answer?.status() ?? "nothing"}, "Sent" shown ${shown}`,
+    );
   });
   await handedOver(browser);
   await withPage(browser, "whole runtime with a form", async (page) => {

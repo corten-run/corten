@@ -137,18 +137,32 @@ impl Asset {
 }
 
 /// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
     prefix: &'a str,
     path: &'a str,
-    /// It is a script module that needs the whole runtime ([`beyond_handlers`]).
-    whole: bool,
+    /// The directory that serves it, asked whether it is a script module that needs the whole
+    /// runtime ([`beyond_handlers`]) only as a document that says `<Corten handlers />` writes it:
+    /// none for a file no directory serves.
+    from: Option<&'a Assets>,
+}
+
+impl std::fmt::Debug for AssetUrl<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssetUrl").field("prefix", &self.prefix).field("path", &self.path).finish()
+    }
 }
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
     pub(crate) const fn unserved(path: &'a str) -> Self {
-        AssetUrl { prefix: "/", path, whole: false }
+        AssetUrl { prefix: "/", path, from: None }
+    }
+
+    /// It is a script module that needs the whole runtime: looked up in its directory only for a
+    /// module's path.
+    fn whole(&self) -> bool {
+        self.from.is_some_and(|assets| assets.needs_whole(self.path))
     }
 
     fn write(&self, out: &mut String) {
@@ -160,9 +174,11 @@ impl<'a> AssetUrl<'a> {
     /// A page's own module is linked to the whole runtime at this URL, so a page that writes the
     /// URL of one that needs it, drawn or formatted, gets it. One that takes only what the handlers
     /// runtime has works beside it, whichever loads first
-    /// (docs/design.md#choice-runtime-per-page).
+    /// (docs/design.md#choice-runtime-per-page). Asked only while a document that says
+    /// `<Corten handlers />` renders, which says so as it starts: a page that says `<Corten />`
+    /// pays one read of a thread-local byte, and no lookup.
     fn note_module(&self) {
-        if self.whole {
+        if crate::page::says_handlers() && self.whole() {
             crate::page::drew_whole(crate::page::Drew::Module);
         }
     }
@@ -847,18 +863,18 @@ impl Assets {
             file.owner,
             self.owner.unwrap_or("none")
         );
-        AssetUrl { prefix: &self.prefix, path: file.path, whole: self.needs_whole(file.path) }
+        AssetUrl { prefix: &self.prefix, path: file.path, from: Some(self) }
     }
 
     /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
-    /// for a module's path.
+    /// for a module's path ([`AssetUrl`], as a page that says `<Corten handlers />` writes it).
     fn needs_whole(&self, path: &str) -> bool {
         (path.ends_with(".js") || path.ends_with(".mjs")) && self.files.get(path).is_some_and(|file| file.whole)
     }
 
     /// The URL of the file at `path` (`cards/item_1.svg`), a name from data, when there is one.
     pub fn find<'a>(&'a self, path: &'a str) -> Option<AssetUrl<'a>> {
-        self.files.contains_key(path).then(|| AssetUrl { prefix: &self.prefix, path, whole: self.needs_whole(path) })
+        self.files.contains_key(path).then(|| AssetUrl { prefix: &self.prefix, path, from: Some(self) })
     }
 
     /// The URL for `path` (relative to the directory, like `style.css`), which must be there.
@@ -2236,10 +2252,10 @@ mod tests {
         assert_eq!(why("again"), "imports all of corten (a namespace, a default or a dynamic import)");
         // A module of the directory's own: a page that writes its URL gets the whole runtime only
         // when the module needs it.
-        assert!(assets.find("shared/deep.js").is_some_and(|url| url.whole));
-        assert!(assets.find("shared/plain.js").is_some_and(|url| !url.whole));
-        assert!(assets.find("scripts/fits.js").is_some_and(|url| !url.whole));
-        assert!(assets.find("scripts/nested.js").is_some_and(|url| url.whole));
+        assert!(assets.find("shared/deep.js").is_some_and(|url| url.whole()));
+        assert!(assets.find("shared/plain.js").is_some_and(|url| !url.whole()));
+        assert!(assets.find("scripts/fits.js").is_some_and(|url| !url.whole()));
+        assert!(assets.find("scripts/nested.js").is_some_and(|url| url.whole()));
         assert_eq!(resolve("scripts/lib/a.js", "../../b.js").as_deref(), Some("b.js"));
         assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
         assert_eq!(resolve("a.js", "/b.js"), None);
