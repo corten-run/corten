@@ -1318,6 +1318,17 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
+         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         varies the neighbours too: each placement is its pad and a link order, every `.text.*`
+         input section after the pad in the order LLD's seeded shuffle gives for a seed derived
+         from the plan's seed and the pad's size, so base and head at one pad share an order and
+         the A/A's two sides never do. The run records that the same link run twice is
+         byte-identical and, in place of "every function moved by exactly the pad's size" and every
+         neighbour kept, that each function lies after the pad at its unpadded address modulo 16 (or
+         its input section's alignment, when that is less) and that at most half of the
+         neighbours are still next to each other in order. Its other checks stand. Such a class
+         takes no second pad, so a side with code aligned beyond 16 bytes is read with a class of
+         pads alone.
       2. Pairs: R recorded pairs per placement after one that is not, every turn on a freshly
          started build, as above, so a placement and a process start are told apart.
       3. The statistic: per placement, the median of its R per-pair changes in user plus kernel
