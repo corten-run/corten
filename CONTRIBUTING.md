@@ -821,8 +821,9 @@ establish a general ranking.
          for the exact base and the checked candidate tree. Pull request CI checks the
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
-         is unavailable, run locally on x86-64 Linux:
-         `cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
+         is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
+         (its summary names them):
+         `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.

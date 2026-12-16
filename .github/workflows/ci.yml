@@ -441,7 +441,8 @@ jobs:
             if [ -n "$PR_HEAD" ]; then
               printf 'PR head: `%s` (the sizes are from the checked tree above)\n\n' "$PR_HEAD"
             fi
-            printf 'Build: `--locked --release --workspace --all-features --lib`\n\n'
+            printf 'Build: `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%s cargo test --locked --release --workspace --all-features --lib`\n\n' \
+              "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:?}"
             printf '```text\n%s\n```\n' "$compiler"
           } >> "$GITHUB_STEP_SUMMARY"
 
