@@ -3,8 +3,8 @@
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
 //! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.13.1), or,
-//! for the names a browser usually sends and `Expect`, the same `HeaderName` taken by its bytes
-//! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
+//! for the names listed in [`field_name`], the same `HeaderName` taken by its bytes.
+//! So what is refused is what hyper refuses, at the same byte: a folded header
 //! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
 //! is not a token, a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target
 //! or a header name longer than `http` has a type for; and what is accepted is what it accepts
@@ -290,16 +290,16 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     Ok(Some(Scanned { len, method, target, http11 }))
 }
 
-/// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
-/// browser commonly sends, including body headers, are taken by their bytes in two spellings each:
-/// all in lower case, as a browser writes some and a front end that lowers every name passes on
-/// all, and with the usual capitals (including `WebSocket`). That spares `http` lowering each
-/// byte and allocating for names it has no constant for. Every other name and spelling is
-/// `http`'s to read and to refuse. The [archived header-name observations] cover ordinary reads.
-/// `Expect`, which a client that holds an upload's body back until it is told to send it adds (curl with
-/// the capital, a front end that lowers every name without), is taken by its bytes too, so that
-/// the class every plan gives it costs no more than its bytes' match. The same goes for a
-/// write's `Origin`, conditional ranges and the WebSocket handshake.
+/// The same `HeaderName` as `HeaderName::from_bytes`, matching common browser names in lower
+/// case and with their usual capitals. That spares `http` lowering each byte and allocating
+/// for names it has no constant for. The [archived header-name observations] cover ordinary
+/// reads, not the extra names below.
+///
+/// Every plan declines `Expect` and the six names on writes, ranges and switches for which
+/// Request Cost shows a conversion cost: `Origin`, `Range`, `If-Match`, `Upgrade`,
+/// `Sec-WebSocket-Key` and `Sec-WebSocket-Version`. The same byte match gives the name and
+/// its class. All other names and spellings are `http`'s to read or refuse. A Go front end's
+/// `Sec-Websocket-Key`, for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
@@ -1562,8 +1562,8 @@ mod tests {
     /// in `tests/h1_body.rs`, over a connection of each.
     #[test]
     fn a_heads_framing_is_its_last_word_on_it() {
-        let read = |lines: &str| {
-            let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
+        let read_version = |version: &str, lines: &str| {
+            let head = Bytes::from(format!("POST / HTTP/{version}\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
@@ -1573,14 +1573,19 @@ mod tests {
                 (framing, head.keep_alive, expects, lengths)
             })
         };
+        let read = |lines: &str| read_version("1.1", lines);
+        let read_10 = |lines: &str| read_version("1.0", lines);
         assert_eq!(read("").unwrap(), (Framing::None, true, false, 0));
+        assert!(!read_10("").unwrap().1);
         assert!(read("Connection: keep-alive\r\n").unwrap().1);
+        assert!(read_10("Connection: keep-alive\r\n").unwrap().1);
         for lines in [
             "Connection: close\r\nConnection: keep-alive\r\n",
             "Connection: keep-alive\r\nConnection: close\r\n",
             "Connection: keep-alive, CLOSE\r\n",
         ] {
             assert!(!read(lines).unwrap().1, "{lines:?}");
+            assert!(!read_10(lines).unwrap().1, "{lines:?}");
         }
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));

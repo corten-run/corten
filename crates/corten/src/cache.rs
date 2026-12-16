@@ -628,11 +628,11 @@ fn vary_on_cookie(headers: &mut HeaderMap) {
             return;
         }
     }
-    headers.append(header::VARY, VARY_COOKIE);
+    headers.append(header::VARY, VARY_ON_COOKIE);
 }
 
 /// `Vary: cookie`, made at compile time: `from_static` checks its bytes when it runs.
-const VARY_COOKIE: HeaderValue = HeaderValue::from_static("cookie");
+const VARY_ON_COOKIE: HeaderValue = HeaderValue::from_static("cookie");
 
 /// A typed `NoStore` with its single ordinary policy line needs no rewrite by [`restrict`].
 /// The caller, nonce, credentials and cookie still count for an inline relay's [`Personal`] mark.

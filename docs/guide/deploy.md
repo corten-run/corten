@@ -290,9 +290,11 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
-When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
-`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
-must still vary the response on both request headers.
+When Corten adds `cookie` to a non-sensitive `Vary: corten, accept` and no response field
+repeats, it adds the name on that line. A page that also varies on language keeps a separate
+`cookie` line. Compression adds `accept-encoding` on the same line when there is just one
+non-sensitive `Vary` line with exactly `corten, accept`, `corten, accept, accept-language`,
+`corten, accept, cookie` or `cookie`. A shared cache must use all the names on all the lines.
 
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
