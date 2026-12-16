@@ -126,10 +126,8 @@ export function evaluateLatestStable(input = {}) {
     need(registry?.schema === registryObservationSchema && registry.observedAt === observedAt
       && canonical(Object.keys(registry).sort()) === canonical(["schema", "observedAt", "packages"].sort())
       && canonical(Object.keys(registry.packages).sort()) === canonical(Object.keys(reviewedRegistry).sort()), "policy:unreviewed-observations");
-    // A package rechecked after the batch reports its own bound time; the rest, the batch's.
-    const observations = {}, observedAts = {};
+    const observations = {};
     for (const [name, [version, identity, recheckedAt]] of Object.entries(reviewedRegistry)) {
-      observedAts[name] = recheckedAt ?? observedAt;
       const response = registry.packages[name];
       need(response && canonical(Object.keys(response).sort()) === canonical(["url", "observedAt", "status", "bytes", "sha256", "raw"].sort()), "policy:invalid-registry-response");
       const bytes = Buffer.from(response.raw ?? "");
@@ -159,7 +157,8 @@ export function evaluateLatestStable(input = {}) {
     need(groupNames.includes(input.group), "group:unknown");
     result.checkedOn = record.checkedOn;
     result.observation = { observedAt, packages: Object.fromEntries(Object.entries(observations).map(([name, value]) =>
-      [name, { version: value.version, peers: value.peerDependencies ?? {}, observedAt: observedAts[name] ?? observedAt,
+      [name, { version: value.version, peers: value.peerDependencies ?? {}, // Each response's own validated time: a recheck's bound time, else within the batch's two seconds.
+        observedAt: (registry.packages[name] ?? record.solid2).observedAt,
         source: (registry.packages[name] ?? record.solid2).url, sha256: (registry.packages[name] ?? record.solid2).sha256 }])) };
     if (input.group !== "client-heavy") return { ...result, schema: latestStableSchema, valid: true, status: "not-applicable", groupComparisonEligible: null };
     const manifest = read("manifest"), lock = read("lockfile"), tooling = read("toolingManifest"), toolingLock = read("toolingLockfile");

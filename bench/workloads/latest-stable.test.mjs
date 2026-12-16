@@ -127,7 +127,8 @@ test("each observed package reports when it was observed, not only the batch tim
   assert.equal(observation.observedAt, policy.observedAt);
   assert.equal(policy.observations.packages.svelte.observedAt, "2026-12-16T14:19:37.986Z");
   for (const [name, { observedAt }] of Object.entries(observation.packages))
-    assert.equal(observedAt, name === "svelte" ? policy.observations.packages.svelte.observedAt : policy.observedAt, name);
+    assert.equal(observedAt, (policy.observations.packages[name] ?? policy.solid2).observedAt, name);
+  assert.notEqual(observation.packages.esbuild.observedAt, policy.observedAt);
 });
 
 test("production builder recomputes candidate-specific latest targets without inventing latest-all-transitives or native qualification", () => {
