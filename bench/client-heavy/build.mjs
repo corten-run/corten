@@ -108,6 +108,10 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
         screen = readFileSync(join(dir, "screen.html"), "utf8");
         footer = readFileSync(join(dir, "client.footer.js"), "utf8");
         writeFileSync(join(dir, "runtime.js"), readFileSync(join(root, "crates/corten/js/dist/corten.js")));
+        // The page has no import map: the bundle imports the runtime and the views beside it.
+        plugins.push({ name: "corten-urls", setup(b) {
+          b.onResolve({ filter: /^corten(?:\/views)?$/ }, ({ path }) => ({ path: path === "corten" ? "./runtime.js" : "./views.js", external: true }));
+        } });
       }
       if (app === "solid") {
         if (!candidate?.latestStableEligible) throw new Error("solid-2-compiler-policy-not-satisfied");

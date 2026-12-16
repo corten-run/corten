@@ -4,14 +4,35 @@ use super::*;
 fn a_new_application_build_changes_the_shell_even_without_assets() {
     use crate::page::Shared;
 
-    let key = |build| Shared::for_build(Some(build)).key_base;
+    let key = |build| Shared::for_build(Some(crate::page::Build::Image(build))).key_base;
     assert_eq!(key(17), key(17));
     assert_ne!(key(17), key(18));
 }
 
+// Bytes that differ from word to word, so a moved stripe or lane boundary shows.
+fn executable_image(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8).collect()
+}
+
+#[test]
+fn the_executable_hash_is_xxh64() {
+    use crate::page::hash_executable;
+
+    // Published XXH64 values for seed 0.
+    assert_eq!(hash_executable(&b""[..], 0), Some(0xEF46_DB37_51D8_E999));
+    assert_eq!(hash_executable(&b"abc"[..], 3), Some(0x44BC_2CF5_AD77_0999));
+    // Checked against the Python `xxhash` package. 100,003 bytes end 3 bytes past a stripe;
+    // two 64 KiB reads plus 31 bytes cross a read boundary and end in three 8-byte words, a
+    // 4-byte word and three single bytes, so every tail round is pinned.
+    let image = executable_image(100_003);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x01D9_89A7_B47A_7364));
+    let image = executable_image(2 * crate::page::EXECUTABLE_READ + 31);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x97E4_DE06_7330_E8CC));
+}
+
 #[test]
 fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
-    use crate::page::hash_executable;
+    use crate::page::{hash_executable, EXECUTABLE_READ};
     use std::io::Read;
 
     struct Short<'a>(&'a [u8]);
@@ -22,21 +43,42 @@ fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
         }
     }
 
-    let mut bytes = vec![42; 32 * 1024 + 1];
-    for len in [16 * 1024 - 1, 16 * 1024, 16 * 1024 + 1, bytes.len()] {
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    for len in [0, 1, 31, 32, 33, EXECUTABLE_READ - 1, EXECUTABLE_READ, EXECUTABLE_READ + 1, bytes.len()] {
         let image = &bytes[..len];
         let expected = hash_executable(image, len as u64).unwrap();
-        assert_eq!(hash_executable(Short(image), len as u64), Some(expected));
+        assert_eq!(hash_executable(Short(image), len as u64), Some(expected), "{len} bytes");
     }
-    let len = bytes.len() as u64;
-    let before = hash_executable(bytes.as_slice(), len).unwrap();
-    *bytes.last_mut().unwrap() += 1;
-    assert_ne!(hash_executable(bytes.as_slice(), len).unwrap(), before);
+}
+
+#[test]
+fn every_changed_executable_byte_changes_the_hash() {
+    use crate::page::{hash_executable, EXECUTABLE_READ};
+
+    // 37 = four 8-byte words, a 4-byte word and one byte after the last whole stripe.
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    let hash = |bytes: &[u8]| hash_executable(bytes, bytes.len() as u64).unwrap();
+    let mut seen = std::collections::HashSet::from([hash(&bytes)]);
+    let tail = bytes.len() - 37;
+    for at in [0, 7, 8, 31, EXECUTABLE_READ - 1, EXECUTABLE_READ, bytes.len() / 2, tail, tail + 33, tail + 35, bytes.len() - 1] {
+        for bit in [0, 7] {
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 1 << bit;
+            assert!(seen.insert(hash(&flipped)), "byte {at} bit {bit}");
+        }
+    }
+    for zeros in [1, 4, 8, 32, 64] {
+        let mut longer = bytes.clone();
+        longer.resize(bytes.len() + zeros, 0);
+        assert!(seen.insert(hash(&longer)), "{zeros} more zeros");
+    }
+    assert!(seen.insert(hash(&bytes[..bytes.len() - 1])), "one byte fewer");
+    assert!(seen.insert(hash(&[0; 33])) && seen.insert(hash(&[0; 32])), "zeros of another length");
 }
 
 #[test]
 fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
-    use crate::page::{hash_executable, Shared};
+    use crate::page::{hash_executable, Shared, EXECUTABLE_READ};
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     struct Unreadable;
@@ -47,19 +89,127 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     }
 
     // An unexpected EOF after a full chunk must not contribute a partial digest either.
-    let truncated = [42; 16 * 1024];
+    let truncated = vec![42; EXECUTABLE_READ];
     assert_eq!(hash_executable(truncated.as_slice(), truncated.len() as u64 + 1), None);
-    let unreadable = || hash_executable(Unreadable, 1);
+    let unreadable = || hash_executable(Unreadable, 1).map(crate::page::Build::Image);
     assert_eq!(unreadable(), None);
     let first = Shared::for_build(unreadable());
     let mut previous = DefaultHasher::new();
     crate::runtime_version().hash(&mut previous);
     first.scripts_dir.hash(&mut previous);
-    first.import_map.hash(&mut previous);
     first.head_extra.hash(&mut previous);
     assert_eq!(first.key_base, previous.finish());
     assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
-    assert_ne!(first.key_base, Shared::for_build(Some(0)).key_base);
+    assert_ne!(first.key_base, Shared::for_build(Some(crate::page::Build::Image(0))).key_base);
+}
+
+#[cfg(target_os = "linux")]
+mod elf {
+    use crate::page::{hash_executable, linux_build, Build, Shared};
+    use std::io::Cursor;
+
+    fn note(owner: &[u8], kind: u32, desc: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for word in [owner.len() as u32, desc.len() as u32, kind] {
+            bytes.extend(word.to_le_bytes());
+        }
+        for field in [owner, desc] {
+            bytes.extend(field);
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+        }
+        bytes
+    }
+
+    // A PT_LOAD followed by a PT_NOTE, with no section table.
+    fn image(class: u8, notes: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 192];
+        bytes[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, 1, 1]);
+        bytes[20] = 1;
+        if class == 1 {
+            bytes[28] = 52;
+            bytes[40] = 52;
+            bytes[42] = 32;
+            bytes[44] = 2;
+            bytes[52] = 1;
+            bytes[84] = 4;
+            bytes[88] = 192;
+            bytes[100..104].copy_from_slice(&(notes.len() as u32).to_le_bytes());
+        } else {
+            bytes[32] = 64;
+            bytes[52] = 64;
+            bytes[54] = 56;
+            bytes[56] = 2;
+            bytes[64] = 1;
+            bytes[120] = 4;
+            bytes[128] = 192;
+            bytes[152..160].copy_from_slice(&(notes.len() as u64).to_le_bytes());
+        }
+        bytes.extend(notes);
+        bytes
+    }
+
+    fn build(bytes: &[u8]) -> Build {
+        linux_build(Cursor::new(bytes), bytes.len() as u64).unwrap()
+    }
+
+    fn hash(bytes: &[u8]) -> u64 {
+        hash_executable(bytes, bytes.len() as u64).unwrap()
+    }
+
+    #[test]
+    fn only_the_gnu_build_id_counts_when_present() {
+        let mut notes = note(b"AB\0", 3, b"abcde");
+        notes.extend(note(b"GNU\0", 1, b"abi"));
+        notes.extend(note(b"GNU\0", 3, b"first"));
+        for class in [1, 2] {
+            let mut bytes = image(class, &notes);
+            let first = build(&bytes);
+            assert_eq!(first, Build::GnuId(hash(b"first")));
+            bytes[180] = 1;
+            assert_eq!(build(&bytes), first);
+            assert_ne!(build(&image(class, &note(b"GNU\0", 3, b"other"))), first);
+        }
+        let key = |build| Shared::for_build(Some(build)).key_base;
+        assert_ne!(key(Build::GnuId(17)), key(Build::Image(17)));
+    }
+
+    #[test]
+    fn absent_or_malformed_notes_hash_the_whole_image_from_the_start() {
+        let id = note(b"GNU\0", 3, b"abc");
+        let fallback = |bytes: &[u8]| assert_eq!(build(bytes), Build::Image(hash(bytes)));
+        for class in [1, 2] {
+            for notes in [vec![], note(b"GNU!", 3, b"abc"), note(b"GNU\0", 1, b"abc"), note(b"GNU\0", 3, b"")] {
+                fallback(&image(class, &notes));
+            }
+            let valid = image(class, &id);
+            for end in 0..valid.len() {
+                fallback(&valid[..end]);
+            }
+            for end in 1..id.len() {
+                // A short segment, even if the missing bytes are in the file.
+                let mut bytes = image(class, &id[..end]);
+                bytes.extend(&id[end..]);
+                fallback(&bytes);
+            }
+            let mut no_note = valid.clone();
+            no_note[if class == 1 { 84 } else { 120 }] = 1;
+            fallback(&no_note);
+            for offset in [0, 4, 5, 6, 20, 192, 196] {
+                let mut bytes = valid.clone();
+                bytes[offset..offset + 4].fill(0xff);
+                fallback(&bytes);
+            }
+            fallback(&image(class, &[id.as_slice(), &[1]].concat()));
+            fallback(&image(class, &[id.as_slice(), &id].concat()));
+            assert_eq!(linux_build(Cursor::new(&valid[..100]), valid.len() as u64), None);
+        }
+        for (at, width) in [(32, 8), (52, 2), (54, 2), (56, 2), (128, 8), (152, 8)] {
+            let mut bytes = image(2, &id);
+            bytes[at..at + width].fill(0xff);
+            bytes[at] = 0xfc;
+            fallback(&bytes);
+        }
+    }
 }
 
 #[tokio::test]
@@ -733,7 +883,8 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-store");
-    assert!(script.contains(r#"import { ready } from "corten";"#), "{script}");
+    // It imports the page's runtime by its URL, as there is no import map to name it.
+    assert!(script.contains(&format!(r#"import {{ ready }} from "{}";"#, crate::runtime_path())), "{script}");
     // And the runtime's modules it imports, as written.
     for (path, export) in [("/corten/on.js", "export function parseOn("), ("/corten/field.js", "export function field(")] {
         let (status, headers, script) = call_with(router.clone(), "GET", path, None, None).await;

@@ -105,6 +105,40 @@ whose named previous row is not the one directly below it in `origin/main`'s pag
 Where an older row lacks a required comparison, it is unread; subtracting release-relative
 figures does not supply it.
 
+## Keep the evidence
+
+1. On the prepared host, use a private, otherwise empty directory outside the checkout
+   (`$work`, an absolute path). Keep setup and host receipts there. Run the
+   [trend](../README.md#the-trend) undisturbed, then bundle it from the checkout:
+
+   ```sh
+   date -u +%FT%TZ >"$work/started.utc"
+   status=0
+   node bench/placement/trend.mjs "$work/run" >"$work/run.out" 2>&1 || status=$?
+   printf '%s\n' "$status" >"$work/run.exit"
+   date -u +%FT%TZ >"$work/ended.utc"
+   node bench/placement/trend-export.mjs --bundle "$work" "$work-transfer"
+   ```
+
+2. Bring back **only as private input** `host.tar.gz` from the new transfer directory.
+   It contains `host-manifest.tsv` and keeps the `bin/` text and JSON receipts, including
+   `layout/*.txt`, but not executables, object files, static archives or `target-*` trees.
+   Do not exclude `bin/` yourself. Extract in an empty private directory. From the checkout
+   run the exporter with the extracted directory, a new output directory and the row's UTC date:
+
+   ```sh
+   node bench/placement/trend-export.mjs /path/to/host /path/to/output --date YYYY-MM-DD
+   ```
+
+3. It verifies the transfer, applies the [versioned screen](../trend-screen.mjs) and
+   prints publication steps. A refusal needs inspection, not a hand-edited manifest.
+   Check the row and receipts in `export/trend-<date>/` and verify `files.sha256` there.
+   Publish **only** the screened `trend-<date>.tar.gz` with `release-body.txt`. Check
+   the download against the digest in `tag-message.txt`. In a detached checkout of the
+   measured head, commit just the contents of `git/` at the root (including ignored
+   receipts), annotate the evidence tag with that message and push only that tag.
+   Open the row PR with the row from `run/row.md`. The exporter publishes nothing.
+
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
 them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,
 plan, row, answer-check results and run logs. Raw captures and per-turn logs go in an archive
@@ -112,6 +146,13 @@ outside Git, in a store the maintainer chooses (currently [corten-evidence](http
 The tag's README records the archive's download location and SHA-256, as
 [Benchmark results](../../../CONTRIBUTING.md#benchmark-results) requires. The tags for
 2026-11-26 and 2026-12-03 predate this archive arrangement.
+
+Check the archive SHA-256 against the evidence tag before extraction and restore
+omitted probe inputs as the tag directs. On a copy of a pre-v2 part, use
+`node bench/placement/report.mjs --legacy <results dir>` or add
+`--recompute-digest` to check the digest without writing. This explicitly selects
+main's historical checks, not v2 guarantees. Use the original kit for a digest
+that predates a report format change. New trend runs accept only sealed-v2.
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |

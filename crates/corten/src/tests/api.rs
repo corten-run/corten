@@ -1673,7 +1673,7 @@ async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_
     assert!(!headers["content-security-policy"].to_str().unwrap().contains("nonce"), "a document needs none");
     let (_, headers, _) = call_with(router.clone(), "GET", "/", Some("nav"), None).await;
     let csp = headers["content-security-policy"].to_str().unwrap();
-    assert!(csp.starts_with("default-src 'self'; script-src 'self' 'sha256-") && !csp.contains("nonce"), "{csp}");
+    assert!(csp.starts_with("default-src 'self'; script-src 'self';") && !csp.contains("nonce"), "{csp}");
     let (_, headers, _) = call_with(router, "GET", runtime_path(), None, None).await;
     assert!(!headers["content-security-policy"].to_str().unwrap().contains("nonce"), "nor does a static file");
 }

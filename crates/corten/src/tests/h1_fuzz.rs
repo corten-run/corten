@@ -4266,8 +4266,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // when its connection ends, and how much that is depends on the bytes of the answers before it, which
         // `compress` or `compress-rust` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
         // replays that hold some of them, differ with that feature and with the bytes written before a refusal.
-        // Keeping Allow on the router's own 405 and trimming default headers on staged host refusals
-        // each change where the refusal is cut. Alike, then
+        // Keeping Allow on the router's own 405, trimming default headers on staged host refusals and
+        // taking the import map's hash out of the pages' policy each change where the refusal is cut. Alike, then
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
         // the cap, a method at the limit, an answer behind a half-close and requests answered on
@@ -4282,12 +4282,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress-rust") {
             (
                 "with `compress` or `compress-rust` (as `--all-features` builds it, and CI)",
-                (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 30, 3, 0),
+                (255_707, 2_111, [268, 5, 59, 301, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 16, 3, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (255_742, 2_076, [268, 5, 59, 266, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 49, 3, 0),
+                (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 34, 3, 0),
             )
         };
         let limit_or_grammar = all.listed

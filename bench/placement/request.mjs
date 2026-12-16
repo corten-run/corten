@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import net from "node:net";
 import { Answers, chunkedBody } from "../request-cost/requests.mjs";
+import { finalBlock } from "./mask.mjs";
 
 const MAX_BATCH = 256, MAX_REQUEST = 1024 * 1024, MAX_ANSWERS = 16 * 1024 * 1024;
 const MAX_304_HEADERS = 64 * 1024;
@@ -139,29 +140,22 @@ export function checkScript(r, script) {
   return wireProof(r);
 }
 
-// A wire reply has one block. A bare LF must not give the mask reader an
-// earlier end of headers than the length-framed reader saw.
-export function wireHeaderLines(raw) {
-  const at = raw.indexOf("\r\n\r\n");
-  if (at < 0 || at + 4 !== raw.length) throw new Error("expected one CRLF-terminated wire header block");
-  const lines = raw.toString("latin1", 0, at).split("\r\n");
-  if (lines.some(line => /[\r\n]/.test(line))) throw new Error("wire header lines must end in CRLF");
-  return lines;
-}
-
 /** The same header-ended 304 check is used at capture and when reading the sealed headers. */
-export function notModifiedLine(raw) {
+function notModifiedBlock(raw) {
   if (raw.length > MAX_304_HEADERS) throw new Error("304 headers exceed 64 KiB");
   const at = raw.indexOf("\r\n\r\n");
   if (at < 0) throw new Error("incomplete 304 headers");
-  const [line, ...fields] = wireHeaderLines(raw.subarray(0, at + 4));
-  if (!/^HTTP\/1\.[01] 304(?: |$)/.test(line)) throw new Error("expected HTTP/1.x 304");
+  const block = finalBlock(raw.toString("latin1", 0, at + 4), { wire: true });
+  if (block.code !== "304") throw new Error("expected HTTP/1.x 304");
   if (at + 4 !== raw.length) throw new Error("received more bytes than the declared 304 headers");
-  const lengths = fields.filter(h => /^content-length:/i.test(h));
-  // wrk can wait for a nonzero representation length even though 304 has no content.
-  if (lengths.length > 1 || lengths.some(h => !/^content-length:[ \t]*0[ \t]*$/i.test(h))
-    || fields.some(h => /^transfer-encoding:/i.test(h))) throw new Error("the 304 workload requires no transfer coding or nonzero representation length");
-  return line;
+  return block;
+}
+
+export function wireReply(raw, body, exact = false) {
+  const block = exact ? notModifiedBlock(raw) : finalBlock(raw.toString("latin1"), { body, wire: true });
+  if (exact && body.length) throw new Error("the body must be empty for a 304");
+  if (!exact && !finalWithBody(Number(block.code))) throw new Error("each reply must be a final HTTP/1.x response whose status allows content");
+  return { raw, body, status: block.code, line: block.line, block };
 }
 
 /** One socket, one write, and exactly one declared batch (or a single header-ended 304). */
@@ -190,23 +184,14 @@ export function readBatch(port, r, bound = 10_000) {
         const from = Math.max(0, head.length - 3);
         head = Buffer.concat([head, chunk], received);
         if (head.indexOf("\r\n\r\n", from) < 0) return;
-        let line;
-        try { line = notModifiedLine(head); } catch (e) { return end(e.message); }
-        replies.push({ raw: head, body: head.subarray(received), status: "304", line });
+        try { replies.push(wireReply(head, head.subarray(received), true)); } catch (e) { return end(e.message); }
         return end();
       }
       let frames;
       try { frames = parser.push(chunk); } catch { return end("each reply must have Content-Length framing"); }
       for (const frame of frames) {
         const at = frame.indexOf("\r\n\r\n") + 4, raw = frame.subarray(0, at), body = frame.subarray(at);
-        let lines;
-        try { lines = wireHeaderLines(raw); } catch (e) { return end(e.message); }
-        const line = lines[0];
-        const status = /^HTTP\/1\.[01] ([2-5]\d\d)(?: |$)/.exec(line)?.[1];
-        if (!finalWithBody(Number(status))) return end("each reply must be a final HTTP/1.x response whose status allows content");
-        if (lines.some((h) => /^transfer-encoding:/i.test(h)) || lines.filter((h) => /^content-length:/i.test(h)).length !== 1)
-          return end("each reply must have one Content-Length and no transfer coding");
-        replies.push({ raw, body, status, line });
+        try { replies.push(wireReply(raw, body)); } catch (e) { return end(e.message); }
         complete += frame.length;
       }
       if (replies.length >= wanted) {

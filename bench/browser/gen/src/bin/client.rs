@@ -76,8 +76,16 @@ fn main() {
     let out = std::path::Path::new(out);
     std::fs::create_dir_all(out).unwrap();
     let write = |name: &str, text: String| std::fs::write(out.join(name), text).unwrap();
+    // The page has no import map: the modules import the runtime and the views beside them.
+    let link = |source: &str| {
+        corten::script::link(source, |name| match name {
+            "corten" => Some("./runtime.js".to_string()),
+            "corten/views" => Some("./views.js".to_string()),
+            _ => None,
+        })
+    };
     write("screen.html", Client { initial: &w.initial }.to_html());
-    write("views.js", corten::script::views_module(&[ClientRow, ClientCard]).unwrap().unwrap());
+    write("views.js", link(&corten::script::views_module(&[ClientRow, ClientCard]).unwrap().unwrap()));
     write("views.d.ts", Types::new().components(&[ClientRow, ClientCard]).typescript());
-    write("client.footer.js", corten::script::served("client", ""));
+    write("client.footer.js", link(&corten::script::served("client", "")));
 }

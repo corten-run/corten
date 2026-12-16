@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -22,7 +22,7 @@ not remove that requirement.
 | Error pages | every [`Failure`](#error-pages) in a plain document, in the request's mode (page, swap or JSON), sent with `X-Robots-Tag: noindex`; the error is logged, and shown only under `corten dev`; right for an API or a first sketch; an app with a layout sets one, and a debug build warns once at startup when an app with a stylesheet has none | `.error_page(page, state)`: `async fn(Failure, Req, ..extractors) -> HtmlResult`, in the app's layout and for who is asking; `corten new` writes one that names each case |
 | JSON-only routes | none | `.api(api::api)` for a `#[corten::routes(api = ApiRoot)]` module: every failure under the prefix is JSON, unknown URLs included, with no document ([below](#json-only-routes)) |
 | WebSockets and relays | none | a handler takes `Upgrade` and returns its `websocket(..)` or `switch(..)`; `Relay` passes another server's answer on as it came ([below](#websockets-and-relays)) |
-| Security | a CSP that allows Corten's inline tag (the import map) by hash (a nonce only when the layout or a handler asks for one) and requires Trusted Types, with only the runtime's policy, so no script writes markup from a string, a `Permissions-Policy` on each full document that denies 16 powerful features (camera, microphone, screen recording, location, motion sensors, installed fonts, idle detection, window placement, payment, and devices: USB, serial, HID, Bluetooth, MIDI), nosniff, referrer, frame and opener headers, a same-origin check on unsafe methods; forms go to this origin only | `.policy(Policy::new()...)`: another origin for scripts, styles, images, `fetch`, frames, fonts, or `.form_action("https://pay.example")` for a form (or a form's redirect) that hands the user to another site, `.trusted_types_policy(name)` for a third-party script's own Trusted Types policy, `.allow_feature(Feature::Geolocation)` for a feature the app uses, `.frame_ancestors("https://partner.example")` for a site that may show the pages in a frame; one part of the app's pages only: `Area::policy` ([below](#a-policy-for-part-of-the-app)); `.without_security_headers()` for an app no browser loads as a page (a service other programs call, a benchmark): none of these headers for the whole app (no area or route can keep them), so a browser that loads an answer as a page loses the CSP (scripts it was not meant to run are no longer blocked and Trusted Types is not enforced), framing protection, nosniff and the opener policy; HSTS under `.hsts()`, an `unstaged` route's nosniff and sandbox lines and the request checks stay, and the sources, features, frame and opener settings above do nothing (a debug build names each one set at startup) |
+| Security | a CSP that allows no inline script of Corten's but the `default` Trusted Types policy, by hash, when scripts load from another host (a nonce only when the layout or a handler asks for one), and requires Trusted Types, with only the runtime's policy, so no script writes markup from a string, a `Permissions-Policy` on each full document that denies 16 powerful features (camera, microphone, screen recording, location, motion sensors, installed fonts, idle detection, window placement, payment, and devices: USB, serial, HID, Bluetooth, MIDI), nosniff, referrer, frame and opener headers, a same-origin check on unsafe methods; forms go to this origin only | `.policy(Policy::new()...)`: another origin for scripts, styles, images, `fetch`, frames, fonts, or `.form_action("https://pay.example")` for a form (or a form's redirect) that hands the user to another site, `.trusted_types_policy(name)` for a third-party script's own Trusted Types policy, `.allow_feature(Feature::Geolocation)` for a feature the app uses, `.frame_ancestors("https://partner.example")` for a site that may show the pages in a frame; one part of the app's pages only: `Area::policy` ([below](#a-policy-for-part-of-the-app)); `.without_security_headers()` for an app no browser loads as a page (a service other programs call, a benchmark): none of these headers for the whole app (no area or route can keep them), so a browser that loads an answer as a page loses the CSP (scripts it was not meant to run are no longer blocked and Trusted Types is not enforced), framing protection, nosniff and the opener policy; HSTS under `.hsts()`, an `unstaged` route's nosniff and sandbox lines and the request checks stay, and the sources, features, frame and opener settings above do nothing (a debug build names each one set at startup) |
 | Caching | static files and the runtime cached forever; everything rendered `private, no-cache` ([below](#caching)) | return `Public<HtmlResult>` (or `Public<JsonResult<T>>`) for an answer that is the same for everyone; `.policy(Policy::new().without_default_cache_control())` sends no `Cache-Control` on an answer that says nothing of caching and is no visitor's ([below](#caching)) |
 | Static files | component scripts and the components' stylesheets (one file, plus one per area that lists components and one per set of areas that list the same components) at content-hashed, immutable URLs; each script loaded by the pages whose handlers use it | `.assets(Static)`: `static/`, compiled into the program by `corten::assets::embed!` (a constant per file, `req.asset(Static::STYLE_CSS)`) and served the same way ([below](#static-files)); `/favicon.ico` answers the directory's `favicon.ico`, else its `favicon.svg`, cached a day, unless a route of the app's matches the path; `.components(&[..])`, `Area::components(&[..])` ([styles](styles.md#areas)) |
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
@@ -230,15 +230,18 @@ rendered it. When a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
 document.
 
-The deploy includes the runtime, assets, configured head and a hash of the executable,
-read once when the process builds its first `App`. Linux reads the running image through
-`/proc/self/exe`. Elsewhere, replacing the file at `current_exe()` before that first
+The deploy includes the runtime, assets, configured head and the application build,
+read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
+from `/proc/self/exe` when available. Don't fix the ID across builds (a linker argument such
+as `-Wl,--build-id=0x...`) or change the executable's code after linking: Rust-only
+changes would then keep the old key. Without a usable ID, and on other platforms, Corten hashes the whole executable.
+Outside Linux, replacing the file at `current_exe()` before that first
 `App` can make the old process hash the new file. If the executable is unreadable,
 Corten warns once on stderr and omits the build from the key. Replicas with the same
 fallback still agree, but a Rust-only release on those hosts won't reload an open page
 until the executable is readable at startup.
 
-The hash cannot detect configuration-only changes to retained markup. Mark content
+Configuration alone can change retained markup without changing the build. Mark content
 that changes on navigation [`page`](views.md#the-document) and use [layout reads](views.md#the-document)
 for dynamic data on full loads and a write's own page.
 
@@ -1385,13 +1388,16 @@ On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when man
 wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
 Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
 per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. Workers normally accept
-from the same TCP listening sockets: even one HTTPS listener can use all of them. With a Unix
+cannot start, Corten logs a warning and serves on the calling runtime. With fewer than 32
+workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
+them. With 32 or more, each accepts from a socket of its own on each address
+([below](#a-listening-socket-for-each-worker)). With a Unix
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
 take turns accepting instead. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
 handlers spawn stay on its worker. For each server, a worker yields after at most eight
-consecutive accepts without waiting, giving connections already on the worker a chance to run.
+consecutive accepts without waiting (64 from a socket of its own), giving connections already
+on the worker a chance to run.
 Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
 for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
@@ -1412,6 +1418,18 @@ next in line for it. Even with duplicated TCP listeners, an idle accept takes a 
 `max_connections` before any connection opens. If a worker blocks while holding the last permit,
 other workers cannot accept even if the server has no open connections.
 
+`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
+Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
+Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
+pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+
+A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
+CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
+keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
+your **total** database connection budget rather than giving each worker the full pool. A busy
+worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
+for that trade ([design Choice 79](../design.md#choice-per-core)).
+
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
 it no longer keeps the socket listening. For listeners you pass to `serve_on` or `serve_wrapped`,
@@ -1426,26 +1444,64 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
-`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
-Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
-Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
-pool. A few busy proxy connections can leave other workers idle; there is no work stealing.
+### A listening socket for each worker
 
-A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
-CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
-keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
-your **total** database connection budget rather than giving each worker the full pool. A busy
-worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
-for that trade ([design Choice 79](../design.md#choice-per-core)).
+When every worker waits on one listening socket, each new connection wakes them all and they
+contend for the socket's lock. That cost grows with the number of workers, so from 32 workers
+`per_core()` gives each a TCP listening socket of its own on each address instead: Corten sets
+`SO_REUSEPORT` on the socket you give it, or on the one `serve` opened, and opens one more on the
+same address for each other worker, and Linux spreads new connections over them by a hash of
+each connection's addresses. Budget two descriptors per worker per listening address.
+`App::per_core_sockets(true)` does this at any number of workers, and
+`App::per_core_sockets(false)` keeps the one socket at any number.
+
+On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten requests, on a
+64-CPU machine), sockets of their own served 5-9% more requests than one socket with 32
+workers, at a shorter p99 latency (5.5-6.3 ms against 6.8-7.0), and three to five times as many
+with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Below 32 one socket
+did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests, and with 8
+their p99 latency was 50-55 ms against one socket's 20. A worker takes up to 64 connections in a
+row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
+their own cost:
+
+1. The share is uneven. Connections go by hash, not to a worker that is free, so a connection
+   can wait for a busy worker while another is idle.
+2. A blocked worker holds the connections hashed to its socket, about one in N of the new
+   connections for N workers, until it yields, besides its open ones.
+3. When the server stops, Corten takes the connections waiting in each socket it opened (and,
+   under `serve`, in the socket it bound) and closes that socket at once; one that arrives in
+   between is reset unless the system moves it (`sysctl net.ipv4.tcp_migrate_req=1`). Each
+   connection taken has its handshake and waits for its first request, which is then answered
+   with `Connection: close`; one that sends nothing is closed at the shutdown grace (on a worker
+   blocked then, once it runs again), without holding up the others. A supervisor or a
+   replacement server that keeps the listener you supplied gets only those waiting in that one.
+   With one socket, every connection waiting in a listener you supplied stays there for it.
+4. Another process of the same user can bind the address with `SO_REUSEPORT` and be given some
+   of its connections. A socket without it, or of another user, is still refused.
+
+The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
+is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
+backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. With `App::max_connections`, every worker accepts from the
+one socket, because a worker takes its permit before it accepts. Where Linux refuses the
+sockets, as for a systemd socket created as root for a service that runs as another user, or a
+port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
+`SO_REUSEPORT` setting back and every worker accepts from your listener.
 
 ## The request path
 
 `App` is one middleware around the routes: the same-origin check, the request signal, the
 deadline, the app's middleware, error pages, security headers and compression run in one future
 per request, in a fixed order (`corten::middleware`). It is one future of Corten's own; axum's `from_fn`,
-which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Corten's own inline tag (the import map) is the same on every page of a deploy, so the
-CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made only when something asks for one
-(`req.nonce()` in the layout, or a handler that takes `Nonce`). A session lookup runs only for a
+which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Each script Corten serves imports Corten's modules by URL, linked
+once at startup, so pages carry no import map and the CSP's `script-src` is `'self'` with no
+hash. The one inline script Corten writes is the `default` Trusted Types policy, on the pages of
+an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
+(`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
+script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
+map names `corten`. JavaScript a handler or a relay answers is not linked either, and imports the
+runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
+for it, so code that needs them is a served script. A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
@@ -2229,6 +2285,21 @@ back from it, so a video does not play offline. A video is
 compiled into the program like every static file
 ([design Choice 8](../design.md#choice-compiled-static-files)), so a short clip fits; serve long
 or many videos from storage of their own.
+
+Scripts name the runtime by its own URL, a hash of its content, so a deploy that changes the runtime
+changes it ([Scripts](scripts.md)). A page that imports a script late (an upload field's module, a
+component a live fragment or a patch brings) from a server of the other version, during a rolling
+deploy or, for a page the old version drew, any time after it, gets a script that names the other
+runtime. The browser loads that runtime beside the page's own, or the import fails with a `404` when
+a server of the page's version answers, since each serves only its own runtime. A runtime loaded
+beside another adds no listener, policy or element, so the page's events are handled once, and its
+exports hand each call to the page's runtime: `keep()`, `subscribe()`, `patch()` and `patchRoots()`
+act on the page's state as the page's own would, and `ready` is the page's. A page drawn before this
+version runs a runtime with nothing to hand to (it is found by its `<corten-live>` definition), so
+there, as beside a build without that export, a call throws an error that says to reload the page,
+and `ready` rejects with it. The next navigation meets the new shell key and loads the whole page,
+which ends it. A deploy that leaves the runtime as it was changes none of this
+([design Choice 86](../design.md#choice-modules-by-url)).
 
 ## Caching
 
