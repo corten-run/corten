@@ -9659,7 +9659,12 @@ rules something out.
     21 and 19 of 40 connections, a third socket without the option was refused, and so was a
     second where neither set it, in three runs; and by the command's tests, a build refused
     for a named port a listener held left `lock` alone under `target/corten-profile`, in a
-    directory that had no `target` before it).
+    directory that had no `target` before it); 2026-12-16, the retry, on rustc and Cargo
+    1.100.1 on Linux 7.0 (by the command's tests in release: a copy that could not bind the port
+    the build picked, because the fixture held it on another loopback address, exited before it
+    listened and was started once more on another port; the command ran once, against the second
+    copy, and only that copy's profile was merged; a copy that exited before it listened on a
+    picked port was reported twice with each copy's output, and once on a named port).
 
 69. <a id="choice-profile-image"></a>**The starter's image is built with a profile when its build is given the
     app's script, by the same command.** `docker build --build-arg PROFILE_FROM=train.sh` has
