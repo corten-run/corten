@@ -576,9 +576,10 @@ async-nats's defaults, which Cargo would otherwise turn back on for the whole bu
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "nuid", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 ```
 
-An app that authenticates with an NKey or a credentials file, or uses key-value, object store,
-the service API or WebSockets, adds those features (`nkeys`, `kv`, `object-store`, `service`,
-`websockets`) to that line itself.
+An app that authenticates with an NKey, a JWT or credentials (including an auth callback that
+signs the server's nonce), or uses key-value, object store, the service API or WebSockets, adds
+those features (`nkeys`, `kv`, `object-store`, `service`, `websockets`) to that line itself.
+Without `nkeys`, a signing auth callback still compiles but its connection is refused.
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
