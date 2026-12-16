@@ -215,12 +215,14 @@ impl std::fmt::Display for AssetUrl<'_> {
 }
 
 impl crate::view::Render for AssetUrl<'_> {
+    #[inline]
     fn render(&self, out: &mut String) {
         self.write(out)
     }
 }
 
 impl crate::view::AttrValue for AssetUrl<'_> {
+    #[inline]
     fn write_attr(&self, name: &str, out: &mut String) {
         out.push_str(name);
         out.push_str("=\"");
