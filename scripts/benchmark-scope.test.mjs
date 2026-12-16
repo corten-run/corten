@@ -781,7 +781,8 @@ test("the layout summary binds one passing size report to the checked tree", {
   assert.notEqual(pr, checked);
   writeFileSync(join(cwd, "cargo"), '#!/bin/bash\nprintf "%s\\n" "$REPORT" "$RESULT" >&2\nexit "$STATUS"\n', { mode: 0o755 });
   writeFileSync(join(cwd, "rustc"), '#!/bin/bash\nprintf "%s\\n" "rustc mocked" "host: x86_64-unknown-linux-gnu"\n', { mode: 0o755 });
-  const step = rustWorkflow()["rust-release"].steps.find(step => step.name === layoutStepName);
+  const job = rustWorkflow()["rust-release"], step = job.steps.find(step => step.name === layoutStepName);
+  assert.equal(job.env?.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "32");
   const pass = "test result: ok. 1 passed; 0 failed; 0 ignored;";
   const report = "stage future: 2280 bytes; handler future: 760 bytes; request: 240 bytes";
   const summary = join(cwd, "summary.md");
@@ -796,7 +797,7 @@ test("the layout summary binds one passing size report to the checked tree", {
   ])) {
     writeFileSync(summary, "");
     const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
-      cwd, env: { ...env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
+      cwd, env: { ...env, ...job.env, PATH: `${cwd}:${process.env.PATH}`, RUNNER_TEMP: cwd,
         GITHUB_STEP_SUMMARY: summary, REPORT, RESULT, STATUS, PR_HEAD },
       encoding: "utf8", timeout: 10_000,
     });
@@ -806,7 +807,8 @@ test("the layout summary binds one passing size report to the checked tree", {
       assert.equal(saved, "");
       continue;
     }
-    for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features"]) {
+    for (const value of [report, checked, tree, "rustc mocked", "x86_64-unknown-linux-gnu", "--all-features",
+      "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test"]) {
       assert.ok(saved.includes(value), value);
     }
     assert.equal(saved.includes(pr), PR_HEAD !== "");
