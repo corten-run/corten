@@ -13838,6 +13838,10 @@ rules something out.
     mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
     The same wire comparison holds fixed text answers against a pass-through layer for
     GET, both kinds of HEAD, failures, admitted client heads, and the scope's header settings.
+    The router asks the stages for a planned answer by reference (`Stages::planned`), and only
+    for a route with a plan, so a planned answer takes no count on the stages. A declined plan
+    hands the coding offer it read on to the ordinary stages (`Stages::run_offered`), so it is
+    negotiated once; they take a count for their future, as every other route's do.
 
     The head reader matches the names a browser sends on most requests by their bytes.
     Six more names earn that match on the writes, ranges and switches the Request Cost kit
@@ -13864,9 +13868,17 @@ rules something out.
     request's parts). Nothing is carried across the await: the thread keeps one spare map with
     exactly that room, and the next answer made on the thread with the ordinary reservation
     takes it instead of allocating one, or allocates one with the same room when another answer
-    took it first, so the reply is the same either way. `capacity() == 12` bounds the index,
+    took it first, so the reply is the same either way. A decoded map with exactly the small
+    map's room (six slots, what a map gives itself at its first header) is given back the same
+    way, to a second spare that only the next small answer takes; a small answer with none kept
+    starts with no room and its first header gives it those six. Behind a small answer the
+    connection decodes each request in that answer's map, so on a keep-alive connection a bare
+    or URL-only unstaged route's request and answer share two allocations instead of making and
+    freeing them for each request. A handler that reads nothing gives its request's extension
+    map back too, as a planned read does. The depth-16 `pipeline` case went from 8 allocations
+    a request to 4 (counted). `capacity() == 12` and `capacity() == 6` bound the index,
     not the storage retained for repeated values. A map with any other room, or given back while the
-    thread keeps one (an answer such as a redirect takes none), is freed, and a
+    thread keeps one of that room (an answer such as a redirect takes none), is freed, and a
     larger decoded index is not retained for the reply. The decoder reserves for the scanned header
     lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
     thirteen-field requests with the ordinary reservation. Staged answers still reserve for
@@ -14841,9 +14853,38 @@ rules something out.
     empty would hold it from connections waiting in another's. If Linux refuses the sockets (an
     original of another user, a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten closes
     those it opened, which resets any connection already hashed to them, restores the
-    original's `SO_REUSEPORT`, warns and registers copies. There is one router, kept-answer
-    store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
-    the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    original's `SO_REUSEPORT`, warns and registers copies. There is one app, not an app per
+    loop: one set of handlers, stages and app state, kept-answer store, set of app tasks and
+    shutdown, with the routes declared once. Each
+    worker answers from its own
+    copy of the router's table (`Router::for_worker`): each route's matched path and planned
+    reads and writes, and one copy for the worker of each plan they bind, so the routes of a
+    scope share it, are copied, because every answer writes a reference count on them, and a
+    count every core writes moves its cache line between the cores on each request. A copy also
+    has its own paths' tree and deferred policies, on which no request writes a count: shared
+    behind a pointer, they cost every request of an app without workers 5 to 14 instructions in
+    the router (Request Cost, measured), so the table holds them in place and a worker clones them.
+    The handlers, stages and app state stay shared; a route through the stages still takes a count
+    on them for each request. On 32 workers serving the
+    HttpArena entry's pipelined `/pipeline` (4,096 connections, 16 requests deep), the shared
+    table answered 7.88 million requests a second at 4.66 CPU microseconds each, and the copies
+    16.87 million at 1.92 (measured on cloud VMs, means of three alternated rounds, not read by a
+    placement plan, before the workers had sockets of their own; 8.50 against 16.93
+    million on another VM, and 7.50 against 16.40 million at 5.17 and 1.98 microseconds on a
+    third, with one copy of each plan a worker; in separate `perf stat` runs, user cycles a
+    request fell from about 9,500 to 1,700). The copies cost memory for each worker: each
+    route's entry, path and bound planned method, each scope's plans with their fixed fields (an
+    encoded header block and header map), and the paths' tree and policies. With 256 planned JSON
+    reads in one API, a worker held 158,122 live heap bytes against the shared table's 24,491,
+    which is the worker's runtime alone: 503 bytes a planned route (measured, one against four
+    workers). That is the best shape, every route sharing one scope's plan. In the worst, 256 APIs
+    of one planned read each, so each route has a plan of its own, a worker held 478,992 bytes:
+    1,762 a planned route, about 1,260 of them its plan (measured likewise; the shared table held
+    the runtime's 24,491). Sharing the tree and policies held 357 bytes a route in one scope, and a
+    copy of the plan for each route 1,591. The entry's resident memory after the baseline
+    profile was 94 to 96 MiB with the copies and 94 to 95 without (three rounds each). The
+    header/send clock starts before the optional workers. If a worker runtime or thread cannot
+    start, the partial pool is stopped
     and joined; that server warns and uses the caller's runtime with the same clock. If the listener
     is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
     accepts rather than reject an otherwise working listener. A blocked worker can hold or be
@@ -15081,13 +15122,21 @@ rules something out.
     open connections. Revisit the accept batch when a matched
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
-    latency without worsening admission or turnover.
+    latency without worsening admission or turnover. Revisit the workers' copies of the route
+    table if an answer stops writing a count on what the router holds, or a worker's copy holds
+    more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
+    a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
     Last checked: 2026-12-16, at `bc8818d14f`, Tokio 1.54.2's current-thread
     scheduler against 1.54.1: a guard restores the driver if parking unwinds. It
     adds no worker, changes no socket registration and leaves the shared runtime's
     timer lock in place ([Choice 77](#choice-deadline-timer));
-    2026-12-15, on the code of `c7b4089d50`,
+    2026-12-15, `a5e3e295f6` against `5d34fe2454`: the copies' memory in one scope
+    and in 256; 2026-12-15, `d9b27e7d2d` against `5c2139ad09`: the copies' memory with the
+    paths' tree and policies held in place, and the router's instructions with and without the
+    pointer; 2026-12-15, `f7ef99d1e4` against `6ab6a7d699`: the three alternated pipelined and baseline
+    rounds of the workers' route copies, with one copy of each plan a worker. 2026-12-15, on the code
+    of `c7b4089d50`,
     `per_core_sockets_answer_a_taken_connection_whose_next_request_comes_as_it_closes` (it fails
     when the close reads through the runtime rather than looking at the socket). At
     `c7b4089d50`, `per_core_sockets_close_a_silent_taken_connection_at_the_grace` and

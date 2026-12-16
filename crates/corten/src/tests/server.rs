@@ -6661,6 +6661,71 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
     server.await.unwrap().unwrap();
 }
 
+/// A request written behind a compact answer's, on one connection and in one write, is read in
+/// maps that held the requests before it; its extractors find only what is its own there: its
+/// own route, its own header fields, as a request alone on a connection finds them.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_behind_a_compact_answer_finds_nothing_of_the_ones_before() {
+    use crate::h1::head::{KEPT_EXTENSIONS, KEPT_HEADERS};
+    use tokio::io::AsyncWriteExt;
+    let (addr, stop, server) = listening(App::new(compact_then_fields::router())).await;
+    let fields = "GET /fields HTTP/1.1\r\nhost: localhost\r\nx-second: 2\r\n\r\n";
+    let mut alone = tokio::net::TcpStream::connect(addr).await.unwrap();
+    alone.write_all(fields.as_bytes()).await.unwrap();
+    let (head, expected) = read_answer(&mut alone).await;
+    assert!(head.starts_with("http/1.1 200") && expected.contains("x-second=2"), "{head}{expected}");
+    let kept = || (KEPT_HEADERS.with(std::cell::Cell::get), KEPT_EXTENSIONS.with(std::cell::Cell::get));
+    let before = kept();
+    let ping = |extra: &str| format!("GET /ping HTTP/1.1\r\nhost: localhost\r\n{extra}\r\n");
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(format!("{}{}{fields}", ping(""), ping("x-first: 1\r\n")).as_bytes()).await.unwrap();
+    for at in 1..=2 {
+        assert_eq!(read_answer(&mut conn).await.1, "pong", "ping {at}");
+    }
+    let (head, seen) = read_answer(&mut conn).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert_eq!(seen, expected, "nothing of the pings");
+    let after = kept();
+    assert!(after.0 > before.0 && after.1 > before.1, "the pings gave their maps back: {before:?} {after:?}");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+/// A URL-only route whose plain answer is compact, beside one whose extractor reads a request's
+/// header fields and extension map.
+#[crate::routes]
+mod compact_then_fields {
+    #[route("/ping", get = compact_ping, unstaged)]
+    pub struct Ping;
+
+    #[route("/fields", get = fields_seen)]
+    pub struct Fields;
+}
+
+async fn compact_ping() -> &'static str {
+    "pong"
+}
+
+async fn fields_seen(Seen(seen): Seen) -> String {
+    seen
+}
+
+/// What a request's extractors find of it: the number of values in its extension map, the route
+/// among them, and its header fields.
+struct Seen(String);
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for Seen {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let route = parts.extensions.get::<crate::router::MatchedPath>().map(|matched| matched.as_str().to_owned());
+        let mut fields: Vec<_> =
+            parts.headers.iter().map(|(name, value)| format!("{name}={}", String::from_utf8_lossy(value.as_bytes()))).collect();
+        fields.sort();
+        Ok(Seen(format!("{} {route:?} {}", parts.extensions.len(), fields.join(","))))
+    }
+}
+
 /// A request's header map given back with exactly an answer's room comes back empty, with that
 /// room, for the next answer made on the thread, and only once; a map given back while one is
 /// kept, or with other room, is not kept, and an answer with none kept gets a new map of the
@@ -6668,7 +6733,7 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
 #[test]
 fn a_given_back_header_map_is_the_next_answers_once() {
     use crate::h1::head::{answer_headers, give_back_headers, KEPT_HEADERS};
-    use crate::response::APP_HEADERS;
+    use crate::response::{APP_HEADERS, COMPACT_HEADERS};
     let kept = || KEPT_HEADERS.with(std::cell::Cell::get);
     let before = kept();
     let mut used = answer_headers();
@@ -6687,12 +6752,38 @@ fn a_given_back_header_map_is_the_next_answers_once() {
     assert_eq!(answer_headers().capacity(), APP_HEADERS, "taken once; then a new one");
     let mut wide = HeaderMap::with_capacity(APP_HEADERS + 1);
     wide.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-    for other in [HeaderMap::new(), HeaderMap::with_capacity(4), wide] {
-        assert_ne!(other.capacity(), APP_HEADERS);
+    for other in [HeaderMap::new(), HeaderMap::with_capacity(3), wide] {
+        assert!(![APP_HEADERS, COMPACT_HEADERS].contains(&other.capacity()));
         give_back_headers(other);
     }
     assert_eq!(kept(), before + 1, "a map with other room is freed");
     assert_eq!((answer_headers().capacity(), answer_headers().len()), (APP_HEADERS, 0));
+}
+
+/// A request's header map given back with a compact answer's room comes back empty, with that
+/// room, for the next compact answer made on the thread, and only once, apart from the maps kept
+/// for ordinary answers; with none kept, a compact answer's map has no room until its first
+/// header gives it that room.
+#[test]
+fn a_given_back_compact_header_map_is_the_next_compact_answers_once() {
+    use crate::h1::head::{answer_headers, compact_headers, give_back_headers, KEPT_HEADERS};
+    use crate::response::COMPACT_HEADERS;
+    let kept = || KEPT_HEADERS.with(std::cell::Cell::get);
+    let mut first = compact_headers();
+    assert_eq!(first.capacity(), 0, "none kept yet");
+    first.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    assert_eq!(first.capacity(), COMPACT_HEADERS, "its first header gives a compact answer's room");
+    let before = kept();
+    give_back_headers(first);
+    let mut second = HeaderMap::with_capacity(COMPACT_HEADERS);
+    second.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    give_back_headers(second);
+    assert_eq!(kept(), before + 1, "one compact map is kept at a time");
+    assert_eq!(answer_headers().len(), 0);
+    assert_ne!(answer_headers().capacity(), COMPACT_HEADERS, "not an ordinary answer's");
+    let again = compact_headers();
+    assert_eq!((again.capacity(), again.len(), again.iter().count()), (COMPACT_HEADERS, 0, 0), "emptied");
+    assert_eq!(compact_headers().capacity(), 0, "taken once");
 }
 
 /// On one connection, a staged route's body reader and URL reader give the request's header map
@@ -6735,8 +6826,8 @@ async fn a_staged_reader_gives_the_request_s_maps_back() {
 }
 
 /// An unstaged route whose handler reads only the URL gives back a request's map with an answer's
-/// room before it runs, and its plain answer takes it: the answer is the one a request decoded
-/// in a small map gets, which is made in a small map.
+/// room, or a compact answer's, before it runs, and its plain answer takes it: the answer is the
+/// one a request decoded in a small map gets, which is made in a small map.
 #[tokio::test(flavor = "current_thread")]
 async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     use crate::h1::head::{KEPT_HEADERS, TAKEN_HEADERS};
@@ -6756,6 +6847,17 @@ async fn an_unstaged_url_reader_gives_an_answer_s_map_back() {
     let narrow = ask(&mut small, "").await;
     assert!(narrow.0.starts_with("http/1.1 200") && narrow.1 == "pong", "{narrow:?}");
     assert_eq!(counts(), before, "a small map is not given back");
+    // Behind it the connection decodes each request in that answer's map, which has a compact
+    // answer's room: given back, and taken by the next compact answer. The handler reads nothing,
+    // so the request's extension map, which holds the route it matched, is the next request's.
+    let extensions = || crate::h1::head::KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let kept_extensions = extensions();
+    for at in 1..=2 {
+        assert_eq!(ask(&mut small, "").await, narrow, "small request {at}");
+        assert_eq!(counts(), (before.0 + at, before.1 + at), "small request {at}: given back and taken");
+        assert_eq!(extensions(), kept_extensions + at, "small request {at}: its extension map was kept");
+    }
+    let before = counts();
     // Eight fields: decoded in a new map with exactly an answer's room, given back, and taken;
     // after that the connection decodes each request in the answer's map, which has that room.
     let wide = "accept: text/plain\r\naccept-language: en\r\ncache-control: no-cache\r\npragma: no-cache\r\n\

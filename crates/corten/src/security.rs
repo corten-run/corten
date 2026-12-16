@@ -1435,7 +1435,7 @@ pub(crate) struct PolicyIndex {
     issuer: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
     #[cfg(debug_assertions)]
@@ -1480,6 +1480,7 @@ impl WirePolicies {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {

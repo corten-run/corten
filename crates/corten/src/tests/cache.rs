@@ -6735,6 +6735,34 @@ async fn a_kept_page_in_an_area_passes_the_area_s_middleware_and_has_its_policy(
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "the area's middleware still answers first");
 }
 
+static KEPT_COPY_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[crate::routes]
+mod kept_copy_url {
+    #[route("/kept", get = kept_copy_page)]
+    pub struct Kept;
+}
+
+async fn kept_copy_page(req: Req) -> Public<HtmlResult> {
+    KEPT_COPY_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Public::new(Duration::from_secs(60), req.test_page_for("Kept", html! { <p>"kept"</p> }))
+}
+
+/// The per-core workers' copies of the routes (`Router::for_worker`) share the app's kept answers:
+/// a page kept through one worker's copy is served by another's without running its handler.
+#[tokio::test]
+async fn a_page_kept_through_one_worker_s_routes_is_served_by_another_s() {
+    let router = App::new(kept_copy_url::router()).access_log(false).router();
+    let (first, second) = (router.for_worker(), router.for_worker());
+    let (status, headers, body) = fetch(&first, "GET", "/kept", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::AGE), "{headers:?}");
+    let (status, mut again, same) = fetch(&second, "GET", "/kept", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(KEPT_COPY_RUNS.load(std::sync::atomic::Ordering::Relaxed), 1, "served kept");
+    assert!(again.remove(header::AGE).is_some() && again == headers && same == body, "{again:?}");
+}
+
 static FIND_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[crate::routes]

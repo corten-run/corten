@@ -474,17 +474,16 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
     #[inline]
     fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
         // Keep narrow replies small. A URL-only handler cannot read the request headers:
-        // reuse their ordinary reservation for a plain reply, but not an oversized map.
-        // The emptied map waits on the thread, not in the future, for the reply to take it
-        // (`answer_headers`, or a new one with the same room); the connection gets it next.
-        let headers = match req.headers().capacity() {
-            0..=6 => UnstagedHeaders::Compact,
-            crate::response::APP_HEADERS if H::URL_ONLY => {
-                crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
-                UnstagedHeaders::Ordinary
-            }
-            _ => UnstagedHeaders::Ordinary,
-        };
+        // reuse their reservation, compact or ordinary, for a plain reply, but not an oversized
+        // map. The emptied map waits on the thread, not in the future, for the reply to take it
+        // (`compact_headers` or `answer_headers`, or a new one with the same room); the
+        // connection gets it next.
+        let capacity = req.headers().capacity();
+        if H::URL_ONLY && matches!(capacity, crate::response::COMPACT_HEADERS | crate::response::APP_HEADERS) {
+            crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
+        }
+        let headers =
+            if capacity <= crate::response::COMPACT_HEADERS { UnstagedHeaders::Compact } else { UnstagedHeaders::Ordinary };
         self.0.call_with_headers(req, state, headers)
     }
 }
@@ -519,7 +518,16 @@ where
 
     #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn call_with_headers(self, _: Request, _: S, headers: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+    fn call_with_headers(
+        self,
+        mut req: Request,
+        _: S,
+        headers: impl AnswerHeaders,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        // Nothing reads the request: its extension map is the next request's on this thread, as
+        // a planned read's is.
+        crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
+        drop(req);
         async move { headers.convert(self().await) }
     }
 }
