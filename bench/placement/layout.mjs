@@ -45,13 +45,13 @@ export function textStart(readelf) {
 }
 
 /**
- * The step of each address in the unpadded binary's .text: 16, or the alignment of the input
- * section holding it when that is less; null for an address in no input section. map: readMap().
+ * The step of each address in the unpadded binary: 16, or the alignment of the input section
+ * holding it when that is less (a function of .init or .fini included); null for an address in no
+ * input section. map: readMap().
  */
 export function steps(map) {
-  const t = map.find((o) => o.name === ".text");
-  if (!t) throw new Error("no .text output section in the map");
-  const inputs = t.inputs.filter((s) => s.size > 0).sort((x, y) => x.at - y.at);
+  if (!map.some((o) => o.name === ".text")) throw new Error("no .text output section in the map");
+  const inputs = map.flatMap((o) => o.inputs).filter((s) => s.size > 0).sort((x, y) => x.at - y.at);
   return (at) => {
     let lo = 0, hi = inputs.length - 1;
     while (lo <= hi) {
@@ -90,7 +90,7 @@ export function compare(fa, fb, text, pad, second = false, shuffle = null, stepO
       if (s < 16) coarse++;
       if ((((f.bt - f.at) % s) + s) % s === 0) step++;
     }
-    if (outside) why.push(`${outside} functions in no input section of the unpadded map's .text`);
+    if (outside) why.push(`${outside} functions in no input section of the unpadded map`);
     if (step !== both.length - outside) why.push(`${both.length - outside - step} of ${both.length} functions not at their unpadded address modulo their step`);
     if (before) why.push(`${before} functions lie before the end of the pad`);
   }

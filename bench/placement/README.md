@@ -46,7 +46,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes), or one of them read with a [shuffled link order](#link-order). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
 | `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
@@ -223,6 +223,29 @@ and records the first report's SHA-256 in the resolved retry plan. Keep both rep
 checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
 Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
+
+### Link order
+
+`"ordinary-shuffled"`, `"pipeline-shuffled"` and `"delay-shuffled"` are the same classes read
+across placements that differ in link order as well as in pad
+([Choice 72](../../docs/design.md#choice-placement-runs) gives their K and why). Everything above
+applies to them. A placement is then a pad and a link order: `build.sh` relinks it with the pad
+first, as before, and every `.text.*` input section after it in the order LLD's
+`--shuffle-sections=.text.*=<seed>` gives for that pad's link seed. The seed is derived from the
+workload's `seed` and the pad's size (`links.mjs`), so base and head at one pad share a link
+order, the A/A's two sides never do, and a plan names every link it makes. `plan.mjs` writes the
+seeds to `plan/link-seeds.txt` and prints their SHA-256 in the declaration.
+
+For each placement `build.sh` links it twice and refuses two links that differ, then checks it
+with `layout.mjs --shuffled` against its side's unpadded binary and map: the same functions and
+the pad, the pad first and nothing before its end, each function at its unpadded address modulo
+16, or modulo its input section's alignment when that is less (LLD may place a section aligned to
+1, 4 or 8 bytes at any multiple of its alignment), and at most half of the unpadded binary's
+neighbours still next to each other in order. `verify.sh` then checks every placement's answers
+against its unpadded binary, as for any class. `report.mjs` refuses a placement whose recorded
+link seed is not its pad's or whose layout check was not the shuffled one. These classes take no
+second pad: `build.sh` refuses a side with code aligned beyond 16 bytes, which is read with a
+class of pads alone. Brotli has no shuffled class.
 
 ## Balanced-phase blocks
 
@@ -653,6 +676,7 @@ while it ran.
 | The record from the unpadded map | `map.mjs record` | Each input section of `.text` aligned beyond 16 bytes and each side's list, for the report. |
 | The three refusals | `map.mjs refuse`, `build.sh` | A side the fifth point gives no reading across placements stops before anything is turned: for a section aligned beyond 64 bytes or a Rust-named section, before any placement is linked; for a placement none of the four second pads fits, as the placements are linked. |
 | Functions moved by the pad | `layout.mjs` | A placement has its side's functions and the pad, the pad first, each moved by the pad, neighbours in order. |
+| A shuffled link order | `links.mjs`, `relink.mjs`, `build.sh`, `layout.mjs --shuffled`, `report.mjs` | For a [shuffled class](#link-order), each placement is linked from its pad's seed, the same link run twice is byte-identical, and it has its side's functions after the pad, each at its unpadded address modulo its step, in an order other than the unshuffled one. |
 | The second pad | `build.sh`, `map.mjs data` | With aligned code, the smallest of 16, 32, 48 and 64 bytes that puts `.data` where the rule says, with a line a placement. |
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |

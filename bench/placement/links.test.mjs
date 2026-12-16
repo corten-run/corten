@@ -83,10 +83,11 @@ const laid = (order, pad = 64, text = 0x1000) => new Map([["corten_layout_pad", 
 const mixed = names.map((_, i) => names[(7 * i) % 40]);
 
 // Each function its own input section of 32 bytes, aligned to 16 but f5's, aligned to 4.
-const stepOf = steps([{ name: ".text", inputs: names.map((n, i) => ({ at: 0x1000 + 32 * i, size: 32, align: i === 5 ? 4 : 16 })) }, { name: ".data", inputs: [] }]);
+const stepOf = steps([{ name: ".text", inputs: names.map((n, i) => ({ at: 0x1000 + 32 * i, size: 32, align: i === 5 ? 4 : 16 })) }, { name: ".init", inputs: [{ at: 0x1600, size: 0x17, align: 4 }] }, { name: ".data", inputs: [] }]);
 
 test("a shuffled placement holds its side's functions after the pad, each at its step, in another order", () => {
-  assert.deepEqual([stepOf(0x1000), stepOf(0x1000 + 32 * 5 + 31), stepOf(0x1000 + 32 * 40), stepOf(0xfff)], [16, 4, null, null]);
+  assert.deepEqual([stepOf(0x1000), stepOf(0x1000 + 32 * 5 + 31), stepOf(0x1600), stepOf(0x1000 + 32 * 40), stepOf(0xfff)], [16, 4, 4, null, null]);
+  assert.throws(() => steps([{ name: ".data", inputs: [] }]), /no \.text/);
   const ok = compare(unpadded, laid(mixed), 0x1000, 64, false, 99, stepOf);
   assert.deepEqual([ok.ok, ok.shuffle, ok.step, ok.coarse, ok.functions], [true, 99, 40, 1, 40], ok.why.join("; "));
   assert.ok(2 * ok.neighboursKept <= ok.neighbours);
