@@ -1437,16 +1437,24 @@ another. A worker ends its due waits each time it is about to wait for I/O and e
 while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the earliest deadline, no
 sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the waits due within one step
 end in one wake. Neither ends early. With 32 workers each answering after a 10 ms wait, a
-closed-loop client's mean response took 11.38 ms with Tokio's timer and 10.37 ms with Corten's at
-1,024 connections, and 12.57 and 10.81 ms at 16,000 (measured on Linux, three rounds, `5c2139ad09`
-against `d2a63038d3`). A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's
+closed-loop client's mean response took 11.37 ms with Tokio's timer and 10.35 ms with Corten's at
+1,024 connections, and 12.58 and 10.85 ms at 16,000 (measured on Linux, three rounds, `5d34fe2454`
+against `2f4f327d33`). A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's
 timer and 0.08 ms late with Corten's on an idle worker (`8fcd7f7292`).
 
 The price is the wakes for waits no I/O was going to end: the server's CPU time per request went
-from 12.73 to 12.84 microseconds at 1,024 connections, from 12.69 to 13.65 at 4,096 and from 14.52
-to 15.54 at 16,000. An app that does not wait pays nothing measurable: in the arena's baseline and
-limited-conn profiles, which do not wait, throughput and CPU per request stayed within 1% of main's.
+from 12.95 to 13.43 microseconds at 1,024 connections (+3.7%), from 12.81 to 13.67 at 4,096 (+6.7%)
+and from 15.10 to 15.62 at 16,000 (+3.4%), and at 64 connections, two a worker, from 23.2 to 25.4
+(+9.4%). An idle worker does not wake. An app that does not wait pays little: in the arena's
+baseline and limited-conn profiles, which do not wait, throughput moved 0.3% or less and CPU per
+request about 1%, within the measurement's spread ([design Choice 88](../design.md#choice-worker-timer)).
 `tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
+It is still the one for what `corten::time` does not have: pausing and advancing a test's clock
+(`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
+tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
+the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
+`DelayQueue` in `tokio-util`). A busy worker runs no park hooks and checks its I/O, and so its
+timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks take.
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it. Corten
 turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead. Move
 blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking pool. A

@@ -13,8 +13,8 @@
 //! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, rounded up to the next
 //! 0.05 ms step every worker shares, so waits due within one step end in one wake. A wait ends
 //! within about 0.15 ms of its deadline on an idle worker. A busy worker runs no park hooks: it
-//! checks its I/O, and so its timer, between runs of up to 61 tasks, and while busy sets its timer
-//! no sooner than 1 ms ahead, so there a wait can end a millisecond or more late, as with Tokio's.
+//! checks its I/O, and so its timer, between runs of up to 61 tasks, so there a wait can end later,
+//! by as long as those tasks take.
 //!
 //! A wait never ends before its deadline. Under Tokio's paused test clock these are Tokio's, and
 //! so are waits polled away from the worker they were made on.
@@ -35,12 +35,6 @@ const GRAIN: Duration = Duration::from_micros(100);
 /// closed loop of waits falls into step with it, so a worker wakes once for many waits.
 #[cfg(target_os = "linux")]
 const STEP: Duration = Duration::from_micros(50);
-
-/// How soon a busy worker's timer may go off. A busy worker ends its due waits only between runs
-/// of tasks, so a finer timer there buys little and costs a system call and a wake of the
-/// worker's backstop task each time it goes off.
-#[cfg(target_os = "linux")]
-const BUSY: Duration = Duration::from_millis(1);
 
 /// About thirty years: as Tokio does, a later deadline than an `Instant` can hold waits this long.
 const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
@@ -453,7 +447,7 @@ mod worker {
 
 #[cfg(target_os = "linux")]
 mod worker {
-    use super::{BUSY, GRAIN, STEP};
+    use super::{GRAIN, STEP};
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;
@@ -976,14 +970,10 @@ mod worker {
                     };
                     let now = Instant::now();
                     queue.fire(now, &mut wakers);
-                    if !wakers.is_empty() {
-                        // The timer went off and no park hook ended its waits: the worker is busy,
-                        // and checks its I/O only between runs of tasks. It is set no sooner than
-                        // `BUSY` ahead until the worker next parks.
-                        let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + BUSY)));
-                        queue.set_for(next, now);
-                    } else if queue.armed.is_none() {
-                        // Gone off with nothing due (the waits it was set for were dropped).
+                    if !wakers.is_empty() || queue.armed.is_none() {
+                        // The timer went off and no park hook ended its waits (the worker is busy,
+                        // and checks its I/O only between runs of tasks), or it went off with
+                        // nothing due: set it for the next wait.
                         let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
                         queue.set_for(next, now);
                     }

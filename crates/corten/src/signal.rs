@@ -471,12 +471,12 @@ impl Signal {
     ///         tokio::select! {
     ///             biased;
     ///             _ = signal.aborted() => return "stopped while idle",
-    ///             _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+    ///             _ = corten::time::sleep(Duration::from_secs(10)) => {}
     ///         }
     ///         tokio::select! {
     ///             biased;
     ///             _ = signal.aborted() => return "stopped mid-step",
-    ///             _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+    ///             _ = corten::time::sleep(Duration::from_secs(6)) => {}
     ///         }
     ///     }
     /// }
@@ -484,8 +484,8 @@ impl Signal {
     /// # tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap().block_on(async {
     /// let (signal, shutdown) = Signal::task();
     /// let task = tokio::spawn(poll(signal.clone()));
-    /// tokio::time::sleep(Duration::from_secs(12)).await; // 2 s into the first step
-    /// let at = tokio::time::Instant::now();
+    /// corten::time::sleep(Duration::from_secs(12)).await; // 2 s into the first step
+    /// let at = corten::time::Instant::now();
     /// shutdown.begin();
     /// assert_eq!(task.await.unwrap(), "stopped mid-step");
     /// assert_eq!((at.elapsed(), signal.reason()), (Duration::ZERO, Some(Abort::Shutdown)));

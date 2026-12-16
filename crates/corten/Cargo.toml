@@ -56,9 +56,9 @@ zmij = "1"
 # send timeout reads so a wake from the task's budget does not count as a client making room.
 # 1.47, the first whose `net` feature takes `socket2` 0.6, so the `socket2` below is the one in
 # its tree in every build. 1.53, whose `current_thread` park looks for work again after
-# `on_thread_park` before it blocks (tokio-rs/tokio#8222, also in 1.51.4 and 1.52.4): the per-core
-# workers' park hook wakes the waits it ends (`corten::time`), and an earlier runtime can block
-# with them woken and unrun. `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's
+# `on_thread_park` before it blocks (tokio-rs/tokio#8222, also in 1.51.4 and 1.52.4; without it,
+# the stall of tokio-rs/tokio#8212): the per-core workers' park hook wakes the waits it ends
+# (`corten::time`), and an earlier runtime can block with them woken and unrun. `io-util` for `AsyncReadExt::read_buf`, which reads into a buffer's
 # spare room without `unsafe` in Corten (the HTTP/1.1 read buffer).
 tokio = { version = "1.53", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 # The one in Tokio's tree (its `net` feature, from the version above): the one read Corten's own

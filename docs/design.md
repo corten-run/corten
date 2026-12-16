@@ -12933,6 +12933,14 @@ rules something out.
     connection has not made a timer, another deadline is using it, or the request is polled
     anywhere else (`app.router()` served another way, a call a layer moved to another task).
 
+    On a per-core worker on Linux ([Choice 88](#choice-worker-timer)) a deadline's timer, kept or
+    not, is `corten::time`'s: a wait in the worker's own queue, made, moved and dropped with no
+    lock and no atomic operation, so the lock this Choice was made for is not taken there. Keeping
+    the timer there still saves a queue entry and a waker's clone for each deadline after a
+    connection's second, which was not measured on its own; the measurements below are of Tokio's
+    timer, on the multi-threaded runtime and on one single-threaded runtime, not of a per-core
+    worker's.
+
     What it gave is requests a second where threads queued on that lock, measured on this form
     (`bf13f4822` against `main` at `e2d0c464e`; every run, with its scripts, under the tag
     `evidence/deadline-timer-4`). One machine of 48 CPUs, a Xeon Platinum 8280, the server on 24
@@ -13150,8 +13158,9 @@ rules something out.
        a timer and registering it cloned it twice, and `Sleep::reset` clones it once itself
        (read in tokio 1.54.1), so a deadline on the kept timer does that pair once where it did
        it twice, and the check would make it twice again: no better than before on that count,
-       for a case no app is known to have. And `Handle::id` is behind `tokio_unstable` at the
-       crate's minimum tokio, 1.47 (1.44 when this was written).
+       for a case no app is known to have. And `Handle::id`, behind `tokio_unstable` before
+       tokio 1.49 (the crate's minimum was 1.44 when this was written, then 1.47, and is 1.53 since
+       [Choice 88](#choice-worker-timer)), is a handle's method, so it is reached through that clone.
     7. A test on tokio's paused clock that leaves a served connection open sees the clock move to
        the kept timer's time when nothing else is due, once three requests of the connection
        have waited: after three requests of 40 ms under a 300 ms deadline the clock stood at
@@ -13310,8 +13319,9 @@ rules something out.
     requests a second in the same passes, and 20,599 instructions for the staged request that
     does not wait where the kept timer's first form took 20,655 and the base 20,607; but a timer
     must go back to a thread of the runtime it was made on, which needs `Handle::id`, unstable
-    before tokio 1.49 with the crate at 1.47, and up to 4,096 timers a thread outlive their
-    connections). A clock the watch thread sweeps instead of tokio's timer (19.6% and 20.7% more,
+    before tokio 1.49 with the crate at 1.47 then; at the crate's minimum since
+    [Choice 88](#choice-worker-timer), 1.53, it is stable, so that reason is gone and the pool's
+    other cost decides it alone: up to 4,096 timers a thread outlive their connections). A clock the watch thread sweeps instead of tokio's timer (19.6% and 20.7% more,
     the most of any, since no deadline touches the wheel at all; but a deadline then fires up to
     two of the clock's ticks late, a second each at the default header timeout, tokio's paused
     test clock no longer moves it, and a request polled outside a connection still needs tokio's
@@ -13391,7 +13401,7 @@ rules something out.
     its timer; rewritten for the second wait, all pass.
 
     Stands on: platform (tokio 1.54.1, the version in `Cargo.lock`: the timer wheel of a runtime
-    has one lock, which `Sleep`'s first registration and its drop take, and `Sleep::reset` to a
+    (which a per-core worker's deadlines do not use since [Choice 88](#choice-worker-timer)) has one lock, which `Sleep`'s first registration and its drop take, and `Sleep::reset` to a
     time not earlier than a timer still set is a compare-and-swap that takes none, the timer
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
     driver reads the clock at each park and parks with a timeout, and with none it does
@@ -13477,7 +13487,8 @@ rules something out.
     is found whose handlers serve requests on a runtime of their own under a server it shuts
     down first, which asks for the check cost 6 leaves out; a second build or host does not
     show the gain measured on this form, or shows the larger one the earlier forms read; or a
-    run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run.
+    run at tokio 1.53 (the least the crate allows since [Choice 88](#choice-worker-timer); 1.47
+    when this was written), or built without `tokio_unstable`, shows no gain where apps run.
 
     Last checked: 2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
     `4c6cdf4ad`, the thread pool's instructions on `be1192a7b` and on `69663386e` with the
@@ -13512,7 +13523,10 @@ rules something out.
     in `cbca34579` and `49e9a3a1f`, with `app.rs` differing in one line, of the request's
     layer; 2026-11-27, for cost 6, `Keeps::poll` and the inner-request shutdown test read on
     `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error; 2026-12-03, tokio 1.47.0,
-    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`.
+    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`;
+    2026-12-15, tokio 1.53.0, the minimum raised to it by [Choice 88](#choice-worker-timer) and the per-core
+    workers' timers moved to `corten::time`, with the premises that named 1.47 restated (1.53.0 itself
+    was not read for the wheel's lock or `reset`).
 
 78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection serves both `App` and
     standalone `Server` services. It reads requests and their bodies, including on a kept
@@ -15086,15 +15100,26 @@ rules something out.
     `per_core` worker ([Choice 79](#choice-per-core)) on Linux, `corten::time` (`sleep`,
     `sleep_until`, `timeout`, `timeout_at`, `interval`, `interval_at`, on Tokio's `Instant`) and the
     timers Corten keeps for a connection (its deadline, its send and body-read timeouts, an event
-    stream's keep-alive) are kept in the worker's own queue. The worker's runtime ends the due ones
-    from Tokio's `on_thread_park` and `on_thread_unpark` hooks, each time it is about to wait for
-    I/O and each time it wakes. One Linux `timerfd`, registered with the worker's I/O driver and set
-    for the earliest deadline, no sooner than 0.1 ms ahead, rounded up to a 0.05 ms step every
-    worker shares, ends an idle worker's wait for I/O; a task ends due waits on a busy worker, which
-    checks its I/O after every 61 tasks without running the hooks. Off a worker, off Linux, and on
-    Tokio's paused test clock, `corten::time` is Tokio's. The guide and the examples wait only with
-    `corten::time`; `tokio::time` still works anywhere, at Tokio's precision, and a dependency's
-    waits stay Tokio's.
+    stream's keep-alive) are kept in the worker's own queue, a heap from which a wait dropped or
+    moved is taken out at once. The worker's runtime ends the due ones from Tokio's
+    `on_thread_park` and `on_thread_unpark` hooks, each time it is about to wait for I/O and each
+    time it wakes. One Linux `timerfd`, registered with the worker's I/O driver, is set as the
+    worker parks for the earliest deadline left, no sooner than 0.1 ms ahead, rounded up to a
+    0.05 ms step every worker shares, and cleared when nothing is queued, so a wait that was
+    dropped costs no wake. It ends an idle worker's wait for I/O. A busy worker checks its I/O
+    after every 61 tasks without running the hooks; there a task ends the due waits when the timer
+    goes off and sets it for the next, so on a busy worker a wait can end later, by as long as those
+    tasks take. A wait polled on another thread (moved there, or in `spawn_blocking`) is Tokio's
+    from then on, and its worker lets go of it at its next park; if the timer cannot be set, the worker gives its waits to Tokio's timer. The waits take part in
+    Tokio's cooperative budget as Tokio's do. Off a worker, off Linux, and on Tokio's paused test
+    clock, `corten::time` is Tokio's. The guide and the examples wait only with `corten::time`;
+    `tokio::time` still works anywhere, at Tokio's precision, and a dependency's waits stay Tokio's.
+    The crate needs Tokio 1.53, the first whose `current_thread` park looks for work again after
+    `on_thread_park` before it blocks ([tokio-rs/tokio#8222 runtime: don't skip the driver when
+    before_park schedules work](https://github.com/tokio-rs/tokio/pull/8222), also in 1.51.4 and
+    1.52.4): on an earlier one, a hook that wakes a task can leave it unrun while the worker blocks
+    ([tokio-rs/tokio#8212 The current-thread runtime is not checking the IO/timer driver when
+    `on_thread_park()` spawns a task in Tokio 1.50](https://github.com/tokio-rs/tokio/issues/8212)).
 
     Why: Tokio's timer counts whole milliseconds. It rounds a deadline up to the next one, and a
     current-thread runtime with nothing to run parks for whole milliseconds counted from the one it
@@ -15109,29 +15134,42 @@ rules something out.
     before it decides to block and blocks only when the hook left nothing to run
     (`current_thread::Context::park`), so waits ended there cost no extra wake.
 
-    Measured with the arena entry's sleep switched to `corten::time::sleep` (`d2a63038d3`) against
-    main (`5c2139ad09`), 32 workers, three rounds alternated on one 64-vCPU VM, 8 s runs: at 1,024,
-    4,096 and 16,000 connections the mean response took 10.37, 10.41 and 10.81 ms against 11.38,
-    11.89 and 12.57 (p99 10.6, 10.8 and 13.4 ms against 12.0, 13.0 and 14.4), and the server
-    answered 98,712, 393,571 and 1,479,856 requests/s against 89,990, 344,372 and 1,273,200. The
-    rate follows from the time: the load is a closed loop, each connection sending its next request
-    when the last is answered, so a shorter wait is more requests, not more capacity. CPU per
-    request was 12.84, 13.65 and 15.54 µs against 12.73, 12.69 and 14.52 (+0.9%, +7.5% and +7.0%),
-    with 1.27, 5.37 and 23.0 CPUs busy against 1.15, 4.37 and 18.5. The rise is small because a wait
-    ended in a park hook costs no wake of its own and the shared step lets a worker wake once for
-    the waits of many connections. In the stock harness's async profile (four rounds alternated,
-    best of three runs each) the server answered 1,485,789 requests/s against 1,280,764 (+16.0%), in
-    10.77 ms against 12.49 (p99 12.20 against 14.12), at 15.88 CPU µs per request against 15.01
-    (+5.8%) with 23.6 CPUs busy against 19.2.
+    Measured with the arena entry's sleep switched to `corten::time::sleep` (`2f4f327d33`, which
+    still set a busy worker's timer no sooner than 1 ms ahead; see Not chosen) against main
+    (`5d34fe2454`), 32 workers, three rounds alternated on one 64-vCPU VM, 8 s runs: at 1,024, 4,096
+    and 16,000 connections the mean response took 10.35, 10.43 and 10.85 ms against 11.37, 11.90 and
+    12.58 (p99 10.6, 10.9 and 12.9 ms against 11.8, 13.0 and 14.8), and the server answered 98,930,
+    392,644 and 1,474,729 requests/s against 90,108, 344,182 and 1,271,892. The rate follows from the
+    time: the load is a closed loop, each connection sending its next request when the last is
+    answered, so a shorter wait is more requests, not more capacity. The cost is CPU: 13.43, 13.67
+    and 15.62 µs a request against 12.95, 12.81 and 15.10, +3.7%, +6.7% and +3.4% (95% intervals
+    -4.9..+12.3, +3.9..+9.6 and -0.3..+7.2), with 1.33, 5.37 and 23.0 CPUs busy against 1.17, 4.41
+    and 19.2. At 4,096 connections that is over the +2% a request that CONTRIBUTING.md (Pull
+    requests, item 2) allows a change. It is the worker's wakes for its timer: counted apart in one
+    round, a request at 4,096 connections made 0.104 `timerfd_settime` calls, 0.172 calls to
+    `epoll_wait` and 0.133 context switches on the server's CPUs, against main's 0, 0.068 and 0.045
+    (at 16,000, 0.069, 0.086 and 0.037 against 0, 0.040 and 0.012); a profile at 16,000 shows no
+    function of the timer's above 0.4% of the samples. At 64 connections, two a worker, a worker
+    woke 266 times a second against main's 189 and CPU a request was 25.4 µs against 23.2 (+9.4%,
+    two rounds of 60 s). Idle for 60 s after a burst at 16,000 connections, no worker woke on either
+    build. In the stock harness's async profile (three rounds alternated, best of three runs each)
+    the server answered 1,476,110 requests/s against 1,278,456 (+15.5%), in 10.84 ms against 12.52 (p99
+    12.3 against 14.3), at 15.80 CPU µs a request against 15.31 (+3.2%, -3.6..+10.1) with 23.3 CPUs
+    busy against 19.6. In its baseline and limited-conn profiles, which do not wait, throughput moved
+    -0.2% and -0.3% and CPU a request +1.1% and +1.0%, each interval spanning zero.
 
     One way: an app has one time to wait with, `corten::time`, with Tokio's signatures, and Corten's
     own timers use it too. Its cost falls on waits, not on apps. A worker with nothing queued only
     looks at an empty queue in each hook: with Corten's connection timers in the queue and the app's
     waits on Tokio's timer, CPU per request was 12.8, 12.9 and 15.2 µs against main's 12.9, 12.7 and
     14.9 at the three loads, and with the hooks alone 12.9, 12.8 and 15.0 (`f86e88d60c`, three
-    rounds, every interval spanning zero). In the same harness's baseline and limited-conn profiles,
-    which do not wait, throughput moved +0.2% and -0.7% and CPU per request -0.2% and -0.6%, each
-    interval spanning zero.
+    rounds on an earlier VM against main `5c2139ad09`, every interval spanning zero), and the
+    harness's profiles that do not wait stayed within their intervals (above). Off a worker, where
+    `corten::time` is Tokio's behind one more layer, a connection's timers cost a little more: in
+    the counted kit (`2f4f327d33` against `5d34fe2454`) four cases that poll or reset them often ran
+    177 to 356 more instructions a request (+0.66% to +0.97%; `post-chunked-extensions`, its `-own`
+    form, `quiet-timeout-own` and `abandoned-upload-cap-own`), over the counted budget, and every
+    other case stayed within it.
 
     What would retire it: the same precision in Tokio itself, a timer resolution under a millisecond
     set on the runtime's builder (a `Builder::timer_resolution`) with a park that waits until the
@@ -15143,35 +15181,57 @@ rules something out.
 
     Not chosen, each measured against main alternated on one VM, three rounds: ending due waits only
     from a task woken by the timer, with no hooks (`b51137a2f2`): 23.3, 22.3 and 16.3 CPU µs per
-    request in the screen above, since each wait not due with another woke its worker twice; the
-    hooks without the shared step (`f5e05bd0df`): 16.2, 16.0 and 15.9 µs for 10.15, 10.18 and 10.69
-    ms in the same screen; steps of 0.1 and 0.25 ms (`8fcd7f7292`): no less CPU than 0.05 ms at
-    1,024 connections (13.1 and 13.5 µs against 12.9) and later answers at 4,096 and 16,000 (10.66
-    and 10.83 ms, 10.90 and 11.32, against 10.42 and 10.78); a 0.25 ms grain with no step
-    (`f86e88d60c`): 15.4, 15.0 and 15.8 µs; leaving waits on Tokio's timer and setting the worker's
-    `timerfd` for Tokio's next millisecond as it parks, so Tokio's timer fires on time with no new
-    API (`2ae036b42f`): 11.00, 11.02 and 12.04 ms against main's 11.39, 11.94 and 12.51, at +18% CPU
-    per request at 1,024, since the round-up and the bursts stay; Tokio's `event_interval` at 16 or
-    4, `max_io_events` at 64 and pinning workers (`278e54401b`, none helped); and changing Tokio,
-    which is the lasting fix (above) but not one Corten can ship.
+    request in an earlier screen against main's 12.7, 12.7 and 14.5, since each wait not due with
+    another woke its worker twice; the hooks without the shared step (`f5e05bd0df`): 16.2, 16.0 and
+    15.9 µs for 10.15, 10.18 and 10.69 ms in that screen; steps of 0.1 and 0.25 ms (`1c05d535d0`,
+    with `CORTEN_EXP_STEP_US`, in the screen above): +1.5%, +2.5% and +3.9%, and +0.7%, +1.8% and
+    -0.1% CPU a request against main at 1,024, 4,096 and 16,000 connections, for mean responses of
+    10.43, 10.67 and 11.05 ms, and 10.39, 10.86 and 11.48, against the 0.05 ms step's 10.35, 10.43
+    and 10.85 at +3.7%, +6.7% and +3.4% (an earlier screen, `8fcd7f7292`, read them at +2.7%,
+    +6.2% and +4.5%, and +6.3%, +3.9% and +3.7%): the coarser steps cost less where the workers are
+    busy and answer later there, so neither is better on both; a busy worker's timer set no sooner
+    than 1 ms ahead (`2f4f327d33`, the screen above): 13.43, 13.67 and 15.62 µs against 13.02, 13.56
+    and 15.69 with no such floor (`1c05d535d0` with `CORTEN_EXP_BUSY_US=50`), with p99 12.9 ms against
+    12.1 at 16,000, so it was dropped; a dropped or moved wait left in the queue until its deadline,
+    with the timer moved only sooner (`d2a63038d3`, the screen above): 13.09, 13.40 and 15.73 µs, and
+    at 64 connections 180 wakes a second and 22.7 µs a request against this design's 266 and 25.4,
+    so taking such waits out (and setting the timer exactly as the worker parks, which came with it
+    and was not measured apart) did not lower the cost under load and raised it under a light one;
+    it was kept because a wait left in the queue holds its task's waker and can wake the worker
+    until its deadline, which for a connection's timers is seconds after the connection closed;
+    a 0.25 ms grain with no step (`f86e88d60c`): 15.4, 15.0 and 15.8 µs; leaving waits on Tokio's
+    timer and setting the worker's `timerfd` for Tokio's next millisecond as it parks, so Tokio's
+    timer fires on time with no new API (`2ae036b42f`): 11.00, 11.02 and 12.04 ms against main's
+    11.39, 11.94 and 12.51, at +18% CPU per request at 1,024, since the round-up and the bursts stay;
+    Tokio's `event_interval` at 16 or 4, `max_io_events` at 64 and pinning workers (`278e54401b`,
+    none helped); and changing Tokio, which is the lasting fix (above) but not one Corten can ship.
+
+    The screens' results, round by round, with the scripts that took and read them, are kept under
+    the tag `evidence/worker-timer` (`worker-timer/`), as [Choice 77](#choice-deadline-timer) keeps
+    its own. The experiment builds `278e54401b` and `63690bb507` are tagged `evidence/278e5440` and
+    `evidence/63690bb5`, whose messages give this Choice the number 85 it had when they were made.
 
     Stands on: measured (the screens and the stock-harness A/B above, closed-loop loopback, not a
-    deploy); platform (Tokio 1.54.1's millisecond timer, its park hooks and that `park` re-checks
-    for work after `on_thread_park`, `timerfd` on Linux, Tokio's `AsyncFd`); value (a wait the app
-    asks for ends when it asked, Values 1, with one way to wait, Values 5, at no measured cost to an
-    app that does not wait, Values 1 and 6).
+    deploy, and the counted kit, which runs no per-core worker); platform (Tokio's millisecond
+    timer, its park hooks and that `park` looks for work again after `on_thread_park`, from 1.53, the crate's
+    minimum since this Choice, `timerfd` on Linux, Tokio's `AsyncFd`); value (a wait the app asks
+    for ends when it asked, Values 1, with one way to wait, Values 5, against the CPU a request
+    above, over the +2% margin at 4,096 and 64 connections, which an app that waits pays and one that
+    does not wait does not, Values 1 and 6).
 
     Revisit when: a released Tokio has a builder-set timer resolution under a millisecond and parks
     until the exact deadline (`Builder::timer_resolution` with mio's `epoll_pwait2`; then this
-    Choice is retired as above); Tokio blocks in `park` without re-checking for work after
+    Choice is retired as above); Tokio blocks in `park` without looking for work again after
     `on_thread_park`; a deploy shows the extra wakes cost more than the waits gain; or the workers'
     I/O driver changes (io_uring) so the `timerfd` is no longer read with the sockets.
 
     Last checked: 2026-12-15, Tokio 1.54.1's `current_thread` park and its hooks read for this
-    Choice, with the screens (main `5c2139ad09`, `b51137a2f2`, `f5e05bd0df` and `d2a63038d3`, the
-    experiment builds `2ae036b42f`, `f86e88d60c` and `8fcd7f7292`) and the stock-harness A/B
-    (`5c2139ad09` against `d2a63038d3`), on a 64-vCPU cloud VM (AMD EPYC 9555P, Linux 7.0), server
-    on 32 CPUs and the load generator on the other 32.
+    Choice, and 1.53.0's tests of the worker's queue run; 2026-12-15, the screen, the light and
+    idle readings and the stock-harness A/B of `2f4f327d33` and the experiment build `1c05d535d0` against main
+    `5d34fe2454`, with `d2a63038d3` beside them, on a 64-vCPU cloud VM (AMD EPYC 9555P, Linux 7.0),
+    server on 32 CPUs and the load generator on the other 32; 2026-12-15, the earlier screens
+    (`b51137a2f2`, `f5e05bd0df`, `2ae036b42f`, `f86e88d60c`, `8fcd7f7292`) on VMs of the same size
+    against main `5c2139ad09`.
 
 ## Rules
 
