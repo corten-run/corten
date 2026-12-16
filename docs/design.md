@@ -3229,7 +3229,6 @@ rules something out.
     joins. Static values spare the map storage for a second value and, with `http` 1.6.0,
     its first box for those values. A response with other
     headers or one passed to page tagging still gets the ordinary final header checks.
-
     On a request with at most six names, check for the absence of both `corten` and
     `Accept` in one pass before looking up the mode. Read `Range` and `If-Range` together
     on a file request that small with no repeated fields. Six bounds the scan at the
