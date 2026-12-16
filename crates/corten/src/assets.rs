@@ -2587,10 +2587,10 @@ mod tests {
                         fields.reverse();
                     }
                     headers.extend(fields);
-                    let expected = (first == &tag).then_some(&span);
+                    let expected = (first == tag).then_some(&span);
                     assert_eq!(range_header(&headers, &tag, true), expected);
                     assert_eq!(range_header(&headers, &tag, false), None);
-                    headers.append(header::IF_RANGE, if first == &tag { stale.clone() } else { tag.clone() });
+                    headers.append(header::IF_RANGE, if first == tag { stale.clone() } else { tag.clone() });
                     headers.append(header::RANGE, HeaderValue::from_static("bytes=0-1"));
                     assert_eq!(range_header(&headers, &tag, true), expected);
                 }
