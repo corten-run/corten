@@ -1290,10 +1290,11 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
     // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
     // on a full or large map (whose growth may hit the size limit), read existing lines first.
     if headers.keys_len() == headers.capacity() || headers.keys_len() > crate::response::APP_HEADERS {
-        let mut lines = headers.get_all(header::VARY).iter();
+        let values = headers.get_all(header::VARY);
+        let mut lines = values.iter();
         if let Some(joined) = lines.next().and_then(combined).filter(|_| lines.next().is_none()) {
             *headers.get_mut(header::VARY).expect("the Vary line was just read") = joined;
-        } else if !headers.get_all(header::VARY).iter().any(covers) {
+        } else if !values.iter().any(covers) {
             headers.append(header::VARY, ENCODING);
         }
         return;

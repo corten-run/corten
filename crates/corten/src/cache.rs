@@ -1798,6 +1798,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_page_line_takes_the_cookie_in_place() {
+        for (sensitive, extra) in [(false, false), (true, false), (false, true)] {
+            let mut headers = HeaderMap::new();
+            let mut page = HeaderValue::from_static(crate::page::VARY);
+            page.set_sensitive(sensitive);
+            headers.insert(header::VARY, page);
+            if extra {
+                headers.append(header::VARY, HeaderValue::from_static("X-Tenant"));
+            }
+            vary_on_cookie(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter();
+            let first = lines.next().unwrap();
+            assert_eq!(first.is_sensitive(), sensitive);
+            if sensitive || extra {
+                assert_eq!(first, "corten, accept");
+                if extra {
+                    assert_eq!(lines.next().unwrap(), "X-Tenant");
+                }
+                assert_eq!(lines.next().unwrap(), "cookie");
+            } else {
+                assert_eq!(first, "corten, accept, cookie");
+            }
+            assert!(lines.next().is_none());
+        }
+    }
+
+    #[test]
     fn a_response_that_keeps_a_lifetime_varies_on_the_cookie() {
         let vary = |seen: Seen| {
             let mut res = (Cache::public(Duration::from_secs(60)), "x").into_response();

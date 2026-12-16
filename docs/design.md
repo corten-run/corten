@@ -3216,7 +3216,15 @@ rules something out.
     brought no line but its type, these fields can only have come from those defaults. CORS adds
     neither a coding blocker nor a type. Compression still checks the final type and status,
     leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
-    the same place, including eligible responses too small to encode. A response with other
+    the same place, including eligible responses too small to encode. A lone, nonsensitive
+    `Vary: corten, accept` can take `cookie` on that line when the cache stage adds it to an
+    answer with no repeated fields. Compression can add `accept-encoding` on that same line
+    (with or without `cookie`), on a lone `corten, accept, accept-language` or on a lone
+    `cookie`. These are exact values, not a rewrite of arbitrary lists. A public page varying
+    on language keeps its separate cookie line. A sensitive line or several lines keep their
+    boundaries. The order and names are the same (RFC 9110 section 5.3); `Set-Cookie` never
+    joins. Static values spare the map storage for a second value and, with `http` 1.6.0,
+    its first box for those values. A response with other
     headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
@@ -3963,7 +3971,8 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-15, the four words: their placement gates as their receipts give them
+    Last checked: 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
+    `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
     counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
@@ -14173,6 +14182,12 @@ rules something out.
       Stream 28203 moves the other way: hyper's cut 400 now matches Corten's full 400,
       so it no longer needs a replay of unlike statuses.
 
+    The head reader takes the usual spellings of `Origin`, `Range`, `If-Match`, `Upgrade`,
+    `Sec-WebSocket-Key` and `Sec-WebSocket-Version` and their lowercase spellings directly
+    to the same standard names as `http`. Each still rules out a planned read. Other spellings
+    still go through `http`. A whole `Connection: keep-alive` needs no list scan; a `close`
+    on any line still wins, on HTTP/1.0 as on HTTP/1.1.
+
     The HTTP/1.0 token difference is listed only on the final answer to a whole request that
     both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
     connections must close before the probe, for a reason independent of the token: the request
@@ -14633,7 +14648,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    Last checked: 2026-12-16, the range, write and switch names against `HeaderName::from_bytes`
+    and the planned read's classification, and the order of `close` and `keep-alive` on
+    separate lines in `h1/head.rs`; hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
     `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
     against 1.12.0's): with the
     lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's

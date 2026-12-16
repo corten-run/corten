@@ -293,14 +293,14 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
 /// browser commonly sends, including body headers, are taken by their bytes in two spellings each:
 /// all in lower case, as a browser writes some and a front end that lowers every name passes on
-/// all, and with each word's first letter a capital, as a browser writes the others and a Go
-/// front end writes all. That spares `http` lowering each byte and, for the names it has no
-/// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
-/// and to refuse. The [archived header-name observations] name who sends each spelling. `Expect`,
+/// all, and with the usual capitals (including `WebSocket`). That spares `http` lowering each
+/// byte and allocating for names it has no constant for. Every other name and spelling is
+/// `http`'s to read and to refuse. The [archived header-name observations] cover ordinary reads.
+/// `Expect`,
 /// which a client that holds an upload's body back until it is told to send it adds (curl with
 /// the capital, a front end that lowers every name without), is taken by its bytes too, so that
 /// the class every plan gives it costs no more than its bytes' match. The same goes for a
-/// write's Origin, conditional ranges and the WebSocket handshake.
+/// write's `Origin`, conditional ranges and the WebSocket handshake.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
@@ -478,7 +478,9 @@ pub(crate) fn build(
             header::CONNECTION => {
                 names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
-                if closes || has_token(&value, "close") {
+                if value.as_bytes() == b"keep-alive" {
+                    keep_alive = !closes;
+                } else if closes || has_token(&value, "close") {
                     closes = true;
                     keep_alive = false;
                 } else if !keep_alive {
@@ -1573,6 +1575,14 @@ mod tests {
             })
         };
         assert_eq!(read("").unwrap(), (Framing::None, true, false, 0));
+        assert!(read("Connection: keep-alive\r\n").unwrap().1);
+        for lines in [
+            "Connection: close\r\nConnection: keep-alive\r\n",
+            "Connection: keep-alive\r\nConnection: close\r\n",
+            "Connection: keep-alive, CLOSE\r\n",
+        ] {
+            assert!(!read(lines).unwrap().1, "{lines:?}");
+        }
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));
         assert_eq!(read("content-length: 5\r\nContent-Length: 05\r\n").unwrap(), (Framing::Length(5), true, false, 1));
