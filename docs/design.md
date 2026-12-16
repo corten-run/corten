@@ -12203,9 +12203,10 @@ rules something out.
     own paths, not guarantee that a 1% or 2% regression will be found within a week. The current
     paths are `plain` and `unstaged` on one serving worker, not coverage of every path or scaling.
     A future's size cannot be told from a diff. The test `staged_page_future_sizes`
-    prints the stage's and the handler's, the only futures any test in the repository sizes,
-    so a change that edits an `async` body gives those two for base and head, and that a
-    future it does not print kept its size is a bet. A saving is claimed in instructions and
+    prints the staged page's stage and handler futures, and the planned-read test in `app.rs`
+    prints the planned read's, the only futures any test in the repository sizes, so a change
+    that edits an `async` body gives those for base and head, and that a future no test
+    prints kept its size is a bet. A saving is claimed in instructions and
     not as a CPU-cost win for the same reason
     turned about: in the first placement run
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)

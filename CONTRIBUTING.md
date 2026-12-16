@@ -867,10 +867,12 @@ establish a general ranking.
       A counted miss still takes the measured way: a count over budget, a rise in allocations
       or idle memory, or a case the kit cannot count (kind 6). The exception does not cover
       a pull request that changes a version requirement in any manifest, adds a dependency,
-      changes features or Corten source (beyond moving a test's pinned measurement, such as a
-      future size, to what the refreshed crates give, as that test directs), or changes the
-      allocator, toolchain or build
+      changes features or Corten source, or changes the allocator, toolchain or build
       profile (kind 4), or one whose reason is a win in cycles, time or throughput (kind 7).
+      One source change stays inside it: lowering a test's pinned measurement, such as a
+      future size, to what the refreshed crates give, as that test directs, with its
+      assertions, margins and logic unchanged. The description gives each measurement's base
+      and head figures. A measurement that would have to rise takes the measured way.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
