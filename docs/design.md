@@ -15317,7 +15317,9 @@ rules something out.
     bytes, not run again); measured (instructions a request, callgrind, three runs a side within 0.5
     of each other, the test file of `c9ad61c2ae` on both sides: by `router_cost` in process, at
     `c9ad61c2ae` against `main` at `c5158b9719`, the default error page 19,544.9 to 19,558.4 and a
-    rendered page 20,870.5 to 20,883.6, 13.4 and 13.1 more; with the head's tags choosing the
+    rendered page 20,870.5 to 20,883.6, 13.4 and 13.1 more, and with the table made by a match that
+    names each build (`fa7491c5e1`), one run a side, 19,545.1 to 19,559.6 and 20,870.4 to 20,880.5;
+    with the head's tags choosing the
     runtime's URL and the scripts' directory as each page is written (`22e59eaddf`), 19,565.0 and
     20,891.5, 20.1 and 21.0 more, and with two thread-locals in place of the marks' one cell
     (`c2773a3d50`), 22 and 23 more; on the error page, by function: 5.0 in the answer, whose render
@@ -15384,7 +15386,8 @@ rules something out.
     layout one as a prop get the whole runtime, and with a module that needs only the handlers build
     keep it; on `223a1735a0`, which set the bit as the document's markup started, both got the
     handlers runtime; a page rendered inside another's render, a component that calls `req.page`,
-    takes the marks its `<Corten />` left, so the outer page fails as having none, at `22e59eaddf`,
+    takes the marks its `<Corten />` left, so the outer page fails, at `22e59eaddf`, with an error
+    that says its head has no `<Corten />` or another page was rendered inside it at `ddcd5ad22c`,
     where with the marks read and left in place it rendered with its head's tags at the inner page's
     place); value (fewer bytes for the pages that need fewer features, Values 1, for about 13
     instructions on each rendered page that does not say so, under a tenth of a percent, and 13 on
@@ -15399,7 +15402,8 @@ rules something out.
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-16 at `c9ad61c2ae`, `router_cost`, at `0aa1ebd0b7` the `size_of` of the
+    Last checked: 2026-12-16 at `fa7491c5e1`, `router_cost` once a side and the router tests, at
+    `c9ad61c2ae` `router_cost` three times a side, at `0aa1ebd0b7` the `size_of` of the
     app's shared state and the smoke tests, at `0809da59fb` `asset_url_cost`, `render_cost` and the
     `size_of` of a file's URL and constant, and at `a444d19843` the sizes; 2026-12-16 at
     `299b1cfe9f`, the loop variants of the note; 2026-12-15 at `0b77ebe5ec`, the router tests;
