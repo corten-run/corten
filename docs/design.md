@@ -15584,13 +15584,13 @@ rules something out.
     of each other, the test file of `c9ad61c2ae` on both sides: by `router_cost` in process, at
     `c9ad61c2ae` against `main` at `c5158b9719`, the default error page 19,544.9 to 19,558.4 and a
     rendered page 20,870.5 to 20,883.6, 13.4 and 13.1 more, and with the table made by a match that
-    names each build (`fa7491c5e1`), one run a side, 19,545.1 to 19,559.6 and 20,870.4 to 20,880.5;
-    with the head's tags choosing the
-    runtime's URL and the scripts' directory as each page is written (`22e59eaddf`), 19,565.0 and
-    20,891.5, 20.1 and 21.0 more, and with two thread-locals in place of the marks' one cell
-    (`c2773a3d50`), 22 and 23 more; on the error page, by function: 5.0 in the answer, whose render
-    clears and takes the byte of what the page asked beside where it wrote `<Corten />`, 3.0 in
-    writing the head's tags, and 5.3 in `memcmp`, called from the request's code inlined into the
+    names each build (`7a2f6c5171`, measured at `fa7491c5e1` once a side, not three times),
+    19,545.1 to 19,559.6 and 20,870.4 to 20,880.5, 14.5 and 10.1 more; with the head's tags
+    choosing the runtime's URL and the scripts' directory as each page is written (`22e59eaddf`),
+    19,565.0 and 20,891.5, 20.1 and 21.0 more, and with two thread-locals in place of the marks' one
+    cell (`c2773a3d50`), 22 and 23 more; on the error page, by function: 5.0 in the answer, whose
+    render clears and takes the byte of what the page asked beside where it wrote `<Corten />`, 3.0
+    in writing the head's tags, and 5.3 in `memcmp`, called from the request's code inlined into the
     router's future the same 4 times a request on both sides (callgrind's callers split two deep),
     each dearer on average by 1.3, so no comparison was added; by `asset_url_cost`, at `0809da59fb`
     against `c5158b9719`, a page that says `<Corten />` and writes 16 URLs from its markup, each
@@ -15653,7 +15653,7 @@ rules something out.
     keep it; on `223a1735a0`, which set the bit as the document's markup started, both got the
     handlers runtime; a page rendered inside another's render, a component that calls `req.page`,
     takes the marks its `<Corten />` left, so the outer page fails, at `22e59eaddf`, with an error
-    that says its head has no `<Corten />` or another page was rendered inside it at `ddcd5ad22c`,
+    that says its head has no `<Corten />` or a page was rendered inside this one at `476f35e421`,
     where with the marks read and left in place it rendered with its head's tags at the inner page's
     place); value (fewer bytes for the pages that need fewer features, Values 1, for about 13
     instructions on each rendered page that does not say so, under a tenth of a percent, and 13 on
