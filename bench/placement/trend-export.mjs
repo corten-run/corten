@@ -192,7 +192,8 @@ async function run(input, out, date) {
     for (const [root] of roots) if (path.includes(root)) throw Error("unscreened machine-local path in a file name");
     const { reason, bytes } = omitted ? { reason: omitted } : screen(path, original, roots);
     // A replaced file's original digest would let anyone confirm a guess at what was masked.
-    if (reason) omissions.set(path, [bytes ? "-" : hash, bytes ? "-" : size, path, reason].join("\t"));
+    const masked = bytes || reason?.includes("machine-local path");
+    if (reason) omissions.set(path, [masked ? "-" : hash, masked ? "-" : size, path, reason].join("\t"));
     if (bytes) keep(path, bytes, rules.outside.test(path));
   }
   const lines = (map, format) => [...map.keys()].sort().map(path => format(path, map.get(path)) + "\n").join("");
@@ -248,11 +249,11 @@ Compare its report with the saved one.
   console.log(`${counts}\n${receipt}
 From the output directory, after checking the export:
 1. gh release create ${name} ${asset} -R corten-run/corten-evidence --notes-file release-body.txt
-2. In a clean detached checkout of ${plan.head}, commit only git/${name} at the root as ${name}.
+2. Download that asset and check its SHA-256 against tag-message.txt before tagging.
+3. In a clean detached checkout of ${plan.head}, copy git/${name} to the root as ${name},
+   git add -f ${name} (keeps ignored receipts), commit, then
    git tag -a ${tag} -F <output>/tag-message.txt
    git push origin refs/tags/${tag}
-   Add every file under git/${name} with git add -f, so ignored receipts are kept.
-3. Download the release asset and check its SHA-256 against tag-message.txt.
 4. Open the row PR with run/row.md from the export.`);
 }
 

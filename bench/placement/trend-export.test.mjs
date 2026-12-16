@@ -50,7 +50,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   assert.ok(!present("host/run/check-plain/target-base"));
   const result = run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /gh release create.*\n.*\n.*git tag -a.*\n.*git push/);
+  assert.match(result.stdout, /gh release create[^]*SHA-256 against[^]*git add -f[^]*git tag -a[^]*git push/);
   const git = "out/git/" + name + "/";
   assert.equal(get(git + "run/check-plain/bin/layout/base-p1.txt"), "layout\n");
   assert.equal(get(git + "run/check-plain/bin/record-base.json"), "{}\n");
@@ -106,7 +106,8 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
 for (const value of ["192.0.2.1", "2001:db8::1", "connect to 2001:db8::1: refused", "<p>2001:db8::1</p>", "[2001:db8::1]:443",
   "/home/operator/run", "user=operator", "host=private", "LOGNAME=operator", "SUDO_USER=operator", "mirror.example.test",
   "C:\\Users\\operator", "\\\\server\\share", "operator@example.test", "runs as operator", '"/root"', "%2Fhome%2Foperator",
-  "API_TOKEN=abc", "Authorization: Bearer abc", "02:42:ac:11:00:02"]) {
+  "API_TOKEN=abc", "Authorization: Bearer abc", "02:42:ac:11:00:02", "02-42-ac-11-00-02", "peer:2001:db8::1",
+  "ip_2001:db8::1", "%2Froot%2Fexample%2Frun"]) {
   test("a retained answer cannot be rewritten: " + value, t => {
     setup(t, { "run/check-plain/compare/answers/B.body": value }).refuse(/unscreened/);
   });
@@ -134,6 +135,21 @@ test("the run's own directory refuses wherever it is and whatever its top-level 
     "run/plain-pilot/results/report.json": '{"dir":"/data/operator/run/plain-pilot"}\n',
     "run/check-plain/maps/base.map.gz": gzipSync("/data/operator/run/map\n") });
   refuse(/unscreened machine-local path/);
+});
+
+test("quoted public routes in plans and Rust paths in logs are not host data", t => {
+  const { run } = setup(t, {
+    "run/check-plain/plan/plan.json": '{"path":"/private","also":"/home"}\n',
+    "run/plain-pilot/results/run.log": "at core::panicking::panic and std::fmt::write, a:b\n",
+  });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("a wrapper withheld for a local path keeps no digest of it", t => {
+  const { get, run } = setup(t, { "drive.sh": "cd /root/example\n" });
+  assert.equal(run().status, 0);
+  assert.match(get("out/git/" + name + "/omitted.tsv"), /\n-\t-\tdrive\.sh\toperator wrapper[^\n]*machine-local path\n/);
 });
 
 test("a source file's Rust path after a generic is not an address", t => {

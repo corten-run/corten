@@ -41,7 +41,8 @@ const replacements = [
 
 const refused = [
   ["address", /(?:\d{1,3}\.){3}\d{1,3}/],
-  ["local path", /\/(?:home|root|tmp|var|opt|srv|Users|sys|private|mnt|checkout)(?=[/"'`])|%2[Ff](?:home|root|tmp|Users)\b|\b[A-Za-z]:[\\/]/],
+  // Quoted public routes such as "/private" and "/home" appear in plans and source; a quoted root does not.
+  ["local path", /\/(?:home|root|tmp|var|opt|srv|Users|sys|private|mnt|checkout)\/|\/root(?=["'`])|%2[Ff](?:home|root|tmp|Users)\b|\b[A-Za-z]:[\\/]/],
   ["account or host", /\bruns as \w+|[\w.-]@[\w.-]+\.[a-z]{2,}\b|\.(?:internal|local|lan)\b/i],
   ["mirror", /\bmirrors?[-.:=]|\.mirrors?\.|\b(?:deb\.debian\.org|security\.debian\.org)\b/i],
 ];
@@ -50,7 +51,7 @@ const receiptOnly = [
   ["system path", /\/(?:usr|etc)\//],
   ["account or host", /(?<![a-z\d])(?:hostname|username|user|account|login|logname|host)["']?\s*[:=]\s*["']?(?!x86_64-unknown-linux-gnu\b)[\w.-]+|[\w.-]@[\w.-]/i],
   ["credential", /(?<![a-z\d])(?:[\w-]*(?:token|secret|password|passwd|api[_-]?key))["']?\s*[:=]\s*["']?[^\s"',}]|\bauthorization\s*:|\bbearer\s+\S/i],
-  ["hardware address", /(?<![\w:])[\da-f]{2}(?::[\da-f]{2}){5}(?![\w:])/i],
+  ["hardware address", /(?<![\w:-])[\da-f]{2}([:-])[\da-f]{2}(?:\1[\da-f]{2}){4}(?![\w:-])/i],
 ];
 
 // Every colon-bounded piece of a hex and colon run, so a colon or a run before or after
@@ -60,8 +61,9 @@ function hasIPv6(run) {
   for (let i = 0; i < run.length; i++) if (run[i] === ":") cuts.push(i, i + 1);
   cuts.push(run.length);
   for (const start of cuts) for (const end of cuts) {
-    // The longest address without an IPv4 tail has 39 characters.
-    if (end - start < 2 || end - start > 39) continue;
+    // The longest address without an IPv4 tail has 39 characters; cuts are in order.
+    if (end - start > 39) break;
+    if (end - start < 2) continue;
     const piece = run.slice(start, end);
     if (piece !== "::" && isIPv6(piece)) return true;
   }
@@ -69,7 +71,9 @@ function hasIPv6(run) {
 }
 
 export function check(text, source = false) {
-  for (const { 0: run, index } of text.matchAll(/(?<![\w:])[\da-f:]*:[\da-f:]*(?![\w:])/gi)) {
+  // A run starts after a non-word character, or after a label's colon or underscore ("peer:<v6>",
+  // "ip_<v6>"); in "std::fmt" the second colon follows a colon, so a Rust path does not start one.
+  for (const { 0: run, index } of text.matchAll(/(?:(?<![\w:])|(?<=[a-z\d]:|_)(?=[\da-f]))[\da-f:]*:[\da-f:]*(?![\w:])/gi)) {
     // A Rust path after a generic, as in `<T>::add`, is not an address; a bare `::<hex>` names no host.
     if (text[index - 1] === ">" && /^::[a-f\d]{1,4}$/i.test(run)) continue;
     if (run.length > 1 && hasIPv6(run)) throw Error("unscreened IPv6 address");
@@ -100,7 +104,11 @@ export function screen(path, text, roots) {
   check(path.endsWith("/work/crates/corten-macros/src/dtcg.rs") ? text.replaceAll('"C:/t.json"', "") : text,
     path.includes("/work/"));
   // Whatever the patterns above know, the run's own directories never leave.
-  for (const [root] of roots) if (text.includes(root)) throw Error("unscreened machine-local path");
+  for (const [root] of roots) {
+    const encoded = encodeURIComponent(root);
+    if (text.includes(root) || text.includes(encoded) || text.includes(encoded.replaceAll("%2F", "%2f")))
+      throw Error("unscreened machine-local path");
+  }
   return { text, reason: reasons.size ? "privacy: original replaced (" + [...reasons].sort().join("; ") + ")" : null };
 }
 
