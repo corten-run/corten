@@ -15,7 +15,11 @@ const table = [
   "", "### Memory idle connections hold", "  | settings, counts and idle readings |  ",
   "", "### Runs that gave no figure", "- refusal", "", "Run 4, attempt 1, on CPU, settings.",
 ];
-const digest = createHash("sha256").update(table.join("\n") + "\n").digest("hex");
+function verdictLog(rows) {
+  const digest = createHash("sha256").update(rows.join("\n") + "\n").digest("hex");
+  return checkoutLog + "\r\n" + [...rows, "Request Cost SHA-256: " + digest]
+    .map(line => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n");
+}
 const step = { name: "The table and the verdict", conclusion: "failure",
   started_at: "2026-11-21T00:00:01Z", completed_at: "2026-11-21T00:00:01Z" };
 const syscalls = [
@@ -57,8 +61,7 @@ function reader(change = () => {}) {
     "actions/runs/4/attempts/1/jobs": { total_count: 1,
       jobs: [{ id: 9, name: "request-cost", status: "completed", steps: [
         { name: "Run actions/checkout@v7", conclusion: "success", started_at: "2026-11-21T00:00:00Z", completed_at: "2026-11-21T00:00:00Z" }, { ...step }] }] },
-    "actions/jobs/9/logs": checkoutLog + "\r\n" + [...table, "Request Cost SHA-256: " + digest]
-      .map((line) => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n"),
+    "actions/jobs/9/logs": verdictLog(table),
   };
   const calls = new Map();
   return (path) => {
@@ -69,12 +72,60 @@ function reader(change = () => {}) {
   };
 }
 
+const second = [...table.slice(0, -1), "Run 4, attempt 2, on another CPU, settings."];
+function rerun(change = () => {}) {
+  return reader((r, p, n) => {
+    if (p.includes("workflows/") && n === 1) {
+      r[p].workflow_runs[0].run_attempt = 2;
+      const list = structuredClone(r["actions/runs/4/attempts/1/jobs"]);
+      list.jobs[0].id = 10;
+      r["actions/runs/4/attempts/2/jobs"] = list;
+      r["actions/jobs/10/logs"] = verdictLog(second);
+    }
+    change(r, p, n);
+  });
+}
+
 const missing = "\n### Native syscall totals (report only)\n\nJob missing.\n" +
   "\n### Requested and jemalloc usable (size-class) bytes per request (report only)\n\nJob missing.\n";
 test("retains the whole comparison, including whitespace, missed counts and refusals, without report jobs", () => {
   const output = record("1", reader());
   assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n" + missing);
   assert(output.includes(head.sha) && output.includes(ancestor) && output.includes("/runs/4/job/9"));
+});
+test("defaults to the latest attempt and names the command for the earlier one", () => {
+  const output = record("1", rerun());
+  assert(output.startsWith("[Request Cost run 4, attempt 2]") && output.includes("/runs/4/job/10"));
+  assert(output.includes("node scripts/request-cost-record.mjs 1 1"));
+  assert.equal(output.slice(output.indexOf("## What")), second.join("\n") + "\n" + missing);
+});
+test("can read a completed earlier attempt even while the latest is running", () => {
+  const running = () => rerun((r, p) => {
+    if (p.includes("workflows/")) r[p].workflow_runs[0].status = "in_progress";
+  });
+  const output = record("1", running(), "1");
+  assert(output.startsWith("[Request Cost run 4, attempt 1]") && output.includes("/runs/4/job/9"));
+  assert(output.includes("node scripts/request-cost-record.mjs 1 2"));
+  assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n" + missing);
+  assert.throws(() => record("1", running()), /unfinished/);
+  assert.throws(() => record("1", rerun((r, p) => {
+    if (p.endsWith("/jobs")) r[p].jobs[0].status = "in_progress";
+  }), 1), /verdict job/);
+});
+test("refuses invalid or out-of-range attempts", () => {
+  for (const attempt of [0, 3, "no", "1.5"]) {
+    assert.throws(() => record("1", rerun(), attempt), /usage|attempt must/);
+  }
+});
+test("refuses a checksummed verdict from the wrong attempt", () => {
+  assert.throws(() => record("1", rerun((r, p) => {
+    if (p === "actions/jobs/10/logs") r[p] = verdictLog(table);
+  }), "2"), /no unique, complete comparison/);
+});
+test("a new rerun invalidates even an explicitly selected earlier attempt", () => {
+  assert.throws(() => record("1", rerun((r, p, n) => {
+    if (p.includes("workflows/") && n === 2) r[p].workflow_runs[0].run_attempt++;
+  }), "1"), /run changed during retrieval/);
 });
 test("uses the checked-out parents even if the PR association names an older base", () => {
   const output = record("1", reader((r, p) => {
@@ -86,14 +137,12 @@ test("uses the checked-out parents even if the PR association names an older bas
 test("retains the same proof from the unique verdict after preparation and two readers", () => {
   const updated = [...table.slice(0, -1), "~~~json", '[{"part":"kept"},{"part":"turnover"}]', "~~~", "",
     "Run 4, attempt 1, on the paired readers listed above."];
-  const checksum = createHash("sha256").update(updated.join("\n") + "\n").digest("hex");
   const output = record("1", reader((r, p) => {
     if (p.endsWith("/jobs")) {
       r[p].jobs.unshift({ id: 10, name: "prepare" }, { id: 11, name: "read (kept)" }, { id: 12, name: "read (turnover)" });
       r[p].total_count = r[p].jobs.length;
     }
-    if (p.endsWith("/logs")) r[p] = checkoutLog + "\r\n" + [...updated, "Request Cost SHA-256: " + checksum]
-      .map(line => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n");
+    if (p.endsWith("/logs")) r[p] = verdictLog(updated);
   }));
   assert.equal(output.slice(output.indexOf("## What")), updated.join("\n") + "\n" + missing);
   assert(output.includes("/runs/4/job/9"));

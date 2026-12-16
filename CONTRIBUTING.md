@@ -920,7 +920,9 @@ establish a general ranking.
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
       the counted way applies, which the review accepts. To get the hosted table, native syscall
       totals and requested and usable allocator bytes for the description, run
-      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with an authenticated GitHub CLI.
+      It reads the latest attempt by default and lists commands for the run's other attempts.
+      Give an attempt number to read that attempt instead.
       It prints the table whether it passed or missed and appends both reports from the same
       attempt, without editing the PR. It checks each against the checksum of the runner's
       summary file before GitHub processes it for display. A mismatch stops the record.
@@ -929,7 +931,7 @@ establish a general ranking.
       actually checked out, not from the potentially older base on the run's PR link.
       For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
-      If there are multiple runs or attempts, report them individually rather than picking one.
+      Report each run and attempt separately.
       No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the

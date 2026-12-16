@@ -58,8 +58,10 @@ function report(jobs, read, name, label, title, step = title) {
   return "\n" + markdown;
 }
 
-export function record(number, read = api) {
-  assert(/^[1-9]\d*$/.test(number), "usage: node scripts/request-cost-record.mjs PR_NUMBER");
+const usage = "usage: node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]";
+
+export function record(number, read = api, requested) {
+  assert(/^[1-9]\d*$/.test(number) && (requested === undefined || /^[1-9]\d*$/.test(requested)), usage);
   const json = (path) => JSON.parse(read(path));
   const pr = () => json(`pulls/${number}`);
   const { head, base } = pr();
@@ -69,25 +71,33 @@ export function record(number, read = api) {
     const { total_count, workflow_runs: runs } = json(runsPath);
     assert(total_count === 1 && runs.length === 1, "expected exactly one Request Cost run for this head");
     const [run] = runs;
-    assert(run.head_sha === head.sha && run.status === "completed" && run.run_attempt === 1
-      && Number.isSafeInteger(run.id), "unfinished, stale or repeated run; inspect the attempts individually");
+    assert(run.head_sha === head.sha && Number.isSafeInteger(run.id)
+      && Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0, "stale or invalid run");
+    const attempt = Number(requested ?? run.run_attempt);
+    assert(attempt <= run.run_attempt, `attempt must be between 1 and ${run.run_attempt}`);
+    // The run status describes only the latest attempt. Check the selected verdict below.
+    assert(attempt < run.run_attempt || run.status === "completed", "unfinished run");
     const [link] = run.pull_requests;
     assert(run.pull_requests.length === 1 && link.number === Number(number) && link.head.sha === head.sha
       && link.base.ref === base.ref && sha.test(link.base.sha), "run is not bound to this PR and target");
-    return { id: run.id, base: link.base.sha };
+    return { id: run.id, base: link.base.sha, attempt, latest: run.run_attempt };
   }
   const run = current();
-  const { jobs, total_count } = json(`actions/runs/${run.id}/attempts/1/jobs`);
+  const { jobs, total_count } = json(`actions/runs/${run.id}/attempts/${run.attempt}/jobs`);
   const verdicts = jobs.filter((job) => job.name === "request-cost");
   assert(total_count === jobs.length && verdicts.length === 1 && verdicts[0].status === "completed"
     && Number.isSafeInteger(verdicts[0].id), "missing unique exact-attempt verdict job");
   const job = verdicts[0];
-  const link = `[Request Cost run ${run.id}, attempt 1](https://github.com/${repo}/actions/runs/${run.id}/job/${job.id})`;
+  const link = `[Request Cost run ${run.id}, attempt ${run.attempt}](https://github.com/${repo}/actions/runs/${run.id}/job/${job.id})`;
   function finish(output) {
     assert.deepEqual(current(), run, "run changed during retrieval");
     const latest = pr();
     assert(latest.head.sha === head.sha && latest.base.ref === base.ref, "PR changed during retrieval");
-    return link + "\n\n" + output;
+    const others = [];
+    for (let n = 1; n <= run.latest; n++) {
+      if (n !== run.attempt) others.push(`\`node scripts/request-cost-record.mjs ${number} ${n}\``);
+    }
+    return link + "\n\n" + (others.length ? "Other attempts: " + others.join(", ") + "\n\n" : "") + output;
   }
   // Only a successful out-of-scope verdict skips both checkout and comparison.
   if (job.conclusion === "success" &&
@@ -115,7 +125,7 @@ export function record(number, read = api) {
   const lines = stepLines(job, log, "The table and the verdict", ["success", "failure"]);
   const heading = `## What a request costs: \`${head.sha.slice(0, 9)}\` against \`${mergeBase.slice(0, 9)}\``;
   const first = lines.indexOf(heading);
-  const ends = lines.flatMap((line, i) => line?.startsWith(`Run ${run.id}, attempt 1, on `) ? [i] : []);
+  const ends = lines.flatMap((line, i) => line?.startsWith(`Run ${run.id}, attempt ${run.attempt}, on `) ? [i] : []);
   assert(first >= 0 && lines.lastIndexOf(heading) === first && ends.length === 1 && ends[0] > first,
     "no unique, complete comparison for this head and merge base");
   const block = lines.slice(first, ends[0] + 1);
@@ -132,8 +142,8 @@ export function record(number, read = api) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    assert(process.argv.length === 3, "usage: node scripts/request-cost-record.mjs PR_NUMBER");
-    process.stdout.write(record(process.argv[2]));
+    assert(process.argv.length === 3 || process.argv.length === 4, usage);
+    process.stdout.write(record(process.argv[2], api, process.argv[3]));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
