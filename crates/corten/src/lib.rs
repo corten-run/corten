@@ -885,16 +885,6 @@ pub(crate) fn part_path() -> &'static str {
     &PART_URL
 }
 
-/// The import map's JSON: `corten`, `corten/events` (the app's typed events) when `events` is the
-/// URL of their module, `corten/views` (the app's view classes) when `views` is, and each of
-/// Corten's modules the app's scripts import (`corten/keys`, `corten/read`) at its URL in `own`.
-pub(crate) fn import_map(events: Option<&str>, views: Option<&str>, own: &[(&str, String)]) -> String {
-    let events = events.map(|url| format!(r#","corten/events":"{url}""#)).unwrap_or_default();
-    let views = views.map(|url| format!(r#","corten/views":"{url}""#)).unwrap_or_default();
-    let own: String = own.iter().map(|(specifier, url)| format!(r#","{specifier}":"{url}""#)).collect();
-    format!(r#"{{"imports":{{"corten":"{}"{events}{views}{own}}}}}"#, runtime_path())
-}
-
 /// Streams fragments to `<corten-live src="...">` as server-sent events. Each item is applied like a
 /// form patch: top-level elements replace the elements with the same `id`. In debug builds a
 /// fragment with a top-level element the browser would drop (no id, or text outside an element)

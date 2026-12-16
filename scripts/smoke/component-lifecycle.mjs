@@ -22,7 +22,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   await page.click(`${live} button`);
   // keep() is a handler's: called outside one it throws rather than pick a component.
   const outside = await page.evaluate(async () => {
-    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     try {
       corten.keep(() => ({}));
       return "no error";
@@ -192,7 +192,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   );
   // Each rule, with the key it gives, from events dispatched where the rule applies.
   const shortcuts = await page.evaluate(async () => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const host = /** @type {HTMLElement} */ (document.getElementById("shortcut-host"));
     host.insertAdjacentHTML(
       "beforeend",
@@ -282,7 +282,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   ].join(" ");
   check("shortcut() gives each key with its modifiers, and null for each key something else has", shortcuts === expected, shortcuts);
   const formShortcut = await page.evaluate(async (names) => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const form = document.createElement("form");
     form.innerHTML = __html(names.map((name) => `<input type="hidden" name="${name}">`).join(""));
     form.tabIndex = -1;

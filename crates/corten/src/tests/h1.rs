@@ -1512,7 +1512,7 @@ async fn the_native_writer_rejects_a_missing_deferred_policy() {
     client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
     let service = tower::service_fn(|_: Request<Body>| {
         let inner = Box::pin(async {
-            let applied = Applied::new(Policy::new(), "", &[]);
+            let applied = Applied::new(Policy::new(), &[]);
             let lines = Lines::from(&applied.lines(&applied.csp, false));
             let wire = Wire::of(&lines, &mut Default::default()).unwrap();
             let mut res = "original".into_response();

@@ -22,7 +22,7 @@ not remove that requirement.
 | Error pages | every [`Failure`](#error-pages) in a plain document, in the request's mode (page, swap or JSON), sent with `X-Robots-Tag: noindex`; the error is logged, and shown only under `corten dev`; right for an API or a first sketch; an app with a layout sets one, and a debug build warns once at startup when an app with a stylesheet has none | `.error_page(page, state)`: `async fn(Failure, Req, ..extractors) -> HtmlResult`, in the app's layout and for who is asking; `corten new` writes one that names each case |
 | JSON-only routes | none | `.api(api::api)` for a `#[corten::routes(api = ApiRoot)]` module: every failure under the prefix is JSON, unknown URLs included, with no document ([below](#json-only-routes)) |
 | WebSockets and relays | none | a handler takes `Upgrade` and returns its `websocket(..)` or `switch(..)`; `Relay` passes another server's answer on as it came ([below](#websockets-and-relays)) |
-| Security | a CSP that allows Corten's inline tag (the import map) by hash (a nonce only when the layout or a handler asks for one) and requires Trusted Types, with only the runtime's policy, so no script writes markup from a string, a `Permissions-Policy` on each full document that denies 16 powerful features (camera, microphone, screen recording, location, motion sensors, installed fonts, idle detection, window placement, payment, and devices: USB, serial, HID, Bluetooth, MIDI), nosniff, referrer, frame and opener headers, a same-origin check on unsafe methods; forms go to this origin only | `.policy(Policy::new()...)`: another origin for scripts, styles, images, `fetch`, frames, fonts, or `.form_action("https://pay.example")` for a form (or a form's redirect) that hands the user to another site, `.trusted_types_policy(name)` for a third-party script's own Trusted Types policy, `.allow_feature(Feature::Geolocation)` for a feature the app uses, `.frame_ancestors("https://partner.example")` for a site that may show the pages in a frame; one part of the app's pages only: `Area::policy` ([below](#a-policy-for-part-of-the-app)); `.without_security_headers()` for an app no browser loads as a page (a service other programs call, a benchmark): none of these headers for the whole app (no area or route can keep them), so a browser that loads an answer as a page loses the CSP (scripts it was not meant to run are no longer blocked and Trusted Types is not enforced), framing protection, nosniff and the opener policy; HSTS under `.hsts()`, an `unstaged` route's nosniff and sandbox lines and the request checks stay, and the sources, features, frame and opener settings above do nothing (a debug build names each one set at startup) |
+| Security | a CSP that allows no inline script of Corten's but the `default` Trusted Types policy, by hash, when scripts load from another host (a nonce only when the layout or a handler asks for one), and requires Trusted Types, with only the runtime's policy, so no script writes markup from a string, a `Permissions-Policy` on each full document that denies 16 powerful features (camera, microphone, screen recording, location, motion sensors, installed fonts, idle detection, window placement, payment, and devices: USB, serial, HID, Bluetooth, MIDI), nosniff, referrer, frame and opener headers, a same-origin check on unsafe methods; forms go to this origin only | `.policy(Policy::new()...)`: another origin for scripts, styles, images, `fetch`, frames, fonts, or `.form_action("https://pay.example")` for a form (or a form's redirect) that hands the user to another site, `.trusted_types_policy(name)` for a third-party script's own Trusted Types policy, `.allow_feature(Feature::Geolocation)` for a feature the app uses, `.frame_ancestors("https://partner.example")` for a site that may show the pages in a frame; one part of the app's pages only: `Area::policy` ([below](#a-policy-for-part-of-the-app)); `.without_security_headers()` for an app no browser loads as a page (a service other programs call, a benchmark): none of these headers for the whole app (no area or route can keep them), so a browser that loads an answer as a page loses the CSP (scripts it was not meant to run are no longer blocked and Trusted Types is not enforced), framing protection, nosniff and the opener policy; HSTS under `.hsts()`, an `unstaged` route's nosniff and sandbox lines and the request checks stay, and the sources, features, frame and opener settings above do nothing (a debug build names each one set at startup) |
 | Caching | static files and the runtime cached forever; everything rendered `private, no-cache` ([below](#caching)) | return `Public<HtmlResult>` (or `Public<JsonResult<T>>`) for an answer that is the same for everyone; `.policy(Policy::new().without_default_cache_control())` sends no `Cache-Control` on an answer that says nothing of caching and is no visitor's ([below](#caching)) |
 | Static files | component scripts and the components' stylesheets (one file, plus one per area that lists components and one per set of areas that list the same components) at content-hashed, immutable URLs; each script loaded by the pages whose handlers use it | `.assets(Static)`: `static/`, compiled into the program by `corten::assets::embed!` (a constant per file, `req.asset(Static::STYLE_CSS)`) and served the same way ([below](#static-files)); `/favicon.ico` answers the directory's `favicon.ico`, else its `favicon.svg`, cached a day, unless a route of the app's matches the path; `.components(&[..])`, `Area::components(&[..])` ([styles](styles.md#areas)) |
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
@@ -1443,9 +1443,15 @@ for that trade ([design Choice 79](../design.md#choice-per-core)).
 `App` is one middleware around the routes: the same-origin check, the request signal, the
 deadline, the app's middleware, error pages, security headers and compression run in one future
 per request, in a fixed order (`corten::middleware`). It is one future of Corten's own; axum's `from_fn`,
-which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Corten's own inline tag (the import map) is the same on every page of a deploy, so the
-CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made only when something asks for one
-(`req.nonce()` in the layout, or a handler that takes `Nonce`). A session lookup runs only for a
+which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Each script Corten serves imports Corten's modules by URL, linked
+once at startup, so pages carry no import map and the CSP's `script-src` is `'self'` with no
+hash. The one inline script Corten writes is the `default` Trusted Types policy, on the pages of
+an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
+(`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
+script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
+map names `corten`. JavaScript a handler or a relay answers is not linked either, and imports the
+runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
+for it, so code that needs them is a served script. A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
 
@@ -2229,6 +2235,21 @@ back from it, so a video does not play offline. A video is
 compiled into the program like every static file
 ([design Choice 8](../design.md#choice-compiled-static-files)), so a short clip fits; serve long
 or many videos from storage of their own.
+
+Scripts name the runtime by its own URL, a hash of its content, so a deploy that changes the runtime
+changes it ([Scripts](scripts.md)). A page that imports a script late (an upload field's module, a
+component a live fragment or a patch brings) from a server of the other version, during a rolling
+deploy or, for a page the old version drew, any time after it, gets a script that names the other
+runtime. The browser loads that runtime beside the page's own, or the import fails with a `404` when
+a server of the page's version answers, since each serves only its own runtime. A runtime loaded
+beside another adds no listener, policy or element, so the page's events are handled once, and its
+exports hand each call to the page's runtime: `keep()`, `subscribe()`, `patch()` and `patchRoots()`
+act on the page's state as the page's own would, and `ready` is the page's. A page drawn before this
+version runs a runtime with nothing to hand to (it is found by its `<corten-live>` definition), so
+there, as beside a build without that export, a call throws an error that says to reload the page,
+and `ready` rejects with it. The next navigation meets the new shell key and loads the whole page,
+which ends it. A deploy that leaves the runtime as it was changes none of this
+([design Choice 86](../design.md#choice-modules-by-url)).
 
 ## Caching
 

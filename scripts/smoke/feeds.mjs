@@ -159,7 +159,7 @@ async function recoveryCases(page, errors, located, feeds) {
       const stop = new AbortController();
       const feed = (w.__feeds[name] = { stop, states: /** @type {string[]} */ ([]), patches: /** @type {number[]} */ ([]), snapshots: 0, lastPatchAt: 0, moved: false, syncFetches: /** @type {boolean[]} */ ([]) });
       // The import may finish after the driver deadline and the case's stop. Do not subscribe then.
-      const { subscribe } = /** @type {any} */ (await import(/** @type {string} */ ("corten")));
+      const { subscribe } = /** @type {any} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       if (stop.signal.aborted) return;
       const url = `/feed/${name}`;
       if (relative) {

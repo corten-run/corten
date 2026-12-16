@@ -16,7 +16,7 @@ export async function namedFormNavigation(browser) {
       await page.goto(base);
       const patched = await Promise.race([
         page.evaluate(async (names) => {
-          const { patch, ready } = await import("corten");
+          const { patch, ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
           await ready;
           const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
           document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
@@ -51,7 +51,7 @@ export async function generatedFormViews(browser) {
   try {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -313,7 +313,7 @@ export async function formFailures(page, failWatch, openFeeds) {
   // goes to the new form when that field is gone, and to the element around it when a patch
   // removes it.
   const ways = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const w = /** @type {any} */ (window);
     const own = Element.prototype;
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
@@ -925,7 +925,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   // And an answer that carries such controls itself, as the server's would for a form that has
   // them: drawn as any other, its reads of the new form go through Element's own methods too.
   const carried = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const form = /** @type {HTMLFormElement} */ (document.getElementById("watch-form"));
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
     // With a custom property of its own (`style={..}`), which the runtime sets through the

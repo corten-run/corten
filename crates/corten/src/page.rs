@@ -1630,8 +1630,6 @@ pub(crate) struct Shared {
     pub error_page_language: bool,
     pub assets: Option<Arc<Assets>>,
     pub scripts_dir: String,
-    /// The import map's JSON: the runtime, the app's typed events and views.
-    pub import_map: String,
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
@@ -1798,11 +1796,8 @@ impl Shared {
 
     fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
-        let import_map = crate::import_map(
-            assets.as_ref().and_then(|a| a.events()).as_deref(),
-            assets.as_ref().and_then(|a| a.views()).as_deref(),
-            &assets.as_ref().map(|a| a.imported()).unwrap_or_default(),
-        );
+        // The scripts' links to Corten's modules are in their own text, so in the assets' version,
+        // which `scripts_dir` carries; the runtime's URL is its version.
         let mut hasher = std::hash::DefaultHasher::new();
         // No discriminator or substitute value: replicas that cannot read
         // their executable must still agree on the pre-build key.
@@ -1811,7 +1806,6 @@ impl Shared {
         }
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
-        import_map.hash(&mut hasher);
         head_extra.hash(&mut hasher);
         Shared {
             error_page,
@@ -1819,7 +1813,6 @@ impl Shared {
             finishing: Arc::default(),
             assets,
             scripts_dir,
-            import_map,
             head_extra,
             key_base: hasher.finish(),
             offline: None,
@@ -3138,7 +3131,8 @@ impl Req {
     }
 
     /// The tags Corten needs in `<head>` after the page's own: script settings, the shell key,
-    /// the app's configured tags, section stylesheets, the import map, the runtime and modules.
+    /// the app's configured tags, section stylesheets, the runtime and modules. There is no import
+    /// map: the scripts import Corten's modules by URL ([`crate::script::link`]).
     fn head_tags(&self, modules: &[&'static str], key: &str, out: &mut String) {
         out.push_str(r#"<meta name="corten-scripts" content=""#);
         out.push_str(&self.shared.scripts_dir);
@@ -3154,9 +3148,7 @@ impl Req {
         }
         out.push_str(&self.shared.head_extra);
         self.section_links(out);
-        out.push_str(r#"<script type="importmap">"#);
-        out.push_str(&self.shared.import_map);
-        out.push_str(r#"</script><script type="module" src=""#);
+        out.push_str(r#"<script type="module" src=""#);
         out.push_str(crate::runtime_path());
         out.push_str(r#""></script>"#);
         part_preload(modules, out);
@@ -4847,7 +4839,7 @@ thread_local! {
     static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// Where Corten writes its tags in a document's `<head>`: the import map, the runtime, the
+/// Where Corten writes its tags in a document's `<head>`: the runtime, the
 /// page's script modules, the app's configured tags (manifest, theme color) and the key that
 /// tells the runtime whether the page around `<main>` is current. A document holds it once, after
 /// its `<title>`: `<head>..<title>{title}</title>{head}<Corten /></head>`.

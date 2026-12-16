@@ -59,7 +59,7 @@ export async function screenRead(browser) {
         `${JSON.stringify(reads)} ${JSON.stringify(tags)} ${revalidated.status} ${revalidatedBody.length}`,
       );
     const outcomes = await reader.evaluate(async () => {
-      const { read, ReadError } = await import("corten/read");
+      const { read, ReadError } = await import(new URL("corten-read.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       /** @param {Promise<unknown>} p */
       const settled = (p) =>
         p.then(
