@@ -141,6 +141,7 @@ test("quoted public routes in plans and Rust paths in logs are not host data", t
   const { run } = setup(t, {
     "run/check-plain/plan/plan.json": '{"path":"/private","also":"/home"}\n',
     "run/plain-pilot/results/run.log": "at core::panicking::panic and std::fmt::write, a:b\n",
+    "run/check-plain/maps/head.map": "corten_feed::{closure} corten_feed::* __A0::* ctrl_c::{closure}\n",
   });
   const result = run();
   assert.equal(result.status, 0, result.stderr);

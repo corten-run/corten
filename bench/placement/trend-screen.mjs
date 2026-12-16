@@ -60,20 +60,19 @@ function hasIPv6(run) {
   const cuts = [0];
   for (let i = 0; i < run.length; i++) if (run[i] === ":") cuts.push(i, i + 1);
   cuts.push(run.length);
-  for (const start of cuts) for (const end of cuts) {
-    // The longest address without an IPv4 tail has 39 characters; cuts are in order.
-    if (end - start > 39) break;
-    if (end - start < 2) continue;
-    const piece = run.slice(start, end);
-    if (piece !== "::" && isIPv6(piece)) return true;
+  // The longest address without an IPv4 tail has 39 characters; cuts are in order.
+  for (let i = 0; i < cuts.length; i++) for (let j = i + 1; j < cuts.length && cuts[j] - cuts[i] <= 39; j++) {
+    const piece = run.slice(cuts[i], cuts[j]);
+    if (piece.length > 1 && piece !== "::" && isIPv6(piece)) return true;
   }
   return false;
 }
 
 export function check(text, source = false) {
-  // A run starts after a non-word character, or after a label's colon or underscore ("peer:<v6>",
-  // "ip_<v6>"); in "std::fmt" the second colon follows a colon, so a Rust path does not start one.
-  for (const { 0: run, index } of text.matchAll(/(?:(?<![\w:])|(?<=[a-z\d]:|_)(?=[\da-f]))[\da-f:]*:[\da-f:]*(?![\w:])/gi)) {
+  // A run starts after a non-word character, or after a label's colon ("peer:<v6>"); in
+  // "std::fmt" the second colon follows a colon, so a Rust path does not start one. An address
+  // after an underscore ("ip_<v6>") is still found from its own first colon.
+  for (const { 0: run, index } of text.matchAll(/(?:(?<![\w:])|(?<=[a-z\d]:)(?=[\da-f]))[\da-f:]*:[\da-f:]*(?![\w:])/gi)) {
     // A Rust path after a generic, as in `<T>::add`, is not an address; a bare `::<hex>` names no host.
     if (text[index - 1] === ">" && /^::[a-f\d]{1,4}$/i.test(run)) continue;
     if (run.length > 1 && hasIPv6(run)) throw Error("unscreened IPv6 address");
