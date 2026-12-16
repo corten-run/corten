@@ -2108,6 +2108,119 @@ mod tests {
         }
     }
 
+    /// A `Value` field: read by the reader's nested path, beside the top-level `Value` that
+    /// serde_json reads once.
+    #[derive(Debug, PartialEq, FromJson)]
+    struct HoldsValue {
+        v: serde_json::Value,
+    }
+
+    /// The extractor's answer through the planned write's reader, with `limit` as the scope's.
+    async fn read_planned<T: FromJson + std::fmt::Debug>(ct: &str, body: Vec<u8>, limit: usize) -> (String, String) {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(ct).unwrap());
+        match <Json<T> as FromRequest<()>>::__from_planned(&headers, Body::from(body), limit, &()).await {
+            Ok(Json(v)) => ("ok".into(), format!("{v:?}")),
+            Err(e) => (e.status().to_string(), e.body_text()),
+        }
+    }
+
+    /// The same through the stages' reader, with `limit` on the request's signal.
+    async fn read_staged<T: FromJson + std::fmt::Debug>(ct: &str, body: Vec<u8>, limit: usize) -> (String, String) {
+        let req = Request::post("/")
+            .extension(crate::Signal::with_body_limit(limit))
+            .header(header::CONTENT_TYPE, ct)
+            .body(Body::from(body))
+            .unwrap();
+        match Json::<T>::from_request(req, &()).await {
+            Ok(Json(v)) => ("ok".into(), format!("{v:?}")),
+            Err(e) => (e.status().to_string(), e.body_text()),
+        }
+    }
+
+    /// Every limit `Json<Value>` holds a body to, a whole `Value` (which serde_json reads once)
+    /// and a `Value` field (which the reader finds the end of first) alike, through the stages'
+    /// reader and the planned write's: nesting to 127 levels (serde_json's recursion limit), the
+    /// body limit, the content type, trailing text, text that does not parse, and the 100 levels
+    /// the reader follows before it gives the text to serde_json. Each answer, value or refusal, is
+    /// the one serde_json's reader gives (`from_bytes`), so none depends on which reader took it.
+    #[tokio::test]
+    async fn a_value_body_keeps_every_limit_on_both_paths() {
+        let nested = |open: &str, close: &str, levels: usize| format!("{}{}", open.repeat(levels), close.repeat(levels));
+        let deep = |levels: usize| nested("[", "]", levels);
+        let deep_object = |levels: usize| format!("{}1{}", r#"{"a":"#.repeat(levels), "}".repeat(levels));
+        let recursion = "400 Bad Request";
+        let limit = 64;
+        // Each text's answer alone and as a field, one level deeper.
+        let cases: Vec<(String, &str, &str)> = vec![
+            (deep(99), "ok", "ok"),
+            (deep(100), "ok", "ok"),
+            (deep(101), "ok", "ok"),
+            (deep(126), "ok", "ok"),
+            (deep(127), "ok", recursion),
+            (deep(128), recursion, recursion),
+            (deep(1000), recursion, recursion),
+            (deep_object(101), "ok", "ok"),
+            (deep_object(127), "ok", recursion),
+            (deep_object(128), recursion, recursion),
+            (r#"{"a":[1,{"b":null}]}  "#.into(), "ok", "ok"),
+            (" [1,2] \n".into(), "ok", "ok"),
+            (r#"{"a":1} x"#.into(), "400 Bad Request", "400 Bad Request"),
+            (r#"[1,2]]"#.into(), "400 Bad Request", "400 Bad Request"),
+            (r#"{"a":[1,}"#.into(), "400 Bad Request", "400 Bad Request"),
+            (r#"{"a":"\x"}"#.into(), "400 Bad Request", "400 Bad Request"),
+            (format!(r#"{{"a":"{}"}}"#, "x".repeat(limit)), "413 Payload Too Large", "413 Payload Too Large"),
+        ];
+        for (text, alone, field) in &cases {
+            for (shape, body, status) in [("alone", text.clone(), alone), ("as a field", format!(r#"{{"v":{text}}}"#), field)] {
+                let body = body.into_bytes();
+                // Over the limit only where the case says so: the field's wrapper adds 6 bytes.
+                let limit = if *status == "413 Payload Too Large" { limit } else { 1 << 20 };
+                let oracle = |answer: Result<String, BodyRejection>| match answer {
+                    Ok(v) => ("ok".to_string(), v),
+                    Err(e) => (e.status().to_string(), e.body_text()),
+                };
+                let expected = if shape == "alone" {
+                    oracle(from_bytes::<serde_json::Value>(&body).map(|v| format!("{v:?}")))
+                } else {
+                    oracle(from_bytes::<HoldsValue>(&body).map(|v| format!("{v:?}")))
+                };
+                for ct in ["application/json", "text/plain"] {
+                    let (staged, planned) = if shape == "alone" {
+                        (
+                            read_staged::<serde_json::Value>(ct, body.clone(), limit).await,
+                            read_planned::<serde_json::Value>(ct, body.clone(), limit).await,
+                        )
+                    } else {
+                        (
+                            read_staged::<HoldsValue>(ct, body.clone(), limit).await,
+                            read_planned::<HoldsValue>(ct, body.clone(), limit).await,
+                        )
+                    };
+                    assert_eq!(staged, planned, "{shape} {ct}: {text:.40}");
+                    if ct == "text/plain" {
+                        assert_eq!(staged.0, "415 Unsupported Media Type", "{shape}: {text:.40}");
+                        continue;
+                    }
+                    assert_eq!(staged.0, *status, "{shape}: {text:.40} {}", staged.1);
+                    if *status == "413 Payload Too Large" {
+                        assert_eq!(staged.1, "Failed to buffer the request body: length limit exceeded");
+                        continue;
+                    }
+                    assert_eq!(staged, expected, "{shape}: {text:.40}");
+                    if *status == recursion && (text.starts_with("[[") || text.starts_with(r#"{"a":{"#)) {
+                        assert!(staged.1.contains("recursion limit exceeded"), "{shape}: {}", staged.1);
+                    }
+                }
+            }
+        }
+        // The whole `Value` is read by serde_json once, not after the reader has walked it.
+        let body = r#"{"a":[1,{"b":"c"}]}"#;
+        assert!(super::read::fast::<serde_json::Value>(body).is_some());
+        assert!(super::read::fast::<serde_json::Value>(&deep(129)).is_none());
+        assert!(super::read::fast::<serde_json::Value>(r#"{"a":1} x"#).is_none());
+    }
+
     #[tokio::test]
     async fn json_names_the_same_bad_field_with_both_readers() {
         #[derive(Debug)]

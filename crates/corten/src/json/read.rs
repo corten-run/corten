@@ -886,6 +886,14 @@ impl FromJson for Value {
                 r.word(b"false")?;
                 Value::Bool(false)
             }
+            // Alone (or in an `Option` or `Box`), the rest of the text is this value: serde_json
+            // reads it once, its trailing whitespace too, instead of after `span` has walked it
+            // to find its end. Whatever serde_json refuses is a `Fallback`, as before.
+            b'[' | b'{' if r.depth == 0 => {
+                let value = serde_json::from_str(&r.s[r.i..]).map_err(|_| Fallback)?;
+                r.i = r.b.len();
+                value
+            }
             b'[' | b'{' => serde_json::from_str(r.span()?).map_err(|_| Fallback)?,
             _ => {
                 let text = r.number()?;
@@ -1180,6 +1188,36 @@ mod tests {
     struct Holds {
         flat: Flat,
         list: Vec<Flat>,
+    }
+
+    /// A whole `Value` (or one in an `Option` or `Box`) is serde_json's own read of the text,
+    /// taken at once; inside an array or a map the reader finds its end first. Either way the
+    /// value or the error is serde_json's, at every depth around the reader's 100 levels and
+    /// the 127 serde_json reads.
+    #[test]
+    fn a_value_is_serde_json_s_alone_and_inside() {
+        let deep = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let mut texts = vec![
+            r#"{"a":[1,{"b":"é"}],"c":-0.5e3}"#.to_string(),
+            " [ 1 , [ ] , { } ] \n".into(),
+            "[]".into(),
+            "{}".into(),
+            r#"{"a":1} x"#.into(),
+            "[1,2]]".into(),
+            r#"{"a":[1,}"#.into(),
+            r#"{"a":"\x"}"#.into(),
+            "[".into(),
+            r#"{"a":1,"a":2}"#.into(),
+        ];
+        texts.extend([99, 100, 101, 127, 128, 129, 300].map(deep));
+        for text in &texts {
+            let rejected = serde_json::from_str::<Value>(text).is_err();
+            assert_eq!(same::<Value>(text), !rejected, "taken whole by serde_json: {text:.40}");
+            assert_eq!(same::<Option<Value>>(text), !rejected, "{text:.40}");
+            assert_eq!(same::<Box<Value>>(text), !rejected, "{text:.40}");
+            same::<Vec<Value>>(&format!("[{text}]"));
+            same::<BTreeMap<String, Value>>(&format!(r#"{{"v":{text}}}"#));
+        }
     }
 
     #[test]
