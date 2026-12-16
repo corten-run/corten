@@ -13875,7 +13875,8 @@ rules something out.
     `101`, nor a 2xx to a `CONNECT`), so it sends a parser refusal behind an unused `Upgrade`
     or a refused tunnel whole: the fourth class and the replays that held a cut refusal fell to
     zero at the canonical seed and the nine others, the two feature sets now list the same
-    totals, and the gate fails on any of them. Its judging code stays until a follow-up removes it. Hyper
+    totals, and the gate fails on any of them; the code that judged a cut refusal is left in place,
+    and no passing run reaches it. Hyper
     no longer echoes a request's `close` into a `101`, which Corten's never did
     ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6): `close` ends
     HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long
@@ -13946,8 +13947,9 @@ rules something out.
       to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
     - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
       class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
-    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
-      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+    - **Cut refusals after an unused Upgrade** (under hyper 1.12.0; 1.13.1 sends these
+      refusals whole, so they list with no replay). At 15791, 80187 and 235475 hyper's cut was
+      the first 64 bytes of its 431; Corten now sends a full 400. These move from
       the cut-refusal class to the head-limit class. Widening the pipe for replay also
       changed hyper's status to 400. Sending the same bytes in pieces no larger than the
       original pipe, with room for the full reply, recovers its 431. Both original and replay
@@ -14416,13 +14418,14 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
-    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs` and `encode.rs` against 1.12.0's): with the
+    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
+    against 1.12.0's): with the
     lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
     answers changed (a bare LF among the trailers, a refusal behind an unused upgrade, a request's
     `close` on a `101`), and both canonical long runs counted 256,013 streams alike and 1,805
     listed of 257,818, none failed, with no bare-LF or cut-refusal stream and no replay, alike for
     both feature sets (hyper 1.12.0's pins were 255,707 and 2,111 with all features, 255,739 and
-    2,079 with the default ones), and with this change both long runs, the nine more seeds (no cut
+    2,079 with the default ones), and with this change at `95bcd11922` both long runs, the nine more seeds (no cut
     refusal or replay at any), the release suite and Clippy passed on a Linux host with 32 CPUs;
     2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
