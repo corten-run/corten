@@ -23,7 +23,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 | Field | What it is |
 | --- | --- |
-| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class on a base that already holds plan 2 is refused by `plan.mjs` and on replay. |
+| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class is refused by `plan.mjs` and on replay where its base's kit already has plan 2 (the base's `plan.mjs` defines `PLAN_VERSIONS`) or the checkout cannot read the base. A new pull request's plan written as plan 1 with `"pilot"` or a number reads at the trend's +1% margin and is not a gated reading. |
 | `name` | The run's name: lowercase letters, digits and hyphens. |
 | `base`, `head` | The two commits the plan reads, each a full 40-digit id. A plan without them is not declared, and `plan.mjs` refuses it. |
 | `probe.dir` | The probe's crate, a path from the plan file. Its binary is named `probe`, and its `Cargo.toml` takes Corten from `../work/crates/corten`: `build.sh` puts each side's tree at `../work`, and each side's `Cargo.lock` in the crate's copy, so the directory holds none of its own. It holds no symbolic link and is not one: `plan.mjs` refuses a link, since what it points at lies outside what the plan names. |

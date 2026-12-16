@@ -592,8 +592,9 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (run.linkOrder) json.linkOrder = { order: run.linkOrder, seeds: seedsText(run.linkSeeds).sha256 };
-  // A plan 1's report.json stays as earlier kits wrote it, without linkOrder: a fixed-class retry
-  // records its first run's report.json digest (admitRetry), which a new field would change.
+  // A shuffled class writes linkOrder under either plan. A plan 1 read with pads alone writes
+  // none, as earlier kits did: a fixed-class retry records its first run's report.json digest
+  // (admitRetry), which a new field would change.
   if (run.padsAlone) json.linkOrder = { order: "pads alone" };
   if (balancedPhase) {
     json.balancedPhase = true;

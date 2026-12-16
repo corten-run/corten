@@ -51,18 +51,24 @@ const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, 
  * declared.
  */
 export const PLAN_VERSIONS = Object.freeze([1, 2]);
-/** The commit that brought plan 2 into the kit. */
-export const PLAN_2_COMMIT = "7dad762b55f93f6d2f033ebbfc369d3be907f5d5";
 /**
- * Why a plan 1 is not one this kit takes, or null: one that declares a fixed PR class on a base
- * that already holds plan 2 (PLAN_2_COMMIT is its ancestor) was written after plan 2 and is a new
- * plan. A plan 1 of numbers or "pilot" alone, as the standing trend's, is not held to it, and
- * neither is a base this repository does not hold (git cannot tell, so nothing is refused).
+ * Why a plan 1 is not one this kit takes, or null. One that declares a fixed PR class on a base
+ * whose own kit already has plan 2 (its bench/placement/plan.mjs names PLAN_VERSIONS, which
+ * plan 2 brought) was written after plan 2 and is a new plan. The base's tree decides, not its
+ * history, so a shallow clone with the base fetched and a squash or rebase merge read alike; a
+ * base whose tree git cannot read is refused, since nothing then says the plan is an old one. A
+ * plan 1 of numbers or "pilot" alone, as the standing trend's, is not held to it.
  */
 export function planOneProblem(plan) {
   if (plan.plan !== 1 || !plan.workloads.some((w) => fixedClass(w.K))) return null;
-  const at = spawnSync("git", ["-C", here, "merge-base", "--is-ancestor", PLAN_2_COMMIT, plan.base], { stdio: "ignore" });
-  return at.status === 0 ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) that already holds plan 2 (${PLAN_2_COMMIT.slice(0, 10)}): a new plan is "plan": 2` : null;
+  const git = (...args) => spawnSync("git", ["-C", here, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
+  if (typeof plan.base !== "string" || git("cat-file", "-e", `${plan.base}^{commit}`).status !== 0) {
+    return `"plan": 1 with a fixed PR class, and this checkout cannot read its base (${plan.base}), so nothing shows it was declared before plan 2: fetch the base, or declare "plan": 2`;
+  }
+  const kit = git("show", `${plan.base}:bench/placement/plan.mjs`);
+  return kit.status === 0 && kit.stdout.includes("PLAN_VERSIONS")
+    ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) whose kit already has plan 2: a new plan is "plan": 2`
+    : null;
 }
 /** Whether a plan's workload is read with pads alone where a shuffled class exists for it. */
 export const padsAloneClass = (plan, k) => plan.plan >= 2 && fixedClass(k) && !shuffled(k) && fixedClass(`${k}-shuffled`);

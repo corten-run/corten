@@ -950,8 +950,10 @@ establish a general ranking.
       a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
       `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
       where a side has code aligned beyond 16 bytes, which the kit checks from each side's
-      record and refuses otherwise. A plan 1 with a fixed class on a base that already holds
-      plan 2 is refused. A reading already decided stands under the class it was read with.
+      record and refuses otherwise. A plan 1 with a fixed class is refused where its base's kit
+      already has plan 2 or the checkout cannot read the base. A plan written as plan 1 with
+      `"pilot"` or a number reads at the trend's +1% margin and is not a gated reading. A
+      reading already decided stands under the class it was read with.
       State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second

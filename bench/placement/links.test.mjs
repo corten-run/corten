@@ -13,7 +13,7 @@ import { gzipSync } from "node:zlib";
 import { compare, steps } from "./layout.mjs";
 import { linkSeed, linkSeeds, seedsText, SHUFFLE_GLOB, shuffleArg } from "./links.mjs";
 import { readMap, record } from "./map.mjs";
-import { declaration, PLAN_2_COMMIT, planOneProblem, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
+import { declaration, planOneProblem, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
 import { report } from "./report.mjs";
 import { sides } from "./schedule.mjs";
 
@@ -202,17 +202,23 @@ test("a plan 2 reads a class with pads alone only where a side has code aligned 
   assert.doesNotMatch(old.md, /Link order/);
   assert.equal(old.json.linkOrder, undefined);
 });
-test("a plan 2 takes only a fixed class; a plan 1 with one is refused once its base holds plan 2", (t) => {
+test("a plan 2 takes only a fixed class; a plan 1 with one is refused on a base whose kit has plan 2 or that git cannot read", () => {
   for (const K of [23, "pilot"]) { const p = fixed(K); p.plan = 2; has(problems(p), "a plan 2 takes a fixed PR class"); }
   assert.deepEqual(problems(EXAMPLE), []);
-  if (spawnSync("git", ["-C", here, "cat-file", "-e", `${PLAN_2_COMMIT}^{commit}`]).status !== 0) return t.skip("needs the commit that brought plan 2 in this clone");
+  // This checkout's own commit has plan 2 in its tree, whatever history or merge brought it.
+  const head = spawnSync("git", ["-C", here, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+  assert.match(head, /^[0-9a-f]{40}$/, "the placement tests run in a git checkout");
   const late = fixed("ordinary");
-  late.base = PLAN_2_COMMIT;
+  late.base = head;
   has([planOneProblem(late) ?? ""], 'a new plan is "plan": 2');
   assert.equal(planOneProblem({ ...late, plan: 2 }), null);
+  // The example's base predates plan 2, so a fixed class declared on it as a plan 1 stands.
   assert.equal(planOneProblem(fixed("ordinary")), null);
+  // A base git cannot read is refused rather than taken for an old one.
+  has([planOneProblem({ ...late, base: "f".repeat(40) }) ?? ""], "cannot read its base");
   // The standing trend's plans are plan 1 of "pilot" or numbers, on a release that will hold plan 2.
-  assert.equal(planOneProblem({ ...EXAMPLE, base: PLAN_2_COMMIT }), null);
+  assert.equal(planOneProblem({ ...EXAMPLE, base: head }), null);
+  assert.equal(planOneProblem({ ...EXAMPLE, base: "f".repeat(40) }), null);
   const dir = join(tmp, "late"), work = join(dir, "work");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "plan.json"), JSON.stringify(late, null, 1));
