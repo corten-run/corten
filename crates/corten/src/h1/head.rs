@@ -855,6 +855,12 @@ impl Output<'_> {
 
     #[inline(never)]
     pub(crate) fn planned(self, fields: &crate::app::ReadFields, length: u64) -> Written {
+        // Placement kit positive control, not for merging: 275 dependent steps on every planned read.
+        let mut spin = std::hint::black_box(0x9e37_79b9_7f4a_7c15_u64);
+        for _ in 0..275 {
+            spin = spin.wrapping_mul(0x5851_f42d_4c95_7f2d).rotate_left(7);
+        }
+        std::hint::black_box(spin);
         if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
             return self.ordinary(fields, length);
         }
