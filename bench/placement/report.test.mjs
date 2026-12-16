@@ -1704,6 +1704,8 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md + `\r\r${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\r`,
     // Under a heading, in a table cell or in emphasis.
     ...["## ", "| ", "**", "_"].map(open => md + `\n${open}${md.split("\n").find(l => l.startsWith("Run ")).replace(size, `. K = ${K + 1} placements, R = `)}\n`),
+    // Emphasis or code around the word Run alone.
+    ...["**Run**", "_Run_", "`Run`", "~~Run~~"].map(word => md + `\n${md.split("\n").find(l => l.startsWith("Run ")).replace(/^Run/, word).replace(size, `. K = ${K + 1} placements, R = `)}\n`),
     // The same, wrapped by a Markdown soft break after the ID, after plan or after sha256.
     ...[",\nplan sha256 ", ", plan\nsha256 ", ", plan sha256\n", "\n, plan sha256 ", " , plan sha256 ", "; plan sha256 "].map(wrap => {
       const run = md.split("\n").find(l => l.startsWith("Run "));

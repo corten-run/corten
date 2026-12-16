@@ -194,10 +194,10 @@ function checkRunRecords(dir, runId, saved, resolved, verified, run, plan) {
   // between blank lines, so no K or bound stated in or beside it, or in a second one, can differ.
   // A plan's declared text or a sizing citation inside another line is not a Run statement.
   const lines = page?.split("\n") ?? [];
-  // Counted on the page with every line ending as \n and each line's leading Markdown taken off
-  // (quote, list, number, heading and table markers, emphasis), so a statement in any of them,
-  // wrapped or not, counts like any other. Other prose on the page is not checked.
-  const bare = page?.split(/\r\n?|\n/).map(line => line.replace(/^[ \t]*(?:(?:>|[-*+]|\d+[.)]|#{1,6}|\|)[ \t]*)*[*_~`]*/, "")).join("\n");
+  // Counted on the page with every line ending as \n, emphasis and code marks taken out and each
+  // line's leading quote, list, number, heading and table markers taken off, so a statement in
+  // any of them, wrapped or not, counts like any other. Other prose on the page is not checked.
+  const bare = page?.replace(/[*_~`]/g, "").split(/\r\n?|\n/).map(line => line.replace(/^[ \t]*(?:(?:>|[-+]|\d+[.)]|#{1,6}|\|)[ \t]*)*/, "")).join("\n");
   const runs = bare?.match(/(?:^|\n)Run\s+\S*?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi)?.length ?? 0;
   if (page !== undefined && (page.includes(runId) || /^\s*# (?!Refused:)/.test(page) || runs)) {
     checkDry("report.md", lines[2] === dryWarning);
