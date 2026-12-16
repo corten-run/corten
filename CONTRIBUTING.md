@@ -662,7 +662,8 @@ feed patch over TLS. It does not test TLS discovery or failover.
 
 Set `CORTEN_TEST_NATS_CAPPED_URL` to a separate JetStream broker configured with
 `max_subscriptions: 3` to also check that the relay retires a partially acknowledged batch
-after reconnecting with a 64-entry subscription queue.
+after reconnecting with a 64-entry subscription queue. CI's `rust-checks` job runs this test against
+such a broker; the rest of the suite runs only when you set the variables above.
 
 The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its header.
 
