@@ -287,13 +287,14 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
     }
 }
 
-/// Corten's typed answers put the type first. If a layer changed the order or
-/// repeated a field, let the map select the first value as usual.
+/// Corten's typed answers put the type first, so read it without hashing. The map holds one
+/// entry per name and yields an entry's first value first, so a leading `Content-Type` is the
+/// value `get` returns; if a layer moved it, ask the map.
 #[inline]
 pub(crate) fn content_type(headers: &HeaderMap) -> Option<&HeaderValue> {
     match headers.iter().next() {
         None => None,
-        Some((name, value)) if name == header::CONTENT_TYPE && headers.len() == headers.keys_len() => Some(value),
+        Some((name, value)) if name == header::CONTENT_TYPE => Some(value),
         _ => headers.get(header::CONTENT_TYPE),
     }
 }
