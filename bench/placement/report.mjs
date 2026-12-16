@@ -100,7 +100,7 @@ function readPairs(bytes, workerCpus, dir, placement, reader) {
 }
 
 // Only v2 has these identity checks. Other parts have their own UUIDs.
-function checkRunRecords(dir, runId, saved) {
+function checkRunRecords(dir, runId, saved, resolved) {
   const optional = file => {
     try { return v2.recordText(join(dir, file)); }
     catch (e) { if (e.code !== "ENOENT") throw e; }
@@ -109,6 +109,16 @@ function checkRunRecords(dir, runId, saved) {
   const references = (file, sized, phase, retry) => {
     for (const [record, key] of [[sized, "from"], [phase, "run"], [retry, "run"]])
       if (record != null && !validStartRun(record[key])) invalid(file);
+    if (sized == null) return;
+    const { models, counts } = sized;
+    if (sized.from === runId || resolved.part !== "gated" || resolved.dry || resolved.fixedK ||
+        sized.K !== resolved.K || sized.balancedPhase !== resolved.balancedPhase ||
+        typeof sized.model !== "string" || !sized.model.trim() ||
+        !(same(models, ["normal", "smoothed"]) || same(models, ["smoothed"])) ||
+        !Array.isArray(counts) || counts.length !== models.length ||
+        counts.some((c, i) => c?.model !== models[i] || c.rank !== resolved.rank ||
+          !Number.isInteger(c.failing) || c.failing < 0 || c.failing > LIMIT))
+      throw new Refusal(`${file}: no usable sizing record from a separate A/A for K = ${resolved.K}`);
   };
   references("plan/resolved.json", saved.sized, saved.phaseAdmission, saved.retryAdmission);
   const report = optional("report.json");
@@ -178,7 +188,7 @@ export function read(dir, { legacy = false } = {}) {
     saved = recordJson(join(dir, "plan", "resolved.json"));
   } catch (e) { return { refused: [`the results' plan is not JSON: ${e.message}`] }; }
   if (reader === v2 && (!saved || typeof saved !== "object" || Array.isArray(saved))) return { refused: ["invalid plan/resolved.json"] };
-  const bad = problems(plan, { historical: true });
+  const bad = problems(plan, { historical: reader === historical });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
   // What the plan names by path, as the results hold it, against the list plan.mjs resolved.
@@ -262,7 +272,7 @@ export function read(dir, { legacy = false } = {}) {
   };
   const used = new Set();
   for (const c of r.comparisons) for (let i = 1; i <= count; i++) for (const b of sides(c, i, P, Q, balancedPhase)) used.add(b);
-  try { if (reader === v2) checkRunRecords(dir, runId, saved); }
+  try { if (reader === v2) checkRunRecords(dir, runId, saved, r); }
   catch (e) { return { refused: [...refused, e.message] }; }
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));

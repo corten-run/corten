@@ -320,7 +320,8 @@ function headers304(dir, status) {
 function repeatAnswers(dir, status) {
   const body = status === 304 ? "" : "same reply";
   for (const name of ["A", "A-again", "B"]) writeFileSync(join(dir, `${name}.body`), body);
-  return [[sha256(body)], [sha256(body)]];
+  if (status === 304) return [[sha256(body)], [sha256(body)]];
+  return ["A", "A-again", "B"].map(name => [[sha256(readFileSync(join(dir, name + ".raw-headers"))), sha256(body)]]);
 }
 
 function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire, status) {

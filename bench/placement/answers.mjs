@@ -433,7 +433,9 @@ export async function compare({ dir, ports: [aport, bport], binaries, path, line
         heads.push(compared.headers);
         bodies.push(compared.body);
       }
-      if (name !== "B") repeat.push(replies.map(r => sha256(headers304 ? keys.get(port) ?? "" : r.body)));
+      // A 304 already seals all three header dumps and requires empty bodies.
+      if (!headers304) repeat.push(replies.map(r => [sha256(r.raw), sha256(r.body)]));
+      else if (name !== "B") repeat.push([sha256(keys.get(port) ?? "")]);
       const headers = Buffer.concat(heads), body = Buffer.concat(bodies);
       const fd = createFd(`${at}.headers`);
       open.push(fd);
@@ -484,22 +486,22 @@ function checkRepeat(dir, h, wire, status) {
   // omit the status; a saved 304 must still have the header proof.
   const count = wire?.replies ?? 1;
   const is304 = status === undefined ? h.headers304 !== undefined : status === 304;
-  if (!Array.isArray(h.repeat) || h.repeat.length !== 2 ||
-      h.repeat.some(row => !Array.isArray(row) || row.length !== count))
-    return "the comparison did not seal both repeat answers";
+  if (!Array.isArray(h.repeat) || h.repeat.length !== (is304 ? 2 : captureNames.length) ||
+      h.repeat.some(row => !Array.isArray(row) || row.length !== count ||
+        (!is304 && row.some(pair => !Array.isArray(pair) || pair.length !== 2))))
+    return "the comparison did not seal all repeat answers";
   const [first, again] = h.repeat;
-  if (first.some((d, i) => d !== again[i])) return "the sealed repeat answers differ";
+  if (first.some((d, i) => is304 ? d !== again[i] : d[1] !== again[i][1])) return "the sealed repeat answers differ";
   const keys = new Map();
   let finalStatus = status;
-  for (const name of captureNames) {
-    for (const [i, digest] of first.entries()) {
+  for (const [sideIndex, name] of captureNames.entries()) {
+    for (let i = 0; i < count; i++) {
       const prefix = replyFile(join(dir, name), count, i), file = prefix + ".body";
       const body = regularBytes(file);
       if (is304) {
         if (body.length) return `${file} must be empty for a 304`;
         continue; // Check the sealed headers and repeated keys below.
       }
-      if (name !== "B" && sha256(body) !== digest) return `${file} does not match the repeat seal`;
       try {
         const raw = regularBytes(prefix + ".raw-headers");
         const { code, key } = checkedFinal(raw, body, finalStatus, wire?.replies);
@@ -508,6 +510,9 @@ function checkRepeat(dir, h, wire, status) {
         const side = name === "B" ? "B" : "A";
         if (keys.has(side) && keys.get(side) !== key) return "corten-shell changed between replies of " + side;
         keys.set(side, key);
+        const [headDigest, bodyDigest] = h.repeat[sideIndex][i];
+        if (sha256(raw) !== headDigest) return `${prefix}.raw-headers does not match the repeat seal`;
+        if (sha256(body) !== bodyDigest) return `${file} does not match the repeat seal`;
       } catch (e) { return name + ": " + e.message; }
     }
   }

@@ -901,8 +901,10 @@ test("a comparison takes every fact from the answers curl wrote, once each: the 
   assert.equal(bodies, `body 4 bytes as received, sha256 ${sha256("aaaa").slice(0, 16)} A and ${sha256("bbbb").slice(0, 16)} B\n`);
   assert.deepEqual(["A", "A-again", "B"].map((x) => readFileSync(join(dir, `${x}.body`), "utf8")), ["aaaa", "aaaa", "bbbb"]);
   assert.equal(sha256(readFileSync(join(dir, "handoff.json"))), r.seal);
-  const repeat = [[sha256("aaaa")], [sha256("aaaa")]];
+  const repeat = ["A", "A-again", "B"].map(name => [[sha256(readFileSync(join(dir, name + ".raw-headers"))),
+    sha256(name === "B" ? "bbbb" : "aaaa")]]);
   assert.equal(readFileSync(join(dir, "handoff.json"), "utf8"), `${JSON.stringify({ outcome: "differ", diff: sha256(diff), bodies: sha256(bodies), repeat })}\n`);
+  assert.equal(handoff(dir, `turns: plain: handoff sha256 ${r.seal}\n`, "turns: plain", ["differ"]).outcome, "differ");
   assert.equal(Buffer.concat(said.map((x) => Buffer.from(x))).toString(), diff);
   // The difference is the system diff's, of the masked headers' files.
   assert.equal(diff.slice(0, diff.indexOf("bodies differ")), spawnSync("diff", [join(dir, "A.headers"), join(dir, "B.headers")], { encoding: "utf8" }).stdout);
@@ -1021,14 +1023,22 @@ test("standalone verified requires one final status across all three captures wi
   t.after(s.close);
   const dir = fresh(), { seal } = await compared([s.port, s.port], { dir, verification });
   assert.equal(verifyStandalone(dir, seal).status, 0);
-  for (const name of ["A-again", "B", "A"]) {
+  const path = join(dir, "handoff.json"), original = readFileSync(path);
+  for (const [i, name] of ["A", "A-again", "B"].entries()) {
     const file = join(dir, name + ".raw-headers"), saved = readFileSync(file, "latin1");
-    writeFileSync(file, saved.replace("200 OK", "503 Busy"));
-    const result = verifyStandalone(dir, seal);
+    const changed = saved.replace("200 OK", "503 Busy");
+    writeFileSync(file, changed);
+    // Reseal the capture so the status check itself must catch the mismatch.
+    const h = JSON.parse(original);
+    h.repeat[i][0][0] = sha256(changed);
+    const bytes = JSON.stringify(h) + "\n";
+    writeFileSync(path, bytes);
+    const result = verifyStandalone(dir, sha256(bytes));
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /status/);
     writeFileSync(file, saved);
   }
+  writeFileSync(path, original);
 });
 
 test("ordinary 304 transfer coding is checked on capture, comparison and standalone replay", LINUX, async t => {
@@ -1077,7 +1087,8 @@ test("standalone verified cannot select legacy replay with an explicit v1 pair",
 });
 
 test("replay checks the raw A and A-again bodies against each other and the handoff", () => {
-  const a = sha256("aaaa"), b = sha256("bbbb");
+  const header = sha256("HTTP/1.1 200 OK\r\n\r\n");
+  const a = [header, sha256("aaaa")], b = [header, sha256("bbbb")];
   const verify = (repeat, first, again, check = checkedVerdict) => {
     const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
@@ -1088,11 +1099,11 @@ test("replay checks the raw A and A-again bodies against each other and the hand
     return check(s.dir, s.log, "turns: plain", ["same"], null, { status: 200 });
   };
   assert.equal(verify(undefined, "aaaa", "bbbb", legacy.checkedVerdict).outcome, "same"); // Historical handoff.
-  assert.equal(verify([[a], [a]], "aaaa", "aaaa").outcome, "same");
-  assert.throws(() => verify([[a], [a]], "aaaa", "bbbb"), /repeat/);
-  assert.throws(() => verify([[a], [b]], "aaaa", "bbbb"), /repeat/);
-  assert.throws(() => verify([[a], [a]], "bbbb", "bbbb"), /repeat/);
-  for (const malformed of [null, [], [[a]], [[a], [a, b]]])
+  assert.equal(verify([[a], [a], [a]], "aaaa", "aaaa").outcome, "same");
+  assert.throws(() => verify([[a], [a], [a]], "aaaa", "bbbb"), /repeat/);
+  assert.throws(() => verify([[a], [b], [a]], "aaaa", "bbbb"), /repeat/);
+  assert.throws(() => verify([[a], [a], [a]], "bbbb", "bbbb"), /repeat/);
+  for (const malformed of [null, [], [[a]], [[a], [a]], [[a], [a, b], [a]], [[a], [a], [null]]])
     assert.throws(() => verify(malformed, "aaaa", "aaaa"), /repeat/);
 });
 
@@ -1214,7 +1225,7 @@ test("304 saved comparison replay requires empty bodies and three actual 304 hea
 });
 
 test("omitting the standalone status cannot turn a 304 into an empty-body repeat", () => {
-  const empty = sha256(""), repeat = [[empty], [empty]];
+  const empty = sha256(""), repeat = Array(3).fill([[sha256("HTTP/1.0 304 Not Modified\r\n" + shell(firstKey) + "\r\n"), empty]]);
   const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
   for (const name of ["A", "A-again", "B"]) {
     writeFileSync(join(s.dir, name + ".body"), "");

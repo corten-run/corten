@@ -135,23 +135,23 @@ applies without digest evidence. A difference stays raw in `diff.txt`. After two
 of one binary answer alike, `bodies.txt` uses the marker for the separate check against
 other placements: even when base and head are identical, the pads differ.
 
-Raw captures stay intact. At capture, A and A-again must have identical raw bodies
-and the same original key. The key must stay fixed within each batch. New handoffs
-seal both answers' raw body SHA-256s by reply position. For a bodyless 304 they
-seal the two shell keys instead (the digest of empty bytes for an absent key).
-Replay checks that the digests agree and match the saved bodies or 304 headers.
-It checks the original keys across A's replies and within each batch. Even without
-a plan, standalone verification requires the same final status for every reply
-of A, A-again and B. Replay checks B's presence and framing, not its raw identity:
-the repeat digests cover A and A-again only. Standalone
-304 comparisons seal all three header dumps too, even without a resolved plan.
-For a 304 with repeat proof, all three saved body files must exist and be empty.
+Raw captures stay intact. At capture, A and A-again must agree after masking the
+headers and have identical raw bodies and the same original key. V2 seals the
+raw header and body SHA-256s of A, A-again and B at each reply position. Replay
+checks each capture against its own seal, so even a masked header cannot change
+after capture. It checks that A repeats its body and key and that each batch
+keeps one key. B need not equal A. For a 304 the handoff seals all three header
+dumps and the two A keys (the digest of empty bytes for an absent key); all three
+saved body files must exist and be empty. Even without a plan, standalone
+verification requires the same final status for every reply of A, A-again and B.
+
 **Threat model.** Default replay requires a `sealed-v2-` run ID and gives
 the v2 guarantees below. It never guesses the format from other files.
 Verification and placement handoffs require a repeat proof, as do trend
 prechecks and standalone verification. V2 checks the run ID (one final LF)
 and its records, rejects duplicate binary names, and requires v2 references
-for sizing, phase admission and retry. Fresh plans and v2 text records require
+for sizing, phase admission and retry. V2 replay applies the same plan checks as
+a fresh run, including `countStatus: 304` for a timed 304. Fresh plans and v2 text records require
 UTF-8 without a leading BOM or NUL bytes and unique JSON keys.
 
 For runs made before v2 (bare IDs and `sealed-v1-`), **the operator must
@@ -395,9 +395,11 @@ With a number for K the plan's `sizedFrom` says which A/A it was sized from. Whe
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
 must pass at that K itself, and the A/A's request, start command, load, mask, build command,
 build's environment, probe and request script must be this plan's, or `plan.mjs` refuses (item 11
-of [what it does not do](#what-it-does-not-do) lists what is not compared). The report takes
-what `plan.mjs` saved of that check (`sized` in `plan/resolved.json`) as written, since the A/A is
-not among a run's results: a reviewer checks it by running the same `node plan.mjs <plan.json>
+of [what it does not do](#what-it-does-not-do) lists what is not compared). V2 replay refuses
+a `sized` record in `plan/resolved.json` unless it names a different run on the same CPU model
+and gives the resolved K and a passing count at its rank for each kept model (smoothed alone,
+or normal and smoothed). It cannot recompute the counts or model selection without the source
+A/A. A reviewer checks them by running the same `node plan.mjs <plan.json>
 gated <workload> <a new directory> --sized-from <the A/A's results>` and comparing the counts it
 prints with the report's. Without `--sized-from` nothing checks the
 number, as when it was sized from an earlier kit's A/A: `report.json` then has `"sized": null`,
@@ -414,8 +416,8 @@ it to find a plan's mistakes before the run that counts. Its turns are still tur
 placements of the plan's commits: where the Choice ties a pull request's next plan to any further
 such turn, stop after `build.sh`, which starts nothing.
 
-A dry run does not reach the path a gated part takes at a sized K: it takes its K from `DRY_K`
-and ignores `--sized-from`, so it sizes nothing and checks no K, and nothing of it shows that a
+A dry run checks that a supplied `--sized-from` names a sealed-v2 run, then ignores its sizing
+result and takes K from `DRY_K`. It sizes nothing and checks no K, so it does not show that a
 gated part binds to its pilot, that the K passes, or that `build.sh`, `run.sh` and `report.mjs`
 take a part of that size. Resolving the gated part without `DRYRUN` shows the first two and
 builds nothing. Only a run shows the third, and a part that is read is run once, so a fault met
