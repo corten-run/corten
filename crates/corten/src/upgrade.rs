@@ -118,10 +118,13 @@ pub(crate) fn asks(parts: &Parts) -> bool {
 }
 
 fn connection_upgrades(headers: &HeaderMap) -> bool {
-    headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .any(|value| value.as_bytes().eq_ignore_ascii_case(b"upgrade") || crate::h1::head::has_token(value, "upgrade"))
+    let upgrades =
+        |value: &HeaderValue| value.as_bytes().eq_ignore_ascii_case(b"upgrade") || crate::h1::head::has_token(value, "upgrade");
+    if headers.len() == headers.keys_len() {
+        headers.get(header::CONNECTION).is_some_and(upgrades)
+    } else {
+        headers.get_all(header::CONNECTION).iter().any(upgrades)
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
@@ -514,12 +517,10 @@ enum Selection {
 
 impl Selection {
     fn from_headers(headers: &HeaderMap) -> Self {
-        let lines = headers.get_all(header::UPGRADE);
-        let mut values = lines.iter();
-        if values.next().is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) && values.next().is_none() {
+        if single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) {
             Self::WebSocket
         } else {
-            Self::Lines(lines.iter().cloned().collect())
+            Self::Lines(headers.get_all(header::UPGRADE).iter().cloned().collect())
         }
     }
 

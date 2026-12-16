@@ -1252,6 +1252,15 @@ fn forbids_transform(headers: &HeaderMap) -> bool {
 }
 
 fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
+    // In a small response with one line per field there's no quoted directive
+    // continuing on a later line. Find the three possible blockers in one pass.
+    if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
+        return headers.iter().any(|(name, line)| match *name {
+            header::CONTENT_ENCODING | header::CONTENT_RANGE => true,
+            header::CACHE_CONTROL => crate::cache::no_transform(std::iter::once(line)),
+            _ => false,
+        });
+    }
     forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
 }
 

@@ -1302,10 +1302,27 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
     // Range describes representation bytes, not bytes already transfer-coded by middleware.
     // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || crate::http::transfer_coded(headers)
-    {
+    // Look for all four names together on an ordinary response. Middleware can
+    // supply a length or a bare chunked coding; remove those only on the paths below.
+    let mut length = false;
+    let mut transfer = false;
+    if headers.keys_len() <= crate::response::APP_HEADERS {
+        for name in headers.keys() {
+            match *name {
+                header::CONTENT_ENCODING | header::CONTENT_RANGE => return false,
+                header::CONTENT_LENGTH => length = true,
+                header::TRANSFER_ENCODING => transfer = true,
+                _ => {}
+            }
+        }
+    } else {
+        if headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE) {
+            return false;
+        }
+        length = true;
+        transfer = true;
+    }
+    if transfer && crate::http::transfer_coded(headers) {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };
@@ -1323,7 +1340,9 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
                 *body = crate::http::Body::from(bytes);
             }
             let headers = res.headers_mut();
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.insert(header::CONTENT_RANGE, at);
         }
         Err(()) => {
@@ -1331,9 +1350,13 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             *res.body_mut() = crate::http::Body::empty();
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_TYPE);
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.remove(header::ETAG);
-            headers.remove(header::TRANSFER_ENCODING);
+            if transfer {
+                headers.remove(header::TRANSFER_ENCODING);
+            }
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
