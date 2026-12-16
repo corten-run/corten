@@ -105,6 +105,40 @@ whose named previous row is not the one directly below it in `origin/main`'s pag
 Where an older row lacks a required comparison, it is unread; subtracting release-relative
 figures does not supply it.
 
+## Keep the evidence
+
+1. On the prepared host, use a private, otherwise empty directory outside the checkout
+   (`$work`, an absolute path). Keep setup and host receipts there. Run the
+   [trend](../README.md#the-trend) undisturbed, then bundle it from the checkout:
+
+   ```sh
+   date -u +%FT%TZ >"$work/started.utc"
+   status=0
+   node bench/placement/trend.mjs "$work/run" >"$work/run.out" 2>&1 || status=$?
+   printf '%s\n' "$status" >"$work/run.exit"
+   date -u +%FT%TZ >"$work/ended.utc"
+   node bench/placement/trend-export.mjs --bundle "$work" "$work-transfer"
+   ```
+
+2. Bring back **only as private input** `host.tar.gz` from the new transfer directory.
+   It contains `host-manifest.tsv` and keeps the `bin/` text and JSON receipts, including
+   `layout/*.txt`, but not executables, object files, static archives or `target-*` trees.
+   Do not exclude `bin/` yourself. Extract in an empty private directory. From the checkout
+   run the exporter with the extracted directory, a new output directory and the row's UTC date:
+
+   ```sh
+   node bench/placement/trend-export.mjs /path/to/host /path/to/output --date YYYY-MM-DD
+   ```
+
+3. It verifies the transfer, applies the [versioned screen](../trend-screen.mjs) and
+   prints publication steps. A refusal needs inspection, not a hand-edited manifest.
+   Check the row and receipts in `export/trend-<date>/` and verify `files.sha256` there.
+   Publish **only** the screened `trend-<date>.tar.gz` with `release-body.txt`. Check
+   the download against the digest in `tag-message.txt`. In a detached checkout of the
+   measured head, commit just the contents of `git/` at the root (including ignored
+   receipts), annotate the evidence tag with that message and push only that tag.
+   Open the row PR with the row from `run/row.md`. The exporter publishes nothing.
+
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
 them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,
 plan, row, answer-check results and run logs. Raw captures and per-turn logs go in an archive
@@ -113,8 +147,16 @@ The tag's README records the archive's download location and SHA-256, as
 [Benchmark results](../../../CONTRIBUTING.md#benchmark-results) requires. The tags for
 2026-11-26 and 2026-12-03 predate this archive arrangement.
 
+Check the archive SHA-256 against the evidence tag before extraction and restore
+omitted probe inputs as the tag directs. On a copy of a pre-v2 part, use
+`node bench/placement/report.mjs --legacy <results dir>` or add
+`--recompute-digest` to check the digest without writing. This explicitly selects
+main's historical checks, not v2 guarantees. Use the original kit for a digest
+that predates a report format change. New trend runs accept only sealed-v2.
+
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-15 | v0.4.0 [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe) | `plain` -0.72% to +0.07%, median -0.23%, K = 42, A/A resolved; `unstaged` -0.97% to -0.20%, median -0.62%, K = 30, A/A resolved<br>Previous head (2026-12-14, [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489)): `plain` -0.36% to +0.21%, median -0.01%, K = 51, A/A resolved; `unstaged` -0.24% to +0.42%, median +0.11%, K = 21, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
 | 2026-12-14 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | `plain` -9.06% to -8.00%, median -8.63%, K = 8, A/A resolved, answers differ as recorded; `unstaged` -9.27% to -8.80%, median -9.20%, K = 13, A/A resolved<br>Previous head (2026-12-10, [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f)): `plain` not read: answers differ from the previous head; `unstaged` -0.84% to +0.79%, median +0.06%, K = 11, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: not read: `plain` |
 | 2026-12-10 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f) | `plain` -7.78% to -6.97%, median -7.43%, K = 62, A/A resolved, answers differ as recorded; `unstaged` -8.74% to -8.12%, median -8.38%, K = 37, A/A resolved | pass: no rise of +2.00% shown |
 | 2026-12-03 | v0.3.1 [`907da923b`](https://github.com/corten-run/corten/commit/907da923b9088fde5f433be20d61613e41d91777) | [`380ead3e1`](https://github.com/corten-run/corten/commit/380ead3e1af3b3a5dd54561882cfe887e2ddd688) | `plain` not read: the gated part was not resolved: plain-pilot/results sizes no K for plain: the workload is not read across placements under this plan; `unstaged` -1.67% to -0.78%, median -1.26%, K = 26, A/A resolved | not read: `plain` |

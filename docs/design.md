@@ -574,29 +574,58 @@ rules something out.
    a header can render another document's title without giving the page that
    document's key. A navigation still skips the retained markup.
 
-   Hash the executable once at the first `App` and mix it into the existing key base.
-   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
-   `current_exe()` before then can make the old process hash the new file. If reading
-   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   Identify the build once at the first `App` and mix it into the existing key base.
+   On Linux, read the running image through `/proc/self/exe`. Look for the GNU build
+   ID in the program headers' note segments of a little-endian ELF32 or ELF64 image.
+   Hash the ID bytes and tag the result so even the same digest of a whole file is a
+   different input. This trusts the linker to give different builds different IDs:
+   a fixed ID or a change to the executable after linking can hide a layout change.
+   Without a usable note, rewind and hash the whole image. Other platforms still hash
+   the whole file; replacing it at `current_exe()` before then can make the old process
+   hash the new file.
+
+   Both paths use XXH64, written out in `page.rs` rather than taken as a dependency:
+   the key must tell builds apart and agree across replicas, not resist a chosen collision.
+   SipHash over the whole image cost over a millisecond of every start
+   ([#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)).
+   If reading fails, warn once and keep the original key. Rust-only releases then cannot invalidate
    open pages until the executable is readable at startup. Do not substitute randomness:
    replicas with the same fallback must agree or a refused form can lose its input
    ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
    replicas. The hash cannot see configuration-only layout changes. Mark changing
    content `page` and use layout reads for dynamic data on whole pages.
 
-   Stands on: platform (a local item does not inherit its enclosing function's generic
-   parameters, and distinct types have distinct `TypeId`s); measured (`render_cost` on
+   Stands on: bet (deploys that carry a GNU build ID keep it distinct across builds
+   and identical across replicas); measured (Localized Marketplace release on Linux,
+   warm files, fresh processes on one pinned CPU on a shared host: over 60 alternating
+   starts each, the median time from executable open through close fell from 0.564 ms
+   for XXH64 over the 7.6 MB image to 0.017 ms for the build ID, reading 852 bytes.
+   Without instrumentation, exec to the first complete 200 with the in-memory fixture
+   fell from 7.0898 to 6.5955 ms median over 160 alternating pairs. The difference of
+   medians was 0.494 ms, 95% paired bootstrap interval 0.449 to 0.526 ms, resampling
+   pairs within each order); platform (a local item does not inherit its enclosing
+   function's generic parameters, and distinct types have distinct `TypeId`s);
+   measured (`render_cost` on
    the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
    into a full load; neither asset versions nor a document location identifies Rust markup
-   in a called component); value (one way to change the document, Values 5).
+   in a called component); measured (reading and hashing the 8.2 MB Localized Marketplace
+   release binary at startup on Linux, 60 alternating starts each: 1.385 ms median with
+   SipHash in 16 KiB reads, 0.577 ms with XXH64 in 64 KiB reads; first 200 after exec 0.795 ms
+   sooner over 160 alternating pairs, 95% interval 0.733 to 0.843 ms, on a shared host);
+   value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it, or executable reads at startup become a deployment bottleneck.
+   cover it, or a deploy reuses a build ID across layout changes or finds executable
+   reads at startup a bottleneck.
 
-   Last checked: 2026-12-14, repeated document expansions and different child types on
+   Last checked: 2026-12-16, GNU build ID against whole-image XXH64 and Marketplace's
+   cold start, `93c3736d8e` against `0d44ea9afb`;
+   2026-12-16, the executable read and hash and Marketplace's cold start,
+   `5a474df879` against `5d34fe2454`;
+   2026-12-14, repeated document expansions and different child types on
    Rust 1.89.0 and 1.100.1;
    2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
    2026-10-25, the eight rendering runs recorded at `80c4493b`.
@@ -4739,6 +4768,18 @@ rules something out.
     of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
     minimum for every burst.
 
+    Revisited 2026-12-15: with `per_core` and every worker accepting from one socket, HttpArena's
+    `limited-conn` overflowed this queue 5,502 to 13,154 times a round, and `async` 202,266 times
+    in one ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    The queue was not too shallow: its workers could not take from it fast enough, waiting on
+    its lock. With a socket of its own for each worker (from 32 workers, or
+    `App::per_core_sockets(true)`; [Choice 79](#choice-per-core)), each with this depth,
+    `limited-conn` overflowed in none of its rounds and `async` 12 times in one, so the depth
+    stays. With sockets of their own an address has a queue for each worker, so up to this depth
+    times the workers can wait on it, each
+    holding the kernel memory of an established socket; the full-queue memory measured here is
+    for one queue.
+
     Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
@@ -4750,7 +4791,9 @@ rules something out.
     take; the tested full-queue memory cost or delay to established clients is shown to outweigh
     the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
+    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in [Choice 79](#choice-per-core) of
+    `6ab6a7d699` and `62de700fb9` (Linux 7.0,
+    `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
     memory measurements on Linux release builds without PGO, using Corten
@@ -5044,11 +5087,35 @@ rules something out.
     numeric suffix rule. A handler importing the wrong declaration fails when declarations are
     generated, not on a request.
 
+    **What a field costs to write.** For an integer through 64 bits, after any minus sign,
+    one digit costs a comparison and a push at the field. Longer numbers take one call:
+    two digits come from a table of pairs, more from `ascii::digits`, two per division
+    ([#1976 Push a JSON number's one digit where its field is written](https://github.com/corten-run/corten/pull/1976)).
+    For a string the derive inlines `str_body` through its wrapper: test up to eight bytes at
+    a time and append the bytes unchanged if none needs escaping. From 128 bytes the test
+    calls the shared sixteen-byte loop
+    ([#3380 Test long text for a byte to escape sixteen bytes at a time](https://github.com/corten-run/corten/pull/3380)).
+    Only a quote, backslash or control byte takes the cold `escaped` path.
+
+    With `#[inline]` alone the compiler still made 164.5 calls to `str_body` per Marketplace
+    JSON request, about 67.8 instructions in the function itself per call. We trade code
+    size for fewer instructions here, not a measured saving in cycles. Inlining only the
+    append saved 97 instructions for 2,672 more bytes of `.text`; inlining the test up to
+    sixteen bytes saved 1,939 for 10,800 bytes, less saving and more code than inlining
+    the whole short-string path.
+
     Not chosen: the attribute, a synonym; an attribute that derives both directions, which would
     save a type that is read and written one name in its `#[derive(..)]` list
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
-    Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
+    Stands on: measured (Marketplace fixture JSON, release, callgrind, separate baselines:
+    the integer change took 54,378 instructions a request to 53,244 for 118 integers, 48 of
+    one digit, one count of 1,000 after 300; the string change took 45,602 to 43,501
+    (-4.61%), median of three 1,000-request windows after 300, same bytes and 9.008
+    allocations a request. Release `.text` grew by 10,144 bytes in Marketplace (0.25%),
+    14,480 in card-market (0.30%) and 464 in the Request Cost probe; the effect on
+    instruction-cache misses was not measured);
+    platform (the std types' `ToJson` and `FromJson` write and read what serde and
     serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
@@ -5065,7 +5132,8 @@ rules something out.
     over two arguments of the same printed name, with the same net; a derived `ToJson` writes a
     tool output's schema and its bytes, and a derived `FromJson` a tool input's schema and what it
     reads); platform (Rust 1.89's `TypeId::of` requires `'static`; `typeid` 1.0.3 returns the
-    compiler identity without that bound); value (one declaration per direction, Values 4, 5 and 6).
+    compiler identity without that bound); value (fewer instructions and one declaration per
+    direction, Values 1, 4, 5 and 6).
 
     Revisit when: an example app needs, because the derives refuse its type, a hand-written `ToJson`
     with a `ToJsonSchema` beside it or a `Deserialize` with the opt-in `impl FromJson for T {}`
@@ -5073,7 +5141,9 @@ rules something out.
     serde's `Serialize` or `Deserialize` again, or serde or serde_json changes how it writes or
     reads one of the std types Corten writes or reads itself (the `json` tests that compare them
     fail). Drop `typeid` when the standard library can identify types with non-static lifetimes at
-    the supported Rust floor.
+    the supported Rust floor. Recheck the string trade when a compiler inlines the same path
+    without `always`, or a measured workload shows more instruction-cache misses or a larger
+    share of `.text` growth from inlining it.
 
     Last checked: 2026-11-09, the derives and the agent endpoint's bounds, inputs and outputs, at
     `7965aeab`, the bounds' last change; 2026-11-10, no such impl in `examples/`, at `7197604f`;
@@ -5088,7 +5158,11 @@ rules something out.
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
     `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
     2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
-    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`, and again on 2026-12-16 at
+    `6d8947857a`; 2026-11-22, integer counts on `52b25c556` and `6b1442504`; 2026-12-16, string
+    counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
+    (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
+    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0).
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -7567,13 +7641,15 @@ rules something out.
     negotiation and the envelope are the ones native screens already read.
 
     What it costs: nothing for an app whose scripts do not import it. `corten/read` is a module
-    of its own, as `corten/keys` is, in the import map and preloaded only for apps whose listed
-    scripts import it, so the runtime is the same bytes (43,395, 15,341 with gzip, 13,846 with
-    brotli, on `dea1788d2` and on `4eb3d62d1`) and so is every other app's import map. In an app
-    that imports it, each page's import map names it
-    (`,"corten/read":"/assets/<version>/scripts/corten-read.js"`, 60 bytes, 4 to 9 once the page
-    is compressed), and the pages whose scripts import it preload it (a 77-byte
-    `<link rel="modulepreload">`). The module is 767 bytes, 493 with gzip and 413 with brotli,
+    of its own, as `corten/keys` is, served and preloaded only for apps whose listed scripts
+    import it, so the runtime is the same bytes (43,395, 15,341 with gzip, 13,846 with brotli, on
+    `dea1788d2` and on `4eb3d62d1`) and so is every other app's page. In an app that imports it,
+    each script that does names the module's URL in place of `corten/read`
+    (`../scripts/corten-read.js`, 15 bytes more, in a file the browser caches for a release),
+    and the pages whose scripts import it preload it (a 77-byte `<link rel="modulepreload">`).
+    When this Choice was made each page's import map named it instead (60 bytes a page, 4 to 9
+    once the page is compressed); pages have had no import map since
+    [Choice 86](#choice-modules-by-url). The module is 767 bytes, 493 with gzip and 413 with brotli,
     which the users of an app that reads download once a release. The server's work is
     unchanged: a `req.screen` page costs 37,950 instructions a request as HTML and 41,211 as a
     data client's JSON on `dea1788d2` and on `4eb3d62d1`, within 0.2 of each other in every run
@@ -9403,7 +9479,13 @@ rules something out.
     during a look is not taken for what accepted. A
     named port that something already listens on is refused, before the first build and again
     before the copy starts, since that listener would answer the wait and the command in the
-    copy's place; a port the build picks is one nothing listened on when it was picked. The
+    copy's place; a port the build picks is one nothing listened on when it was picked.
+    The build has to release that port for the copy to bind it. If the copy exits during the
+    wait, another process may have taken it. Neither the exit status nor the app's own words
+    reliably identify a bind error, so the build tries once more on a different port, showing
+    both starts' output and taking the profile from the second start's directory alone. That
+    can repeat startup even for an unrelated error. A named port cannot be changed, and once
+    the command starts it is never repeated: its requests may have effects of their own. The
     first look comes after the target directory's lock is taken, so a second build there that
     names the port the first one's copy holds is told that a build is running, not to stop
     what listens; a refusal at that look has built nothing and leaves the lock's file, in a
@@ -9460,7 +9542,7 @@ rules something out.
     port number, is given without the option or names a port something listens on, another profiled
     build in the same target directory, and a Cargo configuration that may set flags the profile's flag, which has to
     go in the environment, would replace. A command that fails,
-    a copy that exits early or does not listen, a profile not written, and a package that
+    a copy that exits early on its last attempt or does not listen, a profile not written, and a package that
     builds two binaries each stop the build after the copy and before the release.
     Cargo arguments come from a closed list given before `--profile-from` (`--features`,
     `--all-features`, `--no-default-features`, `--locked`, `--package`, `--bin`), passed in
@@ -9653,7 +9735,12 @@ rules something out.
     21 and 19 of 40 connections, a third socket without the option was refused, and so was a
     second where neither set it, in three runs; and by the command's tests, a build refused
     for a named port a listener held left `lock` alone under `target/corten-profile`, in a
-    directory that had no `target` before it).
+    directory that had no `target` before it); 2026-12-16, the retry, on rustc and Cargo
+    1.100.1 on Linux 7.0 (by the command's tests in release: a copy that could not bind the port
+    the build picked, because the fixture held it on another loopback address, exited before it
+    listened and was started once more on another port; the command ran once, against the second
+    copy, and only that copy's profile was merged; a copy that exited before it listened on a
+    picked port was reported twice with each copy's output, and once on a named port).
 
 69. <a id="choice-profile-image"></a>**The starter's image is built with a profile when its build is given the
     app's script, by the same command.** `docker build --build-arg PROFILE_FROM=train.sh` has
@@ -14467,10 +14554,24 @@ rules something out.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
-    use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
-    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
-    processes nor a listener per worker from an app that serves HTTPS. The connection permit
-    is acquired before accept and can be used on any address. There is one app, not an app per
+    use the same pool, one loop per available CPU. Each worker registers descriptors for the
+    original listening sockets with its own reactor; the reactor that accepts a TCP stream owns
+    it. This needs neither a port another process can join nor a listener per worker from an
+    app that serves HTTPS. The connection permit is acquired before accept and can be used on
+    any address. With 32 or more workers, or with `App::per_core_sockets(true)` or
+    `Server::per_core_sockets(true)` at any number, each worker instead has a TCP listening
+    socket of its own on each address (`per_core_sockets(false)` keeps one at any number): the
+    first worker registers a copy
+    of the original's descriptor; for each other worker Corten sets `SO_REUSEPORT` on the
+    original and opens a socket on the same address, with its IPv6-only setting and bound
+    device and Corten's backlog (not the original's backlog, `TCP_DEFER_ACCEPT` or
+    `TCP_FASTOPEN`), which joins its group, and the system divides new connections among them
+    by a hash of their addresses. Under `App::max_connections` every worker registers a copy of
+    the one socket even then: a worker waiting with a permit on a queue of its own that stays
+    empty would hold it from connections waiting in another's. If Linux refuses the sockets (an
+    original of another user, a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten closes
+    those it opened, which resets any connection already hashed to them, restores the
+    original's `SO_REUSEPORT`, warns and registers copies. There is one app, not an app per
     loop: one set of handlers, stages and app state, kept-answer store, set of app tasks and
     shutdown, with the routes declared once. Each
     worker answers from its own
@@ -14486,7 +14587,7 @@ rules something out.
     HttpArena entry's pipelined `/pipeline` (4,096 connections, 16 requests deep), the shared
     table answered 7.88 million requests a second at 4.66 CPU microseconds each, and the copies
     16.87 million at 1.92 (measured on cloud VMs, means of three alternated rounds, not read by a
-    placement plan; 8.50 against 16.93
+    placement plan, before the workers had sockets of their own; 8.50 against 16.93
     million on another VM, and 7.50 against 16.40 million at 5.17 and 1.98 microseconds on a
     third, with one copy of each plan a worker; in separate `perf stat` runs, user cycles a
     request fell from about 9,500 to 1,700). The copies cost memory for each worker: each
@@ -14508,8 +14609,11 @@ rules something out.
     next for the pending accept in this mode, stopping accepts on that server. Even with TCP
     descriptors on every worker, an idle accept can reserve the server's last connection permit.
     If that worker blocks, the other workers cannot accept even when no connection is open.
-    No request hands its connection to another worker. For each server, a worker yields after at
-    most eight consecutive accepts without waiting, even when the listener is still ready. A wait
+    No request hands its connection to another worker. With sockets of their own, a connection
+    the system gave to a worker's socket waits for that worker: a blocked worker holds about one
+    in N of the new connections for N workers as well as its open ones. For each server, a worker yields after at
+    most eight consecutive accepts without waiting (64 from a socket of its own, where a
+    connection left waiting waits for that worker alone), even when the listener is still ready. A wait
     for a connection permit or an accept resets the count because the worker has already yielded.
     Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
     below the server's configured connection limit, even if the head timeout is disabled.
@@ -14521,7 +14625,34 @@ rules something out.
     the worker and the caller share ownership of the original descriptor so the caller can
     still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
     entries, Corten drops only its own descriptors; a supervisor or replacement server may
-    keep using its copy. During shutdown the caller allows the accept loops the greater of
+    keep using its copy, and every connection still waiting in its queue. With sockets of their
+    own, those Corten opened for the other workers are its own whoever supplied the original,
+    and shutdown or cancellation stops them. Linux resets the connections waiting in a socket
+    that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
+    socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
+    the socket it bound), without waiting, just before it closes that socket, and serves them
+    under the shutdown's drain. Each answers with `Connection: close` and closes after its
+    answer, as one whose request asked to close does, and is told of the shutdown only at the
+    grace, the time a connection with no request is given: until then its step (a TLS handshake)
+    runs and it reads as any connection does, and then a step still running ends and one still
+    silent closes. Told at once, one still in its handshake ended unanswered, and over TLS that
+    was every one of them. Told all together once each had read (`bd30910b44`), one silent
+    client kept the rest on keep-alive answers until the grace. Told each once its client's
+    first byte came (a wrapper around each one's IO), the wrapper made a second copy of the
+    HTTP/1.1 connection code and kept a request pipelined behind a closing answer from the look
+    that keeps a reset from cutting off that answer (`try_close_read`). Told at once but holding
+    for its first request (a flag the connection read), with its step bounded by a wrapper of its own, every connection paid for it, 24
+    instructions a request (callgrind, `get-own`): the connection's wait for shutdown, called
+    from a second step type, was no longer inlined (22), and the flag's type cost 2. Taken
+    connections now share every type with any listener's. One that arrives between the
+    taking and the close is reset, and cancellation resets all of them. With one socket shared
+    by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
+    its connections. A supervisor or a replacement server gets only those
+    waiting in the original, which keeps `SO_REUSEPORT`. Sockets of their own also let another
+    socket of the same user that sets `SO_REUSEPORT` bind the address and take some of its
+    connections; Linux refuses one without it or of another user, and `serve`'s own sockets
+    bind before they set it, so a second copy of the app is still refused the port.
+    During shutdown the caller allows the accept loops the greater of
     App's grace and longest request deadline, or just the standalone server's grace, plus
     100 ms to collect the workers' close counts without extending connection deadlines. A slow or
     blocked worker may not report its count before that limit; the warning says the count may
@@ -14603,10 +14734,95 @@ rules something out.
     On turnover the TCP listener polls its single pending accept directly, with the same
     retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
 
+    A socket of its own for each worker reopened this Choice: its condition, turnover rather
+    than active requests limiting throughput, was met on HttpArena's `limited-conn`, where each
+    of 4,096 connections sends ten requests and is reset
+    ([#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)).
+    With every worker holding a copy of one descriptor, 6.5% of the server's sampled cycles were
+    under `inet_csk_accept` (`accept4`), most of it waiting for that socket's lock, and the queue
+    overflowed 5,502 to 13,154 times a round; ntex, with a socket per worker, overflowed none
+    and spent 0.45% there. Sockets of their own
+    served 1,943,393 requests/s against main's 1,810,890 (medians of four interleaved rounds,
+    ranges 1,935,791 to 1,948,764 and 1,785,687 to 1,829,139), at 16.16 against 16.76 server CPU
+    microseconds a request, with no overflow in any round. In profiles of main and of this
+    change, `inet_csk_accept` fell to 0.41% of sampled cycles, spinning on locks from 4.73% to
+    0.47%, and cycles a connection from about 845,000 to 738,000 (`perf stat` on the server's
+    cgroup). The p99 went the other way, 12.0 to 14.4 ms against
+    5.3 to 7.4 ms: the system hashes each connection to a socket, so a worker's share is not
+    even, where a shared queue gave each connection to whichever worker was free. The
+    clock's registration lock, the other cost the arena's code reading named, was not
+    contended (668 `futex` calls in six seconds of 721,368 accepts), and a sharded watch list
+    served 1,810,956 requests/s against main's 1,810,890, so it was not kept. One round each,
+    `baseline` served 2,271,918 against 2,325,535, `async` 1,843,993 against 1,796,057 (its
+    queue overflowed 202,266 times on main and 12 times here), and `connections-1m` held a
+    million connections on both at its fixed rate, its queue overflowing 589 times against
+    164,043. A copy of main's code beside them, built as an arm of its own, served 1,823,252
+    on `limited-conn` and 2,302,810 on `baseline`. On a second droplet, six interleaved rounds
+    each, a build that also skipped the `shutdown` of a connection its client reset served
+    1,937,847 against main's 1,803,985 (ranges 1,929,433 to 1,949,438 and 1,801,770 to
+    1,814,267) at 16.16 against 16.86 microseconds, `baseline` 2,286,442 against 2,289,404 and
+    `async` 1,870,900 against 1,869,611; skipping that `shutdown` alone served 1,800,083, within
+    main's noise, and was not kept. These are measured on droplets of 64
+    vCPUs (32 for the server, 32 for gcannon; Linux 7.0), HttpArena's harness and profiles
+    with the server's CPU set halved, every arm built from the entry against the same Corten
+    commit with its patches. ntex served 1,789,707 to 1,919,138 on `limited-conn` in three
+    rounds on the same kind of droplet.
+
+    Those rounds gave the server half the CPUs. HttpArena gives its server 64 of a 128-thread
+    host, and its run of the entry (Corten `282ab54baa`, `per_core`) served 921,050 requests/s
+    at 6,058% CPU, about 66 µs a request. So the server's CPUs were swept on the same 64-vCPU
+    droplets (EPYC 9555P, no SMT, Linux 7.0), the client on the rest, every build alternated on
+    one droplet with main and ntex on each, rounds of best-of-three 5-second runs. gcannon
+    busy-polls, so its CPUs read 96-100% busy whatever the load; the server's busy CPUs show
+    where it is the bottleneck: through 32 it was (7.9 of 8 to 31.4 of 32 busy), at 48 and 56
+    the 8 to 16 client CPUs were, for every build. So the 48 and 56 points also had a smaller
+    client: they show the CPU one socket costs a request, not the rate a larger client would
+    reach. No host of the [placement kit](../bench/placement/README.md) reaches 32 or more
+    workers (its server has two CPUs), so this sweep is the evidence for that path, and the
+    maintainer accepted it as such
+    ([decision on #3362 Give each per-core worker a listening socket of its own](https://github.com/corten-run/corten/pull/3362#issuecomment-7749827493));
+    the kit's plans for the default path at two workers and for `per_core_sockets(true)` still
+    decide the change. With every worker on one socket, `limited-conn`
+    served within about 3% of sockets of their own with 8 to 24 workers (8: 507,000 to 524,000
+    against 509,000 to 524,000; 16: 960,000 to 1,000,000 against 950,000 to 990,000; 24:
+    1,449,000 against 1,436,000), 7 to 11% less with 32 (1,771,000 to 1,860,000 against
+    1,972,000 to 2,006,000; at 512 connections, 1,551,000 against 1,746,000), and a fifth to a
+    third with 48 or 56 (172,000 against 893,000; 112,000 to 150,000 against 446,000 to
+    463,000), where its
+    workers spent 89 to 117 µs of CPU a request, as in the arena; the arena's pinned revision
+    measured the same as main at every point. ntex, with a socket per worker, matched sockets of
+    their own from 32 workers up. Doubling the clients to 8,192 changed none of this. The p99
+    went the other way below 32: 7 to 21 ms for one socket against 36 to 127 ms with sockets of
+    their own at 4,096 connections (ntex 6 to 32 ms), and 0.9 against 3.2 ms at 512, where
+    nothing overflowed. One socket's p99 at 4,096 leaves out its overflows (136,000 to 175,000
+    a round with 8 or 16 workers), whose clients retry the handshake after a second or more;
+    gcannon times requests, not connects. With sockets of their own, a connection waits in its
+    worker's queue (about 3,750 in all with 8 workers, against at most 350 for ntex) because a
+    worker took eight before letting its connections run. Taking 64 brought the p99 to 50-55 ms
+    with 8 workers, 11-15 ms with 16 and 5.5-6.3 ms with 32 (eight: 10.9-15.9; ntex 5.3-7.1), at
+    4-7% fewer requests with 8 or 16, about 1% fewer with 32 (1,955,000 to 2,002,000 against
+    1,996,000 to 2,006,000) and none fewer with 56; taking up to 4,096 gave 21-26, 11 and 6.0-6.5
+    ms at 1.5-6% fewer; one at a time was worse than eight. So workers accept from sockets of their own from
+    32 of them, taking up to 64 in a row, and share one socket below that. `baseline`, whose
+    connections stay open, was within 2% either way from 8 to 32 workers; with 56 workers and an
+    8-CPU client it served 686,000 against 835,000 (ntex 703,000), its server mostly idle.
+    Waking one worker for each connection on the shared socket (`EPOLLEXCLUSIVE`) was the
+    alternative that would keep one socket's handoff at every size, but Tokio registers sockets
+    without it, and an inner epoll descriptor given the flag and registered with Tokio woke all
+    16 of 16 waiters for one connection, as plain registration does, where 16 threads each
+    blocked in their own epoll woke one (Linux 7.0): the flag takes effect only for a thread
+    waiting in that epoll itself.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
-    not a database workload or an Internet latency result); platform (on a Tokio current-thread
+    not a database workload or an Internet latency result; the crossover at 32 workers is one
+    CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
+    reaches it; the maintainer accepted that sweep); platform (on a Tokio current-thread
     runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
-    elsewhere keeps its reactor); reasoned (dividing a database pool among workers can strand
+    elsewhere keeps its reactor; Linux `SO_REUSEPORT` picks a group's socket for a connection by
+    a hash of its addresses, not by which socket's worker is free, admits to the group only
+    sockets of the same user that all set it, and resets the connections waiting in a socket
+    that closes unless `net.ipv4.tcp_migrate_req` is 1; `EPOLLEXCLUSIVE` wakes one waiter only
+    among threads waiting in the epoll that registered it, and Tokio does not set it); reasoned (dividing a database pool among workers can strand
     idle slots, and many requests behind a few connections do not use all workers); value
     (leave the default safe for apps that do not choose those costs).
 
@@ -14614,7 +14830,14 @@ rules something out.
     stable shared Tokio runtime removes the contended timer cost, or a real deployment
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
-    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    requests, limits throughput with this setting. Revisit the crossover at 32 workers when it is
+    measured on another CPU, kernel or load, or a deploy loses more to the uneven share the hash
+    gives each worker or to the new connections a blocked worker holds than it gains in
+    turnover; revisit sockets of their own altogether if Tokio (or a reactor of Corten's) can
+    register the shared socket with `EPOLLEXCLUSIVE`, which would remove the shared socket's
+    wake-ups without moving connections into per-worker queues, or if a connection limit is
+    shown to need them too. Revisit the 64-accept turn if a load shows it delaying a worker's
+    open connections. Revisit the accept batch when a matched
     comparison explains the residual TCP-only gap to the default runtime, finds that yielding
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover. Revisit the workers' copies of the route
@@ -14626,7 +14849,43 @@ rules something out.
     and in 256; 2026-12-15, `d9b27e7d2d` against `5c2139ad09`: the copies' memory with the
     paths' tree and policies held in place, and the router's instructions with and without the
     pointer; 2026-12-15, `f7ef99d1e4` against `6ab6a7d699`: the three alternated pipelined and baseline
-    rounds of the workers' route copies, with one copy of each plan a worker; 2026-12-11, the three-round yield-only burst and turnover measurements of
+    rounds of the workers' route copies, with one copy of each plan a worker. 2026-12-15, on the code
+    of `c7b4089d50`,
+    `per_core_sockets_answer_a_taken_connection_whose_next_request_comes_as_it_closes` (it fails
+    when the close reads through the runtime rather than looking at the socket). At
+    `c7b4089d50`, `per_core_sockets_close_a_silent_taken_connection_at_the_grace` and
+    `per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it` (they fail without
+    the tell at the grace, without `closes`, and told at once), local kit counts against
+    `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own` +3
+    instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
+    7,637,936 (+65,256, +0.9%).
+    2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
+    nothing is closed at the grace while the others taken with it, asking once or twice in one
+    write, are answered at once with `Connection: close` and no reset (they fail without the
+    grace, without the hold, and the single request's without telling from the start), and
+    card-market's stripped release binary: 7,723,192 bytes against 7,637,936 at `5d34fe2454` (+85,256, +1.1%), where the wrapper around each taken connection's IO had made it +148,968.
+    2026-12-15, at `40ed27d875`, the test that a taken connection that sends nothing is closed
+    at the grace while the others taken with it are answered at once with `Connection: close`
+    (it failed with the earlier tell of all of them together, without the grace and without the
+    first read's waiting turn).
+    2026-12-15, at `bd30910b44`, the tests that connections taken from the workers' sockets at
+    shutdown get a handshake-like step and their request answered (they were reset when told two
+    yields after being taken), that `serve`'s own socket is emptied too (it fails without), that
+    a worker takes 64 ready connections in a row from a queue of its own and eight otherwise,
+    and that `serve_per_core` gives 32 workers sockets of their own and 31 one.
+    2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`), HttpArena's pinned
+    revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8, 64 and 4,096 accepts
+    a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and, at `bced7e8ca7`, the
+    tests that the worker count chooses the sockets unless the app does, that connections
+    waiting in a worker's socket at shutdown are answered (the test fails without emptying the
+    sockets) while those in a supplied listener stay for its supervisor, and that the extra
+    sockets copy the bound device and the IPv6-only setting.
+    2026-12-15, the sockets of their own on HttpArena's `limited-conn`, `baseline`, `async` and
+    `connections-1m` against Corten `6ab6a7d699` with and without the change (above), and the
+    Linux tests that each of two workers is given connections, that a second server is refused
+    the address, that every socket stops listening at shutdown and that a supplied socket goes on
+    taking connections after it.
+    2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.
@@ -15128,6 +15387,97 @@ rules something out.
     a stage for itself; or an app needs one of the dropped lines back without the others.
 
     Last checked: 2026-12-15, answer sizes and throughput rounds against `6ab6a7d699`.
+
+86. <a id="choice-modules-by-url"></a>**Scripts import Corten's modules by URL; a page has no import map.**
+    A script imports `corten`, `corten/views`, `corten/events`, `corten/keys` and `corten/read` by
+    name, as the guides and the generated types write them, and Corten serves it with each of
+    those names replaced by the module's URL: the runtime's own versioned URL, and the others
+    relative to the script, since the assets' version is in its URL already. `App` does it once
+    at startup for every module it serves (the components' scripts and any `.js` or `.mjs` in the
+    static directory; one at the top names its neighbours `./`), and `script::link` does it for an
+    app that builds its files another way. Only a specifier written as a string after `from`,
+    `import` or `import(` is a name to replace; one a script computes is not, and fails in the
+    browser as a bare name does, so `App` warns at startup about a served module that still names
+    one in a string. A page then has no inline script of Corten's unless the app's policy lets
+    scripts load from another host: such a page carries one, the `default` Trusted Types policy
+    that checks those URLs, allowed by its hash.
+
+    The standard for naming modules this way is the import map (HTML, `<script type="importmap">`),
+    which pages carried until this Choice. It does not fit because a browser reads an import map
+    only inline: a map with `src` is not supported, so the map is an inline script, which a
+    Content Security Policy refuses unless the policy names its hash or a nonce. Corten's own
+    policy named the hash, so its pages passed it, but a stricter policy set outside the app
+    (`script-src 'self'`, a proxy's or a host's, or a benchmark's: js-framework-benchmark's
+    `default-src 'self'` refused every Corten page) did not, and the hash tied the policy to the
+    runtime's version. What leaves Corten is still standard: a script with relative and
+    absolute module URLs, which every browser resolves with no map. Nothing reads a format of
+    Corten's own ([Rule 10](#rule-standard-formats)).
+
+    What it costs: instructions counted, cycle reading pending; it saves bytes and counted work.
+    Every answer that carries the app's policy loses the hash from `script-src` (54 bytes), and a
+    page loses the map as well (89 bytes for a map naming only the runtime, so 143 an uncompressed
+    page and 86 a zstd one), which a page no longer writes or compresses: 80 instructions fewer an
+    uncompressed page and 3,123 fewer (1.5%) a zstd one. A script that imports a module carries its
+    URL in place of its name, a few bytes more in a file the browser caches for a release. Startup
+    scans each module's text once (not measured; one pass over bytes the server already holds). A
+    served script differs from its source where it names a module: a debugger shows the URL where
+    the source has the name. Code Corten does not serve as an asset (a layout's inline script under
+    a nonce, JavaScript a handler or a relay answers, a console's) is not linked and cannot import
+    `corten` by name; it imports the runtime's URL, `corten::runtime_path()`. Corten's other modules
+    (`corten/keys`, `corten/read`) have no public URL for such code: it imports them through a
+    served script. A deploy that changes the runtime changes its URL (a hash of its content), and
+    each version's scripts name its own. A page that imports a script late (an upload field's
+    module, a component a live fragment or a patch brings) from a server of the other version,
+    during a rolling deploy or, for a page the old version drew, any time after it, gets a script
+    that names the other runtime: the page loads it beside its own, or gets a 404 when a server of
+    its own version answers that URL, which serves only its own runtime. The map had kept a page on
+    its own runtime. The first runtime puts its exports in a slot on `globalThis`
+    (`Symbol.for("corten.runtime")`, `{ exports }`), and one that finds it set, or finds
+    `<corten-live>` defined (a runtime from before the slot), adds no listener, policy or element,
+    so the page's events are handled once. Its exports hand each call to the first's of the same
+    name: `keep()`, `subscribe()`, `patch()` and `patchRoots()` act on the page's runtime and its
+    state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
+    hand to, or one without that export (another build), a call throws an error that asks for a
+    reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
+    page drawn before it. The slot and the hand-over cost the runtime 716 bytes minified, 287
+    gzipped and 243 with Brotli 11 (49,402 to 50,118 bytes, 17,970 to 18,257 and 16,240 to 16,483,
+    measured). A navigation meets the new shell key and loads the whole page, which ends it, and a
+    deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the module's
+    documentation). The pages' shared state, which every page render reads, loses the map's string:
+    `size_of` 472 bytes to 448 on 64-bit, with the default features and with all of them.
+
+    Not chosen: keeping the map and naming its hash (the policy outside the app still refuses it); a
+    nonce on the map (it makes every page's policy differ, so a cached page's would not match, and a
+    policy set outside the app still has no nonce); bundling each script with the runtime (each
+    script would carry its own copy, where now every page shares one cached runtime); serving the
+    runtime under the assets' version, linked like the other modules (a late import would resolve to
+    the page's own runtime, already loaded, but every deploy that changes any asset would change the
+    runtime's URL, so browsers would download it again each release, and a new script answered at an
+    old URL would import from the old runtime exports it may not have, which fails the import).
+
+    Stands on: measured (the Request Cost probe's answers on `248c6e9059` and `efa731f169`: of
+    114, 33 shrink, by 54 bytes, 86 or 143, and the pages differ in nothing else but their build
+    markers; the hosted Request Cost plan on the same two, under callgrind, three windows a side:
+    `page` 28,525 to 28,445 instructions a request, `page-browser` 209,265 to 206,142, 80 of 109
+    cases down, none up by more than 0.15% and no allocations up; `size_of` of the pages' shared
+    state on `248c6e9059` and `b1ac15a843`, on x86-64 Linux: 472 bytes and 448; js-framework-benchmark's CSP check, in Chrome
+    159.0.8154.58 on 2026-12-15: the keyed Corten entry served this way loads, adds 1,000 rows and
+    reports no violation, and the same entry with the import map reports one and adds none);
+    platform (browsers
+    resolve a relative or absolute module URL without a map; an import map with `src` is not
+    supported); reasoned (only a string after `from`, `import` or `import(` names a module, which
+    the scanner tells from a string, a comment, a template or a regular expression); value
+    (a strict `script-src 'self'` passes for an app that loads no script from another host, Values
+    1 and 2; no new format, [Rule 10](#rule-standard-formats)).
+
+    Revisit when: browsers load an external import map (`<script type="importmap" src>`), or a
+    header can carry one, so a map is no inline script; then the standard fits again.
+
+    Last checked: 2026-12-15, at `2c9feb1f82`, the watchlist's smoke in Chromium, Firefox and
+    WebKit, a module at the top of its static directory included, and at `b1ac15a843` (the same
+    server code) card-market's and ui-gallery's, all with no import map; 2026-12-15, at
+    `9b6eeb59f7`, every example's again, the watchlist's with a second runtime on the page, which
+    does nothing.
 
 ## Rules
 

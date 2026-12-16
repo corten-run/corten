@@ -5,8 +5,10 @@
 //! let app = App::new(routes).policy(corten::security::Policy::new().script_src("https://js.stripe.com"));
 //! ```
 //!
-//! Corten's own inline tag (the import map) is the same on every page of a deploy, so the CSP
-//! allows it by its SHA-256 hash. [`crate::Req::nonce`] gives the layout a nonce for any
+//! Corten writes no inline script of its own (its scripts import its modules by URL, with no
+//! import map) unless the policy lets scripts load from another host: then each page carries one,
+//! the `default` Trusted Types policy that checks those URLs, allowed by its hash. So `script-src`
+//! is `'self'` and the hosts the app adds, with that one hash when it adds any. [`crate::Req::nonce`] gives the layout a nonce for any
 //! inline script the app adds. Nothing else inline runs, so an HTML injection cannot execute
 //! script even if a template escapes wrongly.
 //!
@@ -628,18 +630,19 @@ impl Policy {
 
     /// The CSP header value for one nonce.
     pub fn csp(&self, nonce: &str) -> String {
-        self.csp_with(Some(nonce), &crate::import_map(None, None, &[]))
+        self.csp_with(Some(nonce))
     }
 
-    /// The CSP, with `'nonce-...'` sources only when there is a nonce. `import_map` is the text of
-    /// the page's import map, allowed by its hash.
-    fn csp_with(&self, nonce: Option<&str>, import_map: &str) -> String {
+    /// The CSP, with `'nonce-...'` sources only when there is a nonce. Corten's own pages have no
+    /// inline script but the `default` Trusted Types policy of an app whose scripts load from
+    /// other hosts, allowed by its hash: scripts import Corten's modules by URL
+    /// ([`crate::script::link`]), so there is no import map.
+    fn csp_with(&self, nonce: Option<&str>) -> String {
         let list = |extra: &[String]| extra.iter().fold(String::new(), |acc, s| acc + " " + s);
         let nonce = nonce.map_or_else(String::new, |n| format!(" 'nonce-{n}'"));
-        let import_map = hash_source(import_map);
         let s = &self.sources;
         let mut csp = format!(
-            "default-src 'self'; script-src 'self' {import_map}{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
+            "default-src 'self'; script-src 'self'{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
              connect-src 'self'{}; font-src 'self'{}; frame-src {}; object-src 'none'; base-uri 'self'; form-action 'self'{}; \
              frame-ancestors {}; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; \
              trusted-types corten{}{}",
@@ -1252,9 +1255,9 @@ pub(crate) struct Csp {
 }
 
 impl Csp {
-    fn new(policy: &Policy, import_map: &str) -> Self {
-        let parts: Vec<String> = policy.csp_with(Some("\0"), import_map).split('\0').map(str::to_string).collect();
-        let text = policy.csp_with(None, import_map);
+    fn new(policy: &Policy) -> Self {
+        let parts: Vec<String> = policy.csp_with(Some("\0")).split('\0').map(str::to_string).collect();
+        let text = policy.csp_with(None);
         let at = text.find(STYLE_AT).expect("every policy writes style-src 'self'") + STYLE_AT.len();
         let (part, offset) = parts
             .iter()
@@ -1606,11 +1609,10 @@ impl Wire {
 }
 
 impl Applied {
-    /// `import_map` is the text of the app's import map, allowed by its hash. `areas` are the
-    /// prefixes of the areas that add to the policy, with what each adds: a page in one gets the
-    /// app's sources, then those of each such area it is under, outermost first.
-    pub fn new(policy: Policy, import_map: &str, areas: &[(&'static str, &Sources)]) -> Self {
-        let csp = Csp::new(&policy, import_map);
+    /// `areas` are the prefixes of the areas that add to the policy, with what each adds: a page
+    /// in one gets the app's sources, then those of each such area it is under, outermost first.
+    pub fn new(policy: Policy, areas: &[(&'static str, &Sources)]) -> Self {
+        let csp = Csp::new(&policy);
         let mut placed: Vec<(&'static str, Arc<Csp>, u64)> = areas
             .iter()
             .filter_map(|&(prefix, _)| {
@@ -1620,7 +1622,7 @@ impl Applied {
                 for (_, sources) in outer {
                     merged.sources.add(sources);
                 }
-                let area = Csp::new(&merged, import_map);
+                let area = Csp::new(&merged);
                 // An area that adds nothing the app lacks keeps the app's policy and shell key.
                 if area.without_nonce == csp.without_nonce
                     && area.opener == csp.opener
@@ -4226,7 +4228,7 @@ mod tests {
 
     #[test]
     fn a_style_block_s_hash_joins_style_src_with_or_without_a_nonce() {
-        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"), "{}");
+        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"));
         let plain = csp.with_style(None, "'sha256-X'").unwrap();
         let plain = plain.to_str().unwrap();
         assert!(plain.contains("; style-src 'self' 'sha256-X' https://fonts.example; img-src"), "{plain}");
@@ -4693,13 +4695,13 @@ mod tests {
     #[test]
     fn csp_carries_the_nonce_and_extra_sources() {
         let csp = Policy::new().script_src("https://js.stripe.com").frame_src("https://js.stripe.com").csp("abc");
-        let import_map = hash_source(&crate::import_map(None, None, &[]));
         // A host to load scripts from: the script that makes the `default` policy is allowed by hash.
         let loads = hash_source(SCRIPT_LOADS);
-        assert!(csp.contains(&format!("script-src 'self' {import_map} {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
+        assert!(csp.contains(&format!("script-src 'self' {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
         assert!(csp.contains("style-src 'self' 'nonce-abc';"));
-        let plain = Policy::new().csp_with(None, "{}");
-        assert!(plain.contains(&format!("script-src 'self' {};", hash_source("{}"))) && !plain.contains("nonce"), "{plain}");
+        // No inline script to allow: scripts import Corten's modules by URL.
+        let plain = Policy::new().csp_with(None);
+        assert!(plain.contains("script-src 'self';") && !plain.contains("nonce"), "{plain}");
         assert!(csp.contains("frame-src https://js.stripe.com;"));
         assert!(Policy::new().csp("x").contains("frame-src 'none';"));
         assert!(Policy::new().csp("x").contains("frame-ancestors 'none';"), "no one frames a page by default");

@@ -1,4 +1,4 @@
-import { base, shadowing, skip, check, pollFor } from "./helpers.mjs";
+import { base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
 
 export async function componentLifecycle(page, live, prices, feedSources, signsIn) {
   // Text a script computes, from the catalog: on:connect={js::watch(.., updates, t.js().prices_updates())},
@@ -22,7 +22,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   await page.click(`${live} button`);
   // keep() is a handler's: called outside one it throws rather than pick a component.
   const outside = await page.evaluate(async () => {
-    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     try {
       corten.keep(() => ({}));
       return "no error";
@@ -47,6 +47,32 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     return buttons.map((b) => b.getAttribute("aria-pressed")).join(",");
   });
   check("keep() is each instance's, and a parent's handler in a child keeps the parent's", states === "true,true,false", states);
+  // Elements that carry the same data-on text share one parse of it, for up to 256 texts; a text
+  // after those is parsed for each element. On a page of its own, as the shared texts stay for the
+  // page's life: 600 copies of the component, each with its own text (the call, then its index in
+  // spaces, which the parser skips), then two more that share the last text, all pressed once.
+  // Each runs the handler on itself, past the shared texts too.
+  const browser = page.context().browser();
+  if (!browser) throw new Error("the watchlist page has no browser to open a context in");
+  const many = await withPage(browser, "Shared data-on texts", async (fresh) => {
+    await fresh.goto(base);
+    await fresh.waitForFunction(() => document.querySelector("[data-scope='live-prices']") !== null, undefined, { timeout: 10000 });
+    return fresh.evaluate(() => {
+      const host = document.createElement("div");
+      host.hidden = true;
+      const on = "click:live_prices.pause($t,#price,#change)";
+      const copy = (/** @type {string} */ text) => `<div data-scope="live-prices"><button data-on="${text}"></button></div>`;
+      const texts = Array.from({ length: 600 }, (_, i) => on + " ".repeat(i));
+      host.innerHTML = __html([...texts, texts[599], texts[599]].map(copy).join(""));
+      document.body.append(host);
+      const buttons = Array.from(host.querySelectorAll("button"));
+      for (const button of buttons) button.click();
+      host.remove();
+      const pressed = buttons.map((b) => b.getAttribute("aria-pressed"));
+      return `${pressed.filter((p) => p === "true").length} of ${pressed.length}, last three ${pressed.slice(-3).join(",")}`;
+    });
+  });
+  check("602 elements with 600 data-on texts, past the 256 shared, each run their handler on themselves", many === "602 of 602, last three true,true,true", many);
   // The page's prices by stock id, written by the script with the page's money format
   // (t.js().money(USD)), and the feed's, which the server wrote.
   // Today's change too: its trend, and its text.
@@ -166,7 +192,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   );
   // Each rule, with the key it gives, from events dispatched where the rule applies.
   const shortcuts = await page.evaluate(async () => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const host = /** @type {HTMLElement} */ (document.getElementById("shortcut-host"));
     host.insertAdjacentHTML(
       "beforeend",
@@ -256,7 +282,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   ].join(" ");
   check("shortcut() gives each key with its modifiers, and null for each key something else has", shortcuts === expected, shortcuts);
   const formShortcut = await page.evaluate(async (names) => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const form = document.createElement("form");
     form.innerHTML = __html(names.map((name) => `<input type="hidden" name="${name}">`).join(""));
     form.tabIndex = -1;

@@ -167,7 +167,12 @@ such value, a `ToJson` struct holding the list and typed by its generated declar
 the page about its JSON's size; double-quoted, each `&quot;` added 88% to 300 products
 ([why `data-on` is single-quoted](../design.md#choice-data-on-single-quoted)). One listener per event type on the
 document runs the handlers, innermost element first, and `event.stopPropagation()` stops the
-walk as it would stop bubbling. Nothing runs per element until an event reaches it. Script
+walk as it would stop bubbling. Nothing runs per element until an event reaches it, and a
+`data-on` text is parsed once for all the elements that carry it (as a list's rows drawn from
+one template do), unless an argument is a JSON object or array, which each element keeps its own
+copy of. The runtime shares up to 256 different texts' parses, the first 256 it meets, for the
+page's life; a text that comes after those, as on a first screen with more texts than that, is
+parsed for each element that carries it, never more often. Script
 modules are compiled into the binary, served at versioned URLs, loaded as module scripts by the
 pages that render them and imported when markup that names them joins later. They are served
 without their comments, each line where it was, so DevTools and a stack trace show the line you
@@ -320,14 +325,16 @@ test when the same cases must agree with the server, as above. Import the source
 component script that calls it. This needs no Corten loader, fake `corten` package or DOM stubs.
 
 Test behavior that uses `corten`, `corten/views`, refs, events or `signal` in a browser on a page
-the app serves. The page's import map resolves the real runtime and its generated view classes;
+the app serves. Its scripts import the real runtime and its generated view classes by URL;
 opening a source file in Node does not. Mapping the names alone is not enough: the runtime
 starts listeners and scans the document as it loads, and views use the browser's DOM prototypes.
 Corten ships no Node loader or stub runtime. A fake `keep` or `rows` would not test the behavior
 the page runs.
 
 Use a browser runner such as Playwright, start the app as for a browser smoke test, and interact
-with its rendered controls. For example, against the seller-desk example:
+with its rendered controls. A page has no import map, so a probe that runs code in the page (a
+test's `page.evaluate`, the browser console) imports the runtime by its URL, the `src` of the
+page's `corten.js` module script. For example, against the seller-desk example:
 
 ```js
 import assert from "node:assert/strict";
@@ -342,8 +349,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
   await page.goto(process.argv[2]);
+  // The page has no import map, so code run in it imports the runtime by the URL of the page's
+  // own module script, never by the name `corten`.
   await page.evaluate(async () => {
-    const { ready } = await import("corten");
+    const runtime = document.querySelector('script[type="module"][src$="/corten.js"]').src;
+    const { ready } = await import(runtime);
     await ready;
   });
   await page.locator("tbody input[type=checkbox]").first().click();
@@ -476,8 +486,9 @@ Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
 
 The [document key](requests-and-forms.md) includes the document's own declared
-root. When Corten can read the executable at startup, a different build invalidates
-the retained layout, including changes to nested roots in Rust-only markup.
+root. When Corten can read the executable at startup, it uses the GNU build ID
+on Linux if available, otherwise a hash of the executable. A change to that identity
+invalidates the retained layout, including nested roots in Rust-only markup.
 Each [document expansion](views.md#the-document) identifies a separate layout.
 A navigation within one build
 does not inspect or render skipped components. Do not vary their roots by
@@ -972,8 +983,7 @@ The handler hears every key, so it asks `shortcut(event)` whether the key is the
 of its listed scripts imports it (a component's or a `script!` module, not a static file's), and
 a page whose handlers are in that script fetches it with the script, on a full load and on a page
 the runtime swaps in (not a patch).
-Pages without shortcuts fetch nothing more; the import map names it on every page of such an app
-(about 60 B). It is `null` when the key belongs to something else:
+Pages without shortcuts fetch nothing more, and their markup does not name it. It is `null` when the key belongs to something else:
 
 1. a key a handler already took (`defaultPrevented`), an IME composing a character, or a
    character typed with AltGr;
@@ -1505,6 +1515,5 @@ Data the page needs when it loads is a handler argument, which costs no request;
 need, or that a choice the user makes picks, is a read; a change to what the server draws is a
 `data-patch` form. `corten/read` is a module of its own (767 bytes, 493 gzipped), served only to
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
-not download it and the runtime is unchanged; such an app's import map names it on every page (60
-bytes, under 10 compressed)
+not download it and the runtime is unchanged
 ([why a read and not a data block](../design.md#choice-screen-read)).

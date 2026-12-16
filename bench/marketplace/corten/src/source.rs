@@ -16,7 +16,7 @@ impl Source {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         if std::env::var("MARKETPLACE_SOURCE").as_deref() == Ok("fixture") {
             let path = std::env::var("MARKETPLACE_FIXTURE_PATH").unwrap_or_else(|_| "/fixtures/marketplace.json".into());
-            return Ok(Self::Fixture(Arc::new(serde_json::from_slice(&std::fs::read(path)?)?)));
+            return Ok(Self::Fixture(Arc::new(serde_json::from_str(&std::fs::read_to_string(path)?)?)));
         }
         let base = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into());
         Self::api(&base)

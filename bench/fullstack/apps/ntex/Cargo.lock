@@ -625,9 +625,9 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hyper"
-version = "1.13.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -989,9 +989,9 @@ dependencies = [
 
 [[package]]
 name = "ntex"
-version = "4.11.1"
+version = "4.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5beca10b268e142415133f282d4819a208b6e22ec253f819ae3a7abbd3d7d22"
+checksum = "e7c7c42d35cc84b49821df12e2f84887a41f0b607906ac1fa7b00940a3d30e4a"
 dependencies = [
  "atoi_simd",
  "base64",
@@ -1004,6 +1004,7 @@ dependencies = [
  "httparse",
  "httpdate",
  "log",
+ "memchr",
  "mime",
  "ntex-bytes",
  "ntex-codec",
@@ -1027,6 +1028,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "simdutf8",
+ "slab",
  "sonic-rs",
  "thiserror",
  "urly",

@@ -5,6 +5,15 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Fullstack SvelteKit and ntex dependencies, 2026-12-16
+
+Future SvelteKit builds use [Svelte 5.61.0](https://registry.npmjs.org/svelte/5.61.0)
+with Kit 3.5.2 and Vite 8.4.2. The standalone JSON adapter uses
+[ntex 4.12.4](https://crates.io/crates/ntex/4.12.4) and
+[Hyper 1.13.1](https://crates.io/crates/hyper/1.13.1) for its upstream client.
+These releases were at least 72 hours old at 09:48 UTC on December 16.
+Earlier results keep their measured inputs.
+
 ## Fullstack and Live Gin dependencies, 2026-12-15
 
 Future Fullstack builds use [FastAPI 0.168.0](https://pypi.org/project/fastapi/0.168.0/),

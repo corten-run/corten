@@ -1,4 +1,4 @@
-import { base, check } from "./helpers.mjs";
+import { base, check, withPage } from "./helpers.mjs";
 
 export async function handlerEncoding(page) {
   // `data-on` is single-quoted, so the JSON of a handler's arguments (here the feed's address and
@@ -69,8 +69,7 @@ export async function handlerArguments(browser) {
   // (`&#39;` in the single-quoted attribute), quotes, `&` and `<` in them, and so are the text and
   // the booleans elements give their refs (`ref={said.with(..)}`, `data-ref-value`, JSON read with
   // `JSON.parse`), in the page's order.
-  {
-    const quoted = await browser.newPage();
+  await withPage(browser, "Quoted arguments", async (quoted) => {
     await quoted.goto(`${base}/smoke/quoted`);
     const got = await quoted
       .waitForFunction(() => document.getElementById("quoted")?.textContent || null, undefined, { timeout: 5000 })
@@ -93,8 +92,27 @@ export async function handlerArguments(browser) {
         served.includes(`<li data-ref="held" data-ref-value='true'>`),
       `${got} ${/<li data-ref="said"[^>]*>/.exec(served)?.[0] ?? "no ref value"}`,
     );
-    await quoted.close();
-  }
+  });
+
+  // Two elements with one data-on text and a JSON array argument, [0]: the handler adds to the
+  // array it gets. The first is pressed twice, then the second once; sharing the array would
+  // show the first's two additions in the second.
+  await withPage(browser, "Pushed arguments", async (page) => {
+    await page.goto(`${base}/smoke/pushed`);
+    const first = page.locator('[data-push="first"]');
+    const second = page.locator('[data-push="second"]');
+    const sameText = (await first.getAttribute("data-on")) === (await second.getAttribute("data-on"));
+    for (const button of [first, first, second]) {
+      // A click before the module is in runs nothing, so press until the text changes, once.
+      const before = await button.textContent();
+      for (let tries = 0; tries < 20 && (await button.textContent()) === before; tries += 1) {
+        await button.click();
+        await page.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await button.elementHandle(), before }, { timeout: 250 }).catch(() => {});
+      }
+    }
+    const pushed = `${await first.textContent()} ${await second.textContent()}`;
+    check("two elements with the same data-on text and a JSON array argument each get their own array", sameText && pushed === "[0,1,2] [0,1]", `${pushed} (same text: ${sameText})`);
+  });
 
   {
     const scoped = await browser.newPage();

@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { regularBytes, workerCpus } from "./answers.mjs";
+import { recordJson, regularBytes, v2Run, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -244,7 +244,7 @@ export function expectProblem(text) {
   return `does not end with one bodies line as turns.sh writes it, "bodies differ: <A> and <B> bytes, sha256 <A's> and <B's>" or "bodies same: <N> bytes, sha256 <its>", each SHA-256 in full (${odd !== undefined ? `its line "${odd.slice(0, 120)}" is neither` : text === "" ? "it is empty" : !lines.some((l) => l.startsWith("bodies ")) ? "it has no bodies line" : "its bodies line is not its only one, or not its last line ended by a newline"}): record the difference again with this kit`;
 }
 
-const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+export const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
 export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;
@@ -265,7 +265,7 @@ async function main(argv) {
   const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from"), retryFrom = option("--retry-from");
   const [file, part, workload, work] = argv;
   if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
-  const bytes = readFileSync(file), plan = JSON.parse(bytes.toString("utf8")), why = problems(plan);
+  const bytes = readFileSync(file), plan = recordJson(file, bytes), why = problems(plan);
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
   console.log(`plan ${plan.name}, sha256 ${sha}: base ${plan.base}, head ${plan.head}`);
@@ -299,6 +299,9 @@ async function main(argv) {
   if (w.retry && !dry && !retryFrom) throw new Error("a fixed-class retry needs its first run's results (--retry-from)");
   const src = named(w), list = src.list;
   let retryAdmission;
+  for (const [flag, source] of [["--retry-from", retryFrom], ["--phase-from", phaseFrom], ["--sized-from", sizedFrom]]) {
+    if (source) try { v2Run(source); } catch (e) { throw new Error(`${flag} requires a sealed-v2 run: ${e.message}`); }
+  }
   if (retryFrom) {
     const { admitRetry } = await import("./report.mjs");
     retryAdmission = admitRetry(retryFrom, plan, w, list.sha256);

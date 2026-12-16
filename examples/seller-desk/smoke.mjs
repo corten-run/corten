@@ -57,7 +57,7 @@ try {
   await page.goto(base);
   check("handlers run from DOMContentLoaded", (await page.evaluate(() => /** @type {any} */ (window).__countAtDcl)) === "1");
   const nav = await page.evaluate(async () => {
-    const { ready } = await import("corten");
+    const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await ready;
     const t = performance.getEntriesByType("navigation")[0];
     return { ready: performance.now(), dcl: t.domContentLoadedEventEnd, rows: document.querySelectorAll("tbody tr").length, bytes: t.transferSize };
@@ -374,7 +374,7 @@ try {
   const loaded = await shares();
   check("a full load's bars get their shares from the page's style block", drawn(loaded), JSON.stringify(loaded.slice(0, 3)));
   const patched = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const name = /** @type {string} */ (document.querySelector("tbody [data-vars]")?.getAttribute("data-vars")).split(":")[0];
     document.querySelector("main")?.append(Object.assign(document.createElement("span"), { id: "vars-probe" }));
     // A rule of the stylesheet marked !important loses to markup's value, as on a full load.
@@ -389,7 +389,7 @@ try {
   check("a patch's values are set by the runtime, over an !important rule", patched === "61.5%", patched);
   // Markup in a <template> keeps its values when a script moves it into the page.
   const moved = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const name = /** @type {string} */ (document.querySelector("tbody [data-vars]")?.getAttribute("data-vars")).split(":")[0];
     document.querySelector("main")?.append(Object.assign(document.createElement("div"), { id: "vars-held" }));
     await patch(smokeHTML(`<div id="vars-held"><template><span data-vars="${name}:33.5%"></span></template></div>`));
@@ -406,7 +406,7 @@ try {
   await page.click('header nav a[href="/statement"]');
   await page.waitForSelector("tbody [data-vars]");
   const cloned = await page.evaluate(async () => {
-    const views = await import("corten/views").catch(() => null);
+    const views = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href).catch(() => null);
     if (!views?.rows) return "no corten/views";
     const name = /** @type {string} */ (document.querySelector("tbody [data-vars]")?.getAttribute("data-vars")).split(":")[0];
     const parent = document.createElement("ul");
@@ -429,7 +429,7 @@ try {
   // Rows removed one by one by key, as a handler takes out a selection or a feed's removals:
   // the rows left are the right ones, and a key set on a row since is the one get() finds.
   const byKey = await page.evaluate(async () => {
-    const views = await import("corten/views").catch(() => null);
+    const views = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href).catch(() => null);
     if (!views?.rows) return "no corten/views";
     const parent = document.createElement("ul");
     for (let i = 0; i < 200; i += 1) {
@@ -682,7 +682,7 @@ try {
     await filterStep("load the filter page", blocked.goto(base));
     // The runtime ran (it is a module of its own), and it found no grid module to hand events to.
     const ran = await filterStep("wait for the runtime to be ready", blocked.evaluate(async () => {
-      const { ready } = await import("corten");
+      const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       await ready;
       return document.querySelectorAll('script[type="module"][src$="/inventory_grid.js"]').length;
     }));

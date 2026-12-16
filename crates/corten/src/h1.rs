@@ -2673,6 +2673,8 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
+    // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
+    conn.unkept = http.closes;
     let serve = async move {
         // Where the connection closes with input unread behind its last answer, what the closing
         // drain may read ([`Conn::start_drain`]).

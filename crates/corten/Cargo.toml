@@ -63,8 +63,9 @@ tokio = { version = "1.47", default-features = false, features = ["io-util", "ma
 # non-blocking `recv`, where Tokio's `try_read` answers from cached readiness and can miss bytes
 # queued behind the last request, so the socket would close unread and reset the answer. Without
 # it, that read needs `unsafe` or a duplicated descriptor on every close
-# (docs/design.md#own-http1-half-close).
-socket2 = "0.6"
+# (docs/design.md#own-http1-half-close). `all` (Tokio's own `net` turns it on too) for
+# `SO_REUSEPORT`, which gives each `per_core` worker a listening socket of its own.
+socket2 = { version = "0.6", features = ["all"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 # Always on for `Form` and `Query`; `json` adds the derive.
 serde = { version = "1", default-features = false, features = ["std"] }

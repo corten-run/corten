@@ -19,7 +19,7 @@ export async function patchUploads(errors, page, part) {
   const refusedFiles = await chosenFiles();
   const markedInvalid = await page.getAttribute("#upload [name=photo]", "aria-invalid");
   await page.evaluate(async (html) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     await patch(__html(html));
   }, part(' class="live"'));
   const liveFiles = await chosenFiles();

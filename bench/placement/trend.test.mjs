@@ -36,8 +36,8 @@ const PASSES = "pass: no rise of +2.00% shown";
 const result = (release, previous = "not compared: no previous row") => `Release: ${release}<br>Previous head: ${previous}`;
 
 /** A gated part's report.json as far as the trend reads it: what it says it is of, and the change's lower bound, bound and median with its A/A. */
-const RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
-const GATED_RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950f";
+const RUN = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e";
+const GATED_RUN = "sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950f";
 const report = (w, lower, bound, { resolution = "resolved", aa = [0.004, 0.002], K = 69, sized = { K, from: RUN }, dry = false, exit = 0, complete = exit === 0, part = "gated", plan = SHA, base = BASE, head = HEAD } = {}) => ({
   exit, part, workload: w, plan, base, head, dry, K, sized, run: GATED_RUN, complete: { [`aa-${w}`]: complete, [`change-${w}`]: complete },
   gated: { resolution, aaBound: aa[0], aaBoundSwapped: aa[1] },
@@ -308,20 +308,32 @@ test("past the threshold: a draft of an issue, with the row, the pull requests a
   assert.ok(!unread.body.includes("- none") && !unread.body.includes("Merged from"));
 });
 
-const DIGEST = { base: "1111111111111111", head: "2222222222222222", third: "3333333333333333" };
+const payload = { base: "a".repeat(6124), head: "b".repeat(6124), third: "c".repeat(6124) };
+const DIGEST = Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, sha256(v).slice(0, 16)]));
 const BODY = (a, b) => `body 6124 bytes as received, sha256 ${a} A and ${b} B\n`;
 
-function headers304(dir, status) {
-  if (status !== 304) return undefined;
-  const headers = 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n';
-  for (const name of ["A", "A-again", "B"]) writeFileSync(join(dir, `${name}.raw-headers`), headers);
-  return Array(3).fill(sha256(headers));
+function captures(dir, status, bodies, diff) {
+  const lines = Buffer.from(diff).toString("latin1").split("\n");
+  const headers304 = [], repeat = [];
+  for (const name of ["A", "A-again", "B"]) {
+    const b = name === "B", digest = bodies.split(" ")[b ? 9 : 6];
+    const body = status === 304 ? "" : payload[Object.keys(DIGEST).find(k => DIGEST[k] === digest)];
+    const extra = lines[0] === "5c5" ? lines[b ? 3 : 1].slice(2) + "\r\n" : "";
+    const raw = status === 304 ? 'HTTP/1.1 304 Not Modified\r\nETag: "v1"\r\n\r\n'
+      : `HTTP/1.1 200 OK\r\nx-a: a\r\nx-b: b\r\nx-c: c\r\n${extra}\r\n`;
+    writeFileSync(join(dir, name + ".raw-headers"), raw, "latin1");
+    writeFileSync(join(dir, name + ".body"), body);
+    const head = sha256(Buffer.from(raw, "latin1"));
+    if (status === 304) headers304.push(head);
+    else repeat.push([[head, sha256(body)]]);
+  }
+  return status === 304 ? { headers304, repeat: [[sha256("")], [sha256("")]] } : { repeat };
 }
 
 function sealPlacement(dir, workload, bodies, diff = "", verification, placement, wire, status) {
   mkdirSync(dir, { recursive: true });
   const seal = `${JSON.stringify({ outcome: diff ? "expected" : "same", diff: sha256(diff), bodies: sha256(bodies),
-    wire, headers304: headers304(dir, status), verification, placement })}\n`;
+    wire, headers304: undefined, verification, placement, ...captures(dir, status, bodies, diff) })}\n`;
   writeFileSync(join(dir, "handoff.json"), seal);
   writeFileSync(join(dir, "confirmed.txt"), `turns: ${workload}: handoff sha256 ${sha256(seal)}\n`);
   writeFileSync(join(dir, "verdict.txt"), diff ? "answers: differ only as the plan's expected difference says\n" : "answers: same\n");
@@ -352,13 +364,13 @@ test("the bodies a part's placements answered with are the two the check kept, e
   // A later start that serves a third body of the same length: turns.sh's expected difference
   // fails it on a placement of the change, and so does this, on any placement.
   put("change-plain", "p002", BODY(DIGEST.base, DIGEST.third));
-  assert.equal(gatedRead(), `change-plain p002 answered with other bodies than the run recorded before any turn (${BODY(DIGEST.base, DIGEST.third).trimEnd()}; recorded: sha256 ${DIGEST.base} and ${DIGEST.head})`);
+  assert.equal(gatedRead(), "change-plain p002: diff.txt does not describe the saved answers");
   // The release's own body on a later start, in an A/A; another length; a file that is not there.
   put("change-plain", "p002", BODY(DIGEST.base, DIGEST.head));
   put("aa-plain", "p001", BODY(DIGEST.third, DIGEST.third));
   assert.ok(gatedRead().startsWith("aa-plain p001 answered with other bodies"));
   put("pilot-plain", "p002", BODY(DIGEST.base, DIGEST.base).replace("6124", "6125"));
-  assert.ok(stray(res, pilot, "plain", kept).startsWith("pilot-plain p002 answered with other bodies"));
+  assert.equal(stray(res, pilot, "plain", kept), "pilot-plain p002: bodies.txt does not describe the saved answers");
   rmSync(join(res, "pilot-plain", "p002", "answers", "bodies.txt"));
   assert.match(stray(res, pilot, "plain", kept), /missing placement answer handoff evidence/);
   // Every placement the part was to have, not every one that is there: a third that left nothing.
@@ -406,7 +418,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 //   swapped  a workload's answers check, which ends as it would, leaves what it sealed and then
 //            something else: { outcome } sealed in place of the outcome it found, { at, text } a
 //            regular file of that text put at answers/<at> after the handoff was sealed
-const DIFF = `5c5\n< x-runtime: 618f77240fa962cf\n---\n> x-runtime: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
+const DIFF = `5c5\n< x-runtime: 618f77240fa962cf\n---\n> x-runtime: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${sha256(payload.base)} and ${sha256(payload.head)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
 function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousReports = null, previousAnswers = {}, real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
@@ -455,13 +467,15 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       return out(0, `${part} ${w}: resolved\n`);
     }
     if (script === "build.sh") {
+      mkdirSync(join(work, "bin"), { recursive: true });
+      writeFileSync(join(work, "bin/sha256.txt"), ["base", "head"].map(b => `${b} ${sha256(b)} 1000 bytes\n`).join(""));
       const b = build[key] ?? { status: 0, text: "BUILD-DONE\n" };
       if (b.refused) { mkdirSync(join(work, "bin"), { recursive: true }); writeFileSync(join(work, "bin", "refused.txt"), `REFUSED: ${b.refused}\n`); }
       return out(b.status, b.text);
     }
     const answer = previous ? previousAnswers[w] : undefined;
     const differs = previous ? Boolean(answer?.diff) : differ.includes(w);
-    const mine = differs ? (answer?.digest ?? DIGEST.head) : DIGEST.base;
+    const mine = differs ? (answer?.digest ?? (diffs[w] ? DIGEST.base : DIGEST.head)) : DIGEST.base;
     const found = previous ? (answer?.diff ?? "") : (diffs[w] ?? (differs ? DIFF : ""));
     const workload = chosen.plan.workloads.find(x => x.name === w);
     const empty = sha256("").slice(0, 16);
@@ -483,7 +497,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       if (undiffed[w] === "dir") mkdirSync(join(given, "diff.txt")); else if (!undiffed[w]) writeFileSync(join(given, "diff.txt"), found);
       // As answers.mjs seals the comparison, and turns.sh then names the seal after its stop.
       const sealing = { outcome: swapped[w]?.outcome ?? (found.length ? "differ" : "same"), diff: sha256(found), bodies: sha256(body),
-        wire: answerProof(workload), headers304: headers304(given, workload.status) };
+        wire: answerProof(workload), ...captures(given, workload.status, body, found) };
       const handoff = forms[w] ? forms[w](sealing) : `${JSON.stringify(sealing)}\n`;
       writeFileSync(join(given, "handoff.json"), handoff);
       if (swapped[w]?.at) writeFileSync(join(given, swapped[w].at), swapped[w].text);
@@ -655,7 +669,7 @@ test("each pair records its own answer difference before the pilot and reads it 
   const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
   const [headers, bodies] = DIFF.split(/(?=bodies differ:)/);
   for (const [diff, digest] of [
-    [headers + `bodies same: 6124 bytes, sha256 ${DIGEST.base.repeat(4)}\n`, DIGEST.base],
+    [headers + `bodies same: 6124 bytes, sha256 ${sha256(payload.base)}\n`, DIGEST.base],
     [bodies, DIGEST.head],
   ]) {
     const r = compactCommand({ before, previousAnswers: { plain: { diff, digest } } });
@@ -903,7 +917,8 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   for (const [text, word] of [[whole.slice(0, whole.length / 2), could], ["", could], ["null", "the gated part left no report"], ["[1, 2]", "the gated part left no report"],
     [JSON.stringify({ ...COMPACT_PASS.plain, K: JSON.parse(odd) }), "the gated part's report has another placement count than the plan"],
     [`{"exit": 2, "refused": [${odd}]}`, "the gated part's report does not name its saved run ID"],
-    [`${whole.slice(0, -1)},"complete":"all"}`, "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
+    [`${whole.slice(0, -1)},"complete":"all"}`, could + "report.json: duplicate JSON key)"],
+    [JSON.stringify({ ...COMPACT_PASS.plain, complete: "all" }), "the report is not a gated part's of this workload"]]) unreadable({ "gated plain": text }, word);
   // The same of the pilot's, whose K the gated part's is held to: no gated part is run on it.
   const early = [...PARTS("plain").slice(0, 3), ...PARTS("unstaged")];
   for (const text of ['{"exit": 0, "pilot": {"sizing"', "null", `"pilot"`]) unreadable({ "pilot plain": text }, text === `"pilot"` ? "the pilot part's report is not a complete pilot's of this run" : could, early);
@@ -1025,11 +1040,10 @@ test("the trend refuses extra placements and invalid placement records", () => {
 });
 
 test("a placement that answered with another body than the check kept makes its workload not read", () => {
-  // The difference turns.sh holds a placement to has the bodies' lengths alone, so a third
-  // body of that length passes it; the part ends complete and its report reads as a pass.
+  // A third body of the same length now contradicts the recorded difference itself.
   const third = command({ reports: PASS, placed: { "gated plain": BODY(DIGEST.base, DIGEST.third) } });
   assert.equal(third.exit, 3);
-  assert.ok(third.line.includes(`\`plain\` not read: the gated part: change-plain p002 answered with other bodies than the run recorded before any turn (${BODY(DIGEST.base, DIGEST.third).trimEnd()}; recorded: sha256 ${DIGEST.base} and ${DIGEST.head}); ${UNSTAGED} |`), third.line);
+  assert.ok(third.line.includes(`\`plain\` not read: the gated part: change-plain p002: diff.txt does not describe the saved answers; ${UNSTAGED} |`), third.line);
   // In the pilot it stops that workload before its gated part.
   const early = command({ reports: PASS, placed: { "pilot unstaged": BODY(DIGEST.third, DIGEST.third) } });
   assert.deepEqual(early.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged").slice(0, 3)]);
@@ -1070,6 +1084,17 @@ test("what the check before any turn left is read as its handoff sealed it: a re
   }
 });
 
+test("the pre-pilot comparison cannot drop repeat and reseal a changed A-again", () => {
+  const swapped = { plain: { at: "A-again.body", text: "other data" } };
+  const omit = ({ repeat, ...rest }) => JSON.stringify(rest) + "\n";
+  for (const forms of [{}, { plain: omit }]) {
+    const r = compactCommand({ differ: [], swapped, forms });
+    assert.equal(r.exit, 3, r.line);
+    assert.match(r.line, /`plain` not read: .*repeat/);
+    assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
+  }
+});
+
 test("the trend admits a planned 304 only with the sealed comparison headers", () => {
   const trendPlan = trend(t => Object.assign(t.plan.workloads[0], {
     status: 304, request: { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 },
@@ -1082,6 +1107,18 @@ test("the trend admits a planned 304 only with the sealed comparison headers", (
   assert.equal(refused.exit, 3, refused.line);
   assert.match(refused.line, /B's headers do not match the 304 seal/);
   assert.deepEqual(refused.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("unstaged")]);
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const small = structuredClone(trendPlan);
+  small.plan.pilot = { K: COMPACT_PILOT_K, why: "Only the previous head's handoff changes." };
+  const changed = command({ trendPlan: small, reports: COMPACT_PASS, differ: [], before, afterRun(key, work, res) {
+    if (key !== "gated plain" || basename(dirname(work)) !== "previous-head") return;
+    const file = join(res, "change-plain", "p001", "answers", "A-again.raw-headers");
+    writeFileSync(file, readFileSync(file, "latin1").replace("ETag:", "Corten-Shell: 0123456789abcdef\r\nETag:"));
+  } });
+  assert.equal(changed.exit, 3, changed.line);
+  assert.equal(changed.readings[0].state, "pass");
+  assert.equal(changed.previous.readings[0].state, "not read");
+  assert.match(changed.line, /A-again's headers do not match the 304 seal/);
 });
 
 test("a handoff in another form than the kit writes, a key given twice say, leaves the workload not read, though its line names its bytes", () => {
@@ -1092,7 +1129,7 @@ test("a handoff in another form than the kit writes, a key given twice say, leav
 });
 
 test("a recorded difference is kept as the bytes the check sealed, a header byte that is not UTF-8 included", () => {
-  const bytes = Buffer.concat([Buffer.from("5c5\n< x-name: cafe\n---\n> x-name: caf\xe9\n", "latin1"), Buffer.from(`bodies same: 6124 bytes, sha256 ${DIGEST.base.repeat(4)}\n`)]);
+  const bytes = Buffer.concat([Buffer.from("5c5\n< x-name: cafe\n---\n> x-name: caf\xe9\n", "latin1"), Buffer.from(`bodies same: 6124 bytes, sha256 ${sha256(payload.base)}\n`)]);
   const r = command({ reports: PASS, diffs: { plain: bytes } });
   assert.ok(r.line.includes(`${PLAIN}, answers differ as recorded;`), r.line);
   assert.deepEqual(readFileSync(join(r.dir, "expect-plain.txt")), bytes);
