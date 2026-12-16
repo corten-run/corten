@@ -552,13 +552,8 @@ async fn compare_listed(
 ) {
     let stream = stream(vec![sent.as_bytes().to_vec()]);
     let hyper = exchange(&servers[0].connect, &stream).await;
-    let counts = || {
-        (
-            crate::h1::head::BOTH_FRAMINGS.get(),
-            crate::h1::body::SIZE_LINES.get(),
-            crate::h1::head::UNSUPPORTED_CODINGS.get(),
-        )
-    };
+    let counts =
+        || (crate::h1::head::BOTH_FRAMINGS.get(), crate::h1::body::SIZE_LINES.get(), crate::h1::head::UNSUPPORTED_CODINGS.get());
     let before = counts();
     let own = exchange(&servers[1].connect, &stream).await;
     let after = counts();

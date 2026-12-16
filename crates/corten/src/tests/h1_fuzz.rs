@@ -1436,11 +1436,7 @@ async fn checked_refusal(sent: &[u8], own: &Outcome, refused: Refused) -> Result
 /// that failed, judged as the refusal is. A laxer stream this judgment does not list stays laxer.
 pub(super) fn judge(hyper: &Outcome, own: &Outcome, long_and_malformed: bool, stricter: Option<Refused>) -> Verdict {
     let to_the_refused_body = |class: &str, index: usize| {
-        class == CHUNK_LINE
-            && !hyper.closed
-            && !hyper.closed_after
-            && all(hyper).len() == index
-            && all(own).len() == index + 1
+        class == CHUNK_LINE && !hyper.closed && !hyper.closed_after && all(hyper).len() == index && all(own).len() == index + 1
     };
     match (differs(hyper, own, long_and_malformed), stricter) {
         (verdict @ (Verdict::Unlisted(_) | Verdict::Laxer(_)), Some(refused @ (class, index, ..)))
@@ -4902,12 +4898,7 @@ async fn one_answer_more_to_the_refused_body_is_listed_only_framed_as_a_server_f
     assert_eq!(answered("HTTP/1.0 200 OK", "content-length: 6\r\n", "failed"), Verdict::Listed(class), "HTTP/1.0");
     let cases = [
         ("two lengths", "HTTP/1.1 200 OK", "content-length: 2\r\ncontent-length: 5\r\n", "hi"),
-        (
-            "a length and chunks",
-            "HTTP/1.1 200 OK",
-            "transfer-encoding: chunked\r\ncontent-length: 2\r\n",
-            "2\r\nhi\r\n0\r\n\r\n",
-        ),
+        ("a length and chunks", "HTTP/1.1 200 OK", "transfer-encoding: chunked\r\ncontent-length: 2\r\n", "2\r\nhi\r\n0\r\n\r\n"),
         ("a signed length", "HTTP/1.1 200 OK", "content-length: +2\r\n", "hi"),
         ("a coding other than chunked", "HTTP/1.1 200 OK", "transfer-encoding: gzip\r\n", "2\r\nhi\r\n0\r\n\r\n"),
         ("an empty 204 with a length", "HTTP/1.1 204 No Content", "content-length: 0\r\n", ""),
@@ -7327,14 +7318,22 @@ fn judge_lists_a_refused_body_with_an_interrupted_streaming_reply() {
     // Cut anywhere.
     for cut in ["4", "4\r", "4\r\na\nbc", "4\r\na\nbc\r", "4\r\na\nbc\r\n0\r\n", "4\r\na\nbc\r\n0\r\n\r"] {
         let own = split_reply(head, cut);
-        assert_eq!(judge(&hyper, &own, false, Some((CHUNK_LINE, 0, Asked::Other, Some(1)))), Verdict::Listed(CHUNK_LINE), "{cut:?}");
+        assert_eq!(
+            judge(&hyper, &own, false, Some((CHUNK_LINE, 0, Asked::Other, Some(1)))),
+            Verdict::Listed(CHUNK_LINE),
+            "{cut:?}"
+        );
     }
     // At every byte of a body whose size has two digits, in capitals.
     let body = format!("1A\r\n{}\r\n0\r\n\r\n", "a".repeat(0x1a));
     let hyper = split_reply("", &format!("{head}{body}"));
     for cut in 1..body.len() {
         let own = split_reply(head, &body[..cut]);
-        assert_eq!(judge(&hyper, &own, false, Some((CHUNK_LINE, 0, Asked::Other, Some(1)))), Verdict::Listed(CHUNK_LINE), "{cut}");
+        assert_eq!(
+            judge(&hyper, &own, false, Some((CHUNK_LINE, 0, Asked::Other, Some(1)))),
+            Verdict::Listed(CHUNK_LINE),
+            "{cut}"
+        );
     }
 }
 
