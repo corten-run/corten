@@ -4229,6 +4229,10 @@ App::new(url::router())
     .area(|area| help::url::area(area).policy(|p| p.allow_style_attributes()))
 ```
 
+A source is one token of visible ASCII: one with a space, `;`, `,` or a byte outside visible
+ASCII stops the app at startup with a message naming it. Write an internationalized host in punycode,
+`https://xn--bcher-kva.example` for `bücher.example`.
+
 An area only adds (the closure gets `Sources`, which has no way to remove one), so no page allows
 less than the app; nested areas add up, outermost first. The referrer policy below is the one
 setting that goes the other way: an area can only make it send less. Each area's header is built once at
