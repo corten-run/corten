@@ -1758,7 +1758,7 @@ async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() 
     struct Inner<'a>(&'a Req);
     impl Render for Inner<'_> {
         fn render(&self, _out: &mut String) {
-            let inner = self.0.page(html! {
+            let inner: HtmlResult = self.0.page(html! {
                 <html>
                     <head>
                         <title>"Inner"</title>
@@ -1771,13 +1771,14 @@ async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() 
         }
     }
     async fn nested(req: Req) -> String {
-        let outer = req.page(html! {
+        let inner = Inner(&req);
+        let outer: HtmlResult = req.page(html! {
             <html>
                 <head>
                     <title>"Outer"</title>
                     <Corten />
                 </head>
-                <body><main>{Inner(&req)}</main></body>
+                <body><main>{inner}</main></body>
             </html>
         });
         match outer {
