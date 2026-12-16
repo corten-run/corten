@@ -1680,6 +1680,12 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md.replace(bound, `\nsmallest of the ${K + 1} placement medians`),
     md.replace(bound, ` smallest of the ${K} placement medians and the smallest of the ${K} placement medians`),
     md.replace(size, `. K = ${K + 1} placements, R = 2. K = ${K} placements, R = `),
+    md.replace("; CPU ", `. K = ${K + 1} placements, R = 2; CPU `),
+    md.replace(" every turn on a freshly started binary", ` every turn on a freshly started binary, K  = ${K + 1}`),
+    "\n" + md.replace(size, `. K = ${K + 1} placements, R = `),
+    " " + md.replace(size, `. K = ${K + 1} placements, R = `),
+    md.replace(/^# .*$/m, "").replace(size, `. K = ${K + 1} placements, R = `),
+    "# Refused: these results are not read\n\n" + md.split("\n").find(l => l.startsWith("Run ")) + "\n",
   ]) {
     writeFileSync(page, changed);
     refusedMarker(dir, "report.md");
