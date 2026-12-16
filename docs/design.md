@@ -15255,44 +15255,54 @@ rules something out.
     attribute (`html!` cannot see a route, so the compiler could check nothing); an app setting
     (one page with a link would need the whole runtime for all).
 
-    Stands on: measured (`dist/handlers.js` 10,088 bytes, 4,199 gzipped as the guides give it,
-    3,757 Brotli 11, against the whole runtime's 49,277, 17,937 and 16,218, at `ef3c34321e`; the guard against a second
-    build costs each about 40 bytes with Brotli); measured (the keyed js-framework-benchmark
-    entry, by that benchmark's own size run at its commit 6f78e67416: 57.5 KB uncompressed and
-    19.2 KB compressed with the whole runtime of `6ab6a7d699`, 19.3 KB and 7.1 KB with the
-    handlers runtime at `87f8507229`, one run each, the same bytes as its server counts them,
-    58,847 and 19,634 bytes against 19,771 and 7,240); measured (instructions a request, callgrind, three runs a
-    side within 0.2 of each other, at `87f8507229` against the import-map change's head
-    `ae102c7b3a` merged with `main` at `5d34fe2454`: by `router_cost` in process, the default
-    error page 19,545 to 19,581, a rendered page 20,841 to 20,897; a kept page 14,833 to 14,552,
-    where the kept path does no less work, so the drop is code layout and reads as unchanged; by
-    the request-cost probe on a kept connection, `page` 28,508 to 28,544, `page-public` 33,339 to
-    33,384, `page-browser` 206,195 to 206,230, `text` 14,753 to 14,754 and `get` 13,365 to
-    13,373, all under the 0.5% budget, with the same allocations a request in each and the same
-    growth of live allocator bytes idle, 31,978,400 over 5,000 connections, in three runs a
-    side); measured (`size_of` on x86-64: the thread-local a page's render writes at its start
-    and takes at its end 16 to 40 bytes, a module's tags 56 to 88, `Assets` 352 to 408 and the
-    app's shared state 448 to 472, the last three one each per app and per module); measured
-    (card-market in release, 20 alternating starts a side, at the same commits: spawn to first
-    answer, median 5.91 ms (5.48 to 10.51) before and 6.08 ms (5.69 to 7.21) after, startup now
-    reading each module's imports as well, and resident memory two seconds idle, median 8,988 KB
-    (8,860 to 9,052) and 8,992 KB (8,824 to 9,116)); measured (the watchlist
-    smoke's handlers page loads only `handlers.js`, whose `corten` module has only `keep` and
-    `ready` and no `<corten-live>`; its handler keeps state, draws rows from a view, says a typed
-    event the page hears and imports a module beside its script from `corten-handlers/`; its
-    link, its form and a form a script adds load as documents; a second runtime a script loads
-    there does nothing, nor does the handlers build loaded beside the whole one; a page with a
-    form that says `<Corten />` sends a form a script submits as a patch in the same turn; in
-    Chromium, Firefox and WebKit, on `87f8507229`, and the dev smoke's warning of a
+    Stands on: measured (`dist/handlers.js` 10,946 bytes, 4,544 gzipped as the guides give it,
+    4,084 Brotli 11, against the whole runtime's 49,993, 18,208 and 16,466, at `099b9047a1`;
+    the whole runtime is 19 bytes larger with Brotli than at `19d2882733` ([Choice 86](#choice-modules-by-url)),
+    and the handlers build carries that Choice's hand-over to the first runtime, about 180 bytes of it);
+    measured (the keyed js-framework-benchmark entry, by that benchmark's own size run at its
+    commit 6f78e67416: 57.5 KB uncompressed and 19.2 KB compressed with the whole runtime of
+    `6ab6a7d699`, 19.3 KB and 7.1 KB with the handlers runtime at `87f8507229`, one run each,
+    the same bytes as its server counts them, 58,847 and 19,634 bytes against 19,771 and 7,240;
+    about 7.6 KB with this build, estimated from the 327 more Brotli bytes, not run again);
+    measured (instructions a request, callgrind, three runs a side within 1.3 of each other, at
+    `099b9047a1` against `19d2882733`: by `router_cost` in process, the default error page
+    19,545 to 19,567 and a rendered page 20,840 to 20,860, the byte each render writes at its
+    start and reads at its end and the comparisons on what it drew, which the target of no
+    measurable rise did not reach; a kept page 14,833 to 14,552, where the kept path does no less
+    work, so the drop is code layout and reads as unchanged; by the request-cost probe on a kept
+    connection, `page` 28,509 to 28,525, `page-public` 33,340 to 33,354, `page-browser` 206,185
+    to 206,137, `text` 14,753 to 14,754 and `get` 13,366 to 13,373, all under the 0.5% budget,
+    with the same allocations a request in each and the same growth of live allocator bytes idle,
+    31,978,400 over 5,000 connections, in three runs a side); measured (`size_of` on x86-64,
+    against `d1bd25dfc7`, whose layout `19d2882733` keeps: the thread-local a page's render
+    writes at its start and takes at its end 16 to 16, a second of one byte, a module's tags 56
+    to 88, `Assets` 352 to 408 and the app's shared state 448 to 472, the last three one each per
+    app and per module); measured (startup's walk back along the imports, release, a generated
+    graph of 2,000 modules of which 1,169 need the whole runtime: 1.00 to 1.04 ms in three runs);
+    measured (card-market in release, 20 alternating starts a side, at `87f8507229` against
+    `ae102c7b3a` merged with `main`: spawn to first answer, median 5.91 ms (5.48 to 10.51) before
+    and 6.08 ms (5.69 to 7.21) after, startup reading each module's imports as well, and resident
+    memory two seconds idle, median 8,988 KB (8,860 to 9,052) and 8,992 KB (8,824 to 9,116));
+    measured (the watchlist smoke's handlers page loads only `handlers.js`, whose `corten` module
+    has only `keep` and `ready` and no `<corten-live>`; its handler keeps state, draws rows from a
+    view, says a typed event the page hears and imports a module beside its script from
+    `corten-handlers/`; its link, its form and a form a script adds load as documents; a page
+    with a component's own `data-corten-read-again` and one with a `<corten-live>` written as raw
+    HTML load `handlers.js`, which hands each to the whole runtime; a second runtime a script
+    loads there runs nothing and its `keep()` gives the page's state, as does the handlers build
+    an inline script imports before or after the whole one; a page with a form that says
+    `<Corten />` sends a form a script submits as a patch in the same turn; in Chromium, Firefox
+    and WebKit, on `099b9047a1`, and the dev smoke's warnings of a hand-over and of a
     `<corten-live>` a script draws there); value (fewer bytes for the pages that need fewer
-    features, Values 1, at no cost to the pages that do not say so).
+    features, Values 1, for about 20 instructions on each rendered page that does not say so, a
+    tenth of a percent, and 22 on the default error page).
 
     Revisit when: an app's handlers-only page needs a feature of the whole runtime its author did
     not see coming (a report), which would ask for a build between the two; the whole runtime
     comes within 2 KB (Brotli 11) of the handlers build, so one file would do again.
 
-    Last checked: 2026-12-15 at `87f8507229`, request cost, startup, memory and the smoke tests;
-    2026-12-15 at `ef3c34321e`, sizes, unchanged since; 2026-12-15 at `87f8507229`, the jsfb entry.
+    Last checked: 2026-12-15 at `099b9047a1`, sizes, request cost, `size_of`, the import walk and the
+    smoke tests; 2026-12-15 at `87f8507229`, startup, memory and the jsfb entry.
 
 ## Rules
 
