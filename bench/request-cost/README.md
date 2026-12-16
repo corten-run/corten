@@ -1224,8 +1224,9 @@ The two report-only jobs write to their logs as well as their summaries.
 The reader checks each table against the SHA-256 of its
 summary and stops on a mismatch. It notes a missing, skipped or unavailable report instead
 of dropping the verdict. For older reports without a checksum in the log, see the job
-summary. For multiple runs or attempts, read each separately as
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) describes.
+summary. The script reads one attempt at a time when the PR head has a single run.
+If the head has more than one run, read each run's hosted job summary instead.
+[Report each run and attempt separately](../../CONTRIBUTING.md#pull-requests).
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the

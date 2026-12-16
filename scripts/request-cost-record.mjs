@@ -84,10 +84,17 @@ export function record(number, read = api, requested) {
   }
   const run = current();
   const { jobs, total_count } = json(`actions/runs/${run.id}/attempts/${run.attempt}/jobs`);
+  assert(jobs.every(job => job.run_id === run.id && job.run_attempt === run.attempt),
+    "job does not match the selected run or attempt");
   const verdicts = jobs.filter((job) => job.name === "request-cost");
   assert(total_count === jobs.length && verdicts.length === 1 && verdicts[0].status === "completed"
     && Number.isSafeInteger(verdicts[0].id), "missing unique exact-attempt verdict job");
   const job = verdicts[0];
+  assert(["success", "failure"].includes(job.conclusion), "verdict job did not finish with success or failure");
+  // Older workflows had no cancellation guard. A later cancellation can follow a checksummed table.
+  const guards = job.steps.filter(step => step.name === "Refuse a cancelled verdict");
+  assert(!guards.length || (guards.length === 1 && guards[0].conclusion === "skipped"),
+    "expected Refuse a cancelled verdict to be skipped");
   const link = `[Request Cost run ${run.id}, attempt ${run.attempt}](https://github.com/${repo}/actions/runs/${run.id}/job/${job.id})`;
   function finish(output) {
     assert.deepEqual(current(), run, "run changed during retrieval");

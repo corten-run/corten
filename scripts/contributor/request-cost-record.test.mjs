@@ -32,14 +32,15 @@ const bytes = [
   "### Requested and jemalloc usable (size-class) bytes per request (report only)", "",
   "| Case | Requested | Usable |", "| --- | ---: | ---: |", "| `get` | 121 | 128 |",
 ];
-function reports(change = () => {}) {
-  return reader((r, p) => {
+function reports(change = () => {}, source = reader) {
+  return source((r, p) => {
     if (!p.endsWith("/jobs")) return;
+    const { run_id, run_attempt } = r[p].jobs[0];
     for (const [id, name, title, label, rows] of [
       [13, "syscalls", "Native syscall totals (report only)", "Syscall", syscalls],
       [14, "requested-bytes", "Requested and usable allocator bytes (report only)", "Allocator bytes", bytes],
     ]) {
-      r[p].jobs.push({ id, name, status: "completed", conclusion: "success",
+      r[p].jobs.push({ id, name, run_id, run_attempt, status: "completed", conclusion: "success",
         steps: [{ ...step, name: title, conclusion: "success" }] });
       const hash = createHash("sha256").update(rows.join("\n") + "\n").digest("hex");
       r[`actions/jobs/${id}/logs`] = ["install tools", ...rows, label + " report SHA-256: " + hash, "cleanup"]
@@ -59,8 +60,9 @@ function reader(change = () => {}) {
     [`git/commits/${merge}`]: { sha: merge, parents: [base, head] },
     [`compare/${base.sha}...${head.sha}?per_page=1`]: { merge_base_commit: { sha: ancestor } },
     "actions/runs/4/attempts/1/jobs": { total_count: 1,
-      jobs: [{ id: 9, name: "request-cost", status: "completed", steps: [
-        { name: "Run actions/checkout@v7", conclusion: "success", started_at: "2026-11-21T00:00:00Z", completed_at: "2026-11-21T00:00:00Z" }, { ...step }] }] },
+      jobs: [{ id: 9, name: "request-cost", run_id: 4, run_attempt: 1, status: "completed", conclusion: "failure", steps: [
+        { name: "Run actions/checkout@v7", conclusion: "success", started_at: "2026-11-21T00:00:00Z", completed_at: "2026-11-21T00:00:00Z" },
+        { ...step }, { name: "Refuse a cancelled verdict", conclusion: "skipped" }] }] },
     "actions/jobs/9/logs": verdictLog(table),
   };
   const calls = new Map();
@@ -79,6 +81,7 @@ function rerun(change = () => {}) {
       r[p].workflow_runs[0].run_attempt = 2;
       const list = structuredClone(r["actions/runs/4/attempts/1/jobs"]);
       list.jobs[0].id = 10;
+      list.jobs[0].run_attempt = 2;
       r["actions/runs/4/attempts/2/jobs"] = list;
       r["actions/jobs/10/logs"] = verdictLog(second);
     }
@@ -112,6 +115,36 @@ test("can read a completed earlier attempt even while the latest is running", ()
     if (p.endsWith("/jobs")) r[p].jobs[0].status = "in_progress";
   }), 1), /verdict job/);
 });
+test("refuses a cancelled earlier verdict while the latest attempt runs", () => {
+  assert.throws(() => record("1", rerun((r, p) => {
+    if (p.includes("workflows/")) r[p].workflow_runs[0].status = "in_progress";
+    if (p.endsWith("/jobs")) r[p].jobs[0].conclusion = "cancelled";
+  }), 1), /verdict job/);
+});
+test("refuses a checksummed comparison if the cancellation guard ran", () => {
+  for (const conclusion of ["failure", "success"]) {
+    assert.throws(() => record("1", reader((r, p) => {
+      if (p.endsWith("/jobs")) r[p].jobs[0].steps.at(-1).conclusion = conclusion;
+    })), /cancelled verdict/);
+  }
+});
+test("prints a failed comparison with a skipped cancellation guard or an older workflow without it", () => {
+  for (const legacy of [false, true]) {
+    const output = record("1", reader((r, p) => {
+      if (legacy && p.endsWith("/jobs")) r[p].jobs[0].steps.pop();
+    }));
+    assert(output.includes(table.join("\n")));
+  }
+});
+test("refuses a verdict or report from another run or an earlier attempt", () => {
+  for (const name of ["request-cost", "syscalls", "requested-bytes"]) {
+    for (const wrong of [{ run_id: 5 }, { run_attempt: 1 }]) {
+      assert.throws(() => record("1", reports((r, jobs) => {
+        Object.assign(jobs.find(job => job.name === name), wrong);
+      }, rerun)), /run or attempt/);
+    }
+  }
+});
 test("refuses invalid or out-of-range attempts", () => {
   for (const attempt of [0, 3, "no", "1.5"]) {
     assert.throws(() => record("1", rerun(), attempt), /usage|attempt must/);
@@ -139,7 +172,9 @@ test("retains the same proof from the unique verdict after preparation and two r
     "Run 4, attempt 1, on the paired readers listed above."];
   const output = record("1", reader((r, p) => {
     if (p.endsWith("/jobs")) {
-      r[p].jobs.unshift({ id: 10, name: "prepare" }, { id: 11, name: "read (kept)" }, { id: 12, name: "read (turnover)" });
+      const binding = { run_id: 4, run_attempt: 1 };
+      r[p].jobs.unshift({ ...binding, id: 10, name: "prepare" }, { ...binding, id: 11, name: "read (kept)" },
+        { ...binding, id: 12, name: "read (turnover)" });
       r[p].total_count = r[p].jobs.length;
     }
     if (p.endsWith("/logs")) r[p] = verdictLog(updated);
