@@ -116,6 +116,12 @@ test("the held Svelte archive still requires its published dependencies", () => 
   }), "lockfile:unreviewed-svelte-dependencies");
 });
 
+test("the separate Svelte observation cannot be backdated to the original batch", () => {
+  invalid(mutateCandidate("policy", (p) => {
+    p.observations.packages.svelte.observedAt = p.observedAt;
+  }), "policy:registry-response-identity-mismatch");
+});
+
 test("production builder recomputes candidate-specific latest targets without inventing latest-all-transitives or native qualification", () => {
   const input = candidateInputs(), result = evaluateLatestStable(input);
   assert.equal(result.schema, candidateLatestStableSchema); assert.equal(result.valid, true, JSON.stringify(result.errors));
@@ -142,7 +148,7 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.equal(result.groupComparisonEligible, false);
   const { packages } = result.observation;
   for (const [name, version] of Object.entries({ "@babel/core": "8.1.7", "@babel/parser": "8.1.7", "solid-js": "2.0.5",
-    "@solidjs/web": "2.0.5", "@solidjs/compiler": "2.0.4", vue: "3.5.47", "@vue/compiler-sfc": "3.5.47", svelte: "5.61.0", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
+    "@solidjs/web": "2.0.5", "@solidjs/compiler": "2.0.4", vue: "3.5.47", "@vue/compiler-sfc": "3.5.47", svelte: "5.61.1", remix: "3.4.0", "@remix-run/test": "1.2.1" }))
     assert.equal(packages[name].version, version, name);
   const esbuilds = (row) => row.dependencies.filter((d) => d.package === "esbuild");
   const root = { path: "node_modules/esbuild", package: "esbuild", version: "0.28.2" };
