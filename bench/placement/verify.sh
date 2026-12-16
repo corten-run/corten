@@ -2,8 +2,8 @@
 # verify.sh <work dir> <out dir>: before anything is measured, every placement build.sh made
 # answers the workload's request as its side's unpadded binary does (the placement plan's first
 # point, CONTRIBUTING.md, Pull requests, item 2). run.sh runs it first.
-#   1. The base's unpadded binary is started twice and its answer's headers kept from each start
-#      (<out dir>/start-1.raw-headers, start-2.raw-headers), each answer taken by curl under
+#   1. The base's unpadded binary is started twice. Both starts must repeat the raw body
+#      (<out dir>/start-1.body, start-2.body), each answer taken by curl under
 #      answers.mjs, with the request turns.sh's comparison sends (Host and the plan's header lines,
 #      curl's own Accept and User-Agent left out), and of the plan's status, or it is no evidence
 #      and fails verify.sh: every header the
@@ -42,7 +42,7 @@ set -eu
 { [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir> [run id]" >&2; exit 2; }
 unset PADS_HEAD
 . "$1/plan/resolved.sh"
-out=$2; run=${3:-}; B=$WORK/bin; PL=$WORK/plan
+out=$2; run=${3-sealed-v2-$(cat /proc/sys/kernel/random/uuid)}; B=$WORK/bin; PL=$WORK/plan
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=0 EXPECT=
 mkdir -p "$out"; : >"$out/verdicts.txt"
@@ -132,7 +132,7 @@ for s in 1 2; do
     until curl --disable --noproxy '*' -s --max-time 1 -o /dev/null http://127.0.0.1:18083/ </dev/null 3>&-; do
         i=$((i + 1)); [ $i -lt 100 ] || { echo "verify: nothing answers on 18083" >&2; exit 1; }; sleep 0.1 3>&-
     done
-    # SHA-256 of the headers (wire: the ordered headers and raw body digests).
+    # One seal per start, binding the headers and raw body at each position.
     if [ "$wire" = yes ]; then
         sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
     elif [ -n "${PLACEMENT_PLAN:-}" ]; then
@@ -144,29 +144,26 @@ for s in 1 2; do
     halt || exit 1
 done
 if [ "$wire" = yes ]; then
-    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2" ${run:+"$run"})
+    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2" "$run")
 elif [ -n "${PLACEMENT_PLAN:-}" ]; then
-    said=$(answers starts-get verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" ${run:+"$run"})
+    said=$(answers starts-get verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" "$run")
 else
-    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
+    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" "$STATUS")
 fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
 printf '%s\n' "$said" >"$out/starts.txt"
 printf '%s\n' "$said"
 verified=0
 one() { # <side> <pad>
     d=$out/$1-p$2
-    slot=
-    if [ -n "$run" ]; then
-        before=$(sha256sum -- "$B/$1") && padded=$(sha256sum -- "$B/$1-p$2") || exit 1
-        slot="$run ${before%% *} $1-p$2 ${padded%% *}"
-    fi
-    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" ${slot:+--verification "$slot"} >"$d.log" 2>&1 \
+    before=$(sha256sum -- "$B/$1") && padded=$(sha256sum -- "$B/$1-p$2") || exit 1
+    slot="$run ${before%% *} $1-p$2 ${padded%% *}"
+    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" --verification "$slot" >"$d.log" 2>&1 \
         || { cat "$d.log" >&2; echo "VERIFY FAILED: $1-p$2 against $1" >&2; exit 1; }
     # Both the verdict and the bodies' evidence, as answers.mjs verifies them, or nothing is recorded.
     if [ -n "${PLACEMENT_PLAN:-}" ]; then
-        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT" ${slot:+--verification "$slot"})
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT" --verification "$slot")
     else
-        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" ${slot:+--verification "$slot"})
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$STATUS" "$MASK_JSON" --verification "$slot")
     fi || { echo "VERIFY FAILED: $1-p$2 against $1: what turns.sh left is not a verified placement" >&2; exit 1; }
     printf '%s as %s: %s\n' "$1-p$2" "$1" "$line" >>"$out/verdicts.txt"
     verified=$((verified + 1))
