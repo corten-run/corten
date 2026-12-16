@@ -13885,16 +13885,33 @@ rules something out.
     side closed.
 
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
-    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
-    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
-    complete answers behind a half-close (the ninth class); narrowly proved answers after
-    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
+    (simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
+    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel,
+    which no run may now contain; complete answers behind a half-close (the ninth class);
+    narrowly proved answers after hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
     RFC 9112, not permission to accept a different request. Where a class uses captured input,
     it checks the bytes accepted by that transport's pipe, not what the server had already parsed
     or what only the other pipe took. The delayed 400 instead checks the planned stream. The
     unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
-    replay requirements and feature-specific pins belong to the judge.
+    replay requirements and pins belong to the judge.
+
+    The test reference is hyper 1.13.1. It refuses a bare LF among a chunked body's trailers at
+    the byte where Corten's connection does. [RFC 9112 section 7.1.2](https://www.rfc-editor.org/rfc/rfc9112#section-7.1.2)
+    ends each trailer field line with CRLF, and [section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2)
+    only lets a recipient take a lone LF for a line end; hyper 1.12.0 took it for a byte of a
+    trailer instead, and read on through the next request. That difference, the gate's second
+    class under hyper 1.12.0, is off the list, and its number is not reused. Hyper 1.13.1 also
+    cancels an upgrade it holds when it writes a final answer that is not the switch (not a
+    `101`, nor a 2xx to a `CONNECT`), so it sends a parser refusal behind an unused `Upgrade`
+    or a refused tunnel whole: the fourth class and the replays that held a cut refusal fell to
+    zero at the canonical seed and the nine others, the two feature sets now list the same
+    totals, and the gate fails on any of them; the code that judged a cut refusal is left in place,
+    and no passing run reaches it. Hyper
+    no longer echoes a request's `close` into a `101`, which Corten's never did
+    ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6): `close` ends
+    HTTP persistence, not the switched stream). Nothing else the fixed comparisons or the long
+    runs send was answered differently.
 
     **Request transfer codings.** Revisited for
     [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
@@ -13961,8 +13978,9 @@ rules something out.
       to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
     - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
       class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
-    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
-      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+    - **Cut refusals after an unused Upgrade** (under hyper 1.12.0; 1.13.1 sends these
+      refusals whole, so they list with no replay). At 15791, 80187 and 235475 hyper's cut was
+      the first 64 bytes of its 431; Corten now sends a full 400. These move from
       the cut-refusal class to the head-limit class. Widening the pipe for replay also
       changed hyper's status to 400. Sending the same bytes in pieces no larger than the
       original pipe, with room for the full reply, recovers its 431. Both original and replay
@@ -14012,8 +14030,10 @@ rules something out.
     **Gate limits.** Generated streams do not cover all framing compositions, splits, head
     limits, long bodies, failed or malformed app responses, body-bearing committed switches or
     arbitrary switched traffic. The generator restricts bodies over small pipes to handlers
-    that read them, without random edits to those streams, because hyper 1.12.0 can misorder
-    or stall a reply behind an unread body there. It compares the wire, not every dispatch or
+    that read them, without random edits to those streams, because hyper 1.12.0 could misorder
+    or stall a reply behind an unread body there. Hyper 1.13.1 moves a `100 Continue` behind a
+    queued answer but writes its own `400` as 1.12.0 did, and was not run without the
+    restriction. It compares the wire, not every dispatch or
     the trailer map the handler receives, and does not reach the 16-answer batching limit.
     Fixed tests cover those observations and targeted compositions, a bodied switch, larger
     buffers, injected IO errors and close, shutdown and multi-connection boundaries. They
@@ -14377,9 +14397,10 @@ rules something out.
     `gzip` label;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
-    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
-    a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a head with both
+    a `Content-Length` and a `Transfer-Encoding`, which takes the gate's third class off its
+    list; hyper again cuts a refusal behind an upgrade it holds, which the gate now fails on, or
+    the fourth class's judging is taken out; hyper refuses or decodes earlier
     transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
@@ -14427,7 +14448,17 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
+    against 1.12.0's): with the
+    lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's
+    answers changed (a bare LF among the trailers, a refusal behind an unused upgrade, a request's
+    `close` on a `101`), and both canonical long runs counted 256,013 streams alike and 1,805
+    listed of 257,818, none failed, with no bare-LF or cut-refusal stream and no replay, alike for
+    both feature sets (hyper 1.12.0's pins were 255,707 and 2,111 with all features, 255,739 and
+    2,079 with the default ones), and with this change at `95bcd11922` both long runs, the nine more seeds (no cut
+    refusal or replay at any), the release suite and Clippy passed on a Linux host with 32 CPUs;
+    2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
     outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
