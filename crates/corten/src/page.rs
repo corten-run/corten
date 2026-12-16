@@ -1738,21 +1738,16 @@ pub(crate) fn hash_executable(mut reader: impl std::io::Read, len: u64) -> Optio
         let chunk = &mut bytes[..n];
         reader.read_exact(chunk).ok()?;
         remaining -= n as u64;
-        let stripes = chunk.chunks_exact(32);
-        let tail = stripes.remainder();
+        let (stripes, tail) = chunk.as_chunks::<32>();
         for stripe in stripes {
-            for (i, lane) in lanes.iter_mut().enumerate() {
-                *lane = xxh64_round(*lane, le_u64(&stripe[8 * i..8 * i + 8]));
+            for (lane, word) in lanes.iter_mut().zip(stripe.as_chunks::<8>().0) {
+                *lane = xxh64_round(*lane, u64::from_le_bytes(*word));
             }
         }
         if remaining == 0 {
             return Some(xxh64_finish(lanes, len, tail));
         }
     }
-}
-
-fn le_u64(word: &[u8]) -> u64 {
-    u64::from_le_bytes(word.try_into().expect("eight bytes"))
 }
 
 fn xxh64_round(lane: u64, word: u64) -> u64 {
@@ -1762,7 +1757,8 @@ fn xxh64_round(lane: u64, word: u64) -> u64 {
 fn xxh64_finish(lanes: [u64; 4], len: u64, tail: &[u8]) -> u64 {
     let mut hash = if len >= 32 {
         let [a, b, c, d] = lanes;
-        let mut hash = a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
+        let mut hash =
+            a.rotate_left(1).wrapping_add(b.rotate_left(7)).wrapping_add(c.rotate_left(12)).wrapping_add(d.rotate_left(18));
         for lane in lanes {
             hash = (hash ^ xxh64_round(0, lane)).wrapping_mul(P1).wrapping_add(P4);
         }
@@ -1771,11 +1767,10 @@ fn xxh64_finish(lanes: [u64; 4], len: u64, tail: &[u8]) -> u64 {
         P5
     };
     hash = hash.wrapping_add(len);
-    let mut words = tail.chunks_exact(8);
-    for word in &mut words {
-        hash = (hash ^ xxh64_round(0, le_u64(word))).rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
+    let (words, mut rest) = tail.as_chunks::<8>();
+    for word in words {
+        hash = (hash ^ xxh64_round(0, u64::from_le_bytes(*word))).rotate_left(27).wrapping_mul(P1).wrapping_add(P4);
     }
-    let mut rest = words.remainder();
     if let Some((four, after)) = rest.split_first_chunk::<4>() {
         hash = (hash ^ u64::from(u32::from_le_bytes(*four)).wrapping_mul(P1)).rotate_left(23).wrapping_mul(P2).wrapping_add(P3);
         rest = after;
