@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { compare } from "./layout.mjs";
+import { compare, steps } from "./layout.mjs";
 import { linkSeed, linkSeeds, seedsText, SHUFFLE_GLOB, shuffleArg } from "./links.mjs";
 import { readMap, record } from "./map.mjs";
 import { declaration, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
@@ -82,23 +82,35 @@ const unpadded = new Map(names.map((n, i) => [n, 0x1000 + 32 * i]));
 const laid = (order, pad = 64, text = 0x1000) => new Map([["corten_layout_pad", text], ...order.map((n, i) => [n, text + pad + 32 * i])]);
 const mixed = names.map((_, i) => names[(7 * i) % 40]);
 
+// Each function its own input section of 32 bytes, aligned to 16 but f5's, aligned to 4.
+const stepOf = steps([{ name: ".text", inputs: names.map((n, i) => ({ at: 0x1000 + 32 * i, size: 32, align: i === 5 ? 4 : 16 })) }, { name: ".data", inputs: [] }]);
+
 test("a shuffled placement holds its side's functions after the pad, each at its step, in another order", () => {
-  const ok = compare(unpadded, laid(mixed), 0x1000, 64, false, 99);
-  assert.deepEqual([ok.ok, ok.shuffle, ok.step, ok.functions], [true, 99, 40, 40], ok.why.join("; "));
+  assert.deepEqual([stepOf(0x1000), stepOf(0x1000 + 32 * 5 + 31), stepOf(0x1000 + 32 * 40), stepOf(0xfff)], [16, 4, null, null]);
+  const ok = compare(unpadded, laid(mixed), 0x1000, 64, false, 99, stepOf);
+  assert.deepEqual([ok.ok, ok.shuffle, ok.step, ok.coarse, ok.functions], [true, 99, 40, 1, 40], ok.why.join("; "));
   assert.ok(2 * ok.neighboursKept <= ok.neighbours);
   // The unshuffled order passes the ordinary check and fails the shuffled one.
   assert.equal(compare(unpadded, laid(names), 0x1000, 64).ok, true);
-  has(compare(unpadded, laid(names), 0x1000, 64, false, 99).why, "not a shuffled order");
+  has(compare(unpadded, laid(names), 0x1000, 64, false, 99, stepOf).why, "not a shuffled order");
+  // A section aligned to 4 may lie off a 16-byte step, but not off its own.
+  const four = laid(mixed); four.set("f5", four.get("f5") + 4);
+  assert.equal(compare(unpadded, four, 0x1000, 64, false, 99, stepOf).ok, true);
+  four.set("f5", four.get("f5") + 2);
+  has(compare(unpadded, four, 0x1000, 64, false, 99, stepOf).why, "1 of 40 functions not at their unpadded address modulo their step");
   // A function off its 16-byte step, one before the pad's end, one missing, the pad not first.
   const off = laid(mixed); off.set("f3", off.get("f3") + 8);
-  has(compare(unpadded, off, 0x1000, 64, false, 99).why, "not at their unpadded address mod 16");
+  has(compare(unpadded, off, 0x1000, 64, false, 99, stepOf).why, "not at their unpadded address modulo their step");
   const early = laid(mixed); early.set("f3", 0x1010);
-  has(compare(unpadded, early, 0x1000, 64, false, 99).why, "before the end of the pad");
+  has(compare(unpadded, early, 0x1000, 64, false, 99, stepOf).why, "before the end of the pad");
   const gone = laid(mixed); gone.delete("f3");
-  has(compare(unpadded, gone, 0x1000, 64, false, 99).why, "functions only in the unpadded binary");
+  has(compare(unpadded, gone, 0x1000, 64, false, 99, stepOf).why, "functions only in the unpadded binary");
   const moved = laid(mixed); moved.set("corten_layout_pad", 0x2000);
-  has(compare(unpadded, moved, 0x1000, 64, false, 99).why, "the pad is not at the start of .text");
-  assert.throws(() => compare(unpadded, laid(mixed), 0x1000, 64, true, 99), /no second pad/);
+  has(compare(unpadded, moved, 0x1000, 64, false, 99, stepOf).why, "the pad is not at the start of .text");
+  const elsewhere = new Map([...unpadded, ["g", 0x9000]]), placed = laid(mixed); placed.set("g", 0x9040);
+  has(compare(elsewhere, placed, 0x1000, 64, false, 99, stepOf).why, "1 functions in no input section");
+  assert.throws(() => compare(unpadded, laid(mixed), 0x1000, 64, true, 99, stepOf), /no second pad/);
+  assert.throws(() => compare(unpadded, laid(mixed), 0x1000, 64, false, 99), /unpadded map/);
 });
 
 // A complete made-up gated run of a shuffled class, as run.sh leaves its results (README.md, Tests).

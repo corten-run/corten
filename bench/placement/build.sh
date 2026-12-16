@@ -40,7 +40,8 @@
 # each placement is the captured link with its pad first and -Wl,--shuffle-sections=.text.*=<the
 # pad's link seed>, the same seed for base and head; 4 becomes: the same link run again is
 # byte-identical (the order is the seed's), and the placement holds exactly its side's functions
-# and the pad, the pad first, every function at its unpadded address mod 16 and at most half of
+# and the pad, the pad first, every function at its unpadded address modulo 16 (or its input
+# section's alignment in the side's map, when that is less) and at most half of
 # the neighbours still in order (layout.mjs --shuffled), each placement's seed in
 # bin/link-orders.txt. A side with a section of .text aligned beyond 16 bytes stops the build
 # before any placement is linked: the second pad is laid last by its place on the link line, which
@@ -129,7 +130,7 @@ place() { # <side> <pad> (POSIX sh shares variables: this one names its own pl_*
         node "$KIT/relink.mjs" "$WORK/capture/$1" "$B/$pl-again" --pad "$WORK/pads/pad-$2.o" --order "$WORK/pads/order.txt" --shuffle "$pl_seed" || fail "relink failed: $pl again, link seed $pl_seed"
         cmp -s "$B/$pl" "$B/$pl-again" || fail "$pl: the same link with link seed $pl_seed run again is not byte-identical"
         rm "$B/$pl-again"
-        node "$KIT/layout.mjs" "$B/$1" "$B/$pl" "$2" --shuffled "$pl_seed" >"$B/layout/$pl.txt" || fail "$pl is not its side's functions in a shuffled order after its pad"
+        node "$KIT/layout.mjs" "$B/$1" "$B/$pl" "$2" --shuffled "$pl_seed" "$M/$1.map" >"$B/layout/$pl.txt" || fail "$pl is not its side's functions in a shuffled order after its pad"
         echo "$pl $pl_seed" >>"$B/link-orders.txt"
     elif [ "$SECOND" = 0 ]; then
         node "$KIT/relink.mjs" "$WORK/capture/$1" "$B/$pl" --pad "$WORK/pads/pad-$2.o" --order "$WORK/pads/order.txt" || fail "relink failed: $pl"
