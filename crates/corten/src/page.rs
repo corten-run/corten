@@ -1921,8 +1921,8 @@ impl Shared {
         scripts_dir.hash(&mut hasher);
         head_extra.hash(&mut hasher);
         // In the order of `Runtime::ALL`, which `runtime as usize` indexes. The match names every
-        // build, so one added to `Runtime` fails to compile here until it has an entry, and it goes
-        // in `Runtime::ALL` beside the match's.
+        // build, so one added to `Runtime` fails to compile here until it has an entry; it must be
+        // added to `Runtime::ALL` (`script/runtime.rs`) too.
         let runtimes = crate::script::Runtime::ALL.map(|runtime| -> (&'static str, Box<str>) {
             let dir: &str = match runtime {
                 crate::script::Runtime::Handlers => &handlers_scripts_dir,
@@ -1930,7 +1930,6 @@ impl Shared {
             };
             (runtime.path(), dir.into())
         });
-        debug_assert!(crate::script::Runtime::ALL.iter().all(|runtime| runtimes[*runtime as usize].0 == runtime.path()));
         Shared {
             error_page,
             error_page_language: true,
@@ -2661,7 +2660,7 @@ impl Req {
         // fails, never writing its head's tags at the inner page's place.
         let marks = MARKS.replace(Marks::NONE);
         let Some(at) = marks.at() else {
-            return Err(Error::corten("corten: the document's <head> has no <Corten />, or another page was rendered inside it"));
+            return Err(Error::corten("corten: the document's <head> has no <Corten />, or a page was rendered inside this one"));
         };
         let asked = marks.asked;
         let mut runtime = crate::script::Runtime::Whole;

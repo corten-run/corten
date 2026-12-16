@@ -28,8 +28,9 @@ pub enum Runtime {
 impl Runtime {
     /// Every build, each at its own index (checked at compile time below), so a table made from it
     /// is indexed by `runtime as usize`. The app's table of runtime URLs and scripts' directories
-    /// makes each entry with a match that names every build, so a build added to the enum fails to
-    /// compile there, beside this list.
+    /// (`Shared::runtimes`, made in `page.rs`) makes each entry with a match that names every build,
+    /// so a build added to the enum fails to compile there until it has an entry, and is then added
+    /// here.
     pub(crate) const ALL: [Runtime; 2] = [Runtime::Handlers, Runtime::Whole];
 
     /// The build's source, as Corten serves it.

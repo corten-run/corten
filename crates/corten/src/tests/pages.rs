@@ -1898,6 +1898,6 @@ async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() 
     let (status, _, body) = call_with(app(Table::new().route("/", get(nested)), None), "GET", "/", None, None).await;
     assert_eq!(
         (status, &body[..]),
-        (StatusCode::OK, "corten: the document's <head> has no <Corten />, or another page was rendered inside it")
+        (StatusCode::OK, "corten: the document's <head> has no <Corten />, or a page was rendered inside this one")
     );
 }
