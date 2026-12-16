@@ -3216,7 +3216,15 @@ rules something out.
     brought no line but its type, these fields can only have come from those defaults. CORS adds
     neither a coding blocker nor a type. Compression still checks the final type and status,
     leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
-    the same place, including eligible responses too small to encode. A response with other
+    the same place, including eligible responses too small to encode. A lone, nonsensitive
+    `Vary: corten, accept` can take `cookie` on that line when the cache stage adds it to an
+    answer with no repeated fields. Compression can add `accept-encoding` on that same line
+    (with or without `cookie`), on a lone `corten, accept, accept-language` or on a lone
+    `cookie`. These are exact values, not a rewrite of arbitrary lists. A public page varying
+    on language keeps its separate cookie line. A sensitive line or several lines keep their
+    boundaries. The order and names are the same (RFC 9110 section 5.3); `Set-Cookie` never
+    joins. Static values spare the map storage for a second value and, with `http` 1.6.0,
+    its first box for those values. A response with other
     headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
@@ -3923,9 +3931,11 @@ rules something out.
     runs inside the note's window, so a layer that changed the fields first would be planned on
     names the request no longer has (a debug build asserts the note against the fields in
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
-    (14 at `495e81b986`). Give `Expect` back to `http` when the head stops classing names: it is
-    taken by its bytes in `field_name` only so that its class costs no more than its bytes' match,
-    where [Choice 78](#choice-own-http1) keys that list to the names a browser sends.
+    (14 at `495e81b986`). Give `Expect`, `Origin`, `Range`, `If-Match`, `Upgrade`,
+    `Sec-WebSocket-Key` and `Sec-WebSocket-Version` back to `http` when the head stops classing
+    names. Every plan declines them, so `field_name` can record that decision as it matches
+    their bytes. The last six are here for the cost of reading them on particular requests
+    ([Choice 78](#choice-own-http1)), not for how often a browser sends them.
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3963,7 +3973,8 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-15, the four words: their placement gates as their receipts give them
+    Last checked: 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
+    `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-15, the four words: their placement gates as their receipts give them
     (read, not repeated), the maintainer's decision on `compression` and `error_pages`, and the
     build at `84d2118c60` and the kit's whole plan, merged into `main` as it stood on 2026-12-15,
     counted against `e5d11d62f9` (passed as counted: routes that name nothing within +0.48%, the
@@ -13802,6 +13813,15 @@ rules something out.
     The same wire comparison holds fixed text answers against a pass-through layer for
     GET, both kinds of HEAD, failures, admitted client heads, and the scope's header settings.
 
+    The head reader matches the names a browser sends on most requests by their bytes.
+    Six more names earn that match on the writes, ranges and switches the Request Cost kit
+    counts: `Origin`, `Range`, `If-Match`, `Upgrade`, `Sec-WebSocket-Key` and
+    `Sec-WebSocket-Version`. Every plan declines them (`OUT`), and converting them through
+    `HeaderName::from_bytes` costs measurable instructions. One match gives both the standard
+    name and its class for the spellings above and their lowercase forms. Other spellings go
+    through `http` and get the same class. A whole `Connection: keep-alive` needs no list scan;
+    a `close` on any line still wins, on HTTP/1.0 as on HTTP/1.1.
+
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
     map had at most six slots: the answer needs only its content type and two security headers.
@@ -14533,8 +14553,14 @@ rules something out.
     placement run at `4614847263`: `post` and `switch` cost fewer cycles, and that run had no
     qualifying `get` reading); measured (the deferred `get` gate on `fc9f13cc68`: -8.32% cycles
     per request, upper bound -8.01%, A/A resolved over 42 placements after a sizing pilot);
-    measured (both pinned long differential runs at `3064be1fda`); measured (the interleaved
-    HttpArena comparisons at `4614847263`: lower sampled process memory in the pipelining flood,
+    measured (2026-12-16, Request Cost diagnostic windows at `800bf6458e` and `01c1b5a5b5`,
+    both with lock blob 84ed19d3b6 including `http` 1.6.0, repeat count not recorded:
+    self instructions per request in `HeaderName::from_bytes` fell from 147 on
+    `static-stale-range`, 333 on `switch` and 78 on
+    `json-write-browser` to zero on each. Zero means no separate self count, not necessarily
+    no inlined work); measured (both pinned long differential runs at `3064be1fda`);
+    measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
+    memory in the pipelining flood,
     higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
     as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
     `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
@@ -14625,15 +14651,19 @@ rules something out.
     run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
     comparison finds a wire difference the release oracle does not explain;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
-    list; a browser sends a name on most requests that the list lacks, or no longer sends one
-    it has; one of the front ends named in the archived header-name comparison changes the
-    case it writes a name in; hyper is fixed
+    list; a browser sends a name on most requests that the ordinary browser list lacks, or
+    no longer sends one it has; `HeaderName::from_bytes` matches any of the six write, range
+    and switch names as cheaply, or the kit stops counting the requests that use it (give
+    that name back to `http`); one of the front ends named in the archived header-name
+    comparison changes the case it writes a name in; hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold
     little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
+    Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
+    and the planned read's classification, and the order of `close` and `keep-alive` on
+    separate lines in `h1/head.rs`; 2026-12-16, hyper 1.13.1 (`Cargo.lock`) read against `h1/head.rs` and
     `h1/body.rs` (its `decode.rs`, `role.rs`, `conn.rs`, `encode.rs`, `dispatch.rs` and `io.rs`
     against 1.12.0's): with the
     lock alone at `f3560b7e1e` (on main `6b0406b986`), six fixed tests failed where hyper's

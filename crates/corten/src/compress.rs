@@ -1255,12 +1255,25 @@ fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
     forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
 }
 
-/// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
-/// (`page::VARY`, `page::VARY_LANGUAGE`) does not name it, and every page has one: a line is
-/// compared with those before it is split, and a test holds the two to what splitting them finds.
+/// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. Extend a lone
+/// ordinary line in place: a repeated field needs separate storage in the header map.
 pub(crate) fn vary(headers: &mut HeaderMap) {
-    fn plain_cookie(line: &HeaderValue) -> bool {
-        line.as_bytes() == b"cookie" && !line.is_sensitive()
+    fn combined(line: &HeaderValue) -> Option<HeaderValue> {
+        use crate::page::{VARY, VARY_COOKIE, VARY_LANGUAGE};
+        if line.is_sensitive() {
+            return None;
+        }
+        Some(match line.as_bytes() {
+            b"cookie" => const { HeaderValue::from_static("cookie, accept-encoding") },
+            text if text == VARY.as_bytes() => const { HeaderValue::from_static("corten, accept, accept-encoding") },
+            text if text == VARY_LANGUAGE.as_bytes() => {
+                const { HeaderValue::from_static("corten, accept, accept-language, accept-encoding") }
+            }
+            text if text == VARY_COOKIE.as_bytes() => {
+                const { HeaderValue::from_static("corten, accept, cookie, accept-encoding") }
+            }
+            _ => return None,
+        })
     }
     fn covers(line: &HeaderValue) -> bool {
         match line.as_bytes() {
@@ -1274,14 +1287,14 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
         }
     }
     const ENCODING: HeaderValue = HeaderValue::from_static("accept-encoding");
-    // A lone plain cookie line can be replaced without allocating a second field value.
-    const COOKIE_ENCODING: HeaderValue = HeaderValue::from_static("cookie, accept-encoding");
     // An entry reserves even for an occupied key. Use it for an ordinary answer with a spare slot;
     // on a full or large map (whose growth may hit the size limit), read existing lines first.
     if headers.keys_len() == headers.capacity() || headers.keys_len() > crate::response::APP_HEADERS {
-        if headers.get(header::VARY).is_some_and(plain_cookie) && headers.get_all(header::VARY).iter().nth(1).is_none() {
-            *headers.get_mut(header::VARY).expect("the cookie line was just read") = COOKIE_ENCODING;
-        } else if !headers.get_all(header::VARY).iter().any(covers) {
+        let values = headers.get_all(header::VARY);
+        let mut lines = values.iter();
+        if let Some(joined) = lines.next().and_then(combined).filter(|_| lines.next().is_none()) {
+            *headers.get_mut(header::VARY).expect("the Vary line was just read") = joined;
+        } else if !values.iter().any(covers) {
             headers.append(header::VARY, ENCODING);
         }
         return;
@@ -1291,8 +1304,11 @@ pub(crate) fn vary(headers: &mut HeaderMap) {
             entry.insert(ENCODING);
         }
         header::Entry::Occupied(mut entry) => {
-            if plain_cookie(entry.get()) && entry.iter().nth(1).is_none() {
-                entry.insert(COOKIE_ENCODING);
+            if entry.get().as_bytes() == b"accept-encoding" {
+                return;
+            }
+            if let Some(joined) = combined(entry.get()).filter(|_| entry.iter().nth(1).is_none()) {
+                *entry.get_mut() = joined;
             } else if !entry.iter().any(covers) {
                 entry.append(ENCODING);
             }
@@ -1856,8 +1872,9 @@ mod tests {
             (&["origin", "Cookie"], &["origin", "Cookie", "accept-encoding"]),
             (&["accept", "origin, ACCEPT-ENCODING"], &["accept", "origin, ACCEPT-ENCODING"]),
             (&["accept", "*"], &["accept", "*"]),
-            (&[VARY], &[VARY, "accept-encoding"]),
-            (&[VARY_LANGUAGE], &[VARY_LANGUAGE, "accept-encoding"]),
+            (&[VARY], &["corten, accept, accept-encoding"]),
+            (&[VARY_LANGUAGE], &["corten, accept, accept-language, accept-encoding"]),
+            (&[crate::page::VARY_COOKIE], &["corten, accept, cookie, accept-encoding"]),
             (&[&upper_page], &[&upper_page, "accept-encoding"]),
             (&[&upper_language], &[&upper_language, "accept-encoding"]),
         ];

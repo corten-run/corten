@@ -614,12 +614,25 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         }
     }
     if !typed.named {
-        headers.append(header::VARY, VARY_COOKIE);
+        vary_on_cookie(headers);
     }
 }
 
+fn vary_on_cookie(headers: &mut HeaderMap) {
+    // A lone page line can name the cookie too, without allocating for a repeated field.
+    if headers.len() == headers.keys_len() {
+        if let Some(line) =
+            headers.get_mut(header::VARY).filter(|v| !v.is_sensitive() && v.as_bytes() == crate::page::VARY.as_bytes())
+        {
+            *line = const { HeaderValue::from_static(crate::page::VARY_COOKIE) };
+            return;
+        }
+    }
+    headers.append(header::VARY, VARY_ON_COOKIE);
+}
+
 /// `Vary: cookie`, made at compile time: `from_static` checks its bytes when it runs.
-const VARY_COOKIE: HeaderValue = HeaderValue::from_static("cookie");
+const VARY_ON_COOKIE: HeaderValue = HeaderValue::from_static("cookie");
 
 /// A typed `NoStore` with its single ordinary policy line needs no rewrite by [`restrict`].
 /// The caller, nonce, credentials and cookie still count for an inline relay's [`Personal`] mark.
@@ -1781,6 +1794,33 @@ mod tests {
         );
         for seen in [Seen { credentials: true, ..seen() }, Seen { caller: true, ..seen() }, Seen { nonce: true, ..seen() }] {
             assert_eq!(send(seen), "private, no-cache");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_page_line_takes_the_cookie_in_place() {
+        for (sensitive, extra) in [(false, false), (true, false), (false, true)] {
+            let mut headers = HeaderMap::new();
+            let mut page = HeaderValue::from_static(crate::page::VARY);
+            page.set_sensitive(sensitive);
+            headers.insert(header::VARY, page);
+            if extra {
+                headers.append(header::VARY, HeaderValue::from_static("X-Tenant"));
+            }
+            vary_on_cookie(&mut headers);
+            let mut lines = headers.get_all(header::VARY).iter();
+            let first = lines.next().unwrap();
+            assert_eq!(first.is_sensitive(), sensitive);
+            if sensitive || extra {
+                assert_eq!(first, "corten, accept");
+                if extra {
+                    assert_eq!(lines.next().unwrap(), "X-Tenant");
+                }
+                assert_eq!(lines.next().unwrap(), "cookie");
+            } else {
+                assert_eq!(first, "corten, accept, cookie");
+            }
+            assert!(lines.next().is_none());
         }
     }
 
