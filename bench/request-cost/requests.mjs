@@ -100,6 +100,26 @@ const post = (path, type, body, absolute = false) => (port) => {
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
 };
 
+/**
+ * A JSON document read whole as a `serde_json::Value`, as an app that takes JSON of no fixed
+ * shape reads it: an array of 35 records with nested objects and arrays, integers, fractions,
+ * escaped strings, booleans and null, 13,123 bytes and eight levels deep. That is the middle of
+ * the 2 to 24 KiB the HttpArena `json` profile sends to such a reader. ASCII only, so its
+ * Latin-1 request bytes are its UTF-8 ones.
+ */
+export const VALUE_RECORDS = 35;
+export const VALUE_DOCUMENT = JSON.stringify(Array.from({ length: VALUE_RECORDS }, (_, i) => ({
+  id: 100000000 + i * 7919,
+  name: `Record ${i} of the value case`,
+  active: i % 3 !== 0,
+  score: i + 0.25,
+  tags: ["alpha", `beta-${i}`, "gamma"],
+  owner: { id: 4000 + i, handle: `owner_${i}`, verified: i % 2 === 0, note: null },
+  history: [{ at: 1700000000 + i, change: -1.5 }, { at: 1700003600 + i, change: 2.75 }],
+  text: 'A "quoted" word, a back\\slash and a tab\there',
+  nested: { level: { deeper: { deepest: [i, [i + 1, [i + 2]]] } } },
+})));
+
 /** Frame a body whose validated positive chunk sizes add up to its byte length.
  * @param {Buffer} body @param {number[]} sizes @param {boolean} [extensions] */
 export function chunkedBody(body, sizes, extensions = false) {
@@ -207,7 +227,7 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -332,6 +352,12 @@ const off = {
     `Origin: http://localhost:${port}`, "Connection: keep-alive", "Cookie: probe=1", "Sec-Fetch-Dest: empty",
     "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
+  // A JSON body of no fixed shape, read whole as a `Value` (`Json<serde_json::Value>`) by a
+  // handler that takes nothing else, which answers how many records the document holds.
+  "json-value": {
+    configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS),
+    request: post("/value/count", "application/json", VALUE_DOCUMENT),
+  },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

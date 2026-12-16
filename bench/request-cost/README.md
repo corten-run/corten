@@ -127,6 +127,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
 | `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-value` | `json-value` API | `POST /value/count` with `Content-Type: application/json` and a fixed length: a 13,123-byte document, an array of 35 records eight levels deep, read whole as `Json<serde_json::Value>` by a handler that reads nothing else | `application/json`, exactly `35` |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
@@ -281,6 +282,15 @@ counted. Release comparisons make no such choice: no release has Corten's own co
 `X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
 admits the credentials and declines `X-Api-Key`, a name outside its list, without reading a
 field, and the ordinary stages take that read.
+
+The `json-value` API has its own route tree too. Its handler reads the body whole as a
+`serde_json::Value`, as an app does that takes JSON of no fixed shape, and answers only how many
+records the document holds, so the count is the read and not a large answer. The document is an
+array of objects with nested objects and arrays, integers, fractions, escaped strings, booleans
+and null, 13,123 bytes and eight levels deep: the middle of the 2 to 24 KiB the HttpArena `json`
+profile sends to such a reader. It is fixed, so every request reads the same bytes. The case adds
+one capture, three depth-one instruction windows and one allocation window per build to the
+hosted job, with no added idle or depth-16 runs.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.

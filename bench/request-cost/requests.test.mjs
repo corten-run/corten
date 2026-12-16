@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS } from "./requests.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -520,6 +520,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
         "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=0\r\n"],
     ].map(([name, field, after = ""]) => [name, ["json-read",
       `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n${after}\r\n20`]])),
+    "json-value": ["json-value", `POST /value/count HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: 13123\r\n\r\n${VALUE_DOCUMENT}`],
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
@@ -656,6 +657,19 @@ test("a kept HTTP/1.0 answer must keep the connection and frame the byte 3 by le
   }
 });
 
+test("the value case's body is JSON of no fixed shape, sized like the HttpArena json profile's", () => {
+  const document = JSON.parse(VALUE_DOCUMENT);
+  assert.ok(Array.isArray(document));
+  assert.equal(document.length, VALUE_RECORDS);
+  assert.equal(cases["json-value"]?.body, String(VALUE_RECORDS));
+  // ASCII only, so the request's Latin-1 bytes and its Content-Length are the document's UTF-8.
+  assert.equal(Buffer.byteLength(VALUE_DOCUMENT), VALUE_DOCUMENT.length);
+  assert.ok(VALUE_DOCUMENT.length > 12 * 1024 && VALUE_DOCUMENT.length < 14 * 1024, String(VALUE_DOCUMENT.length));
+  const depth = (/** @type {unknown} */ value) => value !== null && typeof value === "object"
+    ? 1 + Math.max(0, ...Object.values(value).map(depth)) : 0;
+  assert.equal(depth(document), 8);
+  for (const kind of ['\\"', "\\\\", "\\t", "null", "true", "false", ".25", "-1.5"]) assert.ok(VALUE_DOCUMENT.includes(kind), kind);
+});
 test("a list of cases is refused when it names one that is not a case", () => {
   assert.deepEqual(named("get,page-browser"), ["get", "page-browser"]);
   assert.throws(() => named("get,pages"), /no case "pages"/);
