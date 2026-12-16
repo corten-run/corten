@@ -9403,7 +9403,13 @@ rules something out.
     during a look is not taken for what accepted. A
     named port that something already listens on is refused, before the first build and again
     before the copy starts, since that listener would answer the wait and the command in the
-    copy's place; a port the build picks is one nothing listened on when it was picked. The
+    copy's place; a port the build picks is one nothing listened on when it was picked.
+    The build has to release that port for the copy to bind it. If the copy exits during the
+    wait, another process may have taken it. Neither the exit status nor the app's own words
+    reliably identify a bind error, so the build tries once more on a different port, showing
+    both starts' output and taking the profile from the second start's directory alone. That
+    can repeat startup even for an unrelated error. A named port cannot be changed, and once
+    the command starts it is never repeated: its requests may have effects of their own. The
     first look comes after the target directory's lock is taken, so a second build there that
     names the port the first one's copy holds is told that a build is running, not to stop
     what listens; a refusal at that look has built nothing and leaves the lock's file, in a
@@ -9460,7 +9466,7 @@ rules something out.
     port number, is given without the option or names a port something listens on, another profiled
     build in the same target directory, and a Cargo configuration that may set flags the profile's flag, which has to
     go in the environment, would replace. A command that fails,
-    a copy that exits early or does not listen, a profile not written, and a package that
+    a copy that exits early on its last attempt or does not listen, a profile not written, and a package that
     builds two binaries each stop the build after the copy and before the release.
     Cargo arguments come from a closed list given before `--profile-from` (`--features`,
     `--all-features`, `--no-default-features`, `--locked`, `--package`, `--bin`), passed in
