@@ -358,7 +358,8 @@ jobs:
       || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
     env:
-      # With four jobs and cached dependencies, one codegen unit hit the 16 GiB limit; 32 peaked at 11.5 GiB.
+      # With four jobs and cached dependencies, one codegen unit for the corten test harness passed
+      # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. Opt-level and LTO stay.
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
     steps:
       - uses: actions/checkout@v7
