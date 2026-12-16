@@ -517,6 +517,8 @@ mod client;
 #[cfg(feature = "compress-rust")]
 pub mod compress;
 mod deadline;
+#[cfg(target_os = "linux")]
+mod event_loop;
 pub mod extract;
 pub mod form;
 mod h1;

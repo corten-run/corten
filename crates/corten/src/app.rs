@@ -531,6 +531,8 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
+    /// [`App::own_loop`].
+    pub own_loop: bool,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     #[cfg(test)]
@@ -618,6 +620,7 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
+            own_loop: false,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
@@ -707,6 +710,13 @@ impl Server {
     /// See [`App::per_core`] for connection affinity, fallbacks, and blocking work.
     pub fn per_core(mut self) -> Self {
         self.0.per_core = true;
+        self
+    }
+
+    /// Per-core workers on Corten's own event loop. See [`App::own_loop`].
+    pub fn own_loop(mut self) -> Self {
+        self.0.per_core = true;
+        self.0.own_loop = true;
         self
     }
 
@@ -905,6 +915,28 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
+    #[cfg(target_os = "linux")]
+    let (listeners, wrap, stop) = if connections.own_loop {
+        match own_loop_sockets(listeners, &wrap, prepare) {
+            Ok((sockets, owned)) => {
+                let count = std::thread::available_parallelism().map_or(1, |count| count.get());
+                match crate::event_loop::Pool::start(count, tokio::runtime::Handle::try_current().ok()) {
+                    Ok(pool) => return Box::pin(serve_loops(pool, sockets, owned, service, connections, stop)).await,
+                    Err(error) => {
+                        tracing::warn!(%error, "corten: could not start the event loops; serving on the calling runtime instead");
+                        let limits = connections.limits(crate::h1::has_clock);
+                        let listeners: Vec<tokio::net::TcpListener> =
+                            sockets.into_iter().filter_map(|socket| Arc::try_unwrap(socket).ok()).collect();
+                        let wrap = plain::<tokio::net::TcpStream>;
+                        return serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
+                    }
+                }
+            }
+            Err(listeners) => (listeners, wrap, stop),
+        }
+    } else {
+        (listeners, wrap, stop)
+    };
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core(listeners, wrap, service, connections, stop, |_| workers(), prepare)).await;
@@ -1790,6 +1822,20 @@ impl<M: Middleware> App<M> {
     /// production traffic before dividing a pool among workers, opening each on its worker.
     pub fn per_core(mut self) -> Self {
         self.connections.per_core = true;
+        self
+    }
+
+    /// [`App::per_core`] on Corten's own event loop (Linux): one thread a core, each with its own
+    /// run queue, epoll instance and the waits of [`crate::time`], which the loop ends each turn
+    /// and whose nearest deadline is how long it waits for I/O. No Tokio runtime runs the
+    /// connections: Corten's own timers and [`crate::time`] are the loop's, and Tokio calls a
+    /// handler makes (`tokio::spawn`, `tokio::time`, `tokio::net`) go to the runtime that called
+    /// [`serve`], whose wakes reach the loop from its threads. It serves plain TCP listeners
+    /// ([`serve`], [`serve_on`] with Tokio's `TcpListener`); a wrapped listener (HTTPS) and other
+    /// platforms get [`App::per_core`].
+    pub fn own_loop(mut self) -> Self {
+        self.connections.per_core = true;
+        self.connections.own_loop = true;
         self
     }
 
@@ -2780,6 +2826,115 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     report_drain(drain, cut);
 }
 
+/// The TCP sockets of `listeners` for [`App::own_loop`], and whether `serve` owns them (and stops
+/// them at shutdown): only for Tokio's `TcpListener` and no step before HTTP. Otherwise the
+/// listeners back.
+#[cfg(target_os = "linux")]
+#[allow(unpredictable_function_pointer_comparisons)]
+fn own_loop_sockets<L: Listener, W: 'static>(
+    listeners: Vec<L>,
+    _: &W,
+    prepare: PrepareWorkers<L>,
+) -> Result<(Vec<Arc<tokio::net::TcpListener>>, bool), Vec<L>> {
+    use std::any::{Any, TypeId};
+    fn type_of<T: 'static>(_: &T) -> TypeId {
+        TypeId::of::<T>()
+    }
+    let plain_tcp = TypeId::of::<W>() == type_of(&plain::<tokio::net::TcpStream>);
+    if !plain_tcp || listeners.is_empty() || !listeners.iter().all(|l| (l as &dyn Any).is::<tokio::net::TcpListener>()) {
+        tracing::warn!("corten: the event loops serve plain TCP listeners only; using per-core Tokio workers");
+        return Err(listeners);
+    }
+    let owned = (&prepare as &dyn Any)
+        .downcast_ref::<PrepareWorkers<tokio::net::TcpListener>>()
+        .is_some_and(|prepare| *prepare == prepare_owned_tcp as PrepareWorkers<tokio::net::TcpListener>);
+    let sockets = listeners
+        .into_iter()
+        .map(|l| {
+            let socket: Box<dyn Any> = Box::new(l);
+            Arc::new(*socket.downcast::<tokio::net::TcpListener>().expect("checked above"))
+        })
+        .collect();
+    Ok((sockets, owned))
+}
+
+/// [`serve_workers`] on Corten's own event loops ([`App::own_loop`]): each loop accepts from its
+/// own copy of every socket and serves the connections it accepts.
+#[cfg(target_os = "linux")]
+async fn serve_loops<S>(
+    pool: crate::event_loop::Pool,
+    sockets: Vec<Arc<tokio::net::TcpListener>>,
+    owned: bool,
+    service: S,
+    connections: Connections,
+    stop: impl Future<Output = ()>,
+) where
+    S: TransportService,
+    Connection<S>: NativeService,
+{
+    use std::os::fd::AsFd;
+    let held = connections.limits(|| true);
+    let drain = connections.drain;
+    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let wrap = Arc::new(plain::<crate::event_loop::Stream>);
+    let mut loops = futures_util::stream::FuturesUnordered::new();
+    for handle in &pool.handles {
+        let mut copies = Vec::with_capacity(sockets.len());
+        for socket in &sockets {
+            let stop = watch.clone();
+            let stopping = Box::new(move || stop.has_changed().is_err() || stop.borrow().is_some());
+            match crate::event_loop::Listener::new(socket.as_fd(), stopping) {
+                Ok(copy) => copies.push(copy),
+                Err(error) => tracing::error!(%error, "corten: could not copy a listening socket for an event loop"),
+            }
+        }
+        let listener = WorkerListener::Local(accepts(copies));
+        let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
+        let (done, ended) = tokio::sync::oneshot::channel();
+        handle.spawn(async move {
+            let cut = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch).await;
+            let _ = done.send(cut);
+        });
+        loops.push(ended);
+    }
+    let owned = if owned { sockets } else { drop(sockets); Vec::new() };
+    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
+    let stopping = async {
+        stop.await;
+        let closing = Closing { began: std::time::Instant::now().into(), drain };
+        shutdown.begin(closing);
+        closing
+    };
+    let mut cut = 0;
+    {
+        let serving = async {
+            while let Some(ended) = futures_util::StreamExt::next(&mut loops).await {
+                match ended {
+                    Ok(n) => cut += n,
+                    Err(_) => panic!("corten: an event loop's accept task ended"),
+                }
+            }
+        };
+        tokio::pin!(serving);
+        let closing = tokio::select! {
+            closing = stopping => closing,
+            () = &mut serving => unreachable!("loops drain only after shutdown begins"),
+        };
+        let deadline = closing.until(None, false).into_std();
+        let collect_until = deadline.checked_add(Duration::from_millis(100)).unwrap_or(deadline);
+        tokio::select! {
+            biased;
+            () = serving => {}
+            () = worker_drain_timeout(collect_until, &[], std::thread::Builder::spawn) => {
+                tracing::warn!("corten: stopped waiting for the event loops to finish draining; the connection close count may be incomplete");
+            }
+        }
+    }
+    report_drain(drain, cut);
+    // Stops and joins the loops off the caller's runtime threads' async path.
+    let _ = tokio::task::spawn_blocking(move || drop(pool)).await;
+}
+
 type ThreadBody = Box<dyn FnOnce() + Send>;
 
 /// Normally independent of both the workers and the caller, whose runtime may have no time driver.
@@ -3339,6 +3494,9 @@ impl OwnConnection {
         let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
         #[cfg(test)]
         crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
+        #[cfg(target_os = "linux")]
+        crate::event_loop::spawn(task);
+        #[cfg(not(target_os = "linux"))]
         tokio::spawn(task);
     }
 

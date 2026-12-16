@@ -644,6 +644,8 @@ mod assets;
 mod bodies;
 mod cache;
 mod caller;
+#[cfg(target_os = "linux")]
+mod event_loop;
 mod forms;
 mod h1;
 mod h1_body;

@@ -1896,7 +1896,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         {
             return;
         }
-        if !(&self.io as &dyn std::any::Any).is::<crate::watch::Watched<tokio::net::TcpStream>>() {
+        if plain_tcp(&self.io as &dyn std::any::Any).is_none() {
             return;
         }
         self.probed = true;
@@ -2362,9 +2362,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// A socket with nothing queued is `Pending` only where something is unread already: with
     /// nothing unread its error is returned as it is, as the close goes no further either way.
     fn try_close_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        let io = &mut self.io as &mut dyn std::any::Any;
-        if let Some(tcp) = io.downcast_mut::<crate::watch::Watched<tokio::net::TcpStream>>() {
-            return match socket2::SockRef::from(&tcp.io).recv(&mut [std::mem::MaybeUninit::uninit()]) {
+        if let Some(tcp) = plain_tcp(&self.io as &dyn std::any::Any) {
+            return match tcp.recv(&mut [std::mem::MaybeUninit::uninit()]) {
                 Err(error) if !self.inbox.is_empty() && error.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
                 read => Poll::Ready(read),
             };
@@ -2426,8 +2425,19 @@ fn poll_reset<I: 'static>(
 /// The error a reset left on a plain TCP socket (`SO_ERROR`). Linux keeps it there for a socket
 /// that has read its peer's FIN, whose reads go on returning EOF, as it does for any other.
 fn reset_of<I: 'static>(io: &I) -> Option<io::Error> {
-    let tcp = (io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net::TcpStream>>()?;
-    tcp.io.take_error().unwrap_or_else(Some)
+    plain_tcp(io as &dyn std::any::Any)?.take_error().unwrap_or_else(Some)
+}
+
+/// The socket of a plain TCP connection (Tokio's, or an event loop's), as `socket2` reads it.
+fn plain_tcp(io: &dyn std::any::Any) -> Option<socket2::SockRef<'_>> {
+    if let Some(tcp) = io.downcast_ref::<crate::watch::Watched<tokio::net::TcpStream>>() {
+        return Some(socket2::SockRef::from(&tcp.io));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(tcp) = io.downcast_ref::<crate::watch::Watched<crate::event_loop::Stream>>() {
+        return Some(tcp.io.sock());
+    }
+    None
 }
 
 /// Whether the runtime this is called on has a clock (a time driver). On one built without it

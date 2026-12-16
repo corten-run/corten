@@ -60,7 +60,7 @@ pub(crate) async fn accept_tcp(
     }
 }
 
-async fn retry_tcp_accept(error: io::Error, stopping: impl FnOnce() -> bool) {
+pub(crate) async fn retry_tcp_accept(error: io::Error, stopping: impl FnOnce() -> bool) {
     if stopping() {
         // `serve` notified the worker before stopping its socket. Let that notification end
         // the accept loop, even if it arrived after the worker's first stop poll.
@@ -97,5 +97,5 @@ async fn failed(error: io::Error) {
         return;
     }
     tracing::error!("corten: accepting a connection failed, trying again in a second: {error}");
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    crate::time::sleep(Duration::from_secs(1)).await;
 }

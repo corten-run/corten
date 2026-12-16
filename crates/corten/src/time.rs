@@ -390,6 +390,26 @@ pub(crate) fn start_worker() {
     worker::start();
 }
 
+/// Marks the calling thread as an event loop's ([`crate::event_loop`]) and starts its queue of
+/// waits, which the loop ends itself: it sets no timer of its own.
+#[cfg(target_os = "linux")]
+pub(crate) fn on_loop_thread() {
+    worker::start_loop();
+}
+
+/// Ends this loop's waits that are due by `now`.
+#[cfg(target_os = "linux")]
+pub(crate) fn loop_fire(now: std::time::Instant) {
+    worker::loop_fire(now);
+}
+
+/// When this loop's wait for events is to end for its next wait, if one is queued: no sooner than
+/// `GRAIN` from `now`, on the next `STEP`.
+#[cfg(target_os = "linux")]
+pub(crate) fn loop_next(now: std::time::Instant) -> Option<std::time::Instant> {
+    worker::loop_next(now)
+}
+
 /// When this thread's worker timer is set to go off.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn armed_here() -> Option<std::time::Instant> {
@@ -521,6 +541,37 @@ mod worker {
         ON_WORKER.set(true);
     }
 
+    /// An event loop's thread: its queue starts now, with no timer.
+    pub(super) fn start_loop() {
+        ON_WORKER.set(true);
+        QUEUE.with(|queue| *queue.borrow_mut() = Some(Queue::start_loop()));
+    }
+
+    pub(super) fn loop_fire(now: Instant) {
+        let mut wakers = Vec::new();
+        let _ = QUEUE.try_with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut() {
+                let Some(queue) = slot.as_mut() else { return };
+                if ANY_AWAY.load(Relaxed) {
+                    queue.let_go_of_away();
+                }
+                queue.fire(now, &mut wakers);
+            }
+        });
+        wakers.into_iter().for_each(Waker::wake);
+    }
+
+    pub(super) fn loop_next(now: Instant) -> Option<Instant> {
+        QUEUE
+            .try_with(|slot| {
+                let slot = slot.try_borrow().ok()?;
+                let queue = slot.as_ref()?;
+                queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)))
+            })
+            .ok()
+            .flatten()
+    }
+
     /// Starts this worker's queue now, in its runtime, rather than at its first wait.
     pub(super) fn start() {
         if !ON_WORKER.get() {
@@ -599,7 +650,8 @@ mod worker {
         heap: Vec<(Instant, u32)>,
         places: Vec<Place>,
         free: Vec<u32>,
-        timer: Arc<AsyncFd<OwnedFd>>,
+        /// `None` on an event loop, whose wait for events ends at the next wait itself.
+        timer: Option<Arc<AsyncFd<OwnedFd>>>,
         /// When the timer is set to go off, `None` when it is not set.
         armed: Option<Instant>,
         /// The steps' start, read once from `START`.
@@ -749,11 +801,26 @@ mod worker {
                 heap: Vec::new(),
                 places: Vec::new(),
                 free: Vec::new(),
-                timer,
+                timer: Some(timer),
                 armed: None,
                 start: *START.get_or_init(Instant::now),
                 failed: false,
             })
+        }
+
+        fn start_loop() -> Queue {
+            let id = QUEUES.fetch_add(1, Relaxed);
+            away().running.push(id);
+            Queue {
+                id,
+                heap: Vec::new(),
+                places: Vec::new(),
+                free: Vec::new(),
+                timer: None,
+                armed: None,
+                start: *START.get_or_init(Instant::now),
+                failed: false,
+            }
         }
 
         fn insert(&mut self, deadline: Instant, waker: Waker) -> Key {
@@ -857,8 +924,13 @@ mod worker {
                 self.armed = at;
                 return;
             }
+            let Some(timer) = &self.timer else {
+                // An event loop's: its wait for events ends at the next wait.
+                self.armed = at;
+                return;
+            };
             let after = at.map_or(Duration::ZERO, |at| at.saturating_duration_since(now).max(Duration::from_nanos(1)));
-            match set(self.timer.get_ref(), after) {
+            match set(timer.get_ref(), after) {
                 Ok(()) => {
                     self.armed = at;
                     #[cfg(test)]
