@@ -52,7 +52,7 @@ test("the shuffled classes pin their own K and a seed a pad; the old class names
     assert.equal(r.linkSeeds, undefined);
     assert.ok(!declaration(r).join("\n").includes("link order"));
   }
-  for (const [kind, K] of Object.entries({ "ordinary-shuffled": 51, "pipeline-shuffled": 60, "delay-shuffled": 78 })) {
+  for (const [kind, K] of Object.entries({ "ordinary-shuffled": 53, "pipeline-shuffled": 62, "delay-shuffled": 82 })) {
     const p = fixed(kind);
     assert.deepEqual(problems(p), []);
     const r = resolve(p, "gated", "plain"), seeds = new Map(r.linkSeeds);
@@ -120,18 +120,18 @@ const MAP = [row(0x1000, 0x400, 64, ".text"), row(0x1000, 0x40, 16, "        /us
   row(0x1040, 0x100, 16, "        /t/out/x.o:(.text.fill)"), row(0x1040, 0, 1, "                fill"), row(0x3000, 0x40, 8, ".data")].join("\n") + "\n";
 const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
 let made = 0;
-function results(touch = () => {}) {
+function results(touch = () => {}, plan = fixed("ordinary-shuffled")) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), "fn main() {}\n");
-  writeFileSync(join(dir, "plan.json"), JSON.stringify(fixed("ordinary-shuffled"), null, 1));
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(plan, null, 1));
   const env = { ...process.env };
   delete env.DRYRUN;
   const ran = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work], { encoding: "utf8", env });
   assert.equal(ran.status, 0, ran.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), seeds = new Map(r.linkSeeds);
   const put = (f, text) => { mkdirSync(dirname(join(res, f)), { recursive: true }); writeFileSync(join(res, f), text); };
-  for (const f of ["plan.json", "resolved.json", "schedule.txt", "request.lua", "inputs.sha256", "link-seeds.txt", "headers.txt", "mask.json"]) put(join("plan", f), readFileSync(join(work, "plan", f)));
+  for (const f of ["plan.json", "resolved.json", "schedule.txt", "request.lua", "inputs.sha256", ...(r.linkOrder ? ["link-seeds.txt"] : []), "headers.txt", "mask.json"]) put(join("plan", f), readFileSync(join(work, "plan", f)));
   put(join("probe", "src", "main.rs"), "fn main() {}\n");
   put("run-id", `${RUN}\n`);
   put("schedule.txt", readFileSync(join(work, "plan", "schedule.txt")));
@@ -142,8 +142,8 @@ function results(touch = () => {}) {
   put(join("verify", "verdicts.txt"), [...used].map((b) => `${b} as ${b.replace(/-p\d+$/, "")}: answers: same; body 6077 bytes as received\n`).join(""));
   for (const side of r.sides) { put(join("maps", `${side}.map.gz`), gzipSync(MAP)); put(`record-${side}.json`, JSON.stringify(record(readMap(MAP))) + "\n"); }
   const pad = (b) => Number(b.replace(/^.*-p/, ""));
-  for (const b of used) put(join("layout", `${b}.txt`), `functions in both: 2\nJSON ${JSON.stringify({ ok: true, pad: pad(b), second: false, shuffle: seeds.get(pad(b)) })}\n`);
-  put("link-orders.txt", [...used].map((b) => `${b} ${seeds.get(pad(b))}\n`).join(""));
+  for (const b of used) put(join("layout", `${b}.txt`), `functions in both: 2\nJSON ${JSON.stringify({ ok: true, pad: pad(b), second: false, ...(r.linkOrder && { shuffle: seeds.get(pad(b)) }) })}\n`);
+  if (r.linkOrder) put("link-orders.txt", [...used].map((b) => `${b} ${seeds.get(pad(b))}\n`).join(""));
   const t = (n) => new Date(Date.UTC(2026, 11, 16, 12, 0, 0) + 1000 * n).toISOString().replace(/\.\d+Z$/, "Z");
   for (const s of r.schedule) {
     const [A, B] = sides(s.comparison, s.i, r.P, r.Q), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = s.comparison === "aa-plain" ? ((s.i % 7) - 3) / 1000 : 0.005;
@@ -162,7 +162,7 @@ test("the report reads a shuffled run's link order and refuses a placement witho
   const replay = (dir) => report(dir, { legacy: true });
   const ok = replay(results());
   assert.equal(ok.exit, 0, JSON.stringify(ok.json.refused));
-  assert.deepEqual([ok.json.K, ok.json.gated.fixedK, ok.json.gated.reading, ok.json.linkOrder.order], [51, "ordinary-shuffled", "pass", "shuffled"]);
+  assert.deepEqual([ok.json.K, ok.json.gated.fixedK, ok.json.gated.reading, ok.json.linkOrder.order], [53, "ordinary-shuffled", "pass", "shuffled"]);
   assert.match(ok.md, /Link order: shuffled\. Each placement is its pad and a link order/);
   assert.match(ok.md, /every placement passed the shuffled order's check/);
   assert.doesNotMatch(ok.md, /every function moved by exactly its pad/);
@@ -171,4 +171,33 @@ test("the report reads a shuffled run's link order and refuses a placement witho
   refused((res) => rmSync(join(res, "link-orders.txt")), "no link-orders.txt");
   refused((res, put, r) => { const b = `head-p${r.P[1]}`; put(join("layout", `${b}.txt`), `JSON ${JSON.stringify({ ok: true, pad: r.P[1], second: false })}\n`); }, "no passing layout check for a pad");
   refused((res, put, r) => { const j = JSON.parse(readFileSync(join(res, "plan", "resolved.json"), "utf8")); j.linkSeeds[0][1] += 1; put(join("plan", "resolved.json"), JSON.stringify(j)); }, "resolved.json's linkSeeds is not what plan.mjs gives");
+});
+
+test("a plan 2 reads a class with pads alone only where a side has code aligned beyond 16 bytes; a plan 1 keeps its class", () => {
+  const v = (n, K) => { const p = fixed(K); p.plan = n; return p; };
+  for (const n of [0, 3, "2"]) has(problems(v(n, "ordinary")), '"plan": 2 is missing');
+  for (const kind of ["ordinary", "pipeline", "delay"]) {
+    assert.deepEqual(problems(v(2, kind)), []);
+    const r = resolve(v(2, kind), "gated", "plain");
+    assert.deepEqual([r.padsAlone, r.linkOrder], [true, undefined]);
+    assert.match(declaration(r).join("\n"), new RegExp(`link order: pads alone, .* ${kind}-shuffled reads such a workload`));
+    assert.equal(resolve(v(1, kind), "gated", "plain").padsAlone, undefined);
+    assert.equal(resolve(v(2, `${kind}-shuffled`), "gated", "plain").padsAlone, undefined);
+  }
+  // Brotli has no shuffled class, so a plan 2 reads it with pads alone, as a plan 1 does.
+  assert.equal(resolve(v(2, "brotli"), "gated", "plain").padsAlone, undefined);
+  // Neither side of the made-up run has code aligned beyond 16 bytes.
+  const replay = (dir) => report(dir, { legacy: true });
+  has(replay(results(undefined, v(2, "ordinary"))).json.refused ?? [], "reads ordinary with pads alone");
+  has(replay(results((res, put) => {
+    const j = JSON.parse(readFileSync(join(res, "plan", "resolved.json"), "utf8"));
+    delete j.padsAlone;
+    put(join("plan", "resolved.json"), JSON.stringify(j));
+  }, v(2, "ordinary"))).json.refused ?? [], "resolved.json's padsAlone is not what plan.mjs gives");
+  // A plan 1 still reads ordinary; --legacy prints the page main's legacy reader printed, so the
+  // pads-alone line is report.test.mjs's to check on a sealed-v2 run.
+  const old = replay(results(undefined, v(1, "ordinary")));
+  assert.equal(old.exit, 0, JSON.stringify(old.json.refused));
+  assert.doesNotMatch(old.md, /Link order/);
+  assert.equal(old.json.linkOrder, undefined);
 });

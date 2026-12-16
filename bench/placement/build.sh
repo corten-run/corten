@@ -43,16 +43,19 @@
 # and the pad, the pad first, every function at its unpadded address modulo 16 (or its input
 # section's alignment in the side's map, when that is less) and at most half of
 # the neighbours still in order (layout.mjs --shuffled), each placement's seed in
-# bin/link-orders.txt. A side with a section of .text aligned beyond 16 bytes stops the build
-# before any placement is linked: the second pad is laid last by its place on the link line, which
-# a shuffle does not keep, so this kit lays no shuffled link with a second pad.
-# A refusal (3 or 5) ends with a line "REFUSED: ..." in bin/refused.txt and exit 3: that side
-# does not pass and shows no win, and nothing is turned. 3 refuses before any placement is linked;
+# bin/link-orders.txt. A side with a section of .text aligned beyond 16 bytes is refused before
+# any placement is linked: the second pad is laid last by its place on the link line, which a
+# shuffle does not keep, so this kit lays no shuffled link with a second pad. A plan 2's class of
+# pads alone (plan.mjs's PADS_ALONE) stops the build before any placement is linked when neither
+# side has such a section: the plan should have declared the shuffled class.
+# A refusal (3, 5 or a shuffled side with code aligned beyond 16 bytes) ends with a line
+# "REFUSED: ..." in bin/refused.txt and exit 3: that side does not pass and shows no win, and
+# nothing is turned. 3 and the shuffled refusal come before any placement is linked;
 # 5 can only be seen as the placements are linked. Writes bin/, maps/, pads/, capture/,
 # build-<side>.log and build-<side>.env under the work directory, and ends with BUILD-DONE.
 set -eu
 [ $# -eq 1 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: build.sh <work dir>   (after plan.mjs wrote <work dir>/plan/)" >&2; exit 2; }
-unset PADS_HEAD LINK_SEEDS
+unset PADS_HEAD LINK_SEEDS PADS_ALONE
 . "$1/plan/resolved.sh"
 B=$WORK/bin; M=$WORK/maps
 fail() { echo "build: $*" >&2; exit 1; }
@@ -160,7 +163,8 @@ for s in $SIDES; do
     echo "$s: $n input sections of .text aligned beyond 16 bytes"
     [ "$n" = 0 ] || SECOND=1
 done
-[ -z "${LINK_SEEDS:-}" ] || [ "$SECOND" = 0 ] || fail "a side has an input section of .text aligned beyond 16 bytes, and this kit lays no shuffled link with a second pad: read this workload with a class of pads alone"
+[ -z "${LINK_SEEDS:-}" ] || [ "$SECOND" = 0 ] || refused "a side has an input section of .text aligned beyond 16 bytes, and this kit lays no shuffled link with a second pad: read this workload with a class of pads alone"
+[ -z "${PADS_ALONE:-}" ] || [ "$SECOND" = 1 ] || fail "neither side has an input section of .text aligned beyond 16 bytes, and a plan 2 reads a class of pads alone only where one does: declare the shuffled class"
 [ -z "${LINK_SEEDS:-}" ] || { echo "link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)"; : >"$B/link-orders.txt"; }
 [ "$SECOND" = 0 ] || { echo "a second pad in every placement of every side (the fifth point)"; : >"$B/second-pads.txt"; }
 started=$(date +%s)

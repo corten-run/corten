@@ -5,7 +5,8 @@
 //   node plan.mjs <plan.json> <pilot|gated> <workload> <work dir> [--sized-from <results dir>]
 //       also writes <work dir>/plan/ for build.sh, verify.sh, run.sh and report.mjs
 // README.md lists the plan's fields; one it does not list is refused. A new PR workload's K names
-// a fixed class. A legacy or standing workload's K can instead be "pilot",
+// a fixed class, in a new plan ("plan": 2) its shuffled class unless a side has code aligned
+// beyond 16 bytes (PLAN_VERSIONS). A legacy or standing workload's K can instead be "pilot",
 // the smallest K at which the sizing check passes from that workload's pilot under this same plan
 // file and the same files it names by path, whose results --sized-from names
 // (docs/design.md#choice-placement-runs, "How many placements"); or a number, with the plan's
@@ -41,8 +42,17 @@ export const EVENTS = "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u"
 export const K_MIN = 5, K_MAX = 254;
 // docs/design.md#choice-placement-runs. These class names pin K for replay; add a new name to change a size.
 // A name ending in "-shuffled" also links each placement in a shuffled order (links.mjs).
-export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80, "ordinary-shuffled": 51, "pipeline-shuffled": 60, "delay-shuffled": 78 });
+export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80, "ordinary-shuffled": 53, "pipeline-shuffled": 62, "delay-shuffled": 82 });
 const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, k);
+/**
+ * The plan versions this kit reads. A plan 2 reads a class that has a shuffled one with pads alone
+ * only where a side has code aligned beyond 16 bytes (build.sh and report.mjs refuse it otherwise,
+ * from record-<side>.json); a plan 1, declared before the shuffled classes, keeps the class it
+ * declared.
+ */
+export const PLAN_VERSIONS = Object.freeze([1, 2]);
+/** Whether a plan's workload is read with pads alone where a shuffled class exists for it. */
+export const padsAloneClass = (plan, k) => plan.plan >= 2 && fixedClass(k) && !shuffled(k) && fixedClass(`${k}-shuffled`);
 /** The thresholds a plan can declare for a workload: its margin and a smallest worthwhile reduction. */
 export const THRESHOLDS = ["margin", "reduction"];
 
@@ -64,7 +74,7 @@ const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.
 /** Why a plan is not usable, or [] when it is. */
 export function problems(plan, { historical = false } = {}) {
   const why = [], bad = (x) => why.push(x);
-  if (plan?.plan !== 1) return ['"plan": 1 is missing: not a plan this kit reads'];
+  if (!PLAN_VERSIONS.includes(plan?.plan)) return ['"plan": 2 is missing: not a plan this kit reads (a plan declared before the shuffled classes is "plan": 1)'];
   why.push(...unknown(plan, "plan", "the plan"), ...unknown(plan.probe, "probe", "probe"), ...unknown(plan.host, "host", "host"), ...unknown(plan.host?.cpus, "host.cpus", "host.cpus"), ...unknown(plan.load, "load", "load"), ...unknown(plan.pilot, "pilot", "pilot"));
   if (!/^[a-z0-9-]+$/.test(plan.name ?? "")) bad("name: lowercase letters, digits and hyphens");
   for (const side of ["base", "head"]) if (!/^[0-9a-f]{40}$/.test(plan[side] ?? "")) bad(`${side}: a full commit id. A plan that does not name the commits it reads, the change's base and head, is not declared (CONTRIBUTING.md, Pull requests, item 2)`);
@@ -163,6 +173,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
     ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
     ...(fixed && shuffled(declared) && { linkOrder: "shuffled", linkSeeds: linkSeeds(w.seed, P, Q) }),
+    ...(padsAloneClass(plan, declared) && { padsAlone: true }),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -188,6 +199,7 @@ export function declaration(r) {
     `${2 * r.P.length} distinct sizes from ${Math.min(...r.P, ...r.Q)} to ${Math.max(...r.P, ...r.Q)} bytes; p by 64-byte-line phase (0, 16, 32, 48): ${c.P.line.join(", ")}, by quarter of a page: ${c.P.pageQuarters.join(", ")}; q: ${c.Q.line.join(", ")} and ${c.Q.pageQuarters.join(", ")}`,
     `the pairs: ${c.linePairCombos} ordered combinations of the line phases of p and q; q - p mod 4096 takes ${c.distinctDiffs} distinct values, ${c.diffQuarters.join(", ")} by quarter of a page (${r.balancedPhase ? "one per quarter per block" : `at least ${Math.floor(r.K / 8)} asked in each`})`,
     ...(r.linkOrder ? [`link order: shuffled; each placement's link is LLD's order for --shuffle-sections=${SHUFFLE_GLOB}=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed ${r.seed} and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 ${seedsText(r.linkSeeds).sha256}`] : []),
+    ...(r.padsAlone ? [`link order: pads alone, which a plan 2 reads only where a side has an input section of .text aligned beyond 16 bytes; build.sh and report.mjs refuse it where neither side has one, and ${r.fixedK}-shuffled reads such a workload`] : []),
     ...(r.phaseFrom ? [`ordinary pilot record SHA-256: ${r.phaseFrom}`] : []),
   ];
 }
@@ -363,6 +375,8 @@ async function main(argv) {
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),
     // build.sh links pad n in LLD's shuffled order for its seed: "n:seed ...".
     ...(r.linkOrder ? { LINK_SEEDS: r.linkSeeds.map(([n, s]) => `${n}:${s}`).join(" ") } : {}),
+    // build.sh refuses a plan 2's class of pads alone where neither side has code aligned beyond 16 bytes.
+    ...(r.padsAlone ? { PADS_ALONE: 1 } : {}),
     ...(admitted ? { PHASE_MODEL: admitted.cpuModel, PHASE_SHA: createHash("sha256").update(readFileSync(join(out, "resolved.json"))).digest("hex") } : {}),
   };
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));

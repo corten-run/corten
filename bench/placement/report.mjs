@@ -11,6 +11,8 @@
 //   - a probe, request script or expected answer in the results that is not, file for file, what
 //     plan.mjs listed when it resolved the plan (plan.mjs's inputs);
 //   - a K checked from an A/A read on another CPU model than this run's host;
+//   - a plan 2 that reads a class with pads alone where neither side's record has a section of
+//     .text aligned beyond 16 bytes (its shuffled class reads such a workload);
 //   - a side without its unpadded link's map or its record from that map, a record that is not
 //     what the map gives, or a map that shows the side has no reading across placements;
 //   - a binary a comparison reads that was not verified against its side's unpadded binary, has
@@ -272,7 +274,7 @@ export function read(dir, { legacy = false } = {}) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry", "linkOrder", "linkSeeds"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry", "linkOrder", "linkSeeds", "padsAlone"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (r.workerCpus && !markedAnswers) refused.push("two workers require sealed placement counts");
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
   const retry = saved.retryAdmission;
@@ -318,6 +320,8 @@ export function read(dir, { legacy = false } = {}) {
     for (const why of refusals(map)) refused.push(`${side} has no reading across placements: ${why}`);
   }
   const second = Object.values(records).some((x) => x.aligned.length > 0);
+  // A plan 2 reads a class of pads alone only for a side with code aligned beyond 16 bytes.
+  if (r.padsAlone && Object.keys(records).length === r.sides.length && !second) refused.push(`plan.json is a plan 2 and reads ${r.fixedK} with pads alone, which it may only where a side has an input section of .text aligned beyond 16 bytes, and neither side's record has one: ${r.fixedK}-shuffled reads this workload`);
   const secondPads = new Map();
   if (second) {
     if (!existsSync(join(dir, "second-pads.txt"))) refused.push("a side has a section aligned beyond 16 bytes and the results have no second-pads.txt");
@@ -553,6 +557,8 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   if (dry) out.push(dryWarning, "");
   out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
   if (run.linkOrder) out.push(`Link order: shuffled. Each placement is its pad and a link order, LLD's order of the link's .text.* input sections for its pad's link seed, after the pad. Base and head with one pad share its seed; the A/A's two sides never do (plan/link-seeds.txt, SHA-256 ${seedsText(run.linkSeeds).sha256}, and link-orders.txt).`, "");
+  // --legacy keeps the page main's legacy reader printed, byte for byte (report.test.mjs).
+  else if (run.fixedK && legacy !== true) out.push(`Link order: pads alone. Each placement is its side's link with its pad first${run.second ? " and a second pad" : ""}, every function's neighbours as in the unpadded link${run.padsAlone ? `; a plan 2 reads ${run.fixedK} this way only because a side has code aligned beyond 16 bytes` : run.fixedK && PR_PLACEMENTS[`${run.fixedK}-shuffled`] ? `; a plan 1, declared before ${run.fixedK}-shuffled, keeps the class it declared` : ""}.`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
   if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
@@ -566,6 +572,7 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (run.linkOrder) json.linkOrder = { order: run.linkOrder, seeds: seedsText(run.linkSeeds).sha256 };
+  if (run.padsAlone) json.linkOrder = { order: "pads alone" };
   if (balancedPhase) {
     json.balancedPhase = true;
     if (admission && !dry) {
