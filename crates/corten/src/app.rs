@@ -2110,17 +2110,23 @@ impl<M: Middleware> App<M> {
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
-            // production page loads it. With the two runtime modules it imports, so it reads
-            // `data-on` and finds a form field as the runtime does. Its import of `corten` is the
-            // runtime's URL, as a page has no import map, so it shares the page's runtime.
-            static DEV_JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            let dev_js = DEV_JS.get_or_init(|| {
-                crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| crate::runtime_path().to_string()))
+            // production page loads it. With the three runtime modules it imports, so it reads
+            // `data-on`, finds a form field and knows the marks only the whole runtime acts on as the
+            // runtime does. Its import of `corten` is the
+            // runtime's URL, as a page has no import map, so it shares the page's runtime; the
+            // handlers runtime loads the same checks linked to it.
+            static DEV_JS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+            let [dev_js, handlers_dev_js] = DEV_JS.get_or_init(|| {
+                let linked =
+                    |runtime: &str| crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| runtime.to_string()));
+                [linked(crate::runtime_url()), linked(crate::handlers_path())]
             });
             for (path, source) in [
                 ("/corten/dev.js", dev_js.as_str()),
+                ("/corten/handlers-dev.js", handlers_dev_js.as_str()),
                 ("/corten/on.js", crate::DEV_ON_JS),
                 ("/corten/field.js", crate::DEV_FIELD_JS),
+                ("/corten/marks.js", crate::DEV_MARKS_JS),
             ] {
                 routes = routes.route(
                     path,

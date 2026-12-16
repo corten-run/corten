@@ -190,6 +190,165 @@ fn kept_method_cost() {
     });
 }
 
+/// A static directory with script modules and a stylesheet, for [`asset_url_cost`]: `app.js`,
+/// a module written again and again, and [`DISTINCT`], each written once.
+struct Modules;
+
+impl corten::assets::Embed for Modules {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "router_cost::Modules";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[
+        ("app.js", b"import { subscribe } from \"corten\";\nexport const s = subscribe;\n"),
+        ("style.css", b"p { margin: 0 }\n"),
+        ("m00.js", b"export const n = 0;\n"),
+        ("m01.js", b"export const n = 1;\n"),
+        ("m02.js", b"export const n = 2;\n"),
+        ("m03.js", b"export const n = 3;\n"),
+        ("m04.js", b"export const n = 4;\n"),
+        ("m05.js", b"export const n = 5;\n"),
+        ("m06.js", b"export const n = 6;\n"),
+        ("m07.js", b"export const n = 7;\n"),
+        ("m08.js", b"export const n = 8;\n"),
+        ("m09.js", b"export const n = 9;\n"),
+        ("m10.js", b"export const n = 10;\n"),
+        ("m11.js", b"export const n = 11;\n"),
+        ("m12.js", b"export const n = 12;\n"),
+        ("m13.js", b"export const n = 13;\n"),
+        ("m14.js", b"export const n = 14;\n"),
+        ("m15.js", b"export const n = 15;\n"),
+    ];
+}
+
+const fn file(path: &'static str) -> corten::assets::Asset {
+    corten::assets::Asset::__embedded(&<Modules as corten::assets::Embed>::OWNER, path)
+}
+
+const APP_JS: corten::assets::Asset = file("app.js");
+const STYLE_CSS: corten::assets::Asset = file("style.css");
+/// Sixteen script modules, each a page's first URL of it.
+const DISTINCT: [corten::assets::Asset; 16] = [
+    file("m00.js"),
+    file("m01.js"),
+    file("m02.js"),
+    file("m03.js"),
+    file("m04.js"),
+    file("m05.js"),
+    file("m06.js"),
+    file("m07.js"),
+    file("m08.js"),
+    file("m09.js"),
+    file("m10.js"),
+    file("m11.js"),
+    file("m12.js"),
+    file("m13.js"),
+    file("m14.js"),
+    file("m15.js"),
+];
+
+/// `count` file URLs, as a page that lists many files writes them: one file's again and again, or
+/// with `distinct` the first `count` of [`DISTINCT`], each once. Both URLs are made for every
+/// page, so the two ways cost the same but for the URLs they write.
+struct Urls<'a> {
+    same: corten::assets::AssetUrl<'a>,
+    distinct: [corten::assets::AssetUrl<'a>; 16],
+    count: usize,
+    spread: bool,
+}
+
+impl Render for Urls<'_> {
+    fn render(&self, out: &mut String) {
+        for i in 0..self.count {
+            let url = if self.spread { &self.distinct[i] } else { &self.same };
+            url.render(out);
+            out.push(' ');
+        }
+    }
+}
+
+#[corten::routes]
+mod listed {
+    #[route("/files", get = crate::files)]
+    pub struct Files;
+}
+
+/// `ROUTER_FILE`: `app.js` (the default), `style.css`, `distinct`, `markup-css` or `markup-js`.
+fn written() -> (String, usize) {
+    let file = std::env::var("ROUTER_FILE").unwrap_or_else(|_| "app.js".into());
+    let count: usize = std::env::var("ROUTER_URLS").ok().map(|n| n.parse().unwrap()).unwrap_or(100);
+    assert!(file != "distinct" || count <= DISTINCT.len(), "ROUTER_URLS is at most 16 with ROUTER_FILE=distinct");
+    (file, count)
+}
+
+async fn files(req: Req) -> HtmlResult {
+    let (file, count) = written();
+    if let Some(kind) = file.strip_prefix("markup-") {
+        let f = if kind == "css" { STYLE_CSS } else { APP_JS };
+        let r = &req;
+        let page = html! {
+            <html lang="en">
+                <head>
+                    <title>"Files"</title>
+                    <Corten />
+                </head>
+                <body>
+                    <main>
+                        <p>
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                            {r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "{r.asset(f)}" "
+                        </p>
+                    </main>
+                </body>
+            </html>
+        };
+        return req.page(page);
+    }
+    let same = req.asset(if file == "style.css" { STYLE_CSS } else { APP_JS });
+    let urls = Urls { same, distinct: DISTINCT.map(|file| req.asset(file)), count, spread: file == "distinct" };
+    let page = html! {
+        <html lang="en">
+            <head>
+                <title>"Files"</title>
+                <Corten />
+            </head>
+            <body>
+                <main><p>{urls}</p></main>
+            </body>
+        </html>
+    };
+    req.page(page)
+}
+
+/// A page that says `<Corten />` and writes `ROUTER_URLS` file URLs of the app's own (100 unless
+/// set; 0 for the same page without them), for what each URL costs a page that does not say
+/// `<Corten handlers />`. `ROUTER_FILE` picks them: `app.js`, a script module's URL again and again
+/// (the default); `style.css`, a stylesheet's; `distinct`, as many different modules' (at most 16),
+/// each the first of its path the page writes. Those are written by a loop of the app's own; with
+/// `markup-css` and `markup-js` the page's markup writes 16 of the stylesheet's or the module's,
+/// each made where it is written (`ROUTER_URLS` is not read). Count at 200 and 1,200 as above.
+#[test]
+#[ignore]
+fn asset_url_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").ok().map(|n| n.parse().unwrap()).unwrap_or(200);
+    let router = App::new(listed::router()).assets(Modules).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || router.clone().oneshot(Request::get("/files").body(corten::http::Body::empty()).unwrap());
+        let answer = ask().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        let (file, count) = written();
+        let ending = if file.ends_with("css") { ".css " } else { ".js " };
+        let count = if file.starts_with("markup-") { 16 } else { count };
+        assert_eq!(String::from_utf8_lossy(&body).matches(ending).count(), count);
+        for _ in 0..requests {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
+
 /// An OPTIONS request to a matched, staged GET-only route, including the default HTML error page.
 #[test]
 #[ignore]

@@ -5,7 +5,8 @@
 //   node plan.mjs <plan.json> <pilot|gated> <workload> <work dir> [--sized-from <results dir>]
 //       also writes <work dir>/plan/ for build.sh, verify.sh, run.sh and report.mjs
 // README.md lists the plan's fields; one it does not list is refused. A new PR workload's K names
-// a fixed class. A legacy or standing workload's K can instead be "pilot",
+// a fixed class, in a new plan ("plan": 2) its shuffled class unless a side has code aligned
+// beyond 16 bytes (PLAN_VERSIONS). A legacy or standing workload's K can instead be "pilot",
 // the smallest K at which the sizing check passes from that workload's pilot under this same plan
 // file and the same files it names by path, whose results --sized-from names
 // (docs/design.md#choice-placement-runs, "How many placements"); or a number, with the plan's
@@ -21,13 +22,14 @@
 // link in the probe's directory is refused, and so is a probe directory that is itself one.
 // DRYRUN=1 in the environment marks the work directory a dry run, a test of the scripts that is
 // read for nothing, with DRY_K (6) placements, DRY_R (2) pairs and DRY_TURN (1) second turns.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
 import { recordJson, regularBytes, v2Run, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
+import { linkSeeds, seedsText, SHUFFLE_GLOB, shuffled } from "./links.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
@@ -39,8 +41,44 @@ export const EVENTS = "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u"
 /** The K's pads.mjs builds lists for; fewer than 5 placements have no rank for the bound. */
 export const K_MIN = 5, K_MAX = 254;
 // docs/design.md#choice-placement-runs. These class names pin K for replay; add a new name to change a size.
-export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 });
+// A name ending in "-shuffled" also links each placement in a shuffled order (links.mjs).
+export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80, "ordinary-shuffled": 53, "pipeline-shuffled": 62, "delay-shuffled": 82 });
 const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, k);
+/**
+ * The plan versions this kit reads. A plan 2 reads a class that has a shuffled one with pads alone
+ * only where a side has code aligned beyond 16 bytes (build.sh and report.mjs refuse it otherwise,
+ * from record-<side>.json); a plan 1, declared before the shuffled classes, keeps the class it
+ * declared.
+ */
+export const PLAN_VERSIONS = Object.freeze([1, 2]);
+/**
+ * Why a plan 1 is not one this kit takes, or null. One that declares a fixed PR class on a base
+ * whose own kit already has plan 2 (its bench/placement/plan.mjs names PLAN_VERSIONS, which
+ * plan 2 brought) was written after plan 2 and is a new plan. The base's tree decides, not its
+ * history, so a shallow clone with the base fetched and a squash or rebase merge read alike. A
+ * base without that file has no kit and the plan stands; a base whose commit, tree or file git
+ * cannot read (one not fetched, or a partial clone that cannot fetch the file) is refused, since
+ * nothing then says the plan is an old one. A plan 1 of numbers or "pilot" alone, as the
+ * standing trend's, is not held to it. `replay` words the refusal for results already run, whose
+ * plan cannot change without breaking its recorded digest; `repo` is the checkout git reads.
+ */
+export function planOneProblem(plan, { replay = false, repo = here } = {}) {
+  if (plan.plan !== 1 || !plan.workloads.some((w) => fixedClass(w.K))) return null;
+  const git = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const unreadable = () => `"plan": 1 with a fixed PR class, and this checkout cannot read its base (${plan.base}), so nothing shows it was declared before plan 2: ${replay ? "fetch the plan's base commit" : 'fetch the base, or declare "plan": 2'}`;
+  if (typeof plan.base !== "string" || !/^[0-9a-f]{40}$/.test(plan.base) || git("cat-file", "-e", `${plan.base}^{commit}`).status !== 0) return unreadable();
+  const entry = git("ls-tree", "--full-tree", plan.base, "--", "bench/placement/plan.mjs");
+  if (entry.status !== 0) return unreadable();
+  const blob = entry.stdout.match(/^\d+ blob ([0-9a-f]{40,64})\t/)?.[1];
+  if (!blob) return null;
+  const kit = git("cat-file", "blob", blob);
+  if (kit.status !== 0) return unreadable();
+  return kit.stdout.includes("PLAN_VERSIONS")
+    ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) whose kit already has plan 2: ${replay ? "this kit does not read such results" : 'a new plan is "plan": 2'}`
+    : null;
+}
+/** Whether a plan's workload is read with pads alone where a shuffled class exists for it. */
+export const padsAloneClass = (plan, k) => plan.plan >= 2 && fixedClass(k) && !shuffled(k) && fixedClass(`${k}-shuffled`);
 /** The thresholds a plan can declare for a workload: its margin and a smallest worthwhile reduction. */
 export const THRESHOLDS = ["margin", "reduction"];
 
@@ -62,7 +100,7 @@ const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.
 /** Why a plan is not usable, or [] when it is. */
 export function problems(plan, { historical = false } = {}) {
   const why = [], bad = (x) => why.push(x);
-  if (plan?.plan !== 1) return ['"plan": 1 is missing: not a plan this kit reads'];
+  if (!PLAN_VERSIONS.includes(plan?.plan)) return ['"plan": 2 is missing: not a plan this kit reads (a plan declared before the shuffled classes is "plan": 1)'];
   why.push(...unknown(plan, "plan", "the plan"), ...unknown(plan.probe, "probe", "probe"), ...unknown(plan.host, "host", "host"), ...unknown(plan.host?.cpus, "host.cpus", "host.cpus"), ...unknown(plan.load, "load", "load"), ...unknown(plan.pilot, "pilot", "pilot"));
   if (!/^[a-z0-9-]+$/.test(plan.name ?? "")) bad("name: lowercase letters, digits and hyphens");
   for (const side of ["base", "head"]) if (!/^[0-9a-f]{40}$/.test(plan[side] ?? "")) bad(`${side}: a full commit id. A plan that does not name the commits it reads, the change's base and head, is not declared (CONTRIBUTING.md, Pull requests, item 2)`);
@@ -107,7 +145,8 @@ export function problems(plan, { historical = false } = {}) {
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     const fixed = fixedClass(w.K);
-    if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
+    if (plan.plan === 2 && !fixed) bad(`${at}: K: a plan 2 takes a fixed PR class; a number or "pilot" is a standing or trend plan's, which stays "plan": 1`);
+    else if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
     if (fixed && (plan.R !== 4 || l.seconds !== 3 || l.threads !== 2 || l.connections !== 64 || plan.pilot !== undefined || w.balancedPhase || w.recordsSpread)) bad(`${at}: a fixed PR class needs R = 4 and 3 s turns of wrk -t2 -c64, with no pilot, balanced blocks or standing spread`);
     if (w.retry !== undefined && (!fixed || w.retry !== true)) bad(`${at}: retry: true or absent, and only with a fixed PR class`);
     if (fixed && plan.host?.split !== true && cpuModel !== null) bad(`${at}: a fixed PR class on one host records the CPU model after assignment; use host.cpuModel: null`);
@@ -160,6 +199,8 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
     ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
+    ...(fixed && shuffled(declared) && { linkOrder: "shuffled", linkSeeds: linkSeeds(w.seed, P, Q) }),
+    ...(padsAloneClass(plan, declared) && { padsAlone: true }),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -184,6 +225,8 @@ export function declaration(r) {
     `pads q (${r.balancedPhase ? "the second side of both comparisons" : "the A/A's second side"}): ${r.Q.join(" ")}`,
     `${2 * r.P.length} distinct sizes from ${Math.min(...r.P, ...r.Q)} to ${Math.max(...r.P, ...r.Q)} bytes; p by 64-byte-line phase (0, 16, 32, 48): ${c.P.line.join(", ")}, by quarter of a page: ${c.P.pageQuarters.join(", ")}; q: ${c.Q.line.join(", ")} and ${c.Q.pageQuarters.join(", ")}`,
     `the pairs: ${c.linePairCombos} ordered combinations of the line phases of p and q; q - p mod 4096 takes ${c.distinctDiffs} distinct values, ${c.diffQuarters.join(", ")} by quarter of a page (${r.balancedPhase ? "one per quarter per block" : `at least ${Math.floor(r.K / 8)} asked in each`})`,
+    ...(r.linkOrder ? [`link order: shuffled; each placement's link is LLD's order for --shuffle-sections=${SHUFFLE_GLOB}=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed ${r.seed} and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 ${seedsText(r.linkSeeds).sha256}`] : []),
+    ...(r.padsAlone ? [`link order: pads alone, which a plan 2 reads only where a side has an input section of .text aligned beyond 16 bytes; build.sh and report.mjs refuse it where neither side has one, and ${r.fixedK}-shuffled reads such a workload`] : []),
     ...(r.phaseFrom ? [`ordinary pilot record SHA-256: ${r.phaseFrom}`] : []),
   ];
 }
@@ -266,6 +309,7 @@ async function main(argv) {
   const [file, part, workload, work] = argv;
   if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
   const bytes = readFileSync(file), plan = recordJson(file, bytes), why = problems(plan);
+  if (!why.length) why.push(...[planOneProblem(plan)].filter(Boolean));
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
   console.log(`plan ${plan.name}, sha256 ${sha}: base ${plan.base}, head ${plan.head}`);
@@ -343,6 +387,7 @@ async function main(argv) {
   writeFileSync(join(out, "mask.json"), maskBytes(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
+  if (r.linkOrder) writeFileSync(join(out, "link-seeds.txt"), seedsText(r.linkSeeds).text);
   writeFileSync(join(out, "inputs.sha256"), list.text);
   writeFileSync(join(out, "build-env.sh"), Object.entries(plan.probe.env).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(""));
   writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted, retryAdmission }, null, 1) + "\n");
@@ -356,6 +401,10 @@ async function main(argv) {
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),
+    // build.sh links pad n in LLD's shuffled order for its seed: "n:seed ...".
+    ...(r.linkOrder ? { LINK_SEEDS: r.linkSeeds.map(([n, s]) => `${n}:${s}`).join(" ") } : {}),
+    // build.sh refuses a plan 2's class of pads alone where neither side has code aligned beyond 16 bytes.
+    ...(r.padsAlone ? { PADS_ALONE: 1 } : {}),
     ...(admitted ? { PHASE_MODEL: admitted.cpuModel, PHASE_SHA: createHash("sha256").update(readFileSync(join(out, "resolved.json"))).digest("hex") } : {}),
   };
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));

@@ -248,16 +248,36 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+        # Fail on Cargo's unused dependency lints too, without adding lint keys the MSRV doesn't know.
+        env:
+          CARGO_BUILD_WARNINGS: deny
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --all-features
       # The corten test harness alone can exceed the runner's RAM with full debug info.
       # Keep file and line backtraces and bound parallel code generation in both builds.
-      - run: cargo test --workspace --all-features
+      - name: Run cargo test --workspace --all-features
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_BUILD_JOBS: "2"
+        run: |
+          cargo test --workspace --all-features
+          # Reuse the workspace build, but give only the capped retry test these brokers.
+          pg=$(docker run --rm -d -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=feeds postgres:19-alpine)
+          trap 'docker rm -f -v "$pg" ${nats:+"$nats"}' EXIT
+          echo 'max_subscriptions: 3' > "$RUNNER_TEMP/capped.conf"
+          nats=$(docker run --rm -d -v "$RUNNER_TEMP/capped.conf:/capped.conf:ro" nats:2-alpine -js -c /capped.conf)
+          ip() { docker inspect --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}' "$1"; }
+          db=$(ip "$pg")
+          broker=$(ip "$nats")
+          for i in {1..30}; do
+            docker exec "$pg" pg_isready -h "$db" -U postgres && break
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h "$db" -U postgres
+          CORTEN_TEST_DATABASE_URL="postgres://postgres:postgres@$db/feeds" CORTEN_TEST_NATS_CAPPED_URL="nats://$broker:4222" \
+            cargo test --locked --workspace --all-features --lib -- --test-threads=1 a_partial_timeout
       - run: cargo test -p corten-run --no-default-features
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -771,7 +791,7 @@ jobs:
       - name: watchlist under corten dev
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' watchlist-dev ')
         run: |
-          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18483/; do sleep 1; done'
           $PLAYWRIGHT_WITH_DOCKER node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
           docker rm -f corten-watchlist-dev

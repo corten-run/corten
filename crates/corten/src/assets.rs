@@ -115,14 +115,20 @@ pub trait Embed {
 /// `req.asset(file)` is its versioned URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Asset {
-    owner: &'static str,
+    /// The `embed!` struct's path ([`Embed::OWNER`]), by a thin reference to it, so the constant
+    /// is four words with the flag below. A release build reads it too: a PWA's file of another
+    /// directory is a startup panic in every build.
+    owner: &'static &'static str,
     path: &'static str,
+    /// Whether it is a script module, by its extension ([`is_module`]): fixed as the constant is
+    /// made, so writing the URL of any other file (a stylesheet, an image) notes nothing.
+    module: bool,
 }
 
 impl Asset {
     #[doc(hidden)]
-    pub const fn __embedded(owner: &'static str, path: &'static str) -> Self {
-        Asset { owner, path }
+    pub const fn __embedded(owner: &'static &'static str, path: &'static str) -> Self {
+        Asset { owner, path, module: is_module(path) }
     }
 
     /// Its path in the directory, `icons/192.png`.
@@ -136,39 +142,101 @@ impl Asset {
     }
 }
 
-/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`.
-#[derive(Clone, Copy, Debug)]
+/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`: the
+/// prefix and the path, whose variant is what the page learns. The prefix is a slice: a thin
+/// reference to the `String` made the URL a word smaller and each URL a page's markup writes
+/// about 4 instructions dearer (docs/design.md#choice-runtime-per-page).
+#[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
     prefix: &'a str,
-    path: &'a str,
+    path: UrlPath<'a>,
+}
+
+/// An [`AssetUrl`]'s path, and what a page that writes it learns of whether it is a script module
+/// that needs the whole runtime ([`beyond_handlers`]). Each variant holds the path alone, so the
+/// variant is a byte beside it: `req.asset` copies a file's [`Asset::module`] into it, with no
+/// branch.
+#[derive(Clone, Copy)]
+enum UrlPath<'a> {
+    /// A file that notes nothing: one named in code that is no script module ([`Asset`] says so),
+    /// one found by a name from data (`find`) that is not a module needing the whole runtime, and
+    /// one no directory serves.
+    Plain(&'a str),
+    /// A script module named in code (`req.asset(Static::APP_JS)`), not looked up: its path is
+    /// noted as the page writes it, and looked up as the page ends only when it says
+    /// `<Corten handlers />` ([`crate::page::wrote_module`]).
+    Named(&'static str),
+    /// A file found by a name from data (`find`) whose lookup already said it is a module that
+    /// needs the whole runtime.
+    Whole(&'a str),
+}
+
+impl std::fmt::Debug for AssetUrl<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssetUrl").field("prefix", &self.prefix).field("path", &self.path()).finish()
+    }
 }
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
     pub(crate) const fn unserved(path: &'a str) -> Self {
-        AssetUrl { prefix: "/", path }
+        AssetUrl { prefix: "/", path: UrlPath::Plain(path) }
     }
 
+    #[inline]
+    fn path(&self) -> &'a str {
+        match self.path {
+            UrlPath::Plain(path) | UrlPath::Named(path) | UrlPath::Whole(path) => path,
+        }
+    }
+
+    #[inline]
     fn write(&self, out: &mut String) {
+        self.note_module();
         out.push_str(self.prefix);
-        crate::view::Render::render(self.path, out);
+        crate::view::Render::render(self.path(), out);
+    }
+
+    /// A page's own module is linked to the whole runtime at this URL, so a page that writes the
+    /// URL of one that needs it, drawn or formatted, as it renders (in a component's body or its
+    /// props too) gets it. One that takes only what the handlers runtime has works beside it,
+    /// whichever loads first (docs/design.md#choice-runtime-per-page). A named file is not looked
+    /// up here: a module's path is noted, and a page that says `<Corten />` pays that note and no
+    /// lookup. A URL formatted before the page renders (in the handler) is a string by then, which
+    /// says nothing; `corten dev` warns of the module it loads beside the handlers runtime.
+    #[inline]
+    fn note_module(&self) {
+        match self.path {
+            UrlPath::Plain(_) => {}
+            UrlPath::Named(path) => crate::page::wrote_module(path),
+            UrlPath::Whole(_) => crate::page::drew_whole(crate::page::Drew::Module),
+        }
     }
 }
 
+/// Whether `path` names a script module, by its extension alone: compared byte by byte, and asked
+/// as an [`Asset`] constant is made, so a page that writes its URL does not ask it.
+#[inline]
+pub(crate) const fn is_module(path: &str) -> bool {
+    matches!(path.as_bytes(), [.., b'.', b'j', b's'] | [.., b'.', b'm', b'j', b's'])
+}
 impl std::fmt::Display for AssetUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.note_module();
         f.write_str(self.prefix)?;
-        f.write_str(self.path)
+        f.write_str(self.path())
     }
 }
 
 impl crate::view::Render for AssetUrl<'_> {
+    #[inline]
     fn render(&self, out: &mut String) {
         self.write(out)
     }
 }
 
 impl crate::view::AttrValue for AssetUrl<'_> {
+    #[inline]
     fn write_attr(&self, name: &str, out: &mut String) {
         out.push_str(name);
         out.push_str("=\"");
@@ -200,6 +268,12 @@ pub const EVENTS: &str = "events.js";
 
 /// The module of the app's view classes, `corten/views`.
 pub const VIEWS: &str = "views.js";
+
+/// The directory of every script module again, linked to the handlers runtime
+/// ([`crate::handlers_path`]) in place of the whole one, for a page that says `<Corten handlers />`
+/// (docs/design.md#choice-runtime-per-page). A module's URL names the runtime it imports, so a page
+/// that loads that runtime loads its scripts from here, and each import between them stays here.
+pub const HANDLERS_DIR: &str = "corten-handlers/";
 
 /// The start of `events.js`: one class per `#[event]`, which bubbles and carries its fields.
 const EVENT_CLASS: &str = "// The app's typed events (#[event]), generated by Corten.
@@ -267,6 +341,9 @@ struct File {
     weak_identity_tag: Option<HeaderValue>,
     #[cfg(feature = "compress-rust")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
+    /// It is a script module that needs the whole runtime ([`beyond_handlers`]), so a page that
+    /// writes its URL gets it ([`AssetUrl`]).
+    whole: bool,
 }
 
 #[cfg(feature = "compress-rust")]
@@ -289,6 +366,8 @@ impl File {
 struct ModuleTag {
     name: Box<str>,
     tag: Box<str>,
+    /// The same tags for a page that loads the handlers runtime: its modules from [`HANDLERS_DIR`].
+    handlers_tag: Box<str>,
     /// The preload tag of each module it imports, and theirs, without its own: what a page the
     /// runtime swaps in carries, since the runtime imports the module itself.
     imports: Box<[Box<str>]>,
@@ -296,6 +375,11 @@ struct ModuleTag {
     imports_events: bool,
     /// It, or a module it imports, imports the views (`corten/views`).
     imports_views: bool,
+    /// Why it needs the whole runtime, said for a warning: it, or a module it reaches by a static
+    /// or a literal dynamic import, takes from `corten` more than the handlers runtime exports
+    /// ([`crate::script::HANDLERS_EXPORTS`]), computes a module's name, or names one Corten does
+    /// not serve beside it ([`beyond_handlers`]). A page that loads it gets the whole runtime.
+    beyond_handlers: Option<Box<str>>,
 }
 
 /// A directory of static files served under a versioned prefix. Load it once, at startup.
@@ -304,6 +388,8 @@ pub struct Assets {
     version: String,
     prefix: String,
     scripts_dir: String,
+    /// `{prefix}corten-handlers/scripts/` ([`HANDLERS_DIR`]).
+    handlers_scripts_dir: String,
     files: HashMap<String, File>,
     /// Names with a module at `scripts/{name}.js`.
     scripts: std::collections::HashSet<String>,
@@ -313,10 +399,12 @@ pub struct Assets {
     /// Each script module's tag in a page's head, sorted by name: a `<script type="module">` for a
     /// registered module, else a `<link rel="modulepreload">`. Made here so a page only looks it up.
     module_tags: Box<[ModuleTag]>,
-    /// The views' module preload tag, when the app lists any `#[component(view)]`.
-    views_tag: Option<Box<str>>,
-    /// The typed events' module preload tag, when a listed script imports any `#[event]`.
-    events_tag: Option<Box<str>>,
+    /// The views' module preload tag, when the app lists any `#[component(view)]`, and the one in
+    /// [`HANDLERS_DIR`].
+    views_tag: Option<[Box<str>; 2]>,
+    /// The typed events' module preload tag, when a listed script imports any `#[event]`, and the
+    /// one in [`HANDLERS_DIR`].
+    events_tag: Option<[Box<str>; 2]>,
     /// The joined component stylesheets' URL, when any component has one.
     stylesheet: Option<String>,
     /// Each section stylesheet: the prefixes whose pages link it, its URL and the components in it.
@@ -612,8 +700,18 @@ impl Assets {
         // script a strict `script-src 'self'` refuses: the runtime at its own versioned URL, the
         // others relative to the script, as their URLs carry the version these files make. That is
         // every module served, the static directory's own (`app.js`) as well as `scripts/`.
+        // Each module that imports `corten` is served again under HANDLERS_DIR, linked to the
+        // handlers runtime. Its other links are relative, so they stay in that directory, where
+        // every other file is the same file (`serve`).
+        if let Some((url, _)) = sources.iter().find(|(url, _)| url.starts_with(HANDLERS_DIR)) {
+            return Err(clash(format!(
+                "the static directory has {url}, under {HANDLERS_DIR}, where Corten serves the scripts linked to the handlers runtime"
+            )));
+        }
+        let beyond = beyond_handlers(&sources);
+        let mut handlers = Vec::new();
         for (url, body) in sources.iter_mut() {
-            if !(url.ends_with(".js") || url.ends_with(".mjs")) {
+            if !is_module(url) {
                 continue;
             }
             let depth = url.matches('/').count();
@@ -621,15 +719,18 @@ impl Assets {
             // A module at the top (`app.js`) names its neighbours `./`: a bare `events.js` is a
             // specifier the browser refuses with no import map.
             let up = if depth == 0 { "./".to_string() } else { "../".repeat(depth) };
-            let linked = crate::script::link(text, |name| match name {
-                "corten" => Some(crate::runtime_path().to_string()),
-                "corten/views" => Some(format!("{up}{VIEWS}")),
-                "corten/events" => Some(format!("{up}{EVENTS}")),
-                _ => crate::script::IMPORTED
-                    .iter()
-                    .find(|(specifier, ..)| *specifier == name)
-                    .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
-            });
+            let link = |runtime: &str| {
+                crate::script::link(text, |name| match name {
+                    "corten" => Some(runtime.to_string()),
+                    "corten/views" => Some(format!("{up}{VIEWS}")),
+                    "corten/events" => Some(format!("{up}{EVENTS}")),
+                    _ => crate::script::IMPORTED
+                        .iter()
+                        .find(|(specifier, ..)| *specifier == name)
+                        .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
+                })
+            };
+            let linked = link(crate::runtime_url());
             // A name still in a string after linking is one the scanner did not take for an import:
             // a computed specifier, or an import it misread. The browser would refuse it, so say
             // so now; a string that only happens to read `corten` can be ignored.
@@ -640,10 +741,15 @@ impl Assets {
                     "corten: {url} still names {name:?} in a string after its imports were linked; an import that is not a string after from, import or import( is not linked and fails in the browser"
                 );
             }
+            let for_handlers = link(crate::handlers_path());
+            if for_handlers != linked {
+                handlers.push((format!("{HANDLERS_DIR}{url}"), Bytes::from(for_handlers.into_bytes())));
+            }
             if linked != text {
                 *body = linked.into_bytes().into();
             }
         }
+        sources.extend(handlers);
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         let mut files = HashMap::new();
         let mut digest = fnv::OFFSET;
@@ -688,6 +794,7 @@ impl Assets {
                     weak_identity_tag,
                     #[cfg(feature = "compress-rust")]
                     stored_tags: Default::default(),
+                    whole: beyond.contains_key(&url),
                 },
             );
         }
@@ -696,6 +803,7 @@ impl Assets {
         let stylesheet = files.contains_key(STYLESHEET).then(|| format!("{prefix}{STYLESHEET}"));
         let sections = section_files.into_iter().map(|s| Section { href: format!("{prefix}{}", s.href), ..s }).collect();
         let scripts_dir = format!("{prefix}scripts/");
+        let handlers_scripts_dir = format!("{prefix}{HANDLERS_DIR}scripts/");
         let mut module_tags: Vec<ModuleTag> = scripts
             .iter()
             .map(|name: &String| {
@@ -704,6 +812,7 @@ impl Assets {
                 } else {
                     format!(r#"<link rel="modulepreload" href="{scripts_dir}{name}.js">"#)
                 };
+                let mut handlers_tag = tag.replacen(&scripts_dir, &handlers_scripts_dir, 1);
                 // The modules it imports, and theirs, fetched with it rather than once it arrives.
                 let mut imports: Vec<Box<str>> = Vec::new();
                 let mut events = imports_events.contains(name);
@@ -716,6 +825,8 @@ impl Assets {
                             found.push(next);
                             let link = format!(r#"<link rel="modulepreload" href="{scripts_dir}{next}.js">"#);
                             tag.push_str(&link);
+                            handlers_tag
+                                .push_str(&format!(r#"<link rel="modulepreload" href="{handlers_scripts_dir}{next}.js">"#));
                             imports.push(link.into());
                             events |= imports_events.contains(next);
                             views |= imports_views.contains(next);
@@ -726,21 +837,32 @@ impl Assets {
                 ModuleTag {
                     name: name.as_str().into(),
                     tag: tag.into(),
+                    handlers_tag: handlers_tag.into(),
                     imports: imports.into(),
                     imports_events: events,
                     imports_views: views,
+                    beyond_handlers: beyond.get(&format!("scripts/{name}.js")).cloned(),
                 }
             })
             .collect();
         module_tags.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        let views_tag = files.contains_key(VIEWS).then(|| format!(r#"<link rel="modulepreload" href="{prefix}{VIEWS}">"#).into());
-        let events_tag =
-            files.contains_key(EVENTS).then(|| format!(r#"<link rel="modulepreload" href="{prefix}{EVENTS}">"#).into());
+        // Each with the same tag for a page that loads the handlers runtime.
+        let preload = |file: &str| -> Option<[Box<str>; 2]> {
+            files.contains_key(file).then(|| {
+                [
+                    format!(r#"<link rel="modulepreload" href="{prefix}{file}">"#).into(),
+                    format!(r#"<link rel="modulepreload" href="{prefix}{HANDLERS_DIR}{file}">"#).into(),
+                ]
+            })
+        };
+        let views_tag = preload(VIEWS);
+        let events_tag = preload(EVENTS);
         Ok(Assets {
             module_tags: module_tags.into(),
             views_tag,
             events_tag,
             scripts_dir,
+            handlers_scripts_dir,
             mount: mount.into(),
             version,
             prefix,
@@ -773,18 +895,27 @@ impl Assets {
     /// The URL of `file`. One of another app's directory is a bug, found in debug builds.
     pub fn asset(&self, file: Asset) -> AssetUrl<'_> {
         debug_assert!(
-            self.owner == Some(file.owner),
+            self.owner == Some(file.owner()),
             "corten: {} is a file of {}, and this app's static directory is {} (App::assets)",
             file.path,
-            file.owner,
+            file.owner(),
             self.owner.unwrap_or("none")
         );
-        AssetUrl { prefix: &self.prefix, path: file.path }
+        let path = if file.module { UrlPath::Named(file.path) } else { UrlPath::Plain(file.path) };
+        AssetUrl { prefix: &self.prefix, path }
+    }
+
+    /// Whether the file at `path` is a script module that needs the whole runtime: looked up only
+    /// for a module's path, as a page that says `<Corten handlers />` ends ([`AssetUrl`]), and only
+    /// a module is marked so ([`File::whole`]).
+    pub(crate) fn needs_whole(&self, path: &str) -> bool {
+        self.files.get(path).is_some_and(|file| file.whole)
     }
 
     /// The URL of the file at `path` (`cards/item_1.svg`), a name from data, when there is one.
     pub fn find<'a>(&'a self, path: &'a str) -> Option<AssetUrl<'a>> {
-        self.files.contains_key(path).then_some(AssetUrl { prefix: &self.prefix, path })
+        let file = self.files.get(path)?;
+        Some(AssetUrl { prefix: &self.prefix, path: if file.whole { UrlPath::Whole(path) } else { UrlPath::Plain(path) } })
     }
 
     /// The URL for `path` (relative to the directory, like `style.css`), which must be there.
@@ -830,10 +961,28 @@ impl Assets {
 
     /// The tag that loads the script module `name`, and whether it (or a module it imports)
     /// imports the typed events and the views.
+    #[cfg(any(debug_assertions, test))]
     pub(crate) fn module(&self, name: &str) -> Option<(&str, bool, bool)> {
+        self.module_for(name, crate::script::Runtime::Whole)
+    }
+
+    /// [`Assets::module`] for a page that loads `runtime`: the handlers runtime's page loads the
+    /// module linked to it, from [`HANDLERS_DIR`].
+    pub(crate) fn module_for(&self, name: &str, runtime: crate::script::Runtime) -> Option<(&str, bool, bool)> {
         let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name)).ok()?;
         let module = &self.module_tags[at];
-        Some((&module.tag, module.imports_events, module.imports_views))
+        let tag = match runtime {
+            crate::script::Runtime::Whole => &module.tag,
+            crate::script::Runtime::Handlers => &module.handlers_tag,
+        };
+        Some((tag, module.imports_events, module.imports_views))
+    }
+
+    /// Why the script module `name` needs the whole runtime (`ModuleTag::beyond_handlers`): a page
+    /// that says `<Corten handlers />` and loads it gets the whole runtime.
+    pub(crate) fn beyond_handlers(&self, name: &str) -> Option<&str> {
+        let at = self.module_tags.binary_search_by(|m| (*m.name).cmp(name)).ok()?;
+        self.module_tags[at].beyond_handlers.as_deref()
     }
 
     /// What a page the runtime swaps in carries for the script module `name`: the preload tag of
@@ -844,19 +993,27 @@ impl Assets {
         Some((&module.imports, module.imports_events, module.imports_views))
     }
 
-    /// The typed events' module preload tag, when a listed script imports any `#[event]`.
-    pub(crate) fn events_tag(&self) -> Option<&str> {
-        self.events_tag.as_deref()
+    /// The typed events' module preload tag for a page that loads `runtime`, when a listed script
+    /// imports any `#[event]`.
+    pub(crate) fn events_tag(&self, runtime: crate::script::Runtime) -> Option<&str> {
+        self.events_tag.as_ref().map(|tags| &*tags[usize::from(runtime == crate::script::Runtime::Handlers)])
     }
 
-    /// The views' module preload tag, when the app lists any `#[component(view)]`.
-    pub(crate) fn views_tag(&self) -> Option<&str> {
-        self.views_tag.as_deref()
+    /// The views' module preload tag for a page that loads `runtime`, when the app lists any
+    /// `#[component(view)]`.
+    pub(crate) fn views_tag(&self, runtime: crate::script::Runtime) -> Option<&str> {
+        self.views_tag.as_ref().map(|tags| &*tags[usize::from(runtime == crate::script::Runtime::Handlers)])
     }
 
     /// Where script modules are served from: `{prefix}scripts/`.
     pub fn scripts_dir(&self) -> &str {
         &self.scripts_dir
+    }
+
+    /// Where the script modules linked to the handlers runtime are served from:
+    /// `{prefix}corten-handlers/scripts/` ([`HANDLERS_DIR`]).
+    pub fn handlers_scripts_dir(&self) -> &str {
+        &self.handlers_scripts_dir
     }
 
     /// The URL of the typed events' module, when a listed script imports any `#[event]`.
@@ -885,9 +1042,11 @@ impl Assets {
         &self.version
     }
 
-    /// Every file's URL, for a service worker precache list.
+    /// Every file's URL, for a service worker precache list, but the scripts linked to the handlers
+    /// runtime ([`HANDLERS_DIR`]): the same scripts again, which only a page that says
+    /// `<Corten handlers />` loads, so an app without one would fetch them all at install for nothing.
     pub fn urls(&self) -> impl Iterator<Item = String> + '_ {
-        self.files.keys().map(|path| format!("{}{path}", self.prefix))
+        self.files.keys().filter(|path| !path.starts_with(HANDLERS_DIR)).map(|path| format!("{}{path}", self.prefix))
     }
 
     /// The route serving files without App's final compression pass.
@@ -944,7 +1103,10 @@ impl Assets {
         url: Url,
         delivery: Delivery,
     ) -> Response {
-        let Some(file) = self.files.get(path) else {
+        // Under HANDLERS_DIR, a file with no copy of its own (a module that imports nothing from
+        // `corten`, or any other file) is the same file, so a copy's relative URLs work from there:
+        // `new URL("./x.wasm", import.meta.url)`, a JSON or CSS import, a relative fetch.
+        let Some(file) = self.files.get(path).or_else(|| self.files.get(path.strip_prefix(HANDLERS_DIR)?)) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
         #[cfg(feature = "compress-rust")]
@@ -1230,18 +1392,32 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     *res.body_mut() = crate::http::Body::empty();
     let headers = res.headers_mut();
     headers.remove(header::CONTENT_TYPE);
-    headers.remove(header::CONTENT_LENGTH);
-    // A coding selected by compress::finish already proves that neither is present.
-    if !encoded {
-        headers.remove(header::CONTENT_ENCODING);
-        headers.remove(header::CONTENT_RANGE);
+    // Ordinary files have none of these. Check a small map once before doing up to
+    // five separate lookups. Keep the removal order for fields added by middleware.
+    if headers.keys_len() > crate::response::APP_HEADERS
+        || headers.keys().any(|name| {
+            matches!(
+                *name,
+                header::CONTENT_LENGTH
+                    | header::CONTENT_ENCODING
+                    | header::CONTENT_RANGE
+                    | header::ACCEPT_RANGES
+                    | header::TRANSFER_ENCODING
+            )
+        })
+    {
+        headers.remove(header::CONTENT_LENGTH);
+        if !encoded {
+            headers.remove(header::CONTENT_ENCODING);
+            headers.remove(header::CONTENT_RANGE);
+        }
+        headers.remove(header::ACCEPT_RANGES);
+        if refused {
+            headers.remove(header::TRANSFER_ENCODING);
+        }
     }
-    headers.remove(header::ACCEPT_RANGES);
     if refused {
-        // The refusal does not send the app's body, so it cannot use that body's transfer coding.
-        headers.remove(header::TRANSFER_ENCODING);
-        crate::cache::Cache::no_store().apply(res);
-        crate::cache::settle_refused(res);
+        crate::cache::settle_precondition_failed(res);
         res.extensions_mut().insert(crate::page::AsIs);
     }
     true
@@ -1288,10 +1464,27 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
     // Range describes representation bytes, not bytes already transfer-coded by middleware.
     // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || crate::http::transfer_coded(headers)
-    {
+    // Look for all four names together on an ordinary response. Middleware can
+    // supply a length or a bare chunked coding; remove those only on the paths below.
+    let mut length = false;
+    let mut transfer = false;
+    if headers.keys_len() <= crate::response::APP_HEADERS {
+        for name in headers.keys() {
+            match *name {
+                header::CONTENT_ENCODING | header::CONTENT_RANGE => return false,
+                header::CONTENT_LENGTH => length = true,
+                header::TRANSFER_ENCODING => transfer = true,
+                _ => {}
+            }
+        }
+    } else {
+        if headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE) {
+            return false;
+        }
+        length = true;
+        transfer = true;
+    }
+    if transfer && crate::http::transfer_coded(headers) {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };
@@ -1309,7 +1502,9 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
                 *body = crate::http::Body::from(bytes);
             }
             let headers = res.headers_mut();
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.insert(header::CONTENT_RANGE, at);
         }
         Err(()) => {
@@ -1317,9 +1512,13 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             *res.body_mut() = crate::http::Body::empty();
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_TYPE);
-            headers.remove(header::CONTENT_LENGTH);
+            if length {
+                headers.remove(header::CONTENT_LENGTH);
+            }
             headers.remove(header::ETAG);
-            headers.remove(header::TRANSFER_ENCODING);
+            if transfer {
+                headers.remove(header::TRANSFER_ENCODING);
+            }
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
@@ -1770,6 +1969,99 @@ pub(crate) fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// For each module served (`.js` or `.mjs`), why it needs the whole runtime, if it does: it, or a
+/// module it reaches by a static import or a literal `import(..)`, takes from `corten` a name the
+/// handlers runtime does not export (or all of it: a namespace, a default or a dynamic import),
+/// has an `import(..)` whose name it computes, or names a module Corten does not serve beside it
+/// (another site, an absolute path, a bare name, a query). What cannot be followed counts as
+/// needing it, so a page never loads a script its runtime lacks names for.
+///
+/// Every module served is one a page may load (a `scripts/{name}.js` its handlers call, or one of
+/// the directory's own it links with `req.asset`), so each is read once, and the answer is carried
+/// back along the imports in one pass from the modules with a reason of their own: linear in the
+/// modules and their imports.
+fn beyond_handlers(sources: &[(String, Bytes)]) -> HashMap<String, Box<str>> {
+    let served: std::collections::HashSet<&str> = sources.iter().map(|(url, _)| url.as_str()).collect();
+    // Each module with a reason of its own, and the modules that import each module.
+    let mut own: Vec<(&str, String)> = Vec::new();
+    let mut importers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (url, body) in sources.iter().filter(|(url, _)| is_module(url)) {
+        let Ok(text) = std::str::from_utf8(body) else {
+            own.push((url, "is not UTF-8, so Corten cannot read its imports".into()));
+            continue;
+        };
+        let imports = crate::script::imports_of(text);
+        let mut reason =
+            imports.from_corten.iter().find(|name| !crate::script::HANDLERS_EXPORTS.contains(name)).map(|name| match *name {
+                "*" => "imports all of corten (a namespace, a default or a dynamic import)".to_string(),
+                name => format!("imports {name} from corten"),
+            });
+        if imports.computed && reason.is_none() {
+            reason = Some("imports a module by a name it computes".into());
+        }
+        for spec in imports.modules {
+            match resolve(url, spec).as_deref().and_then(|to| served.get(to).copied()) {
+                Some(to) => importers.entry(to).or_default().push(url),
+                // One of Corten's modules the app does not serve is a startup error of its own.
+                None if spec.starts_with("corten/") => {}
+                None if reason.is_none() => reason = Some(format!("imports {spec}, which Corten does not serve beside it")),
+                None => {}
+            }
+        }
+        if let Some(reason) = reason {
+            own.push((url, reason));
+        }
+    }
+    // Back along the imports: a module that imports one that needs the whole runtime needs it too,
+    // for the reason of the nearest one with a reason of its own. Each module is reached once.
+    let mut beyond: HashMap<String, Box<str>> = HashMap::new();
+    let mut queue: std::collections::VecDeque<(&str, usize)> = std::collections::VecDeque::new();
+    for (at, (url, reason)) in own.iter().enumerate() {
+        if beyond.insert(url.to_string(), reason.as_str().into()).is_none() {
+            queue.push_back((url, at));
+        }
+    }
+    while let Some((url, at)) = queue.pop_front() {
+        for &from in importers.get(url).map(Vec::as_slice).unwrap_or_default() {
+            if !beyond.contains_key(from) {
+                let (origin, reason) = &own[at];
+                beyond.insert(from.to_string(), format!("reaches {origin}, which {reason}").into());
+                queue.push_back((from, at));
+            }
+        }
+    }
+    beyond
+}
+
+/// The file a module at `from` names as `spec`, as the browser resolves it against the module's
+/// URL: one of Corten's modules by its name, or a relative path within the assets. None for any
+/// other name (another site, an absolute path, a bare name, one with a query or a fragment), or a
+/// path above the assets.
+fn resolve(from: &str, spec: &str) -> Option<String> {
+    match spec {
+        "corten/views" => return Some(VIEWS.to_string()),
+        "corten/events" => return Some(EVENTS.to_string()),
+        _ => {}
+    }
+    if let Some((_, module, ..)) = crate::script::IMPORTED.iter().find(|(name, ..)| *name == spec) {
+        return Some(format!("scripts/{module}.js"));
+    }
+    if !(spec.starts_with("./") || spec.starts_with("../")) || spec.contains(['?', '#']) {
+        return None;
+    }
+    let mut path: Vec<&str> = from.split('/').collect();
+    path.pop();
+    for part in spec.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            part => path.push(part),
+        }
+    }
+    Some(path.join("/"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1910,6 +2202,104 @@ mod tests {
     }
 
     #[test]
+    fn late_ranges_keep_the_same_middleware_headers_in_small_and_large_maps() {
+        for extra in [0, crate::response::APP_HEADERS] {
+            for (range, coding, status) in [
+                ("bytes=1-2", "chunked", StatusCode::PARTIAL_CONTENT),
+                ("bytes=4-", "chunked", StatusCode::RANGE_NOT_SATISFIABLE),
+                ("bytes=1-2", "chunked", StatusCode::PRECONDITION_FAILED),
+                ("bytes=1-2", "gzip, chunked", StatusCode::OK),
+            ] {
+                let mut res = "body".into_response();
+                let headers = res.headers_mut();
+                let tag = etag(42, None);
+                headers.insert(header::ETAG, tag.clone());
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("4"));
+                headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static(coding));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                headers.insert("cdn-cache-control", HeaderValue::from_static("public"));
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-field-{n}").as_bytes()).unwrap();
+                    headers.insert(name, HeaderValue::from_static("kept"));
+                }
+                let refused = status == StatusCode::PRECONDITION_FAILED;
+                let answer = if refused {
+                    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    headers.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/8"));
+                    ConditionalAnswer::Whole
+                } else {
+                    ConditionalAnswer::Range(HeaderValue::from_static(range))
+                };
+                assert_eq!(headers.keys_len() > crate::response::APP_HEADERS, extra != 0);
+                let mut expected = headers.clone();
+                let condition = PendingMatch { strong: refused.then_some(FileMatch::Miss), answer, etag: tag };
+                assert_eq!(finish_match(&condition, &mut res, false), status != StatusCode::OK);
+                assert_eq!(res.status(), status);
+                if status != StatusCode::OK {
+                    expected.remove(header::CONTENT_LENGTH);
+                }
+                if status == StatusCode::PARTIAL_CONTENT {
+                    expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 1-2/4"));
+                } else if refused || status == StatusCode::RANGE_NOT_SATISFIABLE {
+                    expected.remove(header::CONTENT_TYPE);
+                    expected.remove(header::TRANSFER_ENCODING);
+                    expected.remove("cdn-cache-control");
+                    if refused {
+                        expected.remove(header::CONTENT_ENCODING);
+                        expected.remove(header::CONTENT_RANGE);
+                        expected.remove(header::ACCEPT_RANGES);
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+                    } else {
+                        expected.remove(header::ETAG);
+                        expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes */4"));
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                    }
+                }
+                assert_eq!(res.headers(), &expected, "{status}, {extra} extra fields");
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_412_keeps_the_same_fields_and_cache_restrictions() {
+        for extra in [0, 1, 20] {
+            let tag = etag(42, None);
+            let make = || {
+                let mut res = "body".into_response();
+                let headers = res.headers_mut();
+                headers.insert(header::ETAG, tag.clone());
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                headers.insert("cdn-cache-control", HeaderValue::from_static("public"));
+                if extra > 0 {
+                    headers.append(header::CACHE_CONTROL, HeaderValue::from_static("public, no-transform"));
+                    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("4"));
+                    headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+                    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                }
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-field-{n}").as_bytes()).unwrap();
+                    headers.insert(name, HeaderValue::from_static("kept"));
+                }
+                res
+            };
+            let mut before = make();
+            for name in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ACCEPT_RANGES, header::TRANSFER_ENCODING] {
+                before.headers_mut().remove(name);
+            }
+            crate::cache::Cache::no_store().apply(&mut before);
+            crate::cache::settle_refused(&mut before);
+            let mut res = make();
+            let condition = PendingMatch { strong: Some(FileMatch::Miss), answer: ConditionalAnswer::Whole, etag: tag };
+            assert!(finish_match(&condition, &mut res, false));
+            assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(res.headers().iter().collect::<Vec<_>>(), before.headers().iter().collect::<Vec<_>>());
+            assert!(crate::cache::Typed::is_no_store(&res));
+            assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        }
+    }
+
+    #[test]
     fn a_late_asset_304_strips_existing_encoding_and_range_fields() {
         let tag = etag(42, None);
         let mut res = StatusCode::OK.into_response();
@@ -1958,6 +2348,179 @@ mod tests {
         });
     }
 
+    /// Under `corten-handlers/`, a module that imports `corten` is its copy linked to the handlers
+    /// runtime, and every other file is the same file, so a copy's relative URLs work from there
+    /// (`new URL("./x.wasm", import.meta.url)`, a JSON or CSS import). Nothing else is there.
+    #[tokio::test]
+    async fn the_handlers_directory_serves_each_copy_and_the_same_files_beside_it() {
+        let root = dir(
+            "handlers-dir",
+            &[
+                ("scripts/lib/uses.js", "import { keep } from \"corten\";\nexport const k = keep;\n"),
+                ("scripts/lib/plain.js", "export const x = 1;\n"),
+                ("scripts/lib/x.wasm", "\0asm"),
+                ("data.json", "{\"a\":1}"),
+            ],
+        );
+        let assets = Arc::new(Assets::load(&root, "/assets").unwrap());
+        assert!(assets.files.contains_key(&format!("{HANDLERS_DIR}scripts/lib/uses.js")));
+        assert!(!assets.files.keys().any(|path| path.starts_with(HANDLERS_DIR) && !path.ends_with("uses.js")), "one copy");
+        let app = crate::Router::from(assets.routes());
+        let get = |path: String| {
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(Request::get(&path).body(Body::empty()).unwrap()).await.unwrap();
+                let status = res.status();
+                (status, http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes())
+            }
+        };
+        let at = |path: &str| format!("{}{path}", assets.prefix);
+        let (status, body) = get(at(&format!("{HANDLERS_DIR}scripts/lib/uses.js"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(String::from_utf8_lossy(&body).contains(crate::handlers_path()), "linked to the handlers runtime");
+        for path in ["scripts/lib/plain.js", "scripts/lib/x.wasm", "data.json"] {
+            let (status, body) = get(at(&format!("{HANDLERS_DIR}{path}"))).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert_eq!(body, get(at(path)).await.1, "{path}: the same file");
+        }
+        assert_eq!(get(at(&format!("{HANDLERS_DIR}missing.js"))).await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// A module needs the whole runtime when it, or any module it reaches by a static import or a
+    /// literal `import(..)`, nested paths and `../` included, takes more from `corten` than the
+    /// handlers runtime exports. A module whose imports cannot be followed (a computed name,
+    /// another site, a file that is not served) counts as needing it.
+    #[test]
+    fn a_module_needs_the_whole_runtime_by_everything_it_reaches() {
+        let root = dir(
+            "beyond-handlers",
+            &[
+                ("scripts/fits.js", "import { keep } from \"corten\";\nimport \"./plain.js\";\nexport const k = keep;\n"),
+                ("scripts/plain.js", "export const x = 1;\n"),
+                ("scripts/nested.js", "import { helper } from \"./lib/helper.js\";\nexport const h = helper;\n"),
+                ("scripts/lib/helper.js", "import { more } from \"../../shared/deep.js\";\nexport const helper = more;\n"),
+                ("shared/deep.js", "import { subscribe } from \"corten\";\nexport const more = subscribe;\n"),
+                ("scripts/lazy.js", "export async function go() { await import(\"./lazy_part.js\"); }\n"),
+                ("scripts/lazy_part.js", "import { patch } from 'corten';\nexport const p = patch;\n"),
+                ("scripts/computed.js", "export async function go(name) { await import(`./${name}.js`); }\n"),
+                ("scripts/elsewhere.js", "import \"https://example.com/x.js\";\n"),
+                ("scripts/missing.js", "import \"./not_here.js\";\n"),
+                ("scripts/whole.js", "import * as corten from \"corten\";\nexport const c = corten;\n"),
+                ("scripts/cycle_a.js", "import \"./cycle_b.js\";\nimport { ready } from \"corten\";\nexport const r = ready;\n"),
+                ("scripts/cycle_b.js", "import \"./cycle_a.js\";\n"),
+                ("scripts/again.js", "export * from \"corten\";\n"),
+                ("shared/plain.js", "export const y = 2;\n"),
+            ],
+        );
+        let assets = Assets::load(&root, "/assets").unwrap();
+        for fits in ["fits", "plain", "cycle_a", "cycle_b"] {
+            assert_eq!(assets.beyond_handlers(fits), None, "{fits}");
+        }
+        let why = |name: &str| assets.beyond_handlers(name).unwrap_or_else(|| panic!("{name} needs the whole runtime"));
+        assert_eq!(why("nested"), "reaches shared/deep.js, which imports subscribe from corten");
+        assert_eq!(why("lazy"), "reaches scripts/lazy_part.js, which imports patch from corten");
+        assert_eq!(why("lazy_part"), "imports patch from corten");
+        assert_eq!(why("computed"), "imports a module by a name it computes");
+        assert_eq!(why("elsewhere"), "imports https://example.com/x.js, which Corten does not serve beside it");
+        assert_eq!(why("missing"), "imports ./not_here.js, which Corten does not serve beside it");
+        assert_eq!(why("whole"), "imports all of corten (a namespace, a default or a dynamic import)");
+        assert_eq!(why("again"), "imports all of corten (a namespace, a default or a dynamic import)");
+        // A module of the directory's own: a page that writes its URL gets the whole runtime only
+        // when the module needs it.
+        let whole = |path: &str| matches!(assets.find(path).map(|url| url.path), Some(UrlPath::Whole(_)));
+        assert!(whole("shared/deep.js") && assets.needs_whole("shared/deep.js"));
+        assert!(!whole("shared/plain.js") && !assets.needs_whole("shared/plain.js"));
+        assert!(!whole("scripts/fits.js") && !assets.needs_whole("scripts/fits.js"));
+        assert!(whole("scripts/nested.js") && assets.needs_whole("scripts/nested.js"));
+        assert_eq!(resolve("scripts/lib/a.js", "../../b.js").as_deref(), Some("b.js"));
+        assert_eq!(resolve("scripts/a.js", "../../b.js"), None, "above the assets");
+        assert_eq!(resolve("a.js", "/b.js"), None);
+        assert_eq!(resolve("a.js", "./b.js?v=1"), None);
+    }
+
+    /// A file's constant says whether it is a script module as it is made, so a page that writes
+    /// the URL of any other file (a stylesheet, an image) notes nothing.
+    #[test]
+    fn a_file_constant_knows_whether_it_is_a_script_module() {
+        const SCRIPT: Asset = Asset::__embedded(&"shop::Static", "app.js");
+        const MODULE: Asset = Asset::__embedded(&"shop::Static", "lib/x.mjs");
+        const STYLE: Asset = Asset::__embedded(&"shop::Static", "style.css");
+        const JSON: Asset = Asset::__embedded(&"shop::Static", "data.json");
+        const BARE: Asset = Asset::__embedded(&"shop::Static", "js");
+        const { assert!(SCRIPT.module && MODULE.module) };
+        const { assert!(!STYLE.module && !JSON.module && !BARE.module) };
+        let files = vec![("app.js".to_string(), Bytes::from_static(b"")), ("style.css".to_string(), Bytes::from_static(b"a{}"))];
+        let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
+        assets.owner = Some("shop::Static");
+        assert!(matches!(assets.asset(SCRIPT).path, UrlPath::Named("app.js")));
+        assert!(matches!(assets.asset(STYLE).path, UrlPath::Plain("style.css")));
+        // The constant is four words: a thin reference to its owner, its path and its flag. The
+        // URL is five: its prefix, its path and the variant that carries the flag.
+        assert_eq!(std::mem::size_of::<Asset>(), 4 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<AssetUrl<'_>>(), 5 * std::mem::size_of::<usize>());
+        assert_eq!(assets.asset(STYLE).to_string(), format!("{}style.css", assets.prefix()));
+    }
+
+    /// On a generated graph of 2,000 modules, each importing up to three others (cycles included),
+    /// one pass back along the imports gives every module the answer a walk from it finds, and
+    /// takes a few milliseconds of startup.
+    #[test]
+    fn the_whole_runtime_s_modules_are_found_in_one_pass_over_a_large_graph() {
+        const N: usize = 2_000;
+        // A fixed linear congruential sequence, so the graph is the same on every run.
+        let mut seed: u64 = 2026121501;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        let mut edges: Vec<Vec<usize>> = Vec::with_capacity(N);
+        let mut needs: Vec<bool> = Vec::with_capacity(N);
+        let mut sources = Vec::with_capacity(N);
+        for i in 0..N {
+            let to: Vec<usize> = (0..next(4)).map(|_| next(N)).collect();
+            let own = next(100) == 0;
+            let mut text = String::new();
+            for t in &to {
+                // Half nested a directory down, so `../` paths are followed too.
+                if t % 2 == 0 {
+                    text.push_str(&format!("import \"./m{t}.js\";\n"));
+                } else {
+                    text.push_str(&format!("import \"./lib/m{t}.js\";\n"));
+                }
+            }
+            text.push_str(if own { "import { subscribe } from \"corten\";\n" } else { "import { keep } from \"corten\";\n" });
+            let url = if i % 2 == 0 { format!("scripts/m{i}.js") } else { format!("scripts/lib/m{i}.js") };
+            // A module in lib/ names its neighbours from one directory down.
+            if i % 2 == 1 {
+                text = text.replace("\"./m", "\"../m").replace("\"./lib/m", "\"./m");
+            }
+            sources.push((url, Bytes::from(text)));
+            edges.push(to);
+            needs.push(own);
+        }
+        let started = std::time::Instant::now();
+        let beyond = beyond_handlers(&sources);
+        let took = started.elapsed();
+        // A walk from each module, as the earlier version did, for the answer.
+        for (i, (url, _)) in sources.iter().enumerate() {
+            let mut seen = vec![false; N];
+            let mut stack = vec![i];
+            let mut found = false;
+            while let Some(at) = stack.pop() {
+                if std::mem::replace(&mut seen[at], true) {
+                    continue;
+                }
+                if needs[at] {
+                    found = true;
+                    break;
+                }
+                stack.extend(&edges[at]);
+            }
+            assert_eq!(beyond.contains_key(url), found, "{url}");
+        }
+        assert!(!beyond.is_empty() && beyond.len() < N, "{} of {N} need the whole runtime", beyond.len());
+        eprintln!("beyond_handlers over {N} modules: {} need the whole runtime, in {took:?}", beyond.len());
+    }
     #[tokio::test]
     async fn versioned_urls_are_immutable_and_old_versions_are_not_cached() {
         let root = dir("serve", &[("style.css", "a{}"), ("scripts/x_y.js", "export function f() {}"), (".env", "SECRET=1")]);
@@ -2387,7 +2950,7 @@ mod tests {
         assert_eq!(url, format!("{}cards/item-1.svg", assets.prefix()));
         assert!(assets.find("cards/item-2.svg").is_none());
         assets.owner = Some("shop::Static");
-        let file = Asset::__embedded("shop::Static", "cards/item-1.svg");
+        let file = Asset::__embedded(&"shop::Static", "cards/item-1.svg");
         assert_eq!(assets.asset(file).to_string(), url);
     }
 
@@ -2398,7 +2961,7 @@ mod tests {
         let files = vec![("style.css".to_string(), Bytes::from_static(b"a{}"))];
         let mut assets = Assets::build_with(files, &[], &[], "/assets").unwrap();
         assets.owner = Some("shop::Static");
-        let _ = assets.asset(Asset::__embedded("admin::Static", "style.css"));
+        let _ = assets.asset(Asset::__embedded(&"admin::Static", "style.css"));
     }
 
     #[test]
@@ -2595,6 +3158,28 @@ mod tests {
         assert_eq!(body("lib/x.mjs"), format!("export {{ patch }} from '{runtime}';"));
         // Only modules are linked.
         assert_eq!(body("notes.txt"), "import \"corten\";");
+        // Each module again under corten-handlers/, linked to the handlers runtime; its relative
+        // links resolve there too. A page that loads that runtime takes its tags from there, and
+        // a service worker does not precache them.
+        let handlers = crate::handlers_path();
+        assert_eq!(
+            body(&format!("{HANDLERS_DIR}scripts/lib/helper.js")),
+            format!("import{{keep as k}}from\"{handlers}\";export const x=k;")
+        );
+        assert_eq!(
+            body(&format!("{HANDLERS_DIR}app.js")),
+            format!("import {{ ready }} from \"{handlers}\";\nimport \"./{EVENTS}\";\nimport {{ read }} from \"./scripts/corten-read.js\";\n")
+        );
+        assert!(body(&format!("{HANDLERS_DIR}scripts/reader.js")).contains("from '../scripts/corten-read.js'"));
+        assert!(!assets.files.contains_key(&format!("{HANDLERS_DIR}notes.txt")));
+        let dir = assets.handlers_scripts_dir();
+        assert_eq!(dir, format!("{}{HANDLERS_DIR}scripts/", assets.prefix));
+        let (tag, ..) = assets.module_for("reader", crate::script::Runtime::Handlers).unwrap();
+        assert!(tag.starts_with(&format!(r#"<script type="module" src="{dir}reader.js">"#)), "{tag}");
+        assert!(tag.ends_with(&format!(r#"<link rel="modulepreload" href="{dir}corten-read.js">"#)), "{tag}");
+        assert!(assets.urls().all(|url| !url.contains(HANDLERS_DIR)));
+        let clash = Assets::build_with(vec![(format!("{HANDLERS_DIR}x.js"), Bytes::from_static(b""))], &[], &[], "/assets");
+        assert!(clash.err().expect("the directory is Corten's").to_string().contains(HANDLERS_DIR));
     }
 
     /// `corten/views` is mapped only for an app with a view, though `tsc` sees `rows()` and

@@ -1499,7 +1499,8 @@ hash. The one inline script Corten writes is the `default` Trusted Types policy,
 an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
 (`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
 script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
-map names `corten`. JavaScript a handler or a relay answers is not linked either, and imports the
+map names `corten`; asking for it gives a page that says `<Corten handlers />` the whole runtime, so
+such a page's script imports `corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports the
 runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
 for it, so code that needs them is a served script. A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
@@ -2297,7 +2298,8 @@ exports hand each call to the page's runtime: `keep()`, `subscribe()`, `patch()`
 act on the page's state as the page's own would, and `ready` is the page's. A page drawn before this
 version runs a runtime with nothing to hand to (it is found by its `<corten-live>` definition), so
 there, as beside a build without that export, a call throws an error that says to reload the page,
-and `ready` rejects with it. The next navigation meets the new shell key and loads the whole page,
+and `ready` rejects with it (beside the handlers runtime, the error says to write the module's URL
+with `req.asset` in the page's markup instead: [Scripts](scripts.md)). The next navigation meets the new shell key and loads the whole page,
 which ends it. A deploy that leaves the runtime as it was changes none of this
 ([design Choice 86](../design.md#choice-modules-by-url)).
 
@@ -4228,6 +4230,10 @@ App::new(url::router())
     }))
     .area(|area| help::url::area(area).policy(|p| p.allow_style_attributes()))
 ```
+
+A source is one token of visible ASCII: an empty one, or one with a space, `;`, `,` or a byte
+outside visible ASCII, stops the app at startup with a message naming it. Write an internationalized host in punycode,
+`https://xn--bcher-kva.example` for `bücher.example`.
 
 An area only adds (the closure gets `Sources`, which has no way to remove one), so no page allows
 less than the app; nested areas add up, outermost first. The referrer policy below is the one

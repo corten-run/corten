@@ -2076,7 +2076,7 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        static SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
         *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
@@ -2096,17 +2096,22 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
-        if let Some(origin) = origin {
-            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
-                return true;
+        // Only an explicitly allowed origin can override the browser's site classification.
+        // `none`: the user started it (typed URL, bookmark); no other site can cause it.
+        let site = |this: &mut Self| this.site().map(|v| matches!(v.as_bytes(), b"same-origin" | b"none"));
+        if allowed.is_empty() {
+            if let Some(permits) = site(self) {
+                return permits;
             }
         }
-        match self.site().map(HeaderValue::as_bytes) {
-            // `none`: the user started it (typed URL, bookmark); no other site can cause it.
-            Some(b"same-origin" | b"none") => return true,
-            Some(_) => return false,
-            None => {}
+        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if !allowed.is_empty() {
+            if origin.is_some_and(|o| allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(o))) {
+                return true;
+            }
+            if let Some(permits) = site(self) {
+                return permits;
+            }
         }
         match origin {
             None => true,
@@ -3312,11 +3317,16 @@ fn source_allows(source: &str, scheme: Option<&str>, page: Option<&str>, host: &
     scheme_ok && host_ok && port_ok
 }
 
-/// Rejects a source that would break out of its directive.
+/// Rejects a source that would break out of its directive, or that a header cannot carry: a
+/// byte outside visible ASCII, which `HeaderValue` refuses and a browser would ignore anyway.
 fn checked(source: &str) -> String {
     assert!(
         !source.is_empty() && !source.contains([';', ',', '\r', '\n', ' ']),
         "a CSP source is one token without ';', ',' or spaces: {source:?}"
+    );
+    assert!(
+        source.bytes().all(|b| b.is_ascii_graphic()),
+        "a CSP source is visible ASCII; write an internationalized host in punycode, such as xn--bcher-kva.example: {source:?}"
     );
     source.to_string()
 }
@@ -4298,6 +4308,11 @@ mod tests {
         assert!(!origin.permits(&[], false, &http::Uri::default()));
         assert!(origin.site.is_some() && origin.host.is_none());
 
+        let mut origin = Origin::new(&request);
+        assert!(!origin.permits(&[], false, &http::Uri::default()));
+        assert!(origin.value.is_none() && origin.host.is_none());
+        assert!(origin.permits(&allowed, false, &http::Uri::default()));
+
         let request = headers(&[("origin", "http://localhost"), ("host", "localhost")]);
         let mut origin = Origin::new(&request);
         assert!(origin.permits(&[], false, &http::Uri::default()));
@@ -4827,6 +4842,46 @@ mod tests {
     #[should_panic(expected = "a CSP source is one token")]
     fn sources_cannot_inject_directives() {
         let _ = Policy::new().script_src("https://a.com; script-src *");
+    }
+
+    /// A source outside visible ASCII is refused where it is given, naming it and the punycode
+    /// spelling, by every directive; before, `http` 1.6 refused the whole header later with a
+    /// message that blamed no source.
+    #[test]
+    fn a_source_outside_visible_ascii_is_refused_and_punycode_is_kept() {
+        const PUNYCODE: &str = "write an internationalized host in punycode, such as xn--bcher-kva.example";
+        let refusal = |add: fn(Sources, &str) -> Sources, source: &'static str| {
+            let panic = std::panic::catch_unwind(|| add(Sources::default(), source)).expect_err(source);
+            panic.downcast_ref::<String>().cloned().unwrap_or_default()
+        };
+        let adds: [fn(Sources, &str) -> Sources; 8] = [
+            Sources::script_src,
+            Sources::style_src,
+            Sources::img_src,
+            Sources::connect_src,
+            Sources::frame_src,
+            Sources::font_src,
+            Sources::form_action,
+            Sources::frame_ancestors,
+        ];
+        for add in adds {
+            for source in ["https://b\u{fc}cher.example", "https://a.example\t", "https://a\u{7f}.example"] {
+                let message = refusal(add, source);
+                assert!(message.contains(PUNYCODE) && message.contains(&format!("{source:?}")), "{message}");
+            }
+            // The old refusals keep their words.
+            assert!(refusal(add, "https://a.com; script-src *").starts_with("a CSP source is one token"));
+            assert!(refusal(add, "").starts_with("a CSP source is one token"));
+        }
+        let message = std::panic::catch_unwind(|| Policy::new().img_src("https://b\u{fc}cher.example")).expect_err("refused");
+        assert!(message.downcast_ref::<String>().is_some_and(|m| m.contains(PUNYCODE)));
+
+        let policy = Policy::new().img_src("https://xn--bcher-kva.example").frame_ancestors("https://xn--bcher-kva.example");
+        let csp = Csp::new(&policy);
+        let header = csp.without_nonce.to_str().unwrap();
+        let img = header.split("; ").find(|directive| directive.starts_with("img-src ")).unwrap();
+        assert!(img.ends_with(" https://xn--bcher-kva.example"), "{header}");
+        assert_eq!(csp.ancestors.to_str().unwrap(), "frame-ancestors https://xn--bcher-kva.example");
     }
 
     #[test]

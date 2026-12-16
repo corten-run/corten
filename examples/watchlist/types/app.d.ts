@@ -28,3 +28,29 @@ export interface Stock {
   price: string;
   price_cents: number;
 }
+
+/** The app's typed events (#[event]), dispatched by scripts and listened for with on:Name. */
+declare module "corten/events" {
+  /** The `handlers-bumped` event, from #[event] HandlersBumped. */
+  export class HandlersBumped extends Event {
+    constructor(init: { n: number });
+    readonly n: number;
+  }
+}
+
+/** The app's views (#[component(view)]): each one's holes, read from and written to the page. */
+declare module "corten/views" {
+  /** The view of #[component(view)] HandlersRow: its holes, read from and written to the page. */
+  export class HandlersRow {
+    constructor(el: Element);
+    readonly el: HTMLLIElement;
+    n: number;
+    /** Writes every hole of `el` (a HandlersRow's root) from `data`. */
+    static fill(el: Element, data: { n: number }): void;
+    /** The key of a HandlersRow's root (its key={n}). */
+    static key(el: Element): string;
+    static keyOf(data: { n: number }): string;
+  }
+}
+
+export {};

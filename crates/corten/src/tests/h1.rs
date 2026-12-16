@@ -8048,7 +8048,7 @@ async fn a_header_name_longer_than_http_takes_is_refused_as_hyper_refuses_it() {
 }
 
 /// The names `h1::head` takes by their bytes, each in the two spellings it takes them in: all
-/// lower case, and each word's first letter a capital.
+/// lower case, and the usual capitalization on the wire.
 const USUAL_NAMES: &[(&str, &str)] = &[
     ("host", "Host"),
     ("user-agent", "User-Agent"),
@@ -8061,6 +8061,12 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("transfer-encoding", "Transfer-Encoding"),
     ("cookie", "Cookie"),
     ("referer", "Referer"),
+    ("origin", "Origin"),
+    ("range", "Range"),
+    ("if-match", "If-Match"),
+    ("upgrade", "Upgrade"),
+    ("sec-websocket-key", "Sec-WebSocket-Key"),
+    ("sec-websocket-version", "Sec-WebSocket-Version"),
     ("upgrade-insecure-requests", "Upgrade-Insecure-Requests"),
     ("if-none-match", "If-None-Match"),
     ("sec-fetch-site", "Sec-Fetch-Site"),
@@ -8130,8 +8136,6 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
     let others = [
         "x-a",
         "X-Trace-Number",
-        "origin",
-        "Origin",
         "cache-control",
         "Cache-Control",
         "pragma",

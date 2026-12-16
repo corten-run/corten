@@ -91,12 +91,13 @@ then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmar
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
+benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
-Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
-Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
-remain warnings: setting them to `deny` in the manifests would introduce warnings on the
-supported Rust floor, and `-D warnings` here applies to rustc and Clippy, not Cargo.
-Revisit `deny` when the Rust floor reaches 1.100.
+CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
+so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
+fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
+`unused_dependencies` lint does not cover dev-dependencies.
 
 ## Checks
 
@@ -243,12 +244,16 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The placement tests (`bench/placement/*.test.mjs`) read their fixtures' historical base commits,
+such as the example plan's, from the checkout, since the kit refuses a fixed-class plan 1 whose
+base it cannot read. Run them in a full clone, or fetch those commits first.
+
 The hosted Rust checks also build the public API docs with warnings denied. Run the same check
 on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -256,7 +261,7 @@ docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
 docker run -d --name corten-watchlist -p 18480:8080 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 npm run smoke -- http://localhost:18480
 docker rm -f corten-watchlist
-docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
 docker rm -f corten-watchlist-dev
 docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .
@@ -662,7 +667,8 @@ feed patch over TLS. It does not test TLS discovery or failover.
 
 Set `CORTEN_TEST_NATS_CAPPED_URL` to a separate JetStream broker configured with
 `max_subscriptions: 3` to also check that the relay retires a partially acknowledged batch
-after reconnecting with a 64-entry subscription queue.
+after reconnecting with a 64-entry subscription queue. CI's `rust-checks` job runs this test against
+such a broker; the other broker-backed integration tests remain opt-in.
 
 The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its header.
 
@@ -803,7 +809,8 @@ establish a general ranking.
       rules it was declared under. Keep it with the description; do not redeclare it or use
       a later count to erase its verdict.
 
-      A change is measured when it is any of these, which a count cannot judge:
+      A count cannot judge these kinds of change. Take the measured way, except as
+      noted below for [compatible lock refreshes](#compatible-lock-refreshes):
 
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
@@ -850,6 +857,26 @@ establish a general ranking.
          change that claims only fewer instructions a request, as the kit counts them, is not
          this kind: it is counted when it is none of the others, and claims its saving in
          instructions (Counted, below). It claims no cycle, time or throughput win.
+
+      <a id="compatible-lock-refreshes"></a>**Compatible lock refreshes.** A pull request
+      that only takes compatible releases into the workspace `Cargo.lock`, with the matching
+      [benchmark lock moves](#tooling) that refresh requires, is counted with
+      Request Cost. For each upstream change of kind 1, 2, 3 or 5, name the change and
+      the kind in the description. Leave the cycle reading to the next
+      [standing trend row](bench/placement/trend/README.md) on `main` instead of running
+      placements for the refresh. An app resolves its own lock, so waiting delays Corten's
+      checks without keeping the release from the app. If the row shows a regression traced
+      to the refresh, file it against the refresh. You can hold back that crate with a reason.
+
+      A counted miss still takes the measured way: a count over budget, a rise in allocations
+      or idle memory, or a case the kit cannot count (kind 6). The exception does not cover
+      a pull request that changes a version requirement in any manifest, adds a dependency,
+      changes features or Corten source, or changes the allocator, toolchain or build
+      profile (kind 4), or one whose reason is a win in cycles, time or throughput (kind 7).
+      One source change stays inside it: lowering a test's pinned measurement, such as a
+      future size, to what the refreshed crates give, as that test directs, with its
+      assertions, margins and logic unchanged. The description gives each measurement's base
+      and head figures. A measurement that would have to rise takes the measured way.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
@@ -904,7 +931,8 @@ establish a general ranking.
       `observed` total, with nothing to compare. If either build of a case is `unavailable`,
       run the report again once; a case still without both figures decides nothing, except that
       a change to how a connection's socket is read, written, polled, timed or closed then takes
-      the measured way. The description gives the totals the run printed, `unavailable` where
+      the measured way. Both triggers follow the same [lock refresh exception](#compatible-lock-refreshes)
+      as the rest of kind 2. The description gives the totals the run printed, `unavailable` where
       it printed that. Allocator bytes decide nothing; the description names a rise in a case's
       usable bytes a request and its cause.
       [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
@@ -949,8 +977,15 @@ establish a general ranking.
 
       <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
       the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
-      server work fit the class. The
+      [Choice 72](docs/design.md#choice-placement-runs). A new plan is `"plan": 2` and declares
+      a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
+      `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
+      where a side has code aligned beyond 16 bytes, which the kit checks from each side's
+      record and refuses otherwise. A plan 1 with a fixed class is refused where its base's kit
+      already has plan 2 or the checkout cannot read the base. A plan written as plan 1 with
+      `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request
+      reading. A reading already decided stands under the class it was read with.
+      State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -1039,8 +1074,8 @@ establish a general ranking.
       merged pull requests record; a pull request out of Request Cost's scope has none, which is
       missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
       Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
-      its scope, and a lock or
-      atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
+      its scope, and measured changes to locks or shared atomics use
+      [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above.
 
@@ -1321,6 +1356,20 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
+         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         varies the neighbours too: each placement is its pad and a link order, every `.text.*`
+         input section after the pad in the order LLD's seeded shuffle gives for a seed derived
+         from the plan's seed and the pad's size. Base and head at one pad share that seed, which
+         gives them one order only when their lists of `.text.*` sections match (any change to the
+         list gives them unrelated orders), and the A/A's two sides never share one. The kit lays
+         each link twice and stops the build when the two are not byte-identical; the run records
+         each placement's link seed (`link-orders.txt`) and, in place of "every function moved by
+         exactly the pad's size" and every neighbour kept, its layout check: that each function
+         lies after the pad at its unpadded address modulo 16 (or
+         its input section's alignment, when that is less) and that at most half of the
+         neighbours are still next to each other in order. Its other checks stand. Such a class
+         takes no second pad, so a side with code aligned beyond 16 bytes is read with a class of
+         pads alone.
       2. Pairs: R recorded pairs per placement after one that is not, every turn on a freshly
          started build, as above, so a placement and a process start are told apart.
       3. The statistic: per placement, the median of its R per-pair changes in user plus kernel

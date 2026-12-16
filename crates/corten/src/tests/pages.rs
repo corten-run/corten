@@ -1,5 +1,7 @@
 use super::*;
 
+const PAGE_VARY: &str = if cfg!(feature = "compress-rust") { "corten, accept, accept-encoding" } else { "corten, accept" };
+
 #[test]
 fn a_new_application_build_changes_the_shell_even_without_assets() {
     use crate::page::Shared;
@@ -96,7 +98,7 @@ fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
     let first = Shared::for_build(unreadable());
     let mut previous = DefaultHasher::new();
     crate::runtime_version().hash(&mut previous);
-    first.scripts_dir.hash(&mut previous);
+    first.runtimes[crate::script::Runtime::Whole as usize].1.hash(&mut previous);
     first.head_extra.hash(&mut previous);
     assert_eq!(first.key_base, previous.finish());
     assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
@@ -265,13 +267,20 @@ async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
     assert!(body.contains(r#"<html lang="en">"#));
     assert_eq!(plain[http::header::CACHE_CONTROL], "private, no-cache");
     assert!(!plain.contains_key(http::header::CONTENT_LANGUAGE));
-    assert_eq!(plain[http::header::VARY], "corten, accept");
+    assert_eq!(plain[http::header::VARY], PAGE_VARY);
     let (_, body) = nope(App::new(Routes::from(Table::new())).error_page(in_lang, ()).router()).await;
     assert!(body.contains("<p>in fr</p>"), "the app's error page, without App::messages: {body}");
     let (headers, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
     assert!(body.contains(r#"<html lang="fr">"#), "Corten's, with locales: {body}");
     assert_eq!(headers[http::header::CONTENT_LANGUAGE], "fr");
-    assert_eq!(headers[http::header::VARY], "corten, accept, accept-language");
+    assert_eq!(
+        headers[http::header::VARY],
+        if cfg!(feature = "compress-rust") {
+            "corten, accept, accept-language, accept-encoding"
+        } else {
+            "corten, accept, accept-language"
+        }
+    );
     let seen = Seen::default();
     let (_, body) = nope(App::new(Routes::from(Table::new())).layout_read(seen.clone()).router()).await;
     assert!(body.contains(r#"<html lang="en">"#), "{body}");
@@ -635,7 +644,7 @@ async fn a_page_varies_as_its_request_does_and_a_patch_as_every_patch_does() {
 async fn the_app_renders_the_page_s_document_without_an_unused_nonce() {
     let (status, headers, body) = call(app(routes(), None), "GET", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers["vary"], "corten, accept");
+    assert_eq!(headers["vary"], PAGE_VARY);
     assert!(body.starts_with(r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">"#), "{body}");
     assert!(body.contains(r#"<title>A &amp; B</title><meta name="description" content="About A" data-corten-head>"#));
     assert!(body.contains(&format!(r#"<script type="module" src="{}"></script>"#, runtime_path())));
@@ -684,7 +693,7 @@ async fn screen_is_html_for_browsers_and_json_for_data_clients() {
     let (status, headers, body) = call_with(router, "GET", "/", None, Some("application/json; charset=utf-8")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "application/json");
-    assert_eq!(headers["vary"], "corten, accept");
+    assert_eq!(headers["vary"], PAGE_VARY);
     assert_eq!(body, r#"{"title":"A & B","data":{"text":"<b>"}}"#);
 }
 
@@ -886,7 +895,11 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     // It imports the page's runtime by its URL, as there is no import map to name it.
     assert!(script.contains(&format!(r#"import {{ ready }} from "{}";"#, crate::runtime_path())), "{script}");
     // And the runtime's modules it imports, as written.
-    for (path, export) in [("/corten/on.js", "export function parseOn("), ("/corten/field.js", "export function field(")] {
+    for (path, export) in [
+        ("/corten/on.js", "export function parseOn("),
+        ("/corten/field.js", "export function field("),
+        ("/corten/marks.js", "export const WHOLE_ONLY ="),
+    ] {
         let (status, headers, script) = call_with(router.clone(), "GET", path, None, None).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(headers["content-type"], "text/javascript; charset=utf-8", "{path}");
@@ -896,7 +909,7 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     let prod = App::new(Routes::from(failing())).dev(false).router();
     let (_, _, body) = call(prod.clone(), "GET", None).await;
     assert!(!body.contains("database") && !body.contains("corten-dev"));
-    for path in ["/corten/dev", "/corten/dev.js", "/corten/on.js", "/corten/field.js"] {
+    for path in ["/corten/dev", "/corten/dev.js", "/corten/on.js", "/corten/field.js", "/corten/marks.js"] {
         let (status, _, _) = call_with(prod.clone(), "GET", path, None, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
@@ -1501,7 +1514,7 @@ async fn a_notice_sent_back_on_a_read_again_is_drawn_again() {
     ] {
         let res = at(method, path, notice, Some("same-origin"), None).await.unwrap();
         assert!(res.headers().get("corten-notice").is_none(), "{method} {path} {notice}");
-        assert_eq!(res.headers()[header::VARY], "corten, accept", "{method} {path} {notice}");
+        assert_eq!(res.headers()[header::VARY], PAGE_VARY, "{method} {path} {notice}");
     }
     // The path as the browser escapes it names the same page.
     let routes = Table::new().route("/items/{id}", get(page));
@@ -1520,7 +1533,7 @@ async fn a_notice_sent_back_on_a_read_again_is_drawn_again() {
     let cookie = format!("__Host-corten-notice=p={}&m=Deleted.", crate::page::path_key("/done"));
     let res = read("p=%2Fdone&m=Saved", Some("same-origin"), Some(cookie)).await.unwrap();
     assert_eq!(res.headers()["corten-notice"], "m=Deleted.&d");
-    assert_eq!(res.headers()[header::VARY], "corten, accept");
+    assert_eq!(res.headers()[header::VARY], PAGE_VARY);
     assert_eq!(res.headers().get_all(header::SET_COOKIE).iter().count(), 1);
 }
 
@@ -1853,4 +1866,47 @@ fn an_error_says_its_message_and_status() {
         assert_eq!((error().to_string().as_str(), error().status_code()), (message, status), "{case}");
         assert_eq!(error().into_response().status(), status, "{case}: the answer has the status read");
     }
+}
+
+/// A page rendered inside another's render (a component that calls `req.page`) takes the marks
+/// its `<Corten />` left, so the outer page, whose own were cleared, fails with an error that names
+/// both causes, rather than writing its head's tags at the inner page's place.
+#[tokio::test]
+async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() {
+    struct Inner<'a>(&'a Req);
+    impl Render for Inner<'_> {
+        fn render(&self, _out: &mut String) {
+            let inner: HtmlResult = self.0.page(html! {
+                <html>
+                    <head>
+                        <title>"Inner"</title>
+                        <Corten />
+                    </head>
+                    <body><main><p>"inner"</p></main></body>
+                </html>
+            });
+            assert!(inner.is_ok(), "the inner page renders");
+        }
+    }
+    async fn nested(req: Req) -> String {
+        let inner = Inner(&req);
+        let outer: HtmlResult = req.page(html! {
+            <html>
+                <head>
+                    <title>"Outer"</title>
+                    <Corten />
+                </head>
+                <body><main>{inner}</main></body>
+            </html>
+        });
+        match outer {
+            Ok(_) => "rendered".to_string(),
+            Err(error) => error.to_string(),
+        }
+    }
+    let (status, _, body) = call_with(app(Table::new().route("/", get(nested)), None), "GET", "/", None, None).await;
+    assert_eq!(
+        (status, &body[..]),
+        (StatusCode::OK, "corten: the document's <head> has no <Corten />, or a page was rendered inside this one")
+    );
 }
