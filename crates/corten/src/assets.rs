@@ -142,11 +142,13 @@ impl Asset {
     }
 }
 
-/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`. Four
-/// words: the prefix by a thin reference, and the path, whose variant is what the page learns.
+/// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`: the
+/// prefix and the path, whose variant is what the page learns. The prefix is a slice: a thin
+/// reference to the `String` made the URL a word smaller and each URL a page's markup writes
+/// about 4 instructions dearer (docs/design.md#choice-runtime-per-page).
 #[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
-    prefix: &'a String,
+    prefix: &'a str,
     path: UrlPath<'a>,
 }
 
@@ -177,9 +179,8 @@ impl std::fmt::Debug for AssetUrl<'_> {
 
 impl<'a> AssetUrl<'a> {
     /// `/{path}`, for a file no directory serves.
-    pub(crate) fn unserved(path: &'a str) -> Self {
-        static ROOT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| "/".to_string());
-        AssetUrl { prefix: &ROOT, path: UrlPath::Plain(path) }
+    pub(crate) const fn unserved(path: &'a str) -> Self {
+        AssetUrl { prefix: "/", path: UrlPath::Plain(path) }
     }
 
     #[inline]
@@ -2318,10 +2319,10 @@ mod tests {
         assets.owner = Some("shop::Static");
         assert!(matches!(assets.asset(SCRIPT).path, UrlPath::Named("app.js")));
         assert!(matches!(assets.asset(STYLE).path, UrlPath::Plain("style.css")));
-        // The constant and the URL are four words each: a thin reference to the owner (the
-        // prefix), a path and a flag (the variant).
+        // The constant is four words: a thin reference to its owner, its path and its flag. The
+        // URL is five: its prefix, its path and the variant that carries the flag.
         assert_eq!(std::mem::size_of::<Asset>(), 4 * std::mem::size_of::<usize>());
-        assert_eq!(std::mem::size_of::<AssetUrl<'_>>(), 4 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::size_of::<AssetUrl<'_>>(), 5 * std::mem::size_of::<usize>());
         assert_eq!(assets.asset(STYLE).to_string(), format!("{}style.css", assets.prefix()));
     }
 
