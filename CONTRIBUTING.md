@@ -92,11 +92,10 @@ exactly (`=`) keeps its pin, and any other divergence is named in the pull reque
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
 
-Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
-Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
-remain warnings: setting them to `deny` in the manifests would introduce warnings on the
-supported Rust floor, and `-D warnings` here applies to rustc and Clippy, not Cargo.
-Revisit `deny` when the Rust floor reaches 1.100.
+CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
+so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
+fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
+`unused_dependencies` lint does not cover dev-dependencies.
 
 ## Checks
 
@@ -248,7 +247,7 @@ on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check

@@ -248,6 +248,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+        # Fail on Cargo's unused dependency lints too, without adding lint keys the MSRV doesn't know.
+        env:
+          CARGO_BUILD_WARNINGS: deny
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"

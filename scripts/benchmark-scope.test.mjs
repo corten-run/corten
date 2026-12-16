@@ -1573,6 +1573,8 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
   // release size report, which the job's own conclusion covers, as it does `uses:` steps.
   // A new or renamed step forces a choice.
   const workflow = rustWorkflow();
+  const clippy = "cargo clippy --workspace --all-features --all-targets -- -D warnings";
+  assert.equal(workflow["rust-checks"].steps.find(step => step.run === clippy)?.env?.CARGO_BUILD_WARNINGS, "deny");
   const install = "Run rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable";
   const excluded = { "rust-checks": [install], "rust-release": [install, "Report staged request future sizes"] };
   const all = jobName => workflow[jobName].steps.filter(step => step.run).map(step => step.name ?? `Run ${step.run.trim()}`);
@@ -1607,7 +1609,7 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
   const skipped = (entry, name) => ({ ...entry,
     steps: entry.steps.map(step => step.name === name ? { ...step, conclusion: "skipped" } : step) });
   for (const unproved of [respond([release]), respond([checks]),
-    respond([without(checks, "Run cargo clippy --workspace --all-features --all-targets -- -D warnings"), release]),
+    respond([without(checks, `Run ${clippy}`), release]),
     respond([without(checks, "Build public Rust documentation without warnings"), release]),
     respond([skipped(checks, "Verify the matching workspace crates from their package tarballs"), release]),
     respond([checks, without(release, "Run the HTTP/1.1 differential gate at more seeds")]),
