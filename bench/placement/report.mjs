@@ -11,11 +11,16 @@
 //   - a probe, request script or expected answer in the results that is not, file for file, what
 //     plan.mjs listed when it resolved the plan (plan.mjs's inputs);
 //   - a K checked from an A/A read on another CPU model than this run's host;
+//   - a plan 2 that reads a class with pads alone where neither side's record has a section of
+//     .text aligned beyond 16 bytes (its shuffled class reads such a workload), and a plan 1 with
+//     a fixed PR class whose base's kit already has plan 2 or whose base this checkout cannot
+//     read (plan.mjs's planOneProblem: fetch the plan's base commit);
 //   - a side without its unpadded link's map or its record from that map, a record that is not
 //     what the map gives, or a map that shows the side has no reading across placements;
 //   - a binary a comparison reads that was not verified against its side's unpadded binary, has
 //     no passing layout check or, where either side has a section of .text aligned beyond 16
-//     bytes, no second pad's line and map check;
+//     bytes, no second pad's line and map check, or, where the plan shuffles the link order, no
+//     line in link-orders.txt with its pad's link seed and no passing layout check of that order;
 //   - placements not started one after another in the order run.
 // A placement leaves its comparison without a bound when its directory, its counts, its
 // placement.txt (the comparison, A and B with the build's SHA-256s, the run, the plan, its place
@@ -45,10 +50,11 @@ import * as v2 from "./answers.mjs";
 import { Refusal, regularBytes, turn, validStartRun } from "./answers.mjs";
 import * as historical from "./legacy.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
+import { seedsText } from "./links.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
-import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, quote, resolve, setup } from "./plan.mjs";
+import { EVENTS, inputs, K_MAX, K_MIN, planOneProblem, PR_PLACEMENTS, problems, quote, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { checkTurn } from "./workers.mjs";
@@ -263,6 +269,8 @@ export function read(dir, { legacy = false } = {}) {
   if (reader === v2 && (!saved || typeof saved !== "object" || Array.isArray(saved))) return { refused: ["invalid plan/resolved.json"] };
   const bad = problems(plan, { historical: reader === historical });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
+  const newer = planOneProblem(plan, { replay: true });
+  if (newer) return { refused: [`plan.json: ${newer}`] };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
   // What the plan names by path, as the results hold it, against the list plan.mjs resolved.
   const expect = join(dir, "plan", "expect.txt");
@@ -287,7 +295,7 @@ export function read(dir, { legacy = false } = {}) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry", "linkOrder", "linkSeeds", "padsAlone"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
   if (r.workerCpus && !markedAnswers) refused.push("two workers require sealed placement counts");
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
   const retry = saved.retryAdmission;
@@ -333,12 +341,24 @@ export function read(dir, { legacy = false } = {}) {
     for (const why of refusals(map)) refused.push(`${side} has no reading across placements: ${why}`);
   }
   const second = Object.values(records).some((x) => x.aligned.length > 0);
+  // A plan 2 reads a class of pads alone only for a side with code aligned beyond 16 bytes.
+  if (r.padsAlone && Object.keys(records).length === r.sides.length && !second) refused.push(`plan.json is a plan 2 and reads ${r.fixedK} with pads alone, which it may only where a side has an input section of .text aligned beyond 16 bytes, and neither side's record has one: ${r.fixedK}-shuffled reads this workload`);
   const secondPads = new Map();
   if (second) {
     if (!existsSync(join(dir, "second-pads.txt"))) refused.push("a side has a section aligned beyond 16 bytes and the results have no second-pads.txt");
     else for (const l of text("second-pads.txt").trim().split("\n")) {
       const m = /^(\S+): first pad (\d+) \(mod 64: (\d+)\), second pad (16|32|48|64), \.data at (0x[0-9a-f]+);/.exec(l);
       if (m) secondPads.set(m[1], { pad: +m[2], second: +m[4], data: m[5], line: l });
+    }
+  }
+  // A shuffled link order: each placement's link seed as build.sh recorded it, against the plan's.
+  const linkSeedOf = new Map(r.linkSeeds ?? []), linked = new Map();
+  if (r.linkOrder) {
+    if (!existsSync(join(dir, "link-orders.txt"))) refused.push("the plan shuffles the link order and the results have no link-orders.txt");
+    else for (const l of text("link-orders.txt").trim().split("\n")) {
+      const m = /^(\S+-p(\d+)) (\d+)$/.exec(l);
+      if (m && linkSeedOf.get(Number(m[2])) === Number(m[3]) && !linked.has(m[1])) linked.set(m[1], Number(m[3]));
+      else refused.push(`link-orders.txt: "${l.slice(0, 80)}" is not a placement with its pad's link seed`);
     }
   }
   let shas;
@@ -370,7 +390,8 @@ export function read(dir, { legacy = false } = {}) {
       if (reader === v2 && !pending.delete(`${b} as ${side}: answers: same; ${h.bodies.line}`))
         refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
-    if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
+    if (r.linkOrder && linked.get(b) !== linkSeedOf.get(pad)) refused.push(`${b}: not linked with its pad's link seed (link-orders.txt)`);
+    if (!check(join("layout", `${b}.txt`), { pad, second, ...(r.linkOrder && { shuffle: linkSeedOf.get(pad) }) })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes${r.linkOrder ? ` in the shuffled order of link seed ${linkSeedOf.get(pad)}` : ""} (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
   }
   if (reader === v2 && pending.size) refused.push("verify/verdicts.txt: unexpected verification");
@@ -556,6 +577,9 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   const out = [`# ${plan.name}: \`${W}\` across ${balancedPhase ? "balanced-phase blocks" : "placements"}, ${part === "pilot" ? "the pilot" : "the gated run"}`, ""];
   if (dry) out.push(dryWarning, "");
   out.push(runLine(run, plan), "");
+  if (run.linkOrder) out.push(`Link order: shuffled. Each placement is its pad and a link order, LLD's order of the link's .text.* input sections for its pad's link seed, after the pad. Base and head with one pad share its seed; the A/A's two sides never do (plan/link-seeds.txt, SHA-256 ${seedsText(run.linkSeeds).sha256}, and link-orders.txt).`, "");
+  // --legacy keeps the page main's legacy reader printed, byte for byte (report.test.mjs).
+  else if (run.fixedK && legacy !== true) out.push(`Link order: pads alone. Each placement is its side's link with its pad first${run.second ? " and a second pad" : ""}, every function's neighbours as in the unpadded link${run.padsAlone ? `; a plan 2 reads ${run.fixedK} this way only because a side has code aligned beyond 16 bytes` : run.fixedK && PR_PLACEMENTS[`${run.fixedK}-shuffled`] ? `; a plan 1, declared before ${run.fixedK}-shuffled, keeps the class it declared` : ""}.`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
   if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
@@ -568,6 +592,11 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   if (part === "gated") out.push(sizingLine(run), "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
+  if (run.linkOrder) json.linkOrder = { order: run.linkOrder, seeds: seedsText(run.linkSeeds).sha256 };
+  // A shuffled class writes linkOrder under either plan. A plan 1 read with pads alone writes
+  // none, as earlier kits did: a fixed-class retry records its first run's report.json digest
+  // (admitRetry), which a new field would change.
+  if (run.padsAlone) json.linkOrder = { order: "pads alone" };
   if (balancedPhase) {
     json.balancedPhase = true;
     if (admission && !dry) {
@@ -709,6 +738,7 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
     out.push(`The side's list, every symbol the map lists in \`.text\` from the first such section on:`, "", "| symbol | archive(member) or object |", "| --- | --- |", ...rec.list.map((s) => `| \`${s.symbol}\` | ${section(s)} |`), "");
   }
   if (run.second) out.push(`Every placement has a second pad, the smallest of 16, 32, 48 and 64 bytes whose map shows \`.data\` where the rule says, and passed the map check against its side's unpadded link:`, "", ...[...run.secondPads.values()].map((x) => `- ${x.line}`), "");
+  else if (run.linkOrder) out.push("Neither side has such a section: no second pad, and every placement passed the shuffled order's check: its side's functions after its pad, each at its unpadded address modulo its step, in an order other than the unshuffled one.", "");
   else out.push("Neither side has such a section: no second pad, and every placement passed the first point's check that every function moved by exactly its pad.", "");
   json.exit = Object.values(json.complete).every(Boolean) ? 0 : 1;
   return { exit: json.exit, json, md: out.join("\n") };
