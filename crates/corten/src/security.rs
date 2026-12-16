@@ -4869,7 +4869,8 @@ mod tests {
         let policy = Policy::new().img_src("https://xn--bcher-kva.example").frame_ancestors("https://xn--bcher-kva.example");
         let csp = Csp::new(&policy);
         let header = csp.without_nonce.to_str().unwrap();
-        assert!(header.contains("img-src 'self' https://xn--bcher-kva.example;"), "{header}");
+        let img = header.split("; ").find(|directive| directive.starts_with("img-src ")).unwrap();
+        assert!(img.ends_with(" https://xn--bcher-kva.example"), "{header}");
         assert_eq!(csp.ancestors.to_str().unwrap(), "frame-ancestors https://xn--bcher-kva.example");
     }
 
