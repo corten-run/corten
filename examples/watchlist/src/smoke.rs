@@ -49,6 +49,10 @@ pub mod url {
     #[route("/smoke/quoted", get = quoted)]
     pub struct Quoted;
 
+    /// Two elements with one data-on text and a JSON array argument, which the handler adds to.
+    #[route("/smoke/pushed", get = pushed)]
+    pub struct Pushed;
+
     /// A page for checking nested scope roots against elements inside and outside the component.
     #[route("/smoke/scope", get = scope_page)]
     pub struct ScopePage;
@@ -354,6 +358,7 @@ async fn far_page(req: Req, Params(_): Params<url::FarPage<'_>>) -> HtmlResult {
 /// The components the smoke's pages draw.
 pub const COMPONENTS: &[corten::Component] = &[
     Quoted,
+    Pushed,
     ScopeProbe,
     StyledNote,
     ShipForm,
@@ -408,9 +413,6 @@ fn Quoted() -> impl Render {
     html! {
         <div>
             <output id={QuotedId} on:connect={js::show(target, QUOTED, [QUOTED], said, held)}></output>
-            // Two elements with one data-on text and a JSON array: each handler call gets its own.
-            <button type="button" data-push="first" on:click={js::push(target, [0])}>"push"</button>
-            <button type="button" data-push="second" on:click={js::push(target, [0])}>"push"</button>
             <ul>
                 <li ref={said.with(QUOTED)}>{QUOTED}</li>
                 <li ref={said.with("plain")}>"plain"</li>
@@ -421,6 +423,26 @@ fn Quoted() -> impl Render {
             </ul>
         </div>
     }
+}
+
+/// Two elements with one `data-on` text and a JSON array argument, `[0]`: its handler adds to the
+/// array it is given, and each element keeps its own.
+#[component(js)]
+fn Pushed() -> impl Render {
+    html! {
+        <div>
+            <button type="button" data-push="first" on:click={js::push(target, [0])}>"push"</button>
+            <button type="button" data-push="second" on:click={js::push(target, [0])}>"push"</button>
+        </div>
+    }
+}
+
+async fn pushed(req: Req) -> HtmlResult {
+    req.page(html! {
+        <Layout req={&req} title="Pushed arguments" viewer={None} head="">
+            <Pushed />
+        </Layout>
+    })
 }
 
 async fn quoted(req: Req) -> HtmlResult {

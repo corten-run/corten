@@ -93,21 +93,29 @@ export async function handlerArguments(browser) {
         served.includes(`<li data-ref="held" data-ref-value='true'>`),
       `${got} ${/<li data-ref="said"[^>]*>/.exec(served)?.[0] ?? "no ref value"}`,
     );
+    await quoted.close();
+  }
+
+  {
     // Two elements with one data-on text and a JSON array argument, [0]: the handler adds to the
     // array it gets. The first is pressed twice, then the second once; sharing the array would
     // show the first's two additions in the second.
-    const first = quoted.locator('[data-push="first"]');
-    const second = quoted.locator('[data-push="second"]');
+    const page = await browser.newPage();
+    await page.goto(`${base}/smoke/pushed`);
+    const first = page.locator('[data-push="first"]');
+    const second = page.locator('[data-push="second"]');
     const sameText = (await first.getAttribute("data-on")) === (await second.getAttribute("data-on"));
-    // The module is in: its on:connect handler wrote #quoted above.
     for (const button of [first, first, second]) {
+      // A click before the module is in runs nothing, so press until the text changes, once.
       const before = await button.textContent();
-      await button.click();
-      await quoted.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await button.elementHandle(), before }, { timeout: 5000 }).catch(() => {});
+      for (let tries = 0; tries < 20 && (await button.textContent()) === before; tries += 1) {
+        await button.click();
+        await page.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await button.elementHandle(), before }, { timeout: 250 }).catch(() => {});
+      }
     }
     const pushed = `${await first.textContent()} ${await second.textContent()}`;
     check("two elements with the same data-on text and a JSON array argument each get their own array", sameText && pushed === "[0,1,2] [0,1]", `${pushed} (same text: ${sameText})`);
-    await quoted.close();
+    await page.close();
   }
 
   {
