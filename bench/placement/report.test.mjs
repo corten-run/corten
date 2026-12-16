@@ -1664,6 +1664,24 @@ test("retained evidence: conflicting build markers and another dry run's page re
   refusedMarker(dir, "report.md");
 });
 
+test("retained evidence: the Run paragraph's K is the run's K in both places it is stated", () => {
+  const { dir } = sealedGet(true, false);
+  const { K } = JSON.parse(readFileSync(join(dir, "plan/resolved.json")));
+  const page = join(dir, "report.md"), { md } = report(dir);
+  const size = `. K = ${K} placements, R = `, bound = ` smallest of the ${K} placement medians`;
+  assert.ok(md.includes(size) && md.includes(bound));
+  writeFileSync(page, md);
+  assert.equal(report(dir).exit, 0);
+  for (const changed of [
+    md.replace(size, `. K = ${K + 1} placements, R = `),
+    md.replace(bound, ` smallest of the ${K + 1} placement medians`),
+    md.replace(size, size + `K = ${K}, `),
+  ]) {
+    writeFileSync(page, changed);
+    refusedMarker(dir, "report.md");
+  }
+});
+
 test("retained evidence: standalone sizing refuses a dry comparison", () => {
   const dir = freshResults({ dry: {} });
   assert.throws(() => readPilot(join(dir, "aa-plain")), /a dry run sizes nothing/);
