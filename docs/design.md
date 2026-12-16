@@ -14733,9 +14733,9 @@ rules something out.
     when the close reads through the runtime rather than looking at the socket). At
     `c7b4089d50`, `per_core_sockets_close_a_silent_taken_connection_at_the_grace` and
     `per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it` (they fail without
-    the tell at the grace, without `closes`, and told at once), the kit's counts on the mini PC
-    against `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own`
-    +3 instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
+    the tell at the grace, without `closes`, and told at once), local kit counts against
+    `5d34fe2454`, three runs each (`get-own` +1, `post-own` 0, `abandoned-upload-cap-own` +3
+    instructions a request), and card-market's stripped release binary: 7,703,192 bytes against
     7,637,936 (+65,256, +0.9%).
     2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
     nothing is closed at the grace while the others taken with it, asking once or twice in one
