@@ -5158,9 +5158,11 @@ rules something out.
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
     `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
     2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
-    1.0.157's bytes and values (the `json` tests), at `9de3c70c`; 2026-11-22, integer counts
-    on `52b25c556` and `6b1442504`; 2026-12-16, string counts and code sizes on `6dc87822cd`
-    and `8ce345c3d0` (Rust 1.100.1, Valgrind 3.26.0).
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`, and again on 2026-12-16 at
+    `6d8947857a`; 2026-11-22, integer counts on `52b25c556` and `6b1442504`; 2026-12-16, string
+    counts and code sizes, three 1,000-request windows after 300 for each build, on `6dc87822cd`
+    (base), `8ce345c3d0` (the whole short-string path inline, as chosen), `40b7d39607` (the
+    append alone) and `34c2e5aab7` (the test up to sixteen bytes) (Rust 1.100.1, Valgrind 3.26.0).
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
