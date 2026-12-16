@@ -260,7 +260,9 @@ impl<F: Future<Output = ()> + Send + 'static> Run for Task<F> {
         self.state.store(DONE, Ordering::Release);
         // SAFETY: on the loop's thread, which is not running the task.
         let slot = unsafe { &mut *self.future.get() };
-        drop(slot.take());
+        // Dropped where it is: the future is pinned there, and a timer inside it (Tokio's links
+        // its entries by address) must be dropped at the address it was polled at.
+        *slot = None;
     }
 }
 

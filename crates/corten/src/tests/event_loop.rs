@@ -206,6 +206,9 @@ async fn an_idle_loop_takes_no_cpu_time() {
             if comm.starts_with("corten-loop") {
                 let stat = std::fs::read_to_string(path.join("stat")).unwrap_or_default();
                 let fields: Vec<&str> = stat.rsplit(')').next().unwrap().split_whitespace().collect();
+                if fields.len() < 13 {
+                    continue; // The thread ended as it was read.
+                }
                 total += fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap();
             }
         }
@@ -215,6 +218,21 @@ async fn an_idle_loop_takes_no_cpu_time() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     let after = ticks();
     assert!(after - before < 20, "the loops took {} ticks in 2 s", after - before);
+    stop.send(()).unwrap();
+    tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
+}
+
+/// Where the loops are asked to use an io_uring (`CORTEN_EXP_LOOP_URING=1`) and the kernel allows
+/// one, connections go through it; otherwise through epoll.
+#[tokio::test]
+async fn a_loop_uses_the_io_it_was_asked_for() {
+    let routes = Table::new().route("/", get(|| async { crate::event_loop::on_ring().to_string() }));
+    let (addr, stop, server) = serve(routes, |app| app).await;
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    let ring = answer(&mut stream).await.1 == "true";
+    assert!(ring || !crate::event_loop::ring_asked() || std::env::var("CORTEN_EXP_LOOP_URING_OPTIONAL").is_ok());
+    assert!(!ring || crate::event_loop::ring_asked());
     stop.send(()).unwrap();
     tokio::time::timeout(WAIT, server).await.unwrap().unwrap().unwrap();
 }

@@ -2888,6 +2888,10 @@ async fn serve_loops<S>(
                 Err(error) => tracing::error!(%error, "corten: could not copy a listening socket for an event loop"),
             }
         }
+        if copies.is_empty() {
+            // Out of descriptors, say: this loop accepts nothing, and the others serve.
+            continue;
+        }
         let listener = WorkerListener::Local(accepts(copies));
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
         let (done, ended) = tokio::sync::oneshot::channel();
