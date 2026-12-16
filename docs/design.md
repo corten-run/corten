@@ -15214,15 +15214,19 @@ rules something out.
     modules); what it cannot follow counts as needing the whole runtime, and the answer is kept
     on the module's tag. A page that says `<Corten handlers />` and has any of these gets the
     whole runtime, in a release build too, noted in one byte of the render's own. A module's URL
-    is not looked up as it is written: the path of a named `.js` or `.mjs` file is kept, once, in
-    a list of the render's own, and a page that says `<Corten handlers />` looks those up as it
-    ends; a URL found by a name from data (`find_asset`) was looked up already and notes the byte.
-    So a page that says `<Corten />` clears and reads that byte once a render, keeps each module's
-    path once, and looks nothing up. What that costs is below (Stands on: `router_cost`,
-    `asset_url_cost` and `render_cost`). A URL formatted into a string before the page renders
-    (in the handler, before `req.page`) is a string by then and says nothing: the page loads the
-    handlers runtime, the module loads the whole one beside it, which hands its calls to the
-    first and throws on one it lacks, and `corten dev` warns of that script.
+    is not looked up as it is written: a file's constant (`Static::APP_JS`, a `const fn`) says as
+    it is made whether it is a `.js` or `.mjs` file, so the URL of any other file (a stylesheet,
+    an image) notes nothing; a module's path is kept, once, in a list of the render's own, and a
+    page that says `<Corten handlers />` looks those up as it ends; a URL found by a name from
+    data (`find_asset`) was looked up already and notes the byte. So a page that says
+    `<Corten />` clears and reads that byte once a render, keeps each module's path once, and
+    looks nothing up. What that costs is below (Stands on: `router_cost`, `asset_url_cost` and
+    `render_cost`). A URL formatted into a string before the page renders (in the handler, before
+    `req.page`) is a string by then and says nothing: the page loads the handlers runtime, the
+    module loads the whole one beside it, which hands its calls to the first, and `corten dev`
+    warns of that script. The handlers build marks the slot it fills as its own, so a call it has
+    no export for throws an error that says the page loaded the handlers-only runtime and to
+    format the module's URL in the view, not to reload.
 
     Raw HTML (`raw`), an app's own `Attrs` and a component's own attribute are not read as the
     page renders. The handlers build finds them instead: as it starts, one `querySelector` of the
