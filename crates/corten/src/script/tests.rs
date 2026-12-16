@@ -2747,7 +2747,12 @@ fn Formatted<'a>(req: &'a crate::Req, file: crate::assets::Asset) -> impl crate:
                 <title>"Page"</title>
                 <Corten handlers />
             </head>
-            <body><main><Tally /><p>{src}</p></main></body>
+            <body>
+                <main>
+                    <Tally />
+                    <p>{src}</p>
+                </main>
+            </body>
         </html>
     }
 }
@@ -2763,7 +2768,12 @@ fn Noted<'a>(req: &'a crate::Req, note: String, children: impl Render) -> impl c
                 <title>"Page"</title>
                 <Corten handlers />
             </head>
-            <body><main>{children}<p>{note}</p></main></body>
+            <body>
+                <main>
+                    {children}
+                    <p>{note}</p>
+                </main>
+            </body>
         </html>
     }
 }
