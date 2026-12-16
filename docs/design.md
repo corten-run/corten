@@ -15274,7 +15274,7 @@ rules something out.
     to 206,137, `text` 14,753 to 14,754 and `get` 13,366 to 13,373, all under the 0.5% budget,
     with the same allocations a request in each and the same growth of live allocator bytes idle,
     31,978,400 over 5,000 connections, in three runs a side); measured (`size_of` on x86-64,
-    against `d1bd25dfc7`, whose layout `19d2882733` keeps: the thread-local a page's render
+    at `446c023239` against `19d2882733`: the thread-local a page's render
     writes at its start and takes at its end 16 to 16, a second of one byte, a module's tags 56
     to 88, `Assets` 352 to 408 and the app's shared state 448 to 472, the last three one each per
     app and per module); measured (startup's walk back along the imports, release, a generated
