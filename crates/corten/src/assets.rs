@@ -190,16 +190,17 @@ impl<'a> AssetUrl<'a> {
     /// says nothing; `corten dev` warns of the module it loads beside the handlers runtime.
     fn note_module(&self) {
         match self.path {
-            UrlPath::Named(path) if is_module(path) => crate::page::wrote_module(path),
+            UrlPath::Named(path) => crate::page::wrote_module(path),
             UrlPath::Found(_, true) => crate::page::drew_whole(crate::page::Drew::Module),
             _ => {}
         }
     }
 }
 
-/// Whether `path` names a script module, by its extension alone.
-fn is_module(path: &str) -> bool {
-    path.ends_with(".js") || path.ends_with(".mjs")
+/// Whether `path` names a script module, by its extension alone: compared byte by byte, as a page
+/// asks it of each URL of its own it writes.
+pub(crate) fn is_module(path: &str) -> bool {
+    matches!(path.as_bytes(), [.., b'.', b'j', b's'] | [.., b'.', b'm', b'j', b's'])
 }
 impl std::fmt::Display for AssetUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

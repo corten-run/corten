@@ -4921,14 +4921,14 @@ impl Drew {
     }
 }
 
-/// Notes, as the page renders, the URL of a script module of the app's own written by name
-/// (`req.asset(Static::APP_JS)`), wherever it is written: in a document, a component's body or the
-/// props it gives a layout. Not looked up here: a page that says `<Corten handlers />` looks each
+/// Notes, as the page renders, the URL of a file of the app's own written by name, when it is a
+/// script module (`req.asset(Static::APP_JS)`), wherever it is written: in a document, a
+/// component's body or the props it gives a layout. Not looked up here: a page that says `<Corten handlers />` looks each
 /// up as it ends ([`Req::needs_whole`]), so a page that says `<Corten />` pays this note alone.
 /// A path is kept once, so a render outside a page keeps at most the app's named modules.
 pub(crate) fn wrote_module(path: &'static str) {
     let asked = ASKED.get();
-    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
+    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) || !crate::assets::is_module(path) {
         return;
     }
     LAST.set(Some(path));
