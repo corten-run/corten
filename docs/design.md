@@ -14554,9 +14554,9 @@ rules something out.
     qualifying `get` reading); measured (the deferred `get` gate on `fc9f13cc68`: -8.32% cycles
     per request, upper bound -8.01%, A/A resolved over 42 placements after a sizing pilot);
     measured (2026-12-16, Request Cost diagnostic windows at `800bf6458e` and `01c1b5a5b5`,
-    both with lock blob `84ed19d3b6` including `http` 1.6.0, repeat count not recorded:
-    self instructions per request in
-    `HeaderName::from_bytes` fell from 147 on `static-stale-range`, 333 on `switch` and 78 on
+    both with lock blob 84ed19d3b6 including `http` 1.6.0, repeat count not recorded:
+    self instructions per request in `HeaderName::from_bytes` fell from 147 on
+    `static-stale-range`, 333 on `switch` and 78 on
     `json-write-browser` to zero on each. Zero means no separate self count, not necessarily
     no inlined work); measured (both pinned long differential runs at `3064be1fda`);
     measured (the interleaved HttpArena comparisons at `4614847263`: lower sampled process
