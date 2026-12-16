@@ -59,6 +59,13 @@ fn uring_asked() -> bool {
     *ASKED.get_or_init(|| std::env::var("CORTEN_EXP_LOOP_URING").is_ok_and(|v| v == "1"))
 }
 
+/// Whether a remote wake clears the loop's sleeping flag as it writes the eventfd, so the wakes
+/// that follow before the loop runs write nothing (PROTOTYPE: `CORTEN_EXP_LOOP_WAKE_ONCE=1`).
+fn wake_once() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("CORTEN_EXP_LOOP_WAKE_ONCE").is_ok_and(|v| v == "1"))
+}
+
 /// Tasks a turn runs before the loop looks at its sockets and timers again: Tokio's
 /// `event_interval`.
 const BUDGET: usize = 61;
@@ -87,6 +94,7 @@ pub(crate) struct Shared {
     has_remote: AtomicBool,
     /// Set while the loop waits, or is about to: a remote wake then writes the eventfd.
     sleeping: AtomicBool,
+    wake_once: bool,
     eventfd: OwnedFd,
     stop: AtomicBool,
     /// Sockets dropped on another thread, whose places the loop frees.
@@ -104,6 +112,7 @@ impl Shared {
             remote: Mutex::new(Vec::new()),
             has_remote: AtomicBool::new(false),
             sleeping: AtomicBool::new(false),
+            wake_once: wake_once(),
             // SAFETY: just opened and owned by nothing else.
             eventfd: unsafe { OwnedFd::from_raw_fd(fd) },
             stop: AtomicBool::new(false),
@@ -118,7 +127,12 @@ impl Shared {
     }
 
     fn notify(&self) {
-        if self.sleeping.load(Ordering::SeqCst) {
+        // With `wake_once`, the first wake after the loop set the flag clears it: one write wakes
+        // the loop, which then takes every task queued since. The flag's store and the
+        // `has_remote` store before it are ordered against the loop's own pair (SeqCst), so a
+        // wake that finds the flag clear is one the loop sees before it waits.
+        let wake = if self.wake_once { self.sleeping.swap(false, Ordering::SeqCst) } else { self.sleeping.load(Ordering::SeqCst) };
+        if wake {
             let one = 1u64;
             // SAFETY: writes 8 bytes from a live `u64` to our eventfd. Every write wakes the
             // loop's edge-triggered registration; the counter is never read, and cannot fill.
