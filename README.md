@@ -205,15 +205,15 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  A 17.5 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
+  A 17.8 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
   use: a runtime that loaded navigation and forms later missed a form a script submitted in the
   same turn
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294),
   [#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)).
   Instead a page whose scripts need only handlers says so, `<Corten handlers />`, and gets
   [a build with handlers and views alone](docs/guide/scripts.md#pages-that-use-only-handlers)
-  (3,900 bytes against 16,278 with Brotli 11, at `6a1ab1087f`, which takes the keyed
-  js-framework-benchmark entry from 19.2 KB to about 7.4 KB compressed); its links and forms work
+  (4,084 bytes against 16,466 with Brotli 11, at `HEADID`, which takes the keyed
+  js-framework-benchmark entry from 19.2 KB to about 7.6 KB compressed); its links and forms work
   as plain HTML, and a page that draws what has no such fallback gets the whole runtime, noted as
   it renders with nothing scanned, or handed over by the smaller build as it starts when the
   server did not see it ([Choice](docs/design.md#choice-runtime-per-page)).

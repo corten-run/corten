@@ -2237,16 +2237,19 @@ compiled into the program like every static file
 ([design Choice 8](../design.md#choice-compiled-static-files)), so a short clip fits; serve long
 or many videos from storage of their own.
 
-Scripts name the runtime by its own URL, a hash of its content, so a deploy that changes the
-runtime changes it ([Scripts](scripts.md)). A page that imports a script late (an upload field's
-module, a component a live fragment or a patch brings) from a server of the other version, during
-a rolling deploy or, for a page the old version drew, any time after it, gets a script that names
-the other runtime. The browser loads that runtime beside the page's own, or the import fails with
-a `404` when a server of the page's version answers, since each serves only its own runtime. A
-second runtime does nothing, so the page's events are handled once. Its `keep()` and `ready` are
-the first runtime's, but the late script's other calls into the runtime (`subscribe()`) reach the
-second one, which holds none of the page's state. The next navigation meets the new shell key and loads the whole page, which ends it. A
-deploy that leaves the runtime as it was changes none of this
+Scripts name the runtime by its own URL, a hash of its content, so a deploy that changes the runtime
+changes it ([Scripts](scripts.md)). A page that imports a script late (an upload field's module, a
+component a live fragment or a patch brings) from a server of the other version, during a rolling
+deploy or, for a page the old version drew, any time after it, gets a script that names the other
+runtime. The browser loads that runtime beside the page's own, or the import fails with a `404` when
+a server of the page's version answers, since each serves only its own runtime. A runtime loaded
+beside another adds no listener, policy or element, so the page's events are handled once, and its
+exports hand each call to the page's runtime: `keep()`, `subscribe()`, `patch()` and `patchRoots()`
+act on the page's state as the page's own would, and `ready` is the page's. A page drawn before this
+version runs a runtime with nothing to hand to (it is found by its `<corten-live>` definition), so
+there, as beside a build without that export, a call throws an error that says to reload the page,
+and `ready` rejects with it. The next navigation meets the new shell key and loads the whole page,
+which ends it. A deploy that leaves the runtime as it was changes none of this
 ([design Choice 86](../design.md#choice-modules-by-url)).
 
 ## Caching

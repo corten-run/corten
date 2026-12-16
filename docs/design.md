@@ -15127,15 +15127,18 @@ rules something out.
     during a rolling deploy or, for a page the old version drew, any time after it, gets a script
     that names the other runtime: the page loads it beside its own, or gets a 404 when a server of
     its own version answers that URL, which serves only its own runtime. The map had kept a page on
-    its own runtime. The second runtime does nothing: the first sets a slot on `globalThis`
-    (`Symbol.for("corten.runtime")`), and one that finds it set adds no listener, policy or element,
-    so the page's events are handled once. The second one's `keep` and `ready` are the first's
-    (the slot holds them, [Choice 87](#choice-runtime-per-page)), but the late script's other calls
-    into the runtime reach the second one, which holds none of the page's state. A navigation
-    meets the new shell key and loads the whole page, which ends it, and a deploy that leaves the
-    runtime as it was changes no URL of it (`assets.rs`, the module's documentation). The pages' shared state, which every page render
-    reads, loses the map's string: `size_of` 472 bytes to 448 on 64-bit, with the default features
-    and with all of them.
+    its own runtime. The first runtime puts its exports in a slot on `globalThis`
+    (`Symbol.for("corten.runtime")`, `{ exports }`), and one that finds it set, or finds
+    `<corten-live>` defined (a runtime from before the slot), adds no listener, policy or element,
+    so the page's events are handled once. Its exports hand each call to the first's of the same
+    name: `keep()`, `subscribe()`, `patch()` and `patchRoots()` act on the page's runtime and its
+    state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
+    hand to, or one without that export (another build), a call throws an error that asks for a
+    reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
+    page drawn before it. A navigation meets the new shell key and loads the whole page, which ends
+    it, and a deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the
+    module's documentation). The pages' shared state, which every page render reads, loses the map's
+    string: `size_of` 472 bytes to 448 on 64-bit, with the default features and with all of them.
 
     Not chosen: keeping the map and naming its hash (the policy outside the app still refuses it); a
     nonce on the map (it makes every page's policy differ, so a cached page's would not match, and a
@@ -15217,10 +15220,11 @@ rules something out.
     says `<Corten />` loads none of it. Under `corten dev` the server logs a warning naming what
     it found, and the runtime's dev checks warn of a hand-over, of a mark a script draws later
     (the handlers build looks once) and of a script that loads the whole runtime beside the
-    handlers one. A second build on a page runs nothing: the first to load holds the page's slot
-    (`Symbol.for("corten.runtime")`) with its `keep` and `ready`, which the other build's exports
-    return, so a script works whichever build it imports (an inline script that imports
-    `corten::handlers_path()` on a page the server gave the whole runtime, before or after it).
+    handlers one. A second build on a page runs nothing and hands each call to the first's
+    exports, through the slot [Choice 86](#choice-modules-by-url) describes, so a script works
+    whichever build it imports (an inline script that imports `corten::handlers_path()` on a page
+    the server gave the whole runtime, before or after it); a build that hands the page over
+    leaves the slot empty until the whole runtime fills it.
 
     Scripts import Corten's modules by URL ([Choice 86](#choice-modules-by-url)), so a module's
     URL names the runtime it links to: `App` serves each module that imports `corten` again under

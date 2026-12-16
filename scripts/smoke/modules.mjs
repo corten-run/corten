@@ -1,4 +1,5 @@
 import { base, check } from "./helpers.mjs";
+import { secondRuntime } from "./second-runtime.mjs";
 
 export async function modules(browser, live, page) {
   // A module the network drops twice (the page's module script, then the runtime's import of it)
@@ -179,56 +180,9 @@ export async function modules(browser, live, page) {
     JSON.stringify(linked),
   );
 
-  // A second copy of the runtime on a page (a script imported after a deploy that changed the
-  // runtime names the new one's URL) loads and does nothing: no second Trusted Types policy, no
-  // second `<corten-live>`, and a link the page follows is fetched once, by the first runtime.
-  {
-    const twice = await browser.newPage();
-    /** @type {string[]} */
-    const errors = [];
-    // The runtime's own errors (a second policy of its name, a second element definition), not the network's.
-    twice.on("console", (m) => m.type() === "error" && /corten|polic/i.test(m.text()) && errors.push(m.text().slice(0, 200)));
-    twice.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
-    let reads = 0;
-    let second = { error: "not run", running: false };
-    let arrived = "";
-    try {
-      await twice.goto(base);
-      second = await twice.evaluate(async () => {
-        const runtime = /** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src;
-        try {
-          await (await import(runtime)).ready;
-          // Another URL is another module: it runs again, as a deploy's new runtime would.
-          await import(`${runtime}?second`);
-          return { error: "", running: Boolean(/** @type {any} */ (globalThis)[Symbol.for("corten.runtime")]) };
-        } catch (error) {
-          return { error: String(error), running: false };
-        }
-      });
-      twice.on("request", (r) => new URL(r.url()).pathname === "/alerts" && r.headers()["corten"] === "nav" && reads++);
-      await twice.evaluate(() => {
-        const link = document.createElement("a");
-        link.id = "to-alerts-twice";
-        link.href = "/alerts";
-        link.textContent = "Alerts";
-        /** @type {HTMLElement} */ (document.querySelector("main")).prepend(link);
-      });
-      await twice.click("#to-alerts-twice");
-      await twice.waitForURL(`${base}/alerts`, { timeout: 5000 }).catch(() => {});
-      // Time for a second runtime's fetch of the same link to be sent, were there one.
-      await twice.waitForTimeout(500);
-      arrived = new URL(twice.url()).pathname;
-    } finally {
-      await twice.close();
-    }
-    check(
-      "a second runtime on the page does nothing: it loads with no error, and a link is fetched once",
-      second.error === "" && second.running && reads === 1 && arrived === "/alerts" && errors.length === 0,
-      `${JSON.stringify(second)}, reads of /alerts: ${reads}, at: ${arrived}, errors: ${errors.join(" | ")}`,
-    );
-  }
+  await secondRuntime(browser, live);
 
-  const prices =() => page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.textContent));
+  const prices = () => page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.textContent));
   const before = await prices();
   await page.waitForFunction((b) => JSON.stringify([...document.querySelectorAll('[data-ref="price"]')].map((c) => c.textContent)) !== b, JSON.stringify(before), { timeout: 4000 }).catch(() => {});
   check("live patches update prices", JSON.stringify(await prices()) !== JSON.stringify(before), `${before.join(", ")} -> ${(await prices()).join(", ")}`);

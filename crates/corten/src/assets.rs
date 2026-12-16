@@ -67,14 +67,14 @@
 //! runtime's content, not through the page, so this matters only for a deploy that changes the
 //! runtime. A page that imports a script late (an upload field's module, a component a live
 //! fragment or a patch brings) from a server of the other version, during a rolling deploy or, for
-//! a page the old version drew, any time after it, gets a script that names the other runtime.
-//! The browser loads that runtime beside the page's own, or asks a server of the page's version,
-//! which serves only its own runtime, and the import fails with a 404. A second runtime does
-//! nothing: the first marks the page (`Symbol.for("corten.runtime")` on `globalThis`), so events
-//! are handled once. The second one's `keep` and `ready` are the first's, which the mark holds,
-//! but the late script's other calls into the runtime reach the second one, which holds none of
-//! the page's state. A navigation meets the new shell key (`corten-shell`) and loads
-//! the whole page, which ends it.
+//! a page the old version drew, any time after it, gets a script that names the other runtime. The
+//! browser loads that runtime beside the page's own, or asks a server of the page's version, which
+//! serves only its own runtime, and the import fails with a 404. A second runtime adds no listener,
+//! policy or element, so events are handled once: the first puts its exports under
+//! `Symbol.for("corten.runtime")` on `globalThis`, and the second's hand each call to them. A
+//! runtime from before that slot (found by its `<corten-live>` definition) has none, so beside it a
+//! call throws an error that asks for a reload. A navigation meets the new shell key
+//! (`corten-shell`) and loads the whole page, which ends it.
 
 use std::{
     collections::HashMap,

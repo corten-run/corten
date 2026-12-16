@@ -2322,6 +2322,13 @@ pub fn served(name: &str, source: &str) -> String {
 /// "corten"`, `import("corten")` with a literal), read the way the browser does: a name in a comment,
 /// another string, a template literal or a regular expression is none. Only `corten` and the names
 /// under it are asked about, and a name `url` gives no URL for is left as written.
+///
+/// It reads tokens, not the grammar, so three forms are misread, and an import after one may be
+/// left as written or a string that is no import linked: a regular expression after `)` (`if (x)
+/// /"/.test(s)` reads as a division, so its quote opens a string), a string continued over a CRLF
+/// line break (a `\` before `\r\n` leaves the string ended at the line feed), and a `}` in a
+/// regular expression inside a template's `${..}` (it ends the expression). `App` warns at startup
+/// about a served module that still names one of Corten's modules in a string after linking.
 pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut copied = 0;
