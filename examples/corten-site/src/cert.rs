@@ -492,7 +492,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     </table>
                 </div>
                 <p class={Conditions}>
-                    "Conditions. Every figure is measured, none estimated, on one DigitalOcean droplet of the size given for each group. The measured commits named in the header predate the release named above. Each report gives its host, its passes and what its figures do and do not show, and the "
+                    "Conditions. Every figure is measured, none estimated, on one DigitalOcean droplet of the size given for each group. Each result is for the commit shown for its run, not necessarily the current release. Each report gives its host, its passes and what its figures do and do not show, and the "
                     <a href={links::results()}>"results index"</a>
                     " lists every group's run. The method is in "
                     <a href={links::performance()}>"docs/performance.md"</a>
