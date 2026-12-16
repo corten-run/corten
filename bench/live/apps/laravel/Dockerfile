@@ -5,7 +5,7 @@ FROM dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73
 RUN curl -fsSLo /tmp/install-pear.phar https://raw.githubusercontent.com/pear/pearweb_phars/72aa5f771f56aaf826641b21159453f993e44450/install-pear-nozlib.phar \
   && echo "a71349da29f1a6e3f0792695b167e582375a93c70c0e9d35e7c4675697c5f039  /tmp/install-pear.phar" | sha256sum -c - \
   && php -n -dshort_open_tag=0 -dopen_basedir= -derror_reporting=1803 -dmemory_limit=-1 /tmp/install-pear.phar \
-    -d /usr/local/lib/php -b /usr/local/bin >/dev/null \
+    -d "$(php-config --prefix)/lib/php" -b "$(php-config --prefix)/bin" >/dev/null \
   && rm /tmp/install-pear.phar \
   && install-php-extensions mbstring pcntl intl zip opcache uv-0.3.1 >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
