@@ -8862,7 +8862,12 @@ rules something out.
     reclaims unanswered publish registrations without a healthy-path regression
     ([nats-io/nats.rs #1641 Prune abandoned requests from the multiplexer](https://github.com/nats-io/nats.rs/pull/1641)).
 
-    Last checked: 2026-11-20, the `corten-cluster` integration tests at `4225a2837` on
+    Last checked: 2026-12-16, the `corten-cluster` integration tests at `5647a65f20` on
+    PostgreSQL 19.0 and NATS 2.15.3 with async-nats 0.53.0 and the ordinary, TLS and capped
+    brokers set: 41 passed, and recovery after a partial timeout on the three-subscription broker
+    passed 20 runs in a row once its test proxy closed both sockets on the first EOF
+    ([#3390 corten-cluster's capped-subscription retry test fails about two runs in five](https://github.com/corten-run/corten/issues/3390));
+    2026-11-20, the `corten-cluster` integration tests at `4225a2837` on
     PostgreSQL 19.0 and NATS 2.15.3 with async-nats 0.53.0 and SQLx 0.8.6: 36 passed, the opt-in
     TLS and capped-subscription tests among them returning early without their brokers, and the
     four `#[ignore]`d benchmarks not run. A generated 1,024-byte key was inserted into both
