@@ -283,11 +283,13 @@ const parsed = new WeakMap();
 const shared = new Map();
 
 /**
- * Texts `shared` holds. The largest example app has 99 handler calls in its markup (deck-builder,
- * with corten-ui's), so this leaves each room for several sets of arguments; texts that carry a
- * row's own values fill the rest and then stay per element. A full map holds about SHARED_KB KB.
+ * Texts `shared` holds, for the page's life. Each holds about 300 bytes (a one-handler text with
+ * two arguments, measured in Chrome), so a full map holds about 77 KB. The largest example app has
+ * 99 handler calls in its markup (deck-builder, with corten-ui's), which leaves each room for
+ * more than one set of arguments; texts that carry a row's own values fill the rest and then stay
+ * per element.
  */
-const SHARED_TEXTS = 512;
+const SHARED_TEXTS = 256;
 
 /** Whether an argument, or one in its group, is a JSON object or array. @param {Arg} arg @returns {boolean} */
 const ownValue = (arg) => (arg.kind === "v" ? typeof arg.value === "object" && arg.value !== null : arg.kind === "{" && arg.fields.some(([, part]) => ownValue(part)));

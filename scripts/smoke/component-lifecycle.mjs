@@ -47,7 +47,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     return buttons.map((b) => b.getAttribute("aria-pressed")).join(",");
   });
   check("keep() is each instance's, and a parent's handler in a child keeps the parent's", states === "true,true,false", states);
-  // Elements that carry the same data-on text share one parse of it, for up to 512 texts; a text
+  // Elements that carry the same data-on text share one parse of it, for up to 256 texts; a text
   // after those is parsed for each element. On a page of its own, as the shared texts stay for the
   // page's life: 600 copies of the component, each with its own text (the call, then its index in
   // spaces, which the parser skips), then two more that share the last text, all pressed once.
@@ -70,7 +70,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     return `${pressed.filter((p) => p === "true").length} of ${pressed.length}, last three ${pressed.slice(-3).join(",")}`;
   });
   await fresh.close();
-  check("602 elements with 600 data-on texts, past the 512 shared, each run their handler on themselves", many === "602 of 602, last three true,true,true", many);
+  check("602 elements with 600 data-on texts, past the 256 shared, each run their handler on themselves", many === "602 of 602, last three true,true,true", many);
   // The page's prices by stock id, written by the script with the page's money format
   // (t.js().money(USD)), and the feed's, which the server wrote.
   // Today's change too: its trend, and its text.
