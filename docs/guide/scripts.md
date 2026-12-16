@@ -1019,7 +1019,8 @@ What has no plain HTML to fall back to needs the whole runtime, and gets it:
    a page runs nothing: the first to load runs, and the second's `keep()` and `ready` are the
    first's, so a script works whichever build it imports. A call the handlers runtime has no
    export for (`subscribe()` from a module whose URL was formatted in a handler) throws an error
-   that says the page loaded the handlers-only runtime and to format the module's URL in the view.
+   that says the page loaded the handlers-only runtime and to write the module's URL with
+   `req.asset` in the page's markup, not in the handler.
 
 A module under `corten-handlers/` that has no copy of its own (one that imports nothing from
 `corten`, and any other file beside a script, such as a `.wasm`, JSON or CSS file it loads by a

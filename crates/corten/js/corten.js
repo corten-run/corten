@@ -80,7 +80,7 @@ function first(name) {
   const slot = HANDOVER ? SHARED[RUNNING] : FIRST;
   if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: this page is handed over to the whole runtime, which is still loading`);
   const to = slot?.exports?.[name];
-  const why = FULL && slot?.handlers ? ": this page loaded the handlers-only runtime; format the module's URL in the view" : "; reload the page";
+  const why = FULL && slot?.handlers ? ": this page loaded the handlers-only runtime; write the module's URL with req.asset in the page's markup, not in the handler" : "; reload the page";
   if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime${why}`);
   return to;
 }

@@ -88,8 +88,10 @@ export async function runtimeBuilds(browser) {
       JSON.stringify(second),
     );
     check(
-      "a call the handlers runtime has no export for says the page loaded it and to format the module's URL in the view",
-      second.thrown.includes("this page loaded the handlers-only runtime; format the module's URL in the view"),
+      "a call the handlers runtime has no export for says the page loaded it and to write the module's URL in the page's markup",
+      second.thrown.includes(
+        "this page loaded the handlers-only runtime; write the module's URL with req.asset in the page's markup, not in the handler",
+      ),
       second.thrown,
     );
     check("the page's CSP allows its runtime and its scripts", problems.length === 0, problems.join("; "));
