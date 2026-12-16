@@ -99,6 +99,8 @@ function readPairs(bytes, workerCpus, dir, placement, reader) {
   });
 }
 
+const dryWarning = "**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**";
+
 // Only v2 has these identity checks. Other parts have their own UUIDs.
 function checkRunRecords(dir, runId, saved, resolved) {
   const optional = file => {
@@ -106,6 +108,9 @@ function checkRunRecords(dir, runId, saved, resolved) {
     catch (e) { if (e.code !== "ENOENT") throw e; }
   };
   const invalid = file => { throw new Refusal(`${file}: invalid sealed-v2 run identity`); };
+  const checkDry = (file, dry) => {
+    if (dry !== Boolean(resolved.dry)) throw new Refusal(`${file} and the plan disagree on whether this is a dry run`);
+  };
   const references = (file, sized, phase, retry) => {
     for (const [record, key] of [[sized, "from"], [phase, "run"], [retry, "run"]])
       if (record != null && !validStartRun(record[key])) invalid(file);
@@ -125,16 +130,33 @@ function checkRunRecords(dir, runId, saved, resolved) {
   if (report !== undefined) {
     let r;
     try { r = v2.parseRecord(report, "report.json"); } catch { invalid("report.json"); }
-    if (!(r?.exit === 2 && Array.isArray(r.refused) && r.run === undefined) && r?.run !== runId) invalid("report.json");
+    const refusal = r?.exit === 2 && Array.isArray(r.refused) && r.run === undefined;
+    if (!refusal && r?.run !== runId) invalid("report.json");
+    if (!refusal || r.dry !== undefined) checkDry("report.json", r.dry);
     references("report.json", r.sized, r.phaseAdmission, r.gated?.retryAdmission);
   }
   const host = optional("host.txt"), progress = optional("progress.log");
   if (host !== undefined) {
     const lines = host.split("\n");
     if (lines.pop() !== "") invalid("host.txt");
-    if (lines.at(-1) === "DRY RUN: read for nothing") lines.pop();
-    if (lines.pop() !== `run ${runId}` || lines.some(line => line.startsWith("run "))) invalid("host.txt");
+    const dry = lines.at(-1) === "DRY RUN: read for nothing";
+    checkDry("host.txt", dry);
+    if (dry) lines.pop();
+    if (lines.pop() !== `run ${runId}` || lines.some(line => /^(run |DRY RUN:)/.test(line))) invalid("host.txt");
   }
+  const shell = optional("plan/resolved.sh"), built = optional("built-for.txt"), page = optional("report.md");
+  if (shell !== undefined) {
+    const markers = shell.split("\n").filter(l => l.startsWith("DRY="));
+    if (markers.length !== 1 || !/^DRY='[01]'$/.test(markers[0])) invalid("plan/resolved.sh");
+    checkDry("plan/resolved.sh", markers[0] === "DRY='1'");
+  }
+  if (built !== undefined) {
+    if (!/ dry [01]\n$/.test(built)) invalid("built-for.txt");
+    checkDry("built-for.txt", built.endsWith(" dry 1\n"));
+  }
+  // run.sh opens the Markdown output before invoking this reader.
+  if (page?.startsWith("# ") && page.includes("\nRun " + runId + ", plan sha256 "))
+    checkDry("report.md", page.split("\n")[2] === dryWarning);
   if (progress !== undefined) {
     const [first, ...rest] = progress.split("\n");
     const prefix = `== run ${runId}: ${saved.part} ${saved.workload}, plan ${saved.plan}; verify start `;
@@ -199,7 +221,15 @@ export function read(dir, { legacy = false } = {}) {
     list = inputs(join(dir, "probe"), script, existsSync(expect) ? expect : null);
   } catch (e) { return { refused: [...refused, e.message] }; }
   if (list.sha256 !== saved.inputs) refused.push(`the results' probe, request script and expected answer are not the files plan.mjs resolved (inputs sha256 ${list.sha256}, resolved ${saved.inputs})`);
-  const hostId = Object.fromEntries(text("host-id.txt").replace(/\n$/, "").split("\n").map((l) => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
+  const hostLines = text("host-id.txt").replace(/\n$/, "").split("\n");
+  const hostId = Object.fromEntries(hostLines.map(l => [l.split(" ")[0], l.slice(l.indexOf(" ") + 1).trim()]));
+  if (reader === v2) {
+    if (hostLines.some(l => !/^\S+ /.test(l)) || Object.keys(hostId).length !== hostLines.length)
+      refused.push("host-id.txt: malformed or duplicate host key");
+    const { split, cpuModel } = plan.host;
+    if (!hostId.model || (cpuModel && !(split ? hostId.model === cpuModel : hostId.model.includes(cpuModel))))
+      refused.push("host-id.txt: missing CPU model or not the model the plan requires");
+  }
   if (saved.sized && saved.sized.model !== hostId.model) refused.push(`K was checked from an A/A read on "${saved.sized.model}", and this run's host is "${hostId.model}": an A/A sizes a run on its own setup`);
   const markedAnswers = runId.startsWith("sealed-");
   const dry = saved.dry ?? null;
@@ -260,14 +290,20 @@ export function read(dir, { legacy = false } = {}) {
   }
   let shas;
   try { shas = binaryDigests(dir, reader); } catch (e) { return { refused: [...refused, e.message] }; }
-  const verified = new Map();
-  for (const l of text(join("verify", "verdicts.txt")).trim().split("\n")) {
+  const verified = new Map(), verdicts = text(join("verify", "verdicts.txt"));
+  const rows = verdicts.split("\n"), end = rows.pop(), pending = new Set(rows);
+  if (reader === v2 && (end !== "" || pending.size !== rows.length))
+    refused.push("verify/verdicts.txt: duplicate or unterminated verification");
+  if (reader === historical) for (const l of verdicts.trim().split("\n")) {
     const m = /^(\S+) as (\S+): answers: same;/.exec(l);
     if (m) verified.set(m[1], m[2]);
   }
   const check = (file, want) => {
     if (!existsSync(join(dir, file))) return false;
-    const j = text(file).split("\n").find((l) => l.startsWith("JSON "));
+    const lines = text(file).split("\n");
+    const j = lines.find(l => l.startsWith("JSON "));
+    if (reader === v2 && (lines.at(-1) !== "" || !j || lines.at(-2) !== j ||
+        lines.filter(l => l.startsWith("JSON ")).length !== 1)) return false;
     try { const o = parseRecord(j.slice(5), file); return o.ok === true && Object.entries(want).every(([k, v]) => o[k] === v); } catch { return false; }
   };
   const used = new Set();
@@ -277,13 +313,16 @@ export function read(dir, { legacy = false } = {}) {
   for (const b of used) {
     const side = b.replace(/-p\d+$/, ""), pad = Number(b.replace(/^.*-p/, ""));
     if (!shas.has(b)) { refused.push(`${b}: not in sha256.txt`); continue; }
-    if (verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
+    if (reader === historical && verified.get(b) !== side) refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     if (sealedAnswers) try {
-      verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null, workload.status, reader);
+      const h = verificationRecord(dir, b, W, proof, shas, markedAnswers ? runId : null, workload.status, reader, workload.mask);
+      if (reader === v2 && !pending.delete(`${b} as ${side}: answers: same; ${h.bodies.line}`))
+        refused.push(`${b}: not verified to answer as its unpadded binary (verify/verdicts.txt)`);
     } catch (e) { refused.push(`${b}: ${e.message}`); }
     if (!check(join("layout", `${b}.txt`), { pad, second })) refused.push(`${b}: no passing layout check for a pad of ${pad} bytes (layout/${b}.txt)`);
     if (second && !(secondPads.get(b)?.pad === pad && check(join("layout", `${b}-map.txt`), { pad, second: secondPads.get(b).second }))) refused.push(`${b}: no second pad's line with a passing map check (second-pads.txt, layout/${b}-map.txt)`);
   }
+  if (reader === v2 && pending.size) refused.push("verify/verdicts.txt: unexpected verification");
   if (refused.length) return { refused };
 
   const seqOf = new Map(r.schedule.map((s) => [`${s.comparison} ${s.i}`, s.seq]));
@@ -301,7 +340,7 @@ export function read(dir, { legacy = false } = {}) {
       const { A, B, bytes: recordBytes, started } = receipt;
       if (!sealedAnswers && !/^answers: (same|differ only as the plan's expected difference says)\s*$/.test(recordText(join(p, "answers", "verdict.txt")))) { why.push(`${name}: its two binaries' answers were not compared and passed`); continue; }
       if (sealedAnswers) try {
-        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt, workload.status);
+        checkedPlacement(join(p, "answers"), W, proof, c === `change-${W}` ? expected : null, receipt, workload.status, workload.mask);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
       let pairs, csvHash;
       const capture = part === "pilot" && !balancedPhase;
@@ -464,7 +503,7 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   }
   const unit = balancedPhase ? "block" : "placement";
   const out = [`# ${plan.name}: \`${W}\` across ${balancedPhase ? "balanced-phase blocks" : "placements"}, ${part === "pilot" ? "the pilot" : "the gated run"}`, ""];
-  if (dry) out.push("**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**", "");
+  if (dry) out.push(dryWarning, "");
   out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
   if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");

@@ -196,7 +196,7 @@ test("only different executable digests allow different shell keys for GET or a 
     assert.equal(result.outcome, "same");
     writeFileSync(join(dir, "verdict.txt"), "answers: same\n");
     const replay = () => checkedVerdict(dir, `turns: plain: handoff sha256 ${result.seal}\n`,
-      "turns: plain", ["same"], request && wireProof(request), { status: 200 });
+      "turns: plain", ["same"], request && wireProof(request), { status: 200, binaries: [a, b] });
     assert.equal(replay().outcome, "same");
     writeFileSync(join(dir, request ? "A-again.2.body" : "A-again.body"), document(nextKey));
     assert.throws(replay, /repeat seal/);
@@ -282,6 +282,21 @@ test("wire batches refuse folded shell fields", async t => {
     const s = await batchServer(t, socket => socket.end(head.repeat(POST.batch)));
     await refused(compared([s.port, s.port], { request: POST }), "folded header");
   }
+});
+
+for (const wire of [true, false]) test("a single planned start checks its final Age before sealing: " + (wire ? "wire" : "GET"), wire ? {} : LINUX, async t => {
+  const dir = fresh(), plan = join(dir, "plan.json"), script = join(dir, "request.lua");
+  const request = wire ? POST : { path: "/", headers: [] };
+  writeFileSync(plan, JSON.stringify({ workloads: [{ name: "age", request, status: 200, mask: [{ header: "Age", range: [1, 3] }] }] }));
+  writeFileSync(script, requestScript(request));
+  const bad = frame("ok", { age: 4 });
+  const server = wire ? await batchServer(t, socket => socket.end(Buffer.concat([frame("ok"), frame("ok"), bad])))
+    : await responding(bad.toString());
+  if (!wire) t.after(server.close);
+  const args = [join(here, "answers.mjs"), wire ? "start-wire" : "start-get", "verify", String(server.port), plan, "age", script, join(dir, "start")];
+  const result = await new Promise(done => execFile(process.execPath, args, (e, out, err) => done({ status: e?.code ?? 0, out, err })));
+  assert.deepEqual([result.status, result.out], [1, ""]);
+  assert.match(result.err, /not a number from 1 to 3/);
 });
 
 test("the wire mask proof rejects a changing shell key within one start, at capture and replay", async (t) => {
@@ -407,7 +422,7 @@ test("expected differences and masks still bind every slot, including a reversed
   const log = `turns: plain: handoff sha256 ${difference.seal}\n`, proof = wireProof(POST);
   assert.match(handoff(dir, log, "turns: plain", ["differ"]), /did not seal the declared wire request/);
   assert.match(handoff(dir, log, "turns: plain", ["differ"], { ...proof, replies: 1 }), /did not seal the declared wire request/);
-  const { diff: expect } = handoff(dir, log, "turns: plain", ["differ"], proof);
+  const { diff: expect } = handoff(dir, log, "turns: plain", ["differ"], proof, { mask });
   assert.equal(expect.toString(), `bodies differ: 16 and 16 bytes, sha256 ${sha256("4\nsame3\none3\ntwo")} and ${sha256("4\nsame3\ntwo3\none")}\n`);
   assert.equal(readFileSync(join(dir, "B.3.body"), "utf8"), "one");
   assert.equal((await compared([a.port, b.port], { request: POST, mask, expect })).outcome, "expected");
@@ -1010,6 +1025,26 @@ function sealed({ outcome = "same", diff = "", bodies = `body 4 bytes as receive
   return { dir, log: `answers: same\nturns: plain: handoff sha256 ${sha256(seal)}\n` };
 }
 
+test("replay checks every header edit in the expected difference, not just that B differs", () => {
+  const a = "HTTP/1.1 200 OK\r\nX-Old: 1\r\nX-Keep: k\r\n\r\n";
+  const b = "HTTP/1.1 200 OK\r\nX-Keep: k\r\nX-New: 2\r\nX-Also: 3\r\n\r\n";
+  const hash = sha256("aaaa"), short = hash.slice(0, 16);
+  const diff = `2d1\n< X-Old: 1\n3a3,4\n> X-New: 2\n> X-Also: 3\nbodies same: 4 bytes, sha256 ${hash}\n`;
+  for (const last of [b, b.replace("X-New: 2", "X-New: 4")]) {
+    const heads = [a, a, last], repeat = heads.map(raw => [[sha256(raw), hash]]);
+    const { dir, log } = sealed({ outcome: "expected", diff,
+      bodies: `body 4 bytes as received, sha256 ${short} A and ${short} B\n`,
+      form: h => JSON.stringify({ ...h, repeat }) + "\n" });
+    for (const [i, name] of ["A", "A-again", "B"].entries()) {
+      writeFileSync(join(dir, name + ".raw-headers"), heads[i]);
+      writeFileSync(join(dir, name + ".body"), "aaaa");
+    }
+    const result = handoff(dir, log, "turns: plain", ["expected"]);
+    if (last === b) assert.equal(result.outcome, "expected", String(result));
+    else assert.match(result, /diff.txt does not describe/);
+  }
+});
+
 const verification = `sealed-v2-0f8fad5b-d9cb-469f-a165-70867728950e ${sha256("base")} base-p320 ${sha256("pad")}`;
 function verifyStandalone(dir, seal) {
   const log = join(dir, "turns.log");
@@ -1090,7 +1125,8 @@ test("replay checks the raw A and A-again bodies against each other and the hand
   const header = sha256("HTTP/1.1 200 OK\r\n\r\n");
   const a = [header, sha256("aaaa")], b = [header, sha256("bbbb")];
   const verify = (repeat, first, again, check = checkedVerdict) => {
-    const s = sealed({ form: h => JSON.stringify({ ...h, repeat }) + "\n" });
+    const digest = sha256(first).slice(0, 16);
+    const s = sealed({ bodies: `body 4 bytes as received, sha256 ${digest} A and ${digest} B\n`, form: h => JSON.stringify({ ...h, repeat }) + "\n" });
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
     writeFileSync(join(s.dir, "A.body"), first);
     writeFileSync(join(s.dir, "A-again.body"), again);
@@ -1244,7 +1280,7 @@ for (const wire of [null, wireProof(REVALIDATE)]) test("replay checks both 304 k
     for (const [i, name] of ["A", "A-again", "B"].entries()) writeFileSync(join(s.dir, `${name}.raw-headers`), heads[i]);
     if (repeat) for (const name of ["A", "A-again", "B"]) writeFileSync(join(s.dir, `${name}.body`), "");
     writeFileSync(join(s.dir, "verdict.txt"), "answers: same\n");
-    return check(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304 });
+    return check(s.dir, s.log, "turns: plain", ["same"], wire, { status: 304, binaries: [sha256("a"), sha256("b")] });
   };
   const pair = key => [[sha256(firstKey)], [sha256(key)]];
   if (wire) assert.equal(verify(nextKey, undefined, legacy.checkedVerdict).outcome, "same"); // Historical handoff.

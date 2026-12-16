@@ -41,7 +41,7 @@
 //       the SHA-256 of the two digests, headers then body
 //   node answers.mjs starts <say> <mask.json> <raw headers> <SHA-256> <raw headers> <SHA-256> [<status>]
 //       two starts as captured: identical bodies, every masked header differs (mask.mjs)
-//   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<status> | <plan.json> <workload> <request.lua>]
+//   node answers.mjs verified <say> <answers dir> <turns log> <turns say> [<status> [<mask.json>] | <plan.json> <workload> <request.lua>]
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
 //       The compare modes take --binaries <A SHA-256> <B SHA-256> unless the digests
 //       come from --verification. Without a pair the shell keys compare raw.
@@ -225,10 +225,16 @@ function checkedShell(block, body) {
 }
 
 const startLine = (mask) => `two starts of base: every header the plan masks differs between them (${mask.map((m) => m.header).join(", ") || "none masked"})`;
-function startManifest(replies, status) {
+function checkStart(mask, fields, slot = "") {
+  const why = statedFields(mask, fields);
+  if (why.length) refuse(slot + why.join("; "));
+}
+
+function startManifest(replies, status, mask) {
   const keys = replies.map(({ block, body }, i) => {
     const { key, code } = checkedShell(block, body);
     if (code !== String(status)) refuse(`reply ${i + 1} does not have the planned status ${status}`);
+    checkStart(mask, block.fields, `reply ${i + 1}: `);
     return key;
   });
   if (new Set(keys).size > 1) refuse("corten-shell changed between replies in one start");
@@ -267,6 +273,7 @@ function getStarts(mask, captures, status) {
   if (!x.body.equals(y.body)) refuse("two starts differ in their raw bodies");
   const why = startFields(mask, x.fields, y.fields);
   if (why.length) refuse(why.join("; "));
+  for (const start of [x, y]) checkStart(mask, start.fields);
 }
 
 // Re-read the original slot captures in order. The hash given by start-wire binds the
@@ -282,7 +289,7 @@ function wireStarts(w, wire, captures) {
       try { return wireReply(regularBytes(`${at}.raw-headers`), regularBytes(`${at}.body`), w.status === 304); }
       catch (e) { refuse(`reply ${i + 1}: ${e.message}`); }
     });
-    if (!bytes.equals(startManifest(replies, w.status))) refuse(`${file} does not match the ordered headers and bodies in its start's captures`);
+    if (!bytes.equals(startManifest(replies, w.status, w.mask))) refuse(`${file} does not match the ordered headers and bodies in its start's captures`);
     return replies;
   });
   for (const [i, { block, body }] of x.entries()) {
@@ -377,6 +384,31 @@ const sealOf = ({ outcome, diff, bodies, wire, headers304, verification, placeme
 const validVerification = (v) => typeof v === "string" && /^sealed-v2-[0-9a-f-]{36} [0-9a-f]{64} (?:base|head)-p\d+ [0-9a-f]{64}$/.test(v);
 const captureNames = ["A", "A-again", "B"];
 
+// Use the same slot boundaries and comparison bytes for capture and replay.
+function comparison(replies, mask, normalize) {
+  const headers = [], bodies = [];
+  for (const [i, { block, body }] of replies.entries()) {
+    if (replies.length > 1) {
+      headers.push(Buffer.from(`reply ${i + 1}:\n`));
+      bodies.push(Buffer.from(`${body.length}\n`));
+    }
+    const bytes = comparedBlock(block, body, mask, normalize);
+    headers.push(bytes.headers);
+    bodies.push(bytes.body);
+  }
+  return { headers: Buffer.concat(headers), body: Buffer.concat(bodies) };
+}
+
+function bodyRecord(A, B, acrossPadsKey) {
+  const da = sha256(A), db = sha256(B);
+  const line = A.equals(B) ? `bodies same: ${A.length} bytes, sha256 ${da}` : `bodies differ: ${A.length} and ${B.length} bytes, sha256 ${da} and ${db}`;
+  // After raw equality only: a pad's key must not break the comparison across
+  // placements when base and head happened to link identically. diff.txt stays raw.
+  const across = acrossPadsKey ? sha256(comparisonBody(A, acrossPadsKey)) : null;
+  const bodies = Buffer.from(`body ${A.length} bytes as received, sha256 ${(across ?? da).slice(0, 16)} A and ${(across ?? db).slice(0, 16)} B\n`);
+  return { bodies, line };
+}
+
 function parseHandoff(seal) {
   const text = decodeRecord("handoff.json", seal);
   let h;
@@ -411,32 +443,26 @@ export async function compare({ dir, ports: [aport, bport], binaries, path, line
       const at = join(dir, name);
       const replies = request ? await captureWire(port, request, status, at) : [await capture(port, path, lines, at)];
       if (headers304) headers304.push(sha256(replies[0].raw));
-      const many = replies.length > 1, heads = [], bodies = [];
+      const many = replies.length > 1;
       for (const [i, { block, body, status: got, line }] of replies.entries()) {
         const slot = many ? ` reply ${i + 1}` : "";
         if (got !== String(status)) refuse(`${line} from ${name === "B" ? "B" : "A"}${slot} on ${port} (${at}${many ? `.${i + 1}` : ""}.raw-headers), not status ${status}`);
         const out = statedFields(mask, block.fields);
         if (out.length) refuse(`an answer fails the plan's header mask: ${name}${slot}: ${out.join("; ")}`);
-        // Explicit boundaries keep a later reply or a different body split from comparing equal.
-        if (many) {
-          heads.push(Buffer.from(`reply ${i + 1}:\n`));
-          bodies.push(Buffer.from(`${body.length}\n`));
-        }
-        const compared = comparedBlock(request ? checkedShell(block, body) : block, body, mask, normalize);
+        if (request) replies[i].block = checkedShell(block, body);
+        const { key } = replies[i].block;
         // The executable cannot change between A and A-again, or within a batch.
-        if (keys.has(port) && keys.get(port) !== compared.key)
+        if (keys.has(port) && keys.get(port) !== key)
           refuse(`corten-shell changed between replies on port ${port}`);
-        keys.set(port, compared.key);
+        keys.set(port, key);
         if (name === "A") originalBodies.push(body);
         if (name === "A-again" && !originalBodies[i].equals(body))
           refuse(`two answers of A differ in their bodies: ${join(dir, "A*.body")}`);
-        heads.push(compared.headers);
-        bodies.push(compared.body);
       }
       // A 304 already seals all three header dumps and requires empty bodies.
       if (!headers304) repeat.push(replies.map(r => [sha256(r.raw), sha256(r.body)]));
       else if (name !== "B") repeat.push([sha256(keys.get(port) ?? "")]);
-      const headers = Buffer.concat(heads), body = Buffer.concat(bodies);
+      const { headers, body } = comparison(replies, mask, normalize);
       const fd = createFd(`${at}.headers`);
       open.push(fd);
       writeFileSync(fd, headers);
@@ -445,17 +471,10 @@ export async function compare({ dir, ports: [aport, bport], binaries, path, line
     const { A, B } = answers, again = answers["A-again"];
     if (!A.headers.equals(again.headers)) refuse(`two answers of A differ in their headers after the mask: ${join(dir, "A*.headers")}`);
     const headers = await difference(A.fd, B.fd, A.headers, B.headers, diffSeconds), same = A.body.equals(B.body);
-    const da = sha256(A.body), db = sha256(B.body), na = A.body.length, nb = B.body.length;
-    const line = same ? `bodies same: ${na} bytes, sha256 ${da}` : `bodies differ: ${na} and ${nb} bytes, sha256 ${da} and ${db}`;
+    const { bodies, line } = bodyRecord(A.body, B.body, !normalize && binaries && headers.same && same && keys.get(aport));
     // The difference: diff's output and then the bodies line, or nothing when neither differs.
     // These bytes alone are compared with the expected difference and written, once, as diff.txt.
     const text = headers.same && same ? Buffer.alloc(0) : Buffer.concat([headers.text, Buffer.from(`${line}\n`)]);
-    // Only after raw equality: bodies.txt also checks this answer against other
-    // placements (different images). Don't let a pad's key break that comparison
-    // when base and head happened to link identically. diff.txt stays raw.
-    const acrossPads = !normalize && binaries && !text.length && keys.get(aport)
-      ? sha256(comparisonBody(A.body, keys.get(aport))) : null;
-    const bodies = Buffer.from(`body ${na} bytes as received, sha256 ${(acrossPads ?? da).slice(0, 16)} A and ${(acrossPads ?? db).slice(0, 16)} B\n`);
     const fd = createFd(join(dir, "diff.txt"));
     open.push(fd);
     writeFileSync(fd, text);
@@ -480,7 +499,7 @@ export async function compare({ dir, ports: [aport, bport], binaries, path, line
 
 const BODIES = /^body (\d+) bytes as received, sha256 ([0-9a-f]{16}) A and ([0-9a-f]{16}) B$/;
 
-function checkRepeat(dir, h, wire, status) {
+function checkRepeat(dir, h, wire, status, captures) {
   if (h.repeat === undefined) return "the repeat proof does not match this run's seal version";
   // A bodyless 304 repeats its key, not its Date. Standalone verified can
   // omit the status; a saved 304 must still have the header proof.
@@ -504,7 +523,8 @@ function checkRepeat(dir, h, wire, status) {
       }
       try {
         const raw = regularBytes(prefix + ".raw-headers");
-        const { code, key } = checkedFinal(raw, body, finalStatus, wire?.replies);
+        const block = checkedFinal(raw, body, finalStatus, wire?.replies);
+        const { code, key } = block;
         if (code === "304") return "missing 304 header proof";
         if (finalStatus === undefined) finalStatus = code;
         const side = name === "B" ? "B" : "A";
@@ -513,6 +533,7 @@ function checkRepeat(dir, h, wire, status) {
         const [headDigest, bodyDigest] = h.repeat[sideIndex][i];
         if (sha256(raw) !== headDigest) return `${prefix}.raw-headers does not match the repeat seal`;
         if (sha256(body) !== bodyDigest) return `${file} does not match the repeat seal`;
+        captures[sideIndex].push({ block, body });
       } catch (e) { return name + ": " + e.message; }
     }
   }
@@ -522,9 +543,52 @@ function checkRepeat(dir, h, wire, status) {
   return is304;
 }
 
-function check304(raw, wire, h, i) {
-  const { key } = checkedFinal(raw, Buffer.alloc(0), 304, wire?.replies);
-  if (i < 2 && sha256(key ?? "") !== h.repeat[i][0]) throw new Error("corten-shell key does not match the repeat seal");
+function check304(raw, wire, h, i, captures) {
+  const body = Buffer.alloc(0), block = checkedFinal(raw, body, 304, wire?.replies);
+  if (i < 2 && sha256(block.key ?? "") !== h.repeat[i][0]) throw new Error("corten-shell key does not match the repeat seal");
+  captures[i].push({ block, body });
+}
+
+// Check the normal diff's edits against both byte strings. Replay needs no
+// external diff tool and does not choose among equivalent edit scripts.
+function matchesHeaders(a, b, diff) {
+  if (a.equals(b)) return diff === "";
+  const left = a.toString("latin1").split("\n"), right = b.toString("latin1").split("\n");
+  const lines = diff.split("\n");
+  let i = 0, j = 0, k = 0;
+  while (k < lines.length - 1) {
+    const m = /^(\d+)(?:,(\d+))?([acd])(\d+)(?:,(\d+))?$/.exec(lines[k++]);
+    if (!m) return false;
+    const [, x, xx = x, op, y, yy = y] = m;
+    const startA = Number(x) - (op === "a" ? 0 : 1), startB = Number(y) - (op === "d" ? 0 : 1);
+    if (startA < i || startA - i !== startB - j || +xx < +x || +yy < +y ||
+        +xx >= left.length || +yy >= right.length || (op === "a" && m[2]) || (op === "d" && m[5])) return false;
+    while (i < startA) if (left[i++] !== right[j++]) return false;
+    while (i < +xx) if (lines[k++] !== "< " + left[i++]) return false;
+    if (op === "c" && lines[k++] !== "---") return false;
+    while (j < +yy) if (lines[k++] !== "> " + right[j++]) return false;
+  }
+  return lines[k] === "" && left.slice(i).join("\n") === right.slice(j).join("\n");
+}
+
+function checkRelations(captures, mask, binaries, diff, bodies) {
+  const normalize = binaries && binaries[0] !== binaries[1];
+  for (const replies of captures) for (const { block } of replies) {
+    const why = statedFields(mask, block.fields);
+    if (why.length) return why.join("; ");
+  }
+  const [A, again, B] = captures.map(replies => comparison(replies, mask, normalize));
+  if (!A.headers.equals(again.headers) || captures[0].some(({ body }, i) => !body.equals(captures[1][i].body)))
+    return "two answers of A differ after masking";
+  const same = A.headers.equals(B.headers) && A.body.equals(B.body);
+  if (same !== (diff.length === 0)) return "the saved A and B contradict the sealed verdict";
+  const record = bodyRecord(A.body, B.body, same && binaries && !normalize && captures[0][0].block.key);
+  if (!bodies.equals(record.bodies)) return "bodies.txt does not describe the saved answers";
+  if (!same) {
+    const text = diff.toString("latin1"), tail = record.line + "\n";
+    if (!text.endsWith(tail) || !matchesHeaders(A.headers, B.headers, text.slice(0, -tail.length)))
+      return "diff.txt does not describe the saved answers";
+  }
 }
 
 // The receipt envelope is common. Each reader supplies its own exact seal
@@ -538,7 +602,7 @@ function check304(raw, wire, h, i) {
  * { outcome, diff, bodies: { line, bytes, a, b } }, diff diff.txt's bytes, or why not as a
  * string. Throws for a file that is not a regular file (code ENOTREG) or not there (lstat's error).
  */
-function readHandoff({ parseHandoff, validVerification, checkRepeat, check304 }, dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status } = {}) {
+function readHandoff({ parseHandoff, validVerification, checkRepeat, check304, checkRelations }, dir, log, say, allowed, wire = null, { seal: placementSeal = null, placement = null, verification = null, status, mask = [], binaries } = {}) {
   const said = log.split("\n").filter((l) => l.startsWith(`${say}: handoff `));
   if (said.length !== 1 || !/^[0-9a-f]{64}$/.test(said[0].slice(-64)) || said[0] !== `${say}: handoff sha256 ${said[0].slice(-64)}`) return `turns.sh did not say once, after its stop, which handoff its comparison sealed (${said.length} such lines)`;
   if (placementSeal !== null && placementSeal !== said[0].slice(-64)) return "the confirmed handoff is not the placement's recorded answer seal";
@@ -558,7 +622,8 @@ function readHandoff({ parseHandoff, validVerification, checkRepeat, check304 },
   const text = bodies.toString("latin1"), m = text.endsWith("\n") ? BODIES.exec(text.slice(0, -1)) : null;
   if (!m) return `${join(dir, "bodies.txt")} is not a bodies line the kit writes`;
   if ((h.outcome === "same") !== (diff.length === 0) || (h.outcome === "same" && m[2] !== m[3])) return `the comparison sealed the outcome ${h.outcome} with a difference that does not say so`;
-  const is304 = checkRepeat(dir, h, wire, status);
+  const captures = captureNames.map(() => []);
+  const is304 = checkRepeat(dir, h, wire, status, captures);
   if (typeof is304 === "string") return is304;
   if (is304) {
     const empty = sha256(Buffer.alloc(0)).slice(0, 16);
@@ -568,9 +633,26 @@ function readHandoff({ parseHandoff, validVerification, checkRepeat, check304 },
     for (const [i, name] of captureNames.entries()) {
       const raw = regularBytes(join(dir, `${name}.raw-headers`));
       if (sha256(raw) !== h.headers304[i]) return `${name}'s headers do not match the 304 seal`;
-      try { check304(raw, wire, h, i); } catch (e) { return `${name}: ${e.message}`; }
+      try { check304(raw, wire, h, i, captures); } catch (e) { return `${name}: ${e.message}`; }
     }
   } else if (h.headers304 !== undefined) return "unexpected 304 header proof for this workload";
+  if (checkRelations) {
+    if (verification) {
+      const [, a, , b] = verification.split(" ");
+      binaries = [a, b];
+    }
+    const why = checkRelations(captures, mask, binaries, diff, bodies);
+    if (why) return why;
+    if (!log.endsWith("\n") || (placement && log !== said[0] + "\n"))
+      return "incomplete or unexpected handoff confirmation";
+    if (verification && log !== said[0] + "\n") {
+      const [verdict, confirmation, done, end, ...rest] = log.split("\n");
+      const workload = say.slice("turns: ".length);
+      if (verdict !== VERDICT[h.outcome] || confirmation !== said[0] ||
+          !done?.startsWith(workload + ": done, ") || !done.endsWith(`/counts-${workload}.csv`) || end !== "" || rest.length)
+        return "unexpected verification log";
+    }
+  }
   return { outcome: h.outcome, diff, bodies: { line: m[0], bytes: Number(m[1]), a: m[2], b: m[3] } };
 }
 
@@ -585,9 +667,9 @@ export function answerReader(reader) {
   }
 
   /** Read a completed placement's verdict and bodies against the plan's exact expected difference. */
-  function checkedPlacement(dir, workload, wire, expected, identity, status) {
+  function checkedPlacement(dir, workload, wire, expected, identity, status, mask) {
     const h = checkedVerdict(dir, reader.recordText(join(dir, "confirmed.txt")),
-      `turns: ${workload}`, [expected ? "expected" : "same"], wire, { ...identity, status });
+      `turns: ${workload}`, [expected ? "expected" : "same"], wire, { ...identity, status, mask });
     if (expected && !expected.equals(h.diff)) refuse("its sealed difference is not the plan's expected difference");
     return h;
   }
@@ -595,7 +677,7 @@ export function answerReader(reader) {
 }
 
 export const { handoff, checkedVerdict, checkedPlacement } = answerReader({
-  parseHandoff, validVerification, checkRepeat, check304, recordText,
+  parseHandoff, validVerification, checkRepeat, check304, checkRelations, recordText,
 });
 
 /**
@@ -704,6 +786,7 @@ async function main([mode, say, ...a]) {
       const wanted = get ? get.w.status : status(st);
       const r = await capture(port(p), get ? get.w.request.path : path, get ? get.w.request.headers : lines(headers), prefix);
       if (r.status !== String(wanted)) refuse(`${r.line} on ${p} (${prefix}.raw-headers), not status ${wanted}: an answer of another status is no evidence for the plan's mask`);
+      if (get) checkStart(get.w.mask, r.block.fields);
       process.stdout.write(`${getStartDigest(r.raw, r.body)}\n`);
     } else if (mode === "start-wire" && a.length === 5) {
       const [p, file, name, script, prefix] = a, { w, wire } = planned(file, name, script);
@@ -711,7 +794,7 @@ async function main([mode, say, ...a]) {
       const replies = await captureWire(port(p), w.request, w.status, prefix);
       for (const [i, r] of replies.entries()) if (r.status !== String(w.status))
         refuse(`${r.line} on ${p}, reply ${i + 1}, not status ${w.status}: an answer of another status is no evidence for the plan's mask`);
-      const manifest = startManifest(replies, w.status);
+      const manifest = startManifest(replies, w.status, w.mask);
       create(`${prefix}.headers.json`, manifest);
       process.stdout.write(`${sha256(manifest)}\n`);
     } else if (mode === "starts-wire" && (a.length === 7 || a.length === 8)) {
@@ -730,12 +813,13 @@ async function main([mode, say, ...a]) {
       const wanted = get ? get.w.status : extra === undefined ? undefined : status(extra);
       getStarts(mask, [[one, s1], [two, s2]], wanted);
       process.stdout.write(`${startLine(mask)}\n${run ? sealedStartRecord(run, get.w, [s1, s2]) + "\n" : ""}`);
-    } else if (mode === "verified" && [3, 4, 6].includes(a.length)) {
+    } else if (mode === "verified" && [3, 4, 5, 6].includes(a.length)) {
       if (!verification) refuse(`verified requires a sealed-v2 verification pair and repeat proof; ${legacyHint}`);
       const [dir, log, turns, ...plan] = a, workload = plan.length === 3 ? planned(...plan).w : null;
-      const wanted = plan.length === 1 ? status(plan[0]) : workload?.status;
+      const wanted = workload ? workload.status : plan.length ? status(plan[0]) : undefined;
+      const mask = plan.length === 2 ? json(plan[1]) : workload?.mask;
       const h = checkedVerdict(dir, recordText(log), turns, ["same", "expected"],
-        workload ? answerProof(workload) : null, { verification, status: wanted });
+        workload ? answerProof(workload) : null, { verification, status: wanted, mask });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
     } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
       const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);

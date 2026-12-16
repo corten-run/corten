@@ -28,14 +28,14 @@ const shaPattern = /^[0-9a-f]{64}$/;
 const utcSecond = (text) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(text) &&
   Number.isFinite(Date.parse(text)) && new Date(text).toISOString() === text.replace(/Z$/, ".000Z");
 
-export function verificationRecord(dir, binary, workload, wire, shas, run = null, status, { recordText, checkedVerdict } = strict) {
+export function verificationRecord(dir, binary, workload, wire, shas, run = null, status, { recordText, checkedVerdict } = strict, mask = []) {
   const side = binary.replace(/-p\d+$/, "");
   const a = shas.get(side), b = shas.get(binary);
   if (run && (!shaPattern.test(a ?? "") || !shaPattern.test(b ?? ""))) throw new Error("no SHA-256 in sha256.txt for the verification pair");
   const verification = run ? `${run} ${a} ${binary} ${b}` : null;
   return checkedVerdict(join(dir, "verify", binary, "answers"),
     recordText(join(dir, "verify", `${binary}.log`)),
-    `turns: ${workload}`, ["same"], wire, { verification, status });
+    `turns: ${workload}`, ["same"], wire, { verification, status, mask });
 }
 
 export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run, plan, shas, sealed }, { placementLines } = strict) {
@@ -56,7 +56,7 @@ export function placementRecord(dir, { comparison: c, i, seq }, resolved, { run,
   if (sealed && !seal) throw new Error("placement.txt did not record its answer seal");
   if (sealed && !counts) throw new Error("placement.txt did not record its counts seal");
   const placement = sealed ? sha256(head.join("\n") + "\n") : null;
-  return { A, B, bytes, seal, placement, counts, started: started[1], ended: ended[1], seq, c, i };
+  return { A, B, binaries: [shas.get(A), shas.get(B)], bytes, seal, placement, counts, started: started[1], ended: ended[1], seq, c, i };
 }
 
 // The digest is not an attestation: it binds the closed CSV to its slot and answer handoff.

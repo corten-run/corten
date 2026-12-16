@@ -952,9 +952,15 @@ function sealedGet(v2, masked = true, header = "x-nonce", options = {}) {
       const side = b.replace(/-p\d+$/, "");
       put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`, undefined, "plain", reply));
     }
+    if (v2) verificationLines(res, put, bins);
     options.touch?.(res, put, r);
   } });
   return { dir, at, runId, bins, hash, headers, head1, head2, firstReceipt, starts };
+}
+
+function verificationLines(res, put, bins) {
+  put("verify/verdicts.txt", [...bins].map(b =>
+    `${b} as ${b.split("-")[0]}: answers: same; ${readFileSync(join(res, "verify", b, "answers/bodies.txt"))}`).join(""));
 }
 
 // Run both readers on exactly the same evidence, without letting either
@@ -1571,6 +1577,126 @@ test("host environment paths and free text are not generation records", () => {
   assert.equal(recompute(dir).status, 0);
 });
 
+for (const [name, field] of [["A-again", "raw-headers"], ["B", "raw-headers"], ["B", "body"]])
+test(`v2 consistency: resealed ${name}.${field} contradicts same`, () => {
+  const heads = [1, 2, 3].map(n => `HTTP/1.1 200 OK\r\nx-nonce: ${n}\r\n\r\n`);
+  const { dir, bins, hash } = sealedGet(true, true, "x-nonce", { reply: { heads } });
+  assert.equal(report(dir).exit, 0);
+  const bin = [...bins][0], at = join(dir, "verify", bin, "answers");
+  const file = join(at, "handoff.json"), h = JSON.parse(readFileSync(file));
+  const i = name === "B" ? 2 : 1;
+  const changed = field === "body" ? "other answer" : heads[i].replace("\r\n\r\n", "\r\nX-Test: extra\r\n\r\n");
+  writeFileSync(join(at, name + "." + field), changed);
+  h.repeat[i][0][field === "body" ? 1 : 0] = hash(changed);
+  writeFileSync(file, JSON.stringify(h) + "\n");
+  writeFileSync(join(dir, "verify", bin + ".log"), `turns: plain: handoff sha256 ${hash(readFileSync(file))}\n`);
+  refusedMarker(dir, bin);
+});
+
+test("v2 consistency: no retained dry witness can turn into a measurement", () => {
+  const { dir, runId } = sealedGet(true, false, undefined, {
+    dry: { DRY_K: "5", DRY_R: "2", DRY_TURN: String(EXAMPLE.load.seconds) },
+  });
+  const host = join(dir, "host.txt"), saved = join(dir, "report.json"), plan = join(dir, "plan/resolved.json");
+  writeFileSync(host, `run ${runId}\nDRY RUN: read for nothing\n`);
+  const dry = report(dir);
+  assert.equal(dry.json.dry, true);
+  writeFileSync(saved, JSON.stringify(dry.json));
+  assert.equal(report(dir).exit, 0);
+  rmSync(join(dir, "DRYRUN"));
+  writeFileSync(plan, JSON.stringify({ ...JSON.parse(readFileSync(plan)), dry: null }));
+  refusedMarker(dir, "report.json");
+  rmSync(saved);
+  refusedMarker(dir, "host.txt");
+  rmSync(host);
+  refusedMarker(dir, "resolved.sh");
+  rmSync(join(dir, "plan/resolved.sh"));
+  writeFileSync(join(dir, "built-for.txt"), "plan test inputs test part gated workload plain K 5 dry 1\n");
+  refusedMarker(dir, "built-for.txt");
+  rmSync(join(dir, "built-for.txt"));
+  writeFileSync(join(dir, "report.md"), dry.md);
+  refusedMarker(dir, "report.md");
+});
+
+test("v2 consistency: unique host keys and one nonempty CPU matching the plan", () => {
+  for (const split of [false, true]) {
+    const { dir } = sealedGet(true, false, undefined, { edit: p => {
+      p.host.cpuModel = split ? "Made-up CPU" : "CPU";
+      if (split) p.host.split = true;
+    } });
+    assert.equal(report(dir).exit, 0);
+    const file = join(dir, "host-id.txt"), saved = readFileSync(file, "utf8");
+    for (const bad of ["model wrong\n" + saved, saved + "os other\n", saved.replace("Made-up CPU", ""),
+      saved.replace("Made-up CPU", split ? "Made-up CPU suffix" : "other")]) {
+      writeFileSync(file, bad);
+      refusedMarker(dir, "host-id.txt");
+    }
+  }
+});
+
+for (const wire of [false, true]) test(`v2 consistency: range on both ${wire ? "wire" : "GET"} starts`, () => {
+  const request = wire ? { path: "/", headers: [], batch: 2 } : EXAMPLE.workloads[0].request;
+  const w = { request, mask: [{ header: "Age", range: [1, 3] }], status: 200 };
+  const { dir, hash, runId } = sealedGet(true, false, undefined, { edit: p => Object.assign(p.workloads[0], w) });
+  const proof = answerProof(w), put = (f, data) => writeFileSync(join(dir, f), data);
+  for (const [x, y] of [[1, 3], [0, 3], [1, 4]]) {
+    const args = [join(dir, "plan/plan.json"), "plain", join(dir, "plan/request.lua")];
+    const sums = [x, y].map((age, i) => {
+      const prefix = "verify/start-" + (i + 1);
+      const slots = Array.from({ length: wire ? 2 : 1 }, (_, j) => {
+        const at = prefix + (wire ? "." + (j + 1) : "");
+        const raw = `HTTP/1.1 200 OK\r\nAge: ${wire && !j ? i + 1 : age}\r\nContent-Length: 2\r\n\r\n`;
+        put(at + ".raw-headers", raw);
+        put(at + ".body", "ok");
+        return [Buffer.from(raw).toString("base64"), hash("ok")];
+      });
+      const manifest = JSON.stringify(slots) + "\n";
+      if (wire) put(prefix + ".headers.json", manifest);
+      const sum = wire ? hash(manifest) : hash(hash(Buffer.from(slots[0][0], "base64")) + hash("ok"));
+      args.push(join(dir, prefix) + (wire ? "" : ".raw-headers"), sum);
+      return sum;
+    });
+    const proofText = "two starts of base: every header the plan masks differs between them (Age)\n" +
+      `starts ${runId} ${hash(JSON.stringify(proof))} sha256 ${sums.join(" ")}\n`;
+    for (const f of ["verify/starts.txt", "verify.log"]) put(f, proofText);
+    const cli = spawnSync(process.execPath, [join(here, "answers.mjs"), wire ? "starts-wire" : "starts-get", "test", ...args, runId], { encoding: "utf8" });
+    const replay = () => replayStarts(dir, w, wire ? proof : null, runId);
+    if (x && y === 3) {
+      assert.equal(cli.stdout, proofText, cli.stderr);
+      replay();
+    } else {
+      assert.equal(cli.status, 1);
+      assert.match(cli.stderr, /not a number from 1 to 3/);
+      assert.throws(replay, /not a number from 1 to 3/);
+    }
+  }
+});
+
+for (const kind of ["verdict", "layout", "log", "confirmation"])
+test("v2 consistency: complete unique terminated " + kind, () => {
+  const { dir, at, bins } = sealedGet(true, false);
+  const bin = [...bins][0];
+  const file = join(dir, { verdict: "verify/verdicts.txt", layout: `layout/${bin}.txt`,
+    log: `verify/${bin}.log`, confirmation: join(at, "confirmed.txt") }[kind]);
+  const saved = readFileSync(file, "utf8");
+  assert.equal(report(dir).exit, 0);
+  const bad = [saved.slice(0, -1), saved + saved];
+  if (kind === "verdict") bad.push(saved.replace(/answers: same;.*/, "answers: same;"), saved.replace("body 12", "body 13"));
+  if (kind === "layout") bad.push(saved + 'JSON {"ok":false}\n');
+  if (kind === "log") {
+    const prefix = "answers: same\n" + saved + "plain: done, ";
+    writeFileSync(file, prefix + "work/counts-plain.csv\n");
+    assert.equal(report(dir).exit, 0);
+    bad.push(prefix + "\n", prefix + "work/counts-plain.csv\nother\n");
+  }
+  if (kind === "confirmation") bad.push(saved + "other\n");
+  for (const text of bad) {
+    writeFileSync(file, text);
+    const exit = kind === "confirmation" ? 1 : 2, d = recompute(dir);
+    assert.deepEqual([report(dir).exit, d.status, d.stdout], [exit, exit, ""]);
+  }
+});
+
 test("a v2 sizing record needs a distinct source and passing counts for its K and kept models", () => {
   const { dir, runId } = sealedGet(true, false);
   const path = join(dir, "plan/resolved.json"), saved = JSON.parse(readFileSync(path));
@@ -1865,7 +1991,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
     const missing = version === "v2 missing repeat" && a === join("change-plain", "p001", "answers");
     if (verification) verificationDir = a;
     const heads = ["A", "A-again", "B"].map((name, i) => {
-      const raw = v2 && i < 2 ? keyed(missing && i === 1 ? other : first) : rawHeaders;
+      const raw = v2 ? keyed(i === 2 || (missing && i === 1) ? other : first) : rawHeaders;
       put(join(a, `${name}.raw-headers`), raw);
       if (v2) put(join(a, `${name}.body`), "");
       return sha(raw);
@@ -1907,6 +2033,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
         const seal = evidence(put, join("verify", b, "answers"), { verification });
         put(join("verify", `${b}.log`), `turns: plain: handoff sha256 ${seal}\n`);
       }
+      if (v2) verificationLines(res, put, bins);
     },
   });
   const good = report(dir, { legacy: !v2 });
@@ -1954,7 +2081,7 @@ for (const version of ["legacy", "v1", "v2", "v2 missing repeat"]) test(`an exac
   const changed = report(dir, { legacy: !v2 });
   assert.equal(changed.exit, 1);
   has(changed.json.problems["change-plain"], "headers do not match the 304 seal");
-  writeFileSync(header, rawHeaders);
+  writeFileSync(header, v2 ? keyed(other) : rawHeaders);
   writeFileSync(raw, readFileSync(raw, "utf8").replace("RESULT 100000 0 0 0 0 0", "RESULT 100000 0 0 0 1 0"));
   const failed = report(dir, { legacy: !v2 });
   assert.equal(failed.exit, 1);

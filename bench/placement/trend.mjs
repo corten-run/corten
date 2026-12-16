@@ -359,7 +359,7 @@ export function bodies(file) {
  * Why the placements derived from the plan did not every one answer with the two bodies the
  * check kept, or null: the base's on both sides of an A/A, the base's and main's in the change.
  */
-export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null, status) {
+export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null, status, mask) {
   const times = [];
   if (identity) {
     for (const c of identity.resolved.comparisons) {
@@ -378,7 +378,7 @@ export function stray(results, schedule, w, kept, wire = null, expected = null, 
         receipt = placementRecord(p, row, identity.resolved, identity);
         times.push(receipt);
       }
-      got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, receipt, status).bodies;
+      got = checkedPlacement(join(p, "answers"), w, wire, c === `change-${w}` ? expected : null, receipt, status, mask).bodies;
       if (receipt?.counts) checkedCounts(join(p, `counts-${w}.csv`), receipt);
     } catch (e) {
       return `${c} ${d}: ${e.code === "ENOENT" ? "missing placement answer handoff evidence" : e.message}`;
@@ -573,7 +573,9 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     // status says (the same for 0, a difference for 4), diff.txt and bodies.txt by the SHA-256s it
     // sealed, each read once, as a regular file of its own. Anything else leaves the workload not read.
     const workload = t.plan.workloads.find((x) => x.name === w);
-    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
+    const shas = binaryDigests(join(work, "bin"));
+    const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload),
+      { status: workload.status, mask: workload.mask, binaries: [shas.get("base"), shas.get("head")] });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
@@ -625,9 +627,9 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
       const workload = t.plan.workloads.find((x) => x.name === w), wire = answerProof(workload);
       const { P, Q, balancedPhase, schedule } = resolved;
       const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
-      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status); }
+      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status, undefined, workload.mask); }
       catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
-      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status);
+      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status, workload.mask);
       if (other) return `the ${name} part: ${clean(other)}`;
       const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
       if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the ${name} part's report does not match its recomputed evidence`;

@@ -139,20 +139,32 @@ Raw captures stay intact. At capture, A and A-again must agree after masking the
 headers and have identical raw bodies and the same original key. V2 seals the
 raw header and body SHA-256s of A, A-again and B at each reply position. Replay
 checks each capture against its own seal, so even a masked header cannot change
-after capture. It checks that A repeats its body and key and that each batch
-keeps one key. B need not equal A. For a 304 the handoff seals all three header
-dumps and the two A keys (the digest of empty bytes for an absent key); all three
+after capture. It compares A's masked headers again, checks that A repeats its
+raw body and key and that each batch keeps one key. B need not equal A: replay
+checks the masked headers and comparison bodies against the verdict, including
+the header edits and full body digests of an expected difference. For a 304
+the handoff seals all three header dumps and the two A keys (the digest of
+empty bytes for an absent key); all three
 saved body files must exist and be empty. Even without a plan, standalone
 verification requires the same final status for every reply of A, A-again and B.
 
-**Threat model.** Default replay requires a `sealed-v2-` run ID and gives
+**Threat model.** Replay checks for accidental corruption, tool defects and
+mixed or stale evidence. It does not defend against someone deliberately
+rewriting digests consistently across files: that person could also rewrite
+`report.json`.
+
+Default replay requires a `sealed-v2-` run ID and gives
 the v2 guarantees below. It never guesses the format from other files.
 Verification and placement handoffs require a repeat proof, as do trend
 prechecks and standalone verification. V2 checks the run ID (one final LF)
 and its records, rejects duplicate binary names, and requires v2 references
 for sizing, phase admission and retry. V2 replay applies the same plan checks as
 a fresh run, including `countStatus: 304` for a timed 304. Fresh plans and v2 text records require
-UTF-8 without a leading BOM or NUL bytes and unique JSON keys.
+UTF-8 without a leading BOM or NUL bytes and unique JSON keys. Verification
+and confirmation records must be complete, unique and newline-terminated.
+The host identity must have unique keys and one nonempty CPU model matching
+the plan. The dry-run markers in any retained `host.txt`, `built-for.txt`,
+`plan/resolved.sh` and run reports must agree with `DRYRUN` and the resolved plan.
 
 For runs made before v2 (bare IDs and `sealed-v1-`), **the operator must
 explicitly choose** `node report.mjs --legacy <results dir>` or
@@ -709,7 +721,7 @@ while it ran.
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, a machine and boot record in `results/host-id.txt`, and every counter above zero and at 100% for an attached process, before any turn. |
-| The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
+| The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer, including every reply of both starts. Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
 | Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU or CPU pair, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
