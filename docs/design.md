@@ -14517,14 +14517,16 @@ rules something out.
     that closes unless `net.ipv4.tcp_migrate_req` is 1, so at shutdown, where each worker has a
     socket of its own, Corten accepts those waiting in each (under `serve` the first worker's is
     the socket it bound), without waiting, just before it closes that socket, and serves them
-    under the shutdown's drain. Each is told of the shutdown on its own, once it has had its
-    step (a TLS handshake) and its client's first byte after it, or has ended, or the grace has
-    passed, the time a connection with no request is given: told at once, a connection still in
-    its handshake ended unanswered, and over TLS that was every one of them; told all together
-    once all had read, one silent client kept the rest on keep-alive answers until the grace.
-    Its first read takes one byte and the next waits a turn, so it hears with its request begun:
-    one that has read nothing closes when told, and one told only after its answer was written
-    would have answered without `Connection: close`. One that arrives between the
+    under the shutdown's drain. Each is told of the shutdown from the start, so its first answer
+    has `Connection: close`, but holds for its first request until the grace, the time a
+    connection with no request is given: its step (a TLS handshake) runs, bounded by the grace,
+    and it reads as any connection does; one still silent at the grace closes then. Told and
+    closing as an idle connection does, one still in its handshake ended unanswered, and over
+    TLS that was every one of them. Told only once its client's first byte came (a wrapper
+    around each one's IO), one silent client kept the rest on keep-alive answers until the grace,
+    and the wrapper made a second copy of the HTTP/1.1 connection code and kept a request
+    pipelined behind a closing answer from the look that keeps a reset from cutting off that
+    answer (`try_close_read`). One that arrives between the
     taking and the close is reset, and cancellation resets all of them. With one socket shared
     by every worker, `serve`'s queue is reset at shutdown as before, and a supplied one keeps
     its connections. A supervisor or a replacement server gets only those
@@ -14722,26 +14724,33 @@ rules something out.
     delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover.
 
-    Last checked: 2026-12-15, at `40ed27d875`, the test that a taken connection that sends
-    nothing is closed at the grace while the others taken with it are answered at once with
-    `Connection: close` (it fails with the earlier tell of all of them together, without the
-    grace and without the first read's waiting turn). 2026-12-15, at `bd30910b44`, the tests that connections taken from the workers'
-    sockets at shutdown get a handshake-like step and their request answered (they were reset
-    when told two yields after being taken), that `serve`'s own socket is emptied too (it fails
-    without), that a worker takes 64 ready connections in a row from a queue of its own and
-    eight otherwise, and that `serve_per_core` gives 32 workers sockets of their own and 31 one.
-    2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`),
-    HttpArena's pinned revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8,
-    64 and 4,096 accepts a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and,
-    at `bced7e8ca7`, the tests that the worker count chooses the sockets unless the app does, that
-    connections waiting in a worker's socket at shutdown are answered (the test fails without
-    emptying the sockets) while those in a supplied listener stay for its supervisor, and that
-    the extra sockets copy the bound device and the IPv6-only setting. 2026-12-15, the sockets
-    of their own on HttpArena's `limited-conn`,
-    `baseline`, `async` and `connections-1m` against Corten `6ab6a7d699` with and without the
-    change (above), and the Linux tests that each of two workers is given connections, that a
-    second server is refused the address, that every socket stops listening at shutdown and that
-    a supplied socket goes on taking connections after it. 2026-12-11, the three-round yield-only burst and turnover measurements of
+    Last checked: 2026-12-15, at `46bc02b297`, the tests that a taken connection that sends
+    nothing is closed at the grace while the others taken with it, asking once or twice in one
+    write, are answered at once with `Connection: close` and no reset (they fail without the
+    grace, without the hold, and the single request's without telling from the start), and
+    card-market's stripped release binary: 7,723,192 bytes against 7,637,936 at `5d34fe2454` (+85,256, +1.1%), where the wrapper around each taken connection's IO had made it +148,968.
+    2026-12-15, at `40ed27d875`, the test that a taken connection that sends nothing is closed
+    at the grace while the others taken with it are answered at once with `Connection: close`
+    (it failed with the earlier tell of all of them together, without the grace and without the
+    first read's waiting turn).
+    2026-12-15, at `bd30910b44`, the tests that connections taken from the workers' sockets at
+    shutdown get a handshake-like step and their request answered (they were reset when told two
+    yields after being taken), that `serve`'s own socket is emptied too (it fails without), that
+    a worker takes 64 ready connections in a row from a queue of its own and eight otherwise,
+    and that `serve_per_core` gives 32 workers sockets of their own and 31 one.
+    2026-12-15, the server-CPU sweep (8 to 56) above of main (`6ab6a7d699`), HttpArena's pinned
+    revision (`282ab54baa`), sockets of their own (`62de700fb9`) with 1, 8, 64 and 4,096 accepts
+    a turn, and ntex, with the `EPOLLEXCLUSIVE` wake count (Linux 7.0) and, at `bced7e8ca7`, the
+    tests that the worker count chooses the sockets unless the app does, that connections
+    waiting in a worker's socket at shutdown are answered (the test fails without emptying the
+    sockets) while those in a supplied listener stay for its supervisor, and that the extra
+    sockets copy the bound device and the IPv6-only setting.
+    2026-12-15, the sockets of their own on HttpArena's `limited-conn`, `baseline`, `async` and
+    `connections-1m` against Corten `6ab6a7d699` with and without the change (above), and the
+    Linux tests that each of two workers is given connections, that a second server is refused
+    the address, that every socket stops listening at shutdown and that a supplied socket goes on
+    taking connections after it.
+    2026-12-11, the three-round yield-only burst and turnover measurements of
     `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
     across all 65 wrapping steps with none finishing, and that a natural wait gives the next
     batch its full allowance. The test checks scheduling, not latency under load.
