@@ -950,8 +950,9 @@ establish a general ranking.
       a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
       `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
       where a side has code aligned beyond 16 bytes, which the kit checks from each side's
-      record and refuses otherwise. A reading already decided stands under the class it was read
-      with. State why the actual request and server work fit the class. The
+      record and refuses otherwise. A plan 1 with a fixed class on a base that already holds
+      plan 2 is refused. A reading already decided stands under the class it was read with.
+      State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose

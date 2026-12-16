@@ -11200,8 +11200,8 @@ rules something out.
     any placement is linked, and refuses its results, where neither side's record of its
     unpadded link has such code. A plan declared before these classes (`"plan": 1`) keeps the
     class it declared, and a decided reading stands under the class it was read with; a fixed
-    class's report says which link order its reading used. Separately, the maintainer has
-    decided to read
+    class's report says which link order its reading used. Separately, the maintainer decided,
+    in the campaign conversation on 2026-12-15, to read
     [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)
     again under this kit when it ships; that is a decision for that pull request, not a rule
     for others. A placement is a pad and a link order: the pad first, then every `.text.*`
@@ -11230,19 +11230,26 @@ rules something out.
     add, and the smallest K the same model passes at it is the table's. s_order is 2.40%,
     sqrt(2) × 1.70%, from 12 shuffle seeds of one pair: each side's per-seed medians spread
     1.76% (base) and 1.50% (head), 1.70% and 1.43% once each seed's own three-pair noise (0.8% a
-    pair) is taken out, and the larger is taken for both sides. The change's two sides share a
-    seed a pad, so their orders' effects cancel when their lists of sections match and are as
-    independent as the A/A's when they do not; the A/A's spread is the larger of the two. The
-    retry is 1.5 times K, rounded up, as for every fixed class. The time is the class's
+    pair) is taken out, and the larger is taken for both sides. That the change's spread is no
+    wider than the A/A's is a bet (Stands on), and the relink K is sized from contradicts it: on
+    #3360's pair the per-seed change medians spread 3.02%, 2.96% once each median's own
+    three-pair noise is taken out, wider than the 2.40% K is sized at, because base and head
+    under one seed moved against each other (their per-seed costs correlate at -0.69). K is
+    kept: a change spread wider than the A/A's costs authors false fails at a true zero, not
+    false passes, and the retry's K is there for them. With the order's spread at 2.96% the
+    model (seed 1983, 200,000 draws) fails a true zero 4.5% to 6.1% of the time across the
+    three classes, against 2.2% to 2.3% at 2.40%. The retry is 1.5 times K, rounded up, as for
+    every fixed class. The time is the class's
     estimate above scaled by the new K, turns only; the runs of #3360 took longer a placement
     (48.8 s `multiworker`, 45.8 s `pipelined`, measured), which at these K is 86 and 95
     minutes, and the evidence below took 82 to 86 minutes at K = 51 on `multiworker`.
 
-    Power, as modelled (the same normal draws, 100,000 a point): with the change's placement
-    medians spread 1.2%, as the changes of the controls below on the 8168 were (1.19% and 1.21%
-    measured, 0.77% on the 8358), K = 53 misses the gate on a true +2%
-    change 95% of the time and on +3% every time, on +1.5% a quarter of the time and on +1%
-    almost never; at a spread of 2% it misses +1.5% 61% and +1% 12% of the time. It is a gate
+    Power, as modelled (normal placement medians from `model.mjs`'s `rng(1983)` and `gauss`,
+    200,000 draws a point, the bound the kit's rank): with the change's placement medians
+    spread 1.2%, as the changes of the controls below on the 8168 were (1.19% and 1.21%
+    measured, 0.77% on the 8358), K = 53 misses the gate on a true +2% change 95.1% of the
+    time and on +3% every time, on +1.5% 22.7% of the time and on +1% 0.1%; at a spread of 2%
+    it misses +1.5% 58.0% and +1% 11.0% of the time. It is a gate
     at +2%, not a test that tells +1.7% from +1.4%. The controls below are on `ordinary-shuffled`
     alone: no control has been run on `pipeline-shuffled` or `delay-shuffled`. The evidence
     below checks that the A/As resolve at the K they were run with and that the kit passes a
@@ -11542,13 +11549,16 @@ rules something out.
     and 1.50% as its rows and `gseeds.mjs` under `evidence/placement-links` give them, the source
     of the 2.40% link-order spread; the five runs in the shuffled-order table above, each one run
     on one host, with no second run of any workload and three hosts of two CPU models between
-    them; the power above, modelled); reasoned (each side of an A/A carries orders of its own,
-    independent of the other side's, so its spread holds two orders' spread; base and head at one
-    pad share a seed, which gives them one order when their lists of `.text.*` sections match, so
-    that the orders' effects cancel between them and the A/A is the conservative of the two, and
-    unrelated orders, as independent as the A/A's, when the lists differ; so K is sized at the
-    A/A's spread); bet (the 12 seeds of one pair stand for the spread a link order adds on other
-    workloads and changes; the normal model sizes K for that spread as it did for the pads'; LLD's
+    them; the power and the false fails above, modelled); reasoned (each side of an A/A carries
+    orders of its own, independent of the other side's, so its spread holds two orders' spread,
+    and K is sized at it; base and head at one pad share a seed, which gives them one order
+    when their lists of `.text.*` sections match and unrelated orders when the lists differ; a
+    change spread wider than K is sized for costs false fails, not false passes, and the
+    retry's K covers them); bet (a change's spread is no wider than its A/A's, which #3360's
+    pair contradicts: its per-seed change medians spread 3.02%, 2.96% without their own noise,
+    with base and head correlating at -0.69 across seeds; the 12 seeds of one pair stand for the
+    spread a link order adds on other workloads and changes; the normal model sizes K for that
+    spread as it did for the pads'; LLD's
     seeded random orders of `.text.*` stand for the layouts a release build gets, which no
     reading here samples; and the shuffle changes verdicts on hosts like the 8358, where #3360's
     +3.96% was read with pads alone, which no run here tested, since the demonstration's 8168 read
@@ -11658,7 +11668,9 @@ rules something out.
     resolved does not resolve; a positive control near +3% passes, or one near +1% fails, in a
     later run, or a control is run on `pipeline-shuffled` or `delay-shuffled`; the first
     shuffled reading on an 8358 is made, which checks the bet that the shuffle changes verdicts
-    on such hosts; LLD changes the order
+    on such hosts; the first shuffled readings show a change spread above 2.40% on more than one
+    pair, so that K is sized from change spreads as well as the A/A's (#3360's own reading under
+    this kit measures one); LLD changes the order
     `--shuffle-sections` gives a seed (a placement laid again is then not the plan's) or stops
     keeping an ordering file's sections ahead of shuffled ones (the layout check failing); or a
     side a pull request needs read has code aligned beyond 16 bytes often enough that the
@@ -11675,7 +11687,10 @@ rules something out.
     `178a096eb6`), their archives by SHA-256: `b32e25dfe0477b9e4ff9ab286fded95dfbc52bff7633323a42771d6651246bc6`
     (90 and 165 steps), `10710f852c5d3ba9709c8b582fa49c6e7f65608d6643c749cbee8aae00e78650`
     (the pair, both classes) and `d9192c31cdb15cbc6884579f2d572ccda25fe3a476adac002e5daac77fa34e3a`
-    (275 steps). The classes of pads alone keep their K, and every other rule here is unchanged;
+    (275 steps). After a confirming review the same day, the change-spread premise became a bet
+    the relink contradicts, with its false fails, the power was drawn again with the kit's
+    generator, a plan 2 took only fixed classes and a plan 1 with one was refused on a base
+    holding plan 2. The classes of pads alone keep their K, and every other rule here is unchanged;
     2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,

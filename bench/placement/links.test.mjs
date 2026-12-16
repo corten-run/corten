@@ -2,7 +2,8 @@
 // the layout check of a shuffled placement and what the report refuses (links.mjs, README.md,
 // Link order).
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -12,7 +13,7 @@ import { gzipSync } from "node:zlib";
 import { compare, steps } from "./layout.mjs";
 import { linkSeed, linkSeeds, seedsText, SHUFFLE_GLOB, shuffleArg } from "./links.mjs";
 import { readMap, record } from "./map.mjs";
-import { declaration, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
+import { declaration, PLAN_2_COMMIT, planOneProblem, PR_PLACEMENTS, problems, resolve } from "./plan.mjs";
 import { report } from "./report.mjs";
 import { sides } from "./schedule.mjs";
 
@@ -200,4 +201,30 @@ test("a plan 2 reads a class with pads alone only where a side has code aligned 
   assert.equal(old.exit, 0, JSON.stringify(old.json.refused));
   assert.doesNotMatch(old.md, /Link order/);
   assert.equal(old.json.linkOrder, undefined);
+});
+test("a plan 2 takes only a fixed class; a plan 1 with one is refused once its base holds plan 2", (t) => {
+  for (const K of [23, "pilot"]) { const p = fixed(K); p.plan = 2; has(problems(p), "a plan 2 takes a fixed PR class"); }
+  assert.deepEqual(problems(EXAMPLE), []);
+  if (spawnSync("git", ["-C", here, "cat-file", "-e", `${PLAN_2_COMMIT}^{commit}`]).status !== 0) return t.skip("needs the commit that brought plan 2 in this clone");
+  const late = fixed("ordinary");
+  late.base = PLAN_2_COMMIT;
+  has([planOneProblem(late) ?? ""], 'a new plan is "plan": 2');
+  assert.equal(planOneProblem({ ...late, plan: 2 }), null);
+  assert.equal(planOneProblem(fixed("ordinary")), null);
+  // The standing trend's plans are plan 1 of "pilot" or numbers, on a release that will hold plan 2.
+  assert.equal(planOneProblem({ ...EXAMPLE, base: PLAN_2_COMMIT }), null);
+  const dir = join(tmp, "late"), work = join(dir, "work");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(late, null, 1));
+  const ran = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), "gated", "plain", work], { encoding: "utf8" });
+  assert.equal(ran.status, 1, ran.stdout);
+  assert.match(ran.stderr, /a new plan is "plan": 2/);
+  assert.ok(!existsSync(work), "plan.mjs wrote a work directory for a refused plan");
+  // A replay refuses it too: results of the same plan with the base moved, as if run that way.
+  const res = results((at, put) => {
+    const bytes = JSON.stringify(late, null, 1), j = JSON.parse(readFileSync(join(at, "plan", "resolved.json"), "utf8"));
+    put(join("plan", "plan.json"), bytes);
+    put(join("plan", "resolved.json"), JSON.stringify({ ...j, plan: createHash("sha256").update(bytes).digest("hex") }));
+  }, fixed("ordinary"));
+  assert.deepEqual(report(res, { legacy: true }).json.refused, [`plan.json: ${planOneProblem(late)}`]);
 });

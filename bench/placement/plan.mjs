@@ -22,7 +22,7 @@
 // link in the probe's directory is refused, and so is a probe directory that is itself one.
 // DRYRUN=1 in the environment marks the work directory a dry run, a test of the scripts that is
 // read for nothing, with DRY_K (6) placements, DRY_R (2) pairs and DRY_TURN (1) second turns.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
@@ -51,6 +51,19 @@ const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, 
  * declared.
  */
 export const PLAN_VERSIONS = Object.freeze([1, 2]);
+/** The commit that brought plan 2 into the kit. */
+export const PLAN_2_COMMIT = "7dad762b55f93f6d2f033ebbfc369d3be907f5d5";
+/**
+ * Why a plan 1 is not one this kit takes, or null: one that declares a fixed PR class on a base
+ * that already holds plan 2 (PLAN_2_COMMIT is its ancestor) was written after plan 2 and is a new
+ * plan. A plan 1 of numbers or "pilot" alone, as the standing trend's, is not held to it, and
+ * neither is a base this repository does not hold (git cannot tell, so nothing is refused).
+ */
+export function planOneProblem(plan) {
+  if (plan.plan !== 1 || !plan.workloads.some((w) => fixedClass(w.K))) return null;
+  const at = spawnSync("git", ["-C", here, "merge-base", "--is-ancestor", PLAN_2_COMMIT, plan.base], { stdio: "ignore" });
+  return at.status === 0 ? `"plan": 1 with a fixed PR class, on a base (${plan.base}) that already holds plan 2 (${PLAN_2_COMMIT.slice(0, 10)}): a new plan is "plan": 2` : null;
+}
 /** Whether a plan's workload is read with pads alone where a shuffled class exists for it. */
 export const padsAloneClass = (plan, k) => plan.plan >= 2 && fixedClass(k) && !shuffled(k) && fixedClass(`${k}-shuffled`);
 /** The thresholds a plan can declare for a workload: its margin and a smallest worthwhile reduction. */
@@ -119,7 +132,8 @@ export function problems(plan, { historical = false } = {}) {
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
     const fixed = fixedClass(w.K);
-    if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
+    if (plan.plan === 2 && !fixed) bad(`${at}: K: a plan 2 takes a fixed PR class; a number or "pilot" is a standing or trend plan's, which stays "plan": 1`);
+    else if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
     if (fixed && (plan.R !== 4 || l.seconds !== 3 || l.threads !== 2 || l.connections !== 64 || plan.pilot !== undefined || w.balancedPhase || w.recordsSpread)) bad(`${at}: a fixed PR class needs R = 4 and 3 s turns of wrk -t2 -c64, with no pilot, balanced blocks or standing spread`);
     if (w.retry !== undefined && (!fixed || w.retry !== true)) bad(`${at}: retry: true or absent, and only with a fixed PR class`);
     if (fixed && plan.host?.split !== true && cpuModel !== null) bad(`${at}: a fixed PR class on one host records the CPU model after assignment; use host.cpuModel: null`);
@@ -282,6 +296,7 @@ async function main(argv) {
   const [file, part, workload, work] = argv;
   if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
   const bytes = readFileSync(file), plan = recordJson(file, bytes), why = problems(plan);
+  if (!why.length) why.push(...[planOneProblem(plan)].filter(Boolean));
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
   console.log(`plan ${plan.name}, sha256 ${sha}: base ${plan.base}, head ${plan.head}`);

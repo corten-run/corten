@@ -12,7 +12,8 @@
 //     plan.mjs listed when it resolved the plan (plan.mjs's inputs);
 //   - a K checked from an A/A read on another CPU model than this run's host;
 //   - a plan 2 that reads a class with pads alone where neither side's record has a section of
-//     .text aligned beyond 16 bytes (its shuffled class reads such a workload);
+//     .text aligned beyond 16 bytes (its shuffled class reads such a workload), and a plan 1 with
+//     a fixed PR class whose base already holds plan 2 (plan.mjs's planOneProblem);
 //   - a side without its unpadded link's map or its record from that map, a record that is not
 //     what the map gives, or a map that shows the side has no reading across placements;
 //   - a binary a comparison reads that was not verified against its side's unpadded binary, has
@@ -52,7 +53,7 @@ import { seedsText } from "./links.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
-import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, quote, resolve, setup } from "./plan.mjs";
+import { EVENTS, inputs, K_MAX, K_MIN, planOneProblem, PR_PLACEMENTS, problems, quote, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { checkTurn } from "./workers.mjs";
@@ -267,6 +268,8 @@ export function read(dir, { legacy = false } = {}) {
   if (reader === v2 && (!saved || typeof saved !== "object" || Array.isArray(saved))) return { refused: ["invalid plan/resolved.json"] };
   const bad = problems(plan, { historical: reader === historical });
   if (bad.length) return { refused: bad.map((x) => `plan.json: ${x}`) };
+  const newer = planOneProblem(plan);
+  if (newer) return { refused: [`plan.json: ${newer}`] };
   if (saved.plan !== planSha) refused.push(`resolved.json was written for plan ${saved.plan}, not the results' plan.json (${planSha})`);
   // What the plan names by path, as the results hold it, against the list plan.mjs resolved.
   const expect = join(dir, "plan", "expect.txt");
@@ -589,6 +592,8 @@ export function report(dir, { phaseFrom = null, legacy } = {}) {
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (run.linkOrder) json.linkOrder = { order: run.linkOrder, seeds: seedsText(run.linkSeeds).sha256 };
+  // A plan 1's report.json stays as earlier kits wrote it, without linkOrder: a fixed-class retry
+  // records its first run's report.json digest (admitRetry), which a new field would change.
   if (run.padsAlone) json.linkOrder = { order: "pads alone" };
   if (balancedPhase) {
     json.balancedPhase = true;

@@ -47,7 +47,9 @@
 # any placement is linked: the second pad is laid last by its place on the link line, which a
 # shuffle does not keep, so this kit lays no shuffled link with a second pad. A plan 2's class of
 # pads alone (plan.mjs's PADS_ALONE) stops the build before any placement is linked when neither
-# side has such a section: the plan should have declared the shuffled class.
+# side has such a section: the plan should have declared the shuffled class. That stop exits 1,
+# as a failed build does, not 3: it is the plan's error, to be declared again, and not a reading
+# that the change's side does not pass.
 # A refusal (3, 5 or a shuffled side with code aligned beyond 16 bytes) ends with a line
 # "REFUSED: ..." in bin/refused.txt and exit 3: that side does not pass and shows no win, and
 # nothing is turned. 3 and the shuffled refusal come before any placement is linked;
