@@ -5087,11 +5087,35 @@ rules something out.
     numeric suffix rule. A handler importing the wrong declaration fails when declarations are
     generated, not on a request.
 
+    **What a field costs to write.** For an integer through 64 bits, after any minus sign,
+    one digit costs a comparison and a push at the field. Longer numbers take one call:
+    two digits come from a table of pairs, more from `ascii::digits`, two per division
+    ([#1976 Push a JSON number's one digit where its field is written](https://github.com/corten-run/corten/pull/1976)).
+    For a string the derive inlines `str_body` through its wrapper: test up to eight bytes at
+    a time and append the bytes unchanged if none needs escaping. From 128 bytes the test
+    calls the shared sixteen-byte loop
+    ([#3380 Test long text for a byte to escape sixteen bytes at a time](https://github.com/corten-run/corten/pull/3380)).
+    Only a quote, backslash or control byte takes the cold `escaped` path.
+
+    With `#[inline]` alone the compiler still made 164.5 calls to `str_body` per Marketplace
+    JSON request, about 67.8 instructions in the function itself per call. We trade code
+    size for fewer instructions here, not a measured saving in cycles. Inlining only the
+    append saved 97 instructions for 2,672 more bytes of `.text`; inlining the test up to
+    sixteen bytes saved 1,939 for 10,800 bytes, less saving and more code than inlining
+    the whole short-string path.
+
     Not chosen: the attribute, a synonym; an attribute that derives both directions, which would
     save a type that is read and written one name in its `#[derive(..)]` list
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
-    Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
+    Stands on: measured (Marketplace fixture JSON, release, callgrind, separate baselines:
+    the integer change took 54,378 instructions a request to 53,244 for 118 integers, 48 of
+    one digit, one count of 1,000 after 300; the string change took 45,602 to 43,501
+    (-4.61%), median of three 1,000-request windows after 300, same bytes and 9.008
+    allocations a request. Release `.text` grew by 10,144 bytes in Marketplace (0.25%),
+    14,480 in card-market (0.30%) and 464 in the Request Cost probe; the effect on
+    instruction-cache misses was not measured);
+    platform (the std types' `ToJson` and `FromJson` write and read what serde and
     serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
@@ -5108,7 +5132,8 @@ rules something out.
     over two arguments of the same printed name, with the same net; a derived `ToJson` writes a
     tool output's schema and its bytes, and a derived `FromJson` a tool input's schema and what it
     reads); platform (Rust 1.89's `TypeId::of` requires `'static`; `typeid` 1.0.3 returns the
-    compiler identity without that bound); value (one declaration per direction, Values 4, 5 and 6).
+    compiler identity without that bound); value (fewer instructions and one declaration per
+    direction, Values 1, 4, 5 and 6).
 
     Revisit when: an example app needs, because the derives refuse its type, a hand-written `ToJson`
     with a `ToJsonSchema` beside it or a `Deserialize` with the opt-in `impl FromJson for T {}`
@@ -5116,7 +5141,9 @@ rules something out.
     serde's `Serialize` or `Deserialize` again, or serde or serde_json changes how it writes or
     reads one of the std types Corten writes or reads itself (the `json` tests that compare them
     fail). Drop `typeid` when the standard library can identify types with non-static lifetimes at
-    the supported Rust floor.
+    the supported Rust floor. Recheck the string trade when a compiler inlines the same path
+    without `always`, or a measured workload shows more instruction-cache misses or a larger
+    share of `.text` growth from inlining it.
 
     Last checked: 2026-11-09, the derives and the agent endpoint's bounds, inputs and outputs, at
     `7965aeab`, the bounds' last change; 2026-11-10, no such impl in `examples/`, at `7197604f`;
@@ -5131,7 +5158,9 @@ rules something out.
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
     `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
     2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
-    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`; 2026-11-22, integer counts
+    on `52b25c556` and `6b1442504`; 2026-12-16, string counts and code sizes on `6dc87822cd`
+    and `8ce345c3d0` (Rust 1.100.1, Valgrind 3.26.0).
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
