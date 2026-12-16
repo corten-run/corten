@@ -4926,11 +4926,22 @@ impl Drew {
 /// component's body or the props it gives a layout. Not looked up here: a page that says `<Corten handlers />` looks each
 /// up as it ends ([`Req::needs_whole`]), so a page that says `<Corten />` pays this note alone.
 /// A path is kept once, so a render outside a page keeps at most the app's named modules.
+#[inline]
 pub(crate) fn wrote_module(path: &'static str) {
     let asked = ASKED.get();
-    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) || !crate::assets::is_module(path) {
+    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
         return;
     }
+    if crate::assets::is_module(path) {
+        keep_module(asked, path);
+    }
+}
+
+/// [`wrote_module`]'s path the first time a page writes it: kept apart, so the note on a URL
+/// written again stays a few instructions inline.
+#[cold]
+#[inline(never)]
+fn keep_module(asked: u8, path: &'static str) {
     LAST.set(Some(path));
     WROTE.with_borrow_mut(|paths| {
         if asked & WROTE_MODULE == 0 {

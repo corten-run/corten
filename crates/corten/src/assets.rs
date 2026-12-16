@@ -188,6 +188,7 @@ impl<'a> AssetUrl<'a> {
     /// up here: a module's path is noted, and a page that says `<Corten />` pays that note and no
     /// lookup. A URL formatted before the page renders (in the handler) is a string by then, which
     /// says nothing; `corten dev` warns of the module it loads beside the handlers runtime.
+    #[inline]
     fn note_module(&self) {
         match self.path {
             UrlPath::Named(path) => crate::page::wrote_module(path),
@@ -199,6 +200,7 @@ impl<'a> AssetUrl<'a> {
 
 /// Whether `path` names a script module, by its extension alone: compared byte by byte, as a page
 /// asks it of each URL of its own it writes.
+#[inline]
 pub(crate) fn is_module(path: &str) -> bool {
     matches!(path.as_bytes(), [.., b'.', b'j', b's'] | [.., b'.', b'm', b'j', b's'])
 }
