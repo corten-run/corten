@@ -1724,7 +1724,7 @@ const P5: u64 = 0x27D4_EB2F_1656_67C5;
 /// XXH64 with seed 0 of the `len` bytes `reader` gives, or `None` if it cannot give them all.
 ///
 /// The key only has to tell builds apart and agree across replicas, not resist a chosen
-/// collision. SipHash made this most of a millisecond of every start
+/// collision. SipHash made this about a millisecond of every start
 /// ([#3370](https://github.com/corten-run/corten/issues/3370)); XXH64 is a few lines, so
 /// it adds no dependency, and its four independent lanes hash over three times as fast.
 pub(crate) fn hash_executable(mut reader: impl std::io::Read, len: u64) -> Option<u64> {
