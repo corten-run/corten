@@ -1216,14 +1216,17 @@ stay together on one runner; all turnover readings use the other.
    tools and elapsed readings for each part. The required job passes only when the scope proves
    there is nothing to count or the comparison completes and passes.
 
-From the repository root, run `node scripts/request-cost-record.mjs PR_NUMBER` with an
-authenticated GitHub CLI to print the verdict table and the same attempt's native syscall
-totals and requested and usable allocator bytes. The two report-only jobs write to their
-logs as well as their summaries. The reader checks each table against the SHA-256 of its
+From the repository root, run `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with
+an authenticated GitHub CLI. It reads the latest attempt by default, or the attempt number
+you give, and lists commands for the run's other attempts. It prints the verdict table and
+the same attempt's native syscall totals and requested and usable allocator bytes.
+The two report-only jobs write to their logs as well as their summaries.
+The reader checks each table against the SHA-256 of its
 summary and stops on a mismatch. It notes a missing, skipped or unavailable report instead
 of dropping the verdict. For older reports without a checksum in the log, see the job
-summary. For multiple runs or attempts, read each separately as
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) describes.
+summary. The script reads one attempt at a time when the PR head has a single run.
+If the head has more than one run, read each run's hosted job summary instead.
+[Report each run and attempt separately](../../CONTRIBUTING.md#pull-requests).
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the
