@@ -1689,10 +1689,23 @@ test("retained evidence: the Run paragraph's K is the run's K in both places it 
     md.replace("of the turn.\n", `of the turn.\nThis run used K = ${K + 1} placements, R = 2.\n`),
     md.replace("of the turn.\n", `of the turn.\nThe bound is the 2nd smallest of the ${K + 1} placement medians.\n`),
     md.replace(/^# .*\n\n/, "").replace("Run ", "Run\t").replace(size, `. K = ${K + 1} placements, R = `),
+    // A second Run paragraph for another run, before or after the kit's own.
+    md.replace("\n\nRun ", `\n\n${md.split("\n").find(l => l.startsWith("Run ")).replace(/sealed-v2-[0-9a-f-]+/, "sealed-v2-11111111-2222-4333-8444-555555555555").replace(size, `. K = ${K + 1} placements, R = `)}\n\nRun `),
+    md + `\nRun  sealed-v2-11111111-2222-4333-8444-555555555555,\tplan sha256 0, K = ${K + 1} placements.\n`,
   ]) {
     writeFileSync(page, changed);
     refusedMarker(dir, "report.md");
   }
+});
+
+test("retained evidence: a pilot's own page, which names its run again in the sizing line, reads", () => {
+  const { dir } = sealedGet(true, false, undefined, { part: "pilot" });
+  const { exit, md, json } = report(dir);
+  assert.notEqual(exit, 2, JSON.stringify(json.refused));
+  const runId = readFileSync(join(dir, "run-id"), "utf8").trim();
+  assert.ok(md.split(runId).length > 2, "the pilot page names its run more than once");
+  writeFileSync(join(dir, "report.md"), md);
+  assert.equal(report(dir).exit, exit);
 });
 
 test("retained evidence: report.md free text that names no run and has no heading is not a report", () => {
