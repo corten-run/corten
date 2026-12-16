@@ -11136,6 +11136,65 @@ rules something out.
     the two A/A lower bounds. A short run's
     confidence interval cannot reliably distinguish each individual +1% regression.
 
+    **Shuffled link order.** `ordinary-shuffled`, `pipeline-shuffled` and `delay-shuffled` read
+    the same classes across placements that differ in link order as well as in pad, and are
+    the classes a new plan declares; the classes above keep their K for plans already declared
+    and for a side with code aligned beyond 16 bytes, which takes a second pad that a shuffled
+    order would move. A placement is a pad and a link order: the pad first, then every `.text.*`
+    input section in LLD's `--shuffle-sections` order for a seed taken from the workload's seed
+    and the pad's size, so base and head at one pad share an order, the A/A's two sides never
+    do, and each link is reproduced from the plan alone (the kit links each twice and refuses
+    two that differ). Brotli has no shuffled class.
+
+    | Plan's `K` | Fixed placements per comparison | Implied spread of the class above | With the order's spread | Estimated paired turn time |
+    | --- | ---: | ---: | ---: | ---: |
+    | `ordinary-shuffled` | 51 | 2.04% | 3.02% | 67–69 min |
+    | `pipeline-shuffled` | 60 | 2.42% | 3.28% | 78–80 min |
+    | `delay-shuffled` | 78 | 3.08% | 3.80% | 102–103 min |
+
+    The arithmetic, under the normal model above (200,000 draws, seed 1983, at most 10,000
+    failing A/As at +2%): a class's K passes up to a placement-median spread s_K (the largest
+    spread its K passes: 23 at 2.04%, 33 at 2.42%, 51 at 3.08%). A pad keeps every function's
+    neighbours, so the class spreads hold none of the spread a link order adds, s_order. Base
+    and head at one pad share an order, but their code differs, so an order that favors one
+    need not favor the other: the change's spread is taken as sqrt(s_K² + s_order²), and the
+    smallest K the same model passes at it is the table's. s_order is 2.22%, estimated from 12
+    shuffle seeds of one pair: each side's per-seed medians spread 1.76% (base) and 1.50%
+    (head), 1.70% and 1.43% once each seed's own three-pair noise (0.8% a pair) is taken out,
+    and sqrt(1.70² + 1.43²) = 2.22%. The time is the class's estimate above scaled by the new
+    K, turns only; the runs of
+    [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)
+    took longer a placement (48.8 s `multiworker`, 45.8 s `pipelined`, measured), which at
+    these K is 83 and 92 minutes. The evidence below checks that the A/As at these K resolve
+    and whether the kit tells a change of about +3% from one of about +1%.
+
+    The evidence (measured, 2026-12-16, the kit at `eddf416f6a`, rustc 1.100.1 and its LLD,
+    Debian 13 with Linux 6.12.117, each run on its own fresh c-16, base `5d34fe2454` throughout).
+    The controls are base with a fixed spin of dependent multiply-rotate steps on every planned
+    read, commits made for this and not merged; `multiworker` is #3360's two-worker GET and
+    `pipelined` its batches of 16.
+
+    | Run | Class, K | CPU | A/A bounds (recorded, swapped) | A/A SD | Change median, bound | Verdict | Turns |
+    | --- | --- | --- | --- | ---: | --- | --- | ---: |
+    | spin 90 steps (64bb5a0221), `multiworker` | `ordinary-shuffled`, 51 | 8168 | +0.23%, +0.28% | 1.13% | +0.67%, +0.91% | pass | 85.5 min |
+    | spin 165 steps (cae8d1b314), `multiworker` | `ordinary-shuffled`, 51 | 8168 | +0.10%, +0.56% | 1.01% | +1.43%, +1.64% | pass | 85.5 min |
+    | spin 275 steps (c777ad8b14), `multiworker` | `ordinary-shuffled`, 51 | 8358 | -0.03%, +0.20% | 0.57% | +4.69%, +4.92% | miss | 82.2 min |
+    | #3360's pair (cd869d77e3), `pipelined`, a demonstration | `pipeline-shuffled`, 60 | 8168 | +0.70%, +0.27% | 2.48% | -0.68%, -0.19% | pass | 95.1 min |
+    | the same pair and host, pads alone | `pipeline`, 33 | 8168 | +0.71%, +0.95% | 2.32% | +0.44%, +1.33% | pass | 52.3 min |
+
+    Every shuffled placement answered byte for byte as its unpadded binary (153 and 180 a
+    run), every link laid twice was the same, and each kept 5 to 11 of 3,863 neighbours. The
+    spin steps were sized from the 165-step run's counts (29,679 cycles a request, about 3.3 a
+    step on the 8168), and the 275-step run drew an 8358, on which it read larger than the +3%
+    aimed at. The pipelined A/A's spread with a shuffled order against its spread with pads alone
+    on the same host gives a per-side link-order spread of 0.62%, sqrt((2.48² - 2.32²) / 2),
+    against the 1.70% the K assumed, and on `multiworker` the shuffled A/As spread no more than
+    #3360's pads-only one (0.83% on an 8358), so on these runs the K is larger than they needed;
+    it stands as declared, since the 12-seed relink measured the larger spread. On this 8168 the
+    pads alone also passed #3360's pair, so the demonstration shows the shuffled classes reading
+    it, not the shuffle turning that host's verdict; the +3.96% was read on an 8358. The
+    demonstration is not #3360's reading.
+
     What is given up is sizing on the current setup and the pilot's binding independence and
     zero-centering screen. Ten of the 46 archived pilots were ineligible, nine on their lag-1
     or run-order tests. The fixed-class report runs the same eligibility diagnostics on the
@@ -11174,9 +11233,17 @@ rules something out.
     With a 64% to 85% base kernel share it is about +5.6% to +13.3% of base user cycles if
     the kernel cost is unchanged. Report the equivalent for the actual run beside the margin.
 
-    Relink the same objects with never-called pads rather than shuffle function order or compile
-    each placement afresh: the draw we want to vary is where the linker puts the code, not its
-    neighbours or what the compiler emits. The run's own A/A tests whether it can resolve
+    Relink the same objects rather than compile each placement afresh: the draw we want to vary
+    is where the linker puts the code, not what the compiler emits. This entry first held the
+    neighbours fixed too, varying a pad alone, and that proved too narrow. A pad moves all of
+    `.text` together, so every placement keeps one relative layout of the request path: on
+    #3360's `pipelined` workload about 6 KB of start-up code added ahead of the path moved it
+    for every placement at once, and the change read +3.96% (bound +4.43%) on user plus kernel
+    cycles while instructions fell 0.3% and DSB hits fell from 1,113 to 207 a request. Relinking
+    that pair with the shuffle at 12 seeds read from -5.0% to +5.5%, a geometric mean of +0.42%,
+    and `#[cold]` on the start-up code did not move it. A pad-only reading there measured one
+    layout's luck, so the shuffled classes vary the order with the pad. The run's own A/A tests
+    whether it can resolve
     the margin. Reading the same pairs in both directions prevents a fast pad list from lending
     the comparison apparent resolution. A [layout floor](#choice-layout-floor) is not the answer:
     the changed code can cost cycles on flat instructions. An outside-band single-build result
@@ -11382,7 +11449,16 @@ rules something out.
     beyond 7 either way is estimated in about 4% to 7% of 16-pair comparisons), and an
     invocation took 40.1 s. Its `report.json`,
     ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
-    8168); value
+    8168); measured (for the shuffled classes: #3360's `pipelined` reading with pads alone,
+    +3.96%, bound +4.43%, on a c-16 Xeon Platinum 8358, and a diagnostic relink of the same
+    pair with LLD's shuffle at 12 seeds, three alternated pairs each, on one c-16-intel host on
+    2026-12-16, which read -5.0% to +5.5%, the source of the 2.22% link-order spread; the five
+    runs in the shuffled-order table above, each one run on one host, with no second run of any
+    workload and three hosts of two CPU models between them); reasoned (base and head at one pad
+    share an order, so the order's effect cancels between them only as far as their code is
+    alike, so K is sized for the order's spread in full); bet (the 12 seeds of one pair stand for the spread a
+    link order adds on other workloads and changes; the normal model sizes K for that spread as
+    it did for the pads'); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
@@ -11478,9 +11554,27 @@ rules something out.
     diagnostic repeats the same change, workload and placement schedule on matched hosts and
     finds conflicting verdicts with both A/As resolved, or an audit finds that a reading was
     accepted with a machine or boot ID that does not match its posted assignment; or the
-    release binary's own placement is asked to be checked.
+    release binary's own placement is asked to be checked. For the shuffled classes: a
+    workload's link order is measured to spread its placement medians by more than the 2.22%
+    their K assumes, enough that the normal model asks a larger K at sqrt(s_K² + s_order²); a
+    shuffled A/A on a workload that a class of pads alone resolved does not resolve; a positive
+    control near +3% passes, or one near +1% fails, in a later run; LLD changes the order
+    `--shuffle-sections` gives a seed (a placement laid again is then not the plan's) or stops
+    keeping an ordering file's sections ahead of shuffled ones (the layout check failing); or a
+    side a pull request needs read has code aligned beyond 16 bytes often enough that the
+    pads-only classes, which such a side keeps, decide readings the shuffled ones would not.
 
-    Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
+    Last checked: 2026-12-16, reopened by
+    [#3360 Give each per-core worker its own route table, and stop planned reads writing shared counts](https://github.com/corten-run/corten/pull/3360)'s
+    `pipelined` reading, a +3.96% cost across a pad-only placement set that relinks in shuffled
+    orders did not reproduce: added the shuffled classes, their K worked out by the normal model at
+    sqrt(s_K² + 2.22²), and the five runs in that table, the kit at `eddf416f6a`, with the archives
+    retained privately, by SHA-256: `b32e25dfe0477b9e4ff9ab286fded95dfbc52bff7633323a42771d6651246bc6`
+    (90 and 165 steps), `10710f852c5d3ba9709c8b582fa49c6e7f65608d6643c749cbee8aae00e78650`
+    (the pair, both classes) and `d9192c31cdb15cbc6884579f2d572ccda25fe3a476adac002e5daac77fa34e3a`
+    (275 steps). The classes of pads alone and every other rule
+    here are unchanged;
+    2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
     and after its review the same day the slow invocations, the slow-load rule and what the

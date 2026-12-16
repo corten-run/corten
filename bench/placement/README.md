@@ -247,6 +247,12 @@ link seed is not its pad's or whose layout check was not the shuffled one. These
 second pad: `build.sh` refuses a side with code aligned beyond 16 bytes, which is read with a
 class of pads alone. Brotli has no shuffled class.
 
+A shuffled class runs more placements, so a gated part takes longer. On c-16 hosts, a
+`multiworker` part of `ordinary-shuffled` (K = 51) took 82 to 86 minutes of turns and a
+`pipelined` part of `pipeline-shuffled` (K = 60) took 95, each with 3 to 4.5 minutes to build
+and link and 4 to 5 to verify. The same `pipelined` part read with `pipeline` (K = 33) on the
+same host took 52 minutes of turns, 3 to build and 2.5 to verify.
+
 ## Balanced-phase blocks
 
 An ordinary pilot must already be eligible but size no K on this setup, workload and R. Run
