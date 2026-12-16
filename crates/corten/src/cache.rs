@@ -1663,6 +1663,35 @@ mod tests {
         res.headers()[header::CACHE_CONTROL].to_str().unwrap().to_string()
     }
 
+    #[test]
+    fn unmarked_file_policies_do_not_share_personal_or_keyed_answers() {
+        for policy in [HeaderValue::from_static("no-cache"), crate::assets::IMMUTABLE] {
+            for (request, cookie, keyed) in [
+                (seen(), true, false),
+                (Seen { nonce: true, ..seen() }, false, false),
+                (Seen { caller: true, ..seen() }, false, false),
+                (seen(), false, true),
+            ] {
+                let mut res = "x".into_response();
+                res.headers_mut().insert(header::CACHE_CONTROL, policy.clone());
+                for name in CDN_CACHING {
+                    res.headers_mut().insert(name, HeaderValue::from_static("public"));
+                }
+                if cookie {
+                    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
+                }
+                if keyed {
+                    res.extensions_mut().insert(Unrepeatable);
+                }
+                settle(&mut res, request, "/x", true);
+                assert_eq!(res.headers().get_all(header::CACHE_CONTROL).iter().collect::<Vec<_>>(), ["private, no-cache"]);
+                for name in CDN_CACHING {
+                    assert!(!res.headers().contains_key(name), "{name} survived {policy:?}");
+                }
+            }
+        }
+    }
+
     /// An answer at a URL that names it keeps its year with a request's cookies, but not with a
     /// caller read, a cookie it sets or the request's nonce, and a client navigation is the
     /// browser's alone.

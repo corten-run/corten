@@ -1947,6 +1947,66 @@ mod tests {
     }
 
     #[test]
+    fn late_ranges_keep_the_same_middleware_headers_in_small_and_large_maps() {
+        for extra in [0, crate::response::APP_HEADERS] {
+            for (range, coding, status) in [
+                ("bytes=1-2", "chunked", StatusCode::PARTIAL_CONTENT),
+                ("bytes=4-", "chunked", StatusCode::RANGE_NOT_SATISFIABLE),
+                ("bytes=1-2", "chunked", StatusCode::PRECONDITION_FAILED),
+                ("bytes=1-2", "gzip, chunked", StatusCode::OK),
+            ] {
+                let mut res = "body".into_response();
+                let headers = res.headers_mut();
+                let tag = etag(42, None);
+                headers.insert(header::ETAG, tag.clone());
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("4"));
+                headers.insert(header::TRANSFER_ENCODING, HeaderValue::from_static(coding));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                headers.insert("cdn-cache-control", HeaderValue::from_static("public"));
+                for n in 0..extra {
+                    let name = header::HeaderName::from_bytes(format!("x-field-{n}").as_bytes()).unwrap();
+                    headers.insert(name, HeaderValue::from_static("kept"));
+                }
+                let refused = status == StatusCode::PRECONDITION_FAILED;
+                let answer = if refused {
+                    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    headers.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/8"));
+                    ConditionalAnswer::Whole
+                } else {
+                    ConditionalAnswer::Range(HeaderValue::from_static(range))
+                };
+                assert_eq!(headers.keys_len() > crate::response::APP_HEADERS, extra != 0);
+                let mut expected = headers.clone();
+                let condition = PendingMatch { strong: refused.then_some(FileMatch::Miss), answer, etag: tag };
+                assert_eq!(finish_match(&condition, &mut res, false), status != StatusCode::OK);
+                assert_eq!(res.status(), status);
+                if status != StatusCode::OK {
+                    expected.remove(header::CONTENT_LENGTH);
+                }
+                if status == StatusCode::PARTIAL_CONTENT {
+                    expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes 1-2/4"));
+                } else if refused || status == StatusCode::RANGE_NOT_SATISFIABLE {
+                    expected.remove(header::CONTENT_TYPE);
+                    expected.remove(header::TRANSFER_ENCODING);
+                    expected.remove("cdn-cache-control");
+                    if refused {
+                        expected.remove(header::CONTENT_ENCODING);
+                        expected.remove(header::CONTENT_RANGE);
+                        expected.remove(header::ACCEPT_RANGES);
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+                    } else {
+                        expected.remove(header::ETAG);
+                        expected.insert(header::CONTENT_RANGE, HeaderValue::from_static("bytes */4"));
+                        expected.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                    }
+                }
+                assert_eq!(res.headers(), &expected, "{status}, {extra} extra fields");
+            }
+        }
+    }
+
+    #[test]
     fn a_late_412_keeps_the_same_fields_and_cache_restrictions() {
         for extra in [0, 1, 20] {
             let tag = etag(42, None);
