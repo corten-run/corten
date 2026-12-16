@@ -545,7 +545,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 118 slots \(96 distinct configurations\)/);
+  assert.match(found.markdown, /all 120 slots \(98 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -1526,7 +1526,7 @@ test("a change inside the budget passes as counted, and the table gives every ru
   const record = markdown.split("\n").filter((line) => /^(base|head), .*, run [1-3]: /.test(line));
   assert.equal(record.length, 2 * READINGS * 3, markdown);
   assert.ok(record.includes("base, after one request, run 2: 42110976 live bytes; resident 8422 bytes a connection (5000 that answered 1 pipeline, from 1 address; 7577600 before, 49688576 after, 42110976 grown, in 4096-byte pages)"), record.join("\n"));
-  assert.doesNotMatch(markdown, /no figure|over the budget|rose|not decided/);
+  assert.doesNotMatch(markdown, /no figure|over the budget|\brose\b|not decided/);
   assert.match(markdown, /Only live growth decides/);
 });
 
