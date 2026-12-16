@@ -161,6 +161,8 @@ test("the report reads a shuffled run's link order and refuses a placement witho
   assert.equal(ok.exit, 0, JSON.stringify(ok.json.refused));
   assert.deepEqual([ok.json.K, ok.json.gated.fixedK, ok.json.gated.reading, ok.json.linkOrder.order], [51, "ordinary-shuffled", "pass", "shuffled"]);
   assert.match(ok.md, /Link order: shuffled\. Each placement is its pad and a link order/);
+  assert.match(ok.md, /every placement passed the shuffled order's check/);
+  assert.doesNotMatch(ok.md, /every function moved by exactly its pad/);
   const refused = (touch, word) => has(report(results(touch)).json.refused ?? [], word);
   refused((res, put, r) => { const b = `base-p${r.P[0]}`; put("link-orders.txt", readFileSync(join(res, "link-orders.txt"), "utf8").replace(new RegExp(`^${b} \\d+$`, "m"), `${b} 12345`)); }, "is not a placement with its pad's link seed");
   refused((res) => rmSync(join(res, "link-orders.txt")), "no link-orders.txt");

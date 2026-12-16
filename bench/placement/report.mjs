@@ -573,6 +573,7 @@ export function report(dir, { phaseFrom = null } = {}) {
     out.push(`The side's list, every symbol the map lists in \`.text\` from the first such section on:`, "", "| symbol | archive(member) or object |", "| --- | --- |", ...rec.list.map((s) => `| \`${s.symbol}\` | ${section(s)} |`), "");
   }
   if (run.second) out.push(`Every placement has a second pad, the smallest of 16, 32, 48 and 64 bytes whose map shows \`.data\` where the rule says, and passed the map check against its side's unpadded link:`, "", ...[...run.secondPads.values()].map((x) => `- ${x.line}`), "");
+  else if (run.linkOrder) out.push("Neither side has such a section: no second pad, and every placement passed the shuffled order's check: its side's functions after its pad, each at its unpadded address modulo its step, in an order other than the unshuffled one.", "");
   else out.push("Neither side has such a section: no second pad, and every placement passed the first point's check that every function moved by exactly its pad.", "");
   json.exit = Object.values(json.complete).every(Boolean) ? 0 : 1;
   return { exit: json.exit, json, md: out.join("\n") };
