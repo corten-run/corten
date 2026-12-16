@@ -4866,6 +4866,9 @@ thread_local! {
     /// ([`wrote_module`]): emptied by the first a page writes, and looked up only as a page that
     /// says `<Corten handlers />` ends.
     static WROTE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    /// The last path [`WROTE`] was given, while [`WROTE_MODULE`] is set: a page that writes one
+    /// module's URL again and again (a list's rows) notes it once, past two reads.
+    static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 /// [`ASKED`]'s bit for `<Corten handlers />`.
 const HANDLERS: u8 = 0x80;
@@ -4925,6 +4928,10 @@ impl Drew {
 /// A path is kept once, so a render outside a page keeps at most the app's named modules.
 pub(crate) fn wrote_module(path: &'static str) {
     let asked = ASKED.get();
+    if asked & WROTE_MODULE != 0 && LAST.get().is_some_and(|last| std::ptr::eq(last, path)) {
+        return;
+    }
+    LAST.set(Some(path));
     WROTE.with_borrow_mut(|paths| {
         if asked & WROTE_MODULE == 0 {
             paths.clear();
