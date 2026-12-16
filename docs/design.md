@@ -15134,10 +15134,12 @@ rules something out.
     state, and `ready` is the page's. Beside a runtime from before the slot, which has no exports to
     hand to, or one without that export (another build), a call throws an error that asks for a
     reload and `ready` rejects with it; the deploy that ships this Choice is that case for every
-    page drawn before it. A navigation meets the new shell key and loads the whole page, which ends
-    it, and a deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the
-    module's documentation). The pages' shared state, which every page render reads, loses the map's
-    string: `size_of` 472 bytes to 448 on 64-bit, with the default features and with all of them.
+    page drawn before it. The slot and the hand-over cost the runtime 715 bytes minified, 283
+    gzipped and 255 with Brotli 11 (49,170 to 49,885 bytes, 17,882 to 18,165 and 16,155 to 16,410,
+    measured). A navigation meets the new shell key and loads the whole page, which ends it, and a
+    deploy that leaves the runtime as it was changes no URL of it (`assets.rs`, the module's
+    documentation). The pages' shared state, which every page render reads, loses the map's string:
+    `size_of` 472 bytes to 448 on 64-bit, with the default features and with all of them.
 
     Not chosen: keeping the map and naming its hash (the policy outside the app still refuses it); a
     nonce on the map (it makes every page's policy differ, so a cached page's would not match, and a
