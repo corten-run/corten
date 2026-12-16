@@ -2088,12 +2088,24 @@ async fn per_core_sockets_give_waiting_connections_their_handshake_at_shutdown()
 }
 
 /// A connection taken at shutdown that sends nothing does not hold up the others taken with it:
-/// each of those is told of the shutdown once it has begun its request, so it is answered at once
-/// with `Connection: close` and closed; the silent one is told at the shutdown's grace and closed,
-/// and shutdown ends then, not at the drain's longest bound.
+/// each of those is answered at once with `Connection: close` and closed; the silent one closes
+/// at the shutdown's grace, and shutdown ends then, not at the drain's longest bound.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn per_core_sockets_tell_a_silent_taken_connection_at_the_grace() {
+async fn per_core_sockets_close_a_silent_taken_connection_at_the_grace() {
+    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+}
+
+/// The same with two requests written together on each connection that asks: the first is
+/// answered with `Connection: close`, and its client reads the answer rather than a reset.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_sockets_answer_a_pipelined_taken_connection_before_closing_it() {
+    check_silent_taken_connection(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\nGET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await;
+}
+
+#[cfg(target_os = "linux")]
+async fn check_silent_taken_connection(request: &'static [u8]) {
     use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerPool};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -2165,7 +2177,7 @@ async fn per_core_sockets_tell_a_silent_taken_connection_at_the_grace() {
     let mut asking = Vec::new();
     for _ in 0..8 {
         let client = timeout(PER_CORE_WAIT, TcpStream::connect(addr)).await.unwrap().unwrap();
-        asking.push(tokio::spawn(ask(client, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")));
+        asking.push(tokio::spawn(ask(client, request)));
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
     let stopping = Instant::now();
@@ -2174,7 +2186,7 @@ async fn per_core_sockets_tell_a_silent_taken_connection_at_the_grace() {
     released.store(true, Ordering::Release);
     for client in asking {
         let (got, at) = timeout(PER_CORE_WAIT, client).await.unwrap().unwrap();
-        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered"), "{got:?}");
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("answered") && got.matches("HTTP/1.1").count() == 1, "{got:?}");
         assert!(got.to_ascii_lowercase().contains("\r\nconnection: close\r\n"), "{got:?}");
         assert!(at - stopping < grace / 2, "answered {:?} after shutdown began, not at once", at - stopping);
     }

@@ -1828,10 +1828,11 @@ impl<M: Middleware> App<M> {
     /// about one in N of the new ones for N workers, until it yields. When the server stops, each
     /// worker's socket (under `serve`, the first worker's is the one it bound) is emptied and
     /// closed at once; one that arrives between the two is reset unless the system migrates it
-    /// (`net.ipv4.tcp_migrate_req=1`). Each connection taken is told of the shutdown on its own,
-    /// once it has had its step (a TLS handshake) and begun its request, which is answered with
-    /// `Connection: close`; one that sends nothing is told at the shutdown's grace. A supervisor
-    /// or a replacement server keeping a listener it supplied gets only those waiting in that one.
+    /// (`net.ipv4.tcp_migrate_req=1`). Each connection taken has its step (a TLS handshake) and
+    /// waits for its first request, which is answered with `Connection: close`; one that sends
+    /// nothing is closed at the shutdown's grace, or once its worker runs again if it is blocked
+    /// then. A supervisor or a replacement server keeping a listener it supplied gets only those
+    /// waiting in that one.
     /// Another process of the same user can join the group by binding the address with
     /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
@@ -2717,7 +2718,6 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
             held.clone(),
             watch.clone(),
             ACCEPTS_PER_TURN,
-            same_stop,
         )
     });
     let stopping = async {
@@ -2734,6 +2734,7 @@ impl Connections {
             clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
+            taken: false,
             tunnels: self.tunnels,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
@@ -2820,7 +2821,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
         loops.spawn_on(
-            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn, same_stop).await },
+            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn).await },
             worker,
         );
     }
@@ -3338,11 +3339,11 @@ fn empty_queue(socket: socket2::SockRef<'_>) -> Vec<(std::net::TcpStream, std::n
 }
 
 /// Serves on a worker the connections taken from a worker's own socket as it closed, under the
-/// server's shutdown. Each is told of it on its own, once it has had its step (a TLS handshake)
-/// and its client's first byte after it ([`FirstRead`]), or has ended, so a request its client
-/// sends once the step is done is read and answered, closing the connection after it; one still
-/// silent at the drain's grace, the time a connection with no request is given, is told then.
-/// They have the drain's time. Returns how many it cut.
+/// server's shutdown. Each is told of it from the start, and holds for its first request until
+/// the drain's grace, the time a connection with no request is given ([`Ending::hold`]): its
+/// step (a TLS handshake) runs, bounded by the grace, and a request its client sends then is read
+/// and answered with `Connection: close`; one still silent at the grace closes then. They have
+/// the drain's time. Returns how many it cut.
 async fn serve_emptied<I, A, W, F, Io, E, D, S>(
     accepted: Vec<(std::net::TcpStream, std::net::SocketAddr)>,
     wrap: Arc<W>,
@@ -3361,7 +3362,6 @@ where
     Connection<S>: NativeService,
 {
     use std::any::Any;
-    let mut tells = Vec::with_capacity(accepted.len());
     let connections: std::collections::VecDeque<_> = accepted
         .into_iter()
         .filter_map(|(stream, addr)| {
@@ -3369,36 +3369,29 @@ where
             let stream = tokio::net::TcpStream::from_std(stream).ok()?;
             let _ = stream.set_nodelay(true);
             let (stream, addr): (Box<dyn Any>, Box<dyn Any>) = (Box::new(stream), Box::new(addr));
-            let (io, addr) = (*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?);
-            let tell = Arc::new(tokio::sync::watch::channel(None).0);
-            tells.push(tell.clone());
-            Some((FirstRead { io, hearing: Hearing { tell, closing: Some(closing) }, wait: false }, addr))
+            Some((*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?))
         })
         .collect();
-    // The step gets the raw connection; the IO after it goes on noting the first read.
-    let wrap = Arc::new(move |raw: FirstRead<I>| {
-        let FirstRead { io, hearing, .. } = raw;
+    // Shutdown does not end the step; the grace does.
+    let grace = closing.began.checked_add(closing.drain.grace);
+    let wrap = Arc::new(move |io: I| {
         let step = wrap(io);
         async move {
-            let (io, data) = step.await?;
-            Ok::<_, E>((FirstRead { io, hearing, wait: false }, data))
+            match grace {
+                Some(by) => tokio::time::timeout_at(by, step).await.map_err(|_| None)?.map_err(Some),
+                None => step.await.map_err(Some),
+            }
         }
     });
     let (taken, all_taken) = tokio::sync::oneshot::channel();
     let (stopped, stop) = tokio::sync::watch::channel(None);
-    // Each connection watches its own tell, not the accept loop's stop.
-    let tell = |raw: &FirstRead<I>, _: &ClosingWatch| raw.hearing.tell.subscribe();
     let listener = Emptied { connections, taken: Some(taken) };
-    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
+    let held = Held { taken: true, ..held };
+    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN);
+    // Stopped only once every connection is taken: a stop ends the accepts.
     let close = async {
         let _ = all_taken.await;
         let _ = stopped.send(Some(closing));
-        if let Some(by) = closing.began.checked_add(closing.drain.grace) {
-            tokio::time::sleep_until(by).await;
-            for tell in &tells {
-                tell.send_if_modified(|told| told.replace(closing).is_none());
-            }
-        }
         std::future::pending::<()>().await
     };
     tokio::select! {
@@ -3407,103 +3400,10 @@ where
     }
 }
 
-/// A connection's own stop, for [`serve_listener`]: the listener's.
-fn same_stop<I>(_: &I, stop: &ClosingWatch) -> ClosingWatch {
-    stop.clone()
-}
-
 /// [`serve_emptied`]'s connections, then none, saying so with `taken`.
 struct Emptied<I, A> {
     connections: std::collections::VecDeque<(I, A)>,
     taken: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-/// One of [`serve_emptied`]'s connections' tell of the shutdown, given once: at its first read
-/// or when it ends.
-struct Hearing {
-    tell: Arc<tokio::sync::watch::Sender<Option<Closing>>>,
-    closing: Option<Closing>,
-}
-
-impl Hearing {
-    fn heard(&mut self) {
-        if let Some(closing) = self.closing.take() {
-            self.tell.send_if_modified(|told| told.replace(closing).is_none());
-        }
-    }
-}
-
-impl Drop for Hearing {
-    fn drop(&mut self) {
-        self.heard();
-    }
-}
-
-/// An emptied connection's IO, raw and after its step, telling it of the shutdown at its first
-/// read. The first read takes one byte, and the next waits a turn: the connection hears of the
-/// shutdown with its request begun, so it reads and answers it (with `Connection: close`) rather
-/// than closing as one does that has read nothing, and closes after it.
-struct FirstRead<Io> {
-    io: Io,
-    hearing: Hearing,
-    wait: bool,
-}
-
-impl<Io: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FirstRead<Io> {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        use std::task::Poll;
-        let this = self.get_mut();
-        if this.hearing.closing.is_none() {
-            if std::mem::take(&mut this.wait) {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            return std::pin::Pin::new(&mut this.io).poll_read(cx, buf);
-        }
-        let mut byte = [0; 1];
-        let mut one = tokio::io::ReadBuf::new(&mut byte);
-        let read = std::task::ready!(std::pin::Pin::new(&mut this.io).poll_read(cx, &mut one));
-        if read.is_ok() && !one.filled().is_empty() {
-            buf.put_slice(one.filled());
-            this.wait = true;
-        }
-        this.hearing.heard();
-        Poll::Ready(read)
-    }
-}
-
-impl<Io: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FirstRead<Io> {
-    fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
-    }
-
-    fn poll_write_vectored(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bufs: &[std::io::IoSlice<'_>],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.io.is_write_vectored()
-    }
-
-    fn poll_flush(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().io).poll_flush(cx)
-    }
-
-    fn poll_shutdown(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
-    }
 }
 impl<I, A> Listener for Emptied<I, A>
 where
@@ -3593,6 +3493,8 @@ struct Held {
     open: Option<Arc<tokio::sync::Semaphore>>,
     /// Each connection keeps its request's deadline for shutdown ([`Drain::each`]).
     bounds: bool,
+    /// The connections were taken from a socket as it closed at shutdown ([`serve_emptied`]).
+    taken: bool,
     http: OwnHttp1,
     #[cfg(test)]
     reference: bool,
@@ -3677,8 +3579,7 @@ const OWN_ACCEPTS_PER_TURN: usize = 64;
 /// HTTP, then `http` (its limits) serves it. With `held.clock`, a connection waits for a
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
 /// connection is accepted only once one of its permits is free. A worker (`PER_CORE`) accepts at
-/// most `turn` in a row before letting its connections run. Each connection hears of shutdown
-/// from what `tell` gives it: `stop` ([`same_stop`]), or one of its own ([`serve_emptied`]).
+/// most `turn` in a row before letting its connections run.
 async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     mut listener: L,
     wrap: Arc<W>,
@@ -3686,7 +3587,6 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
     turn: usize,
-    tell: impl Fn(&L::Io, &ClosingWatch) -> ClosingWatch,
 ) -> usize
 where
     L: Listener,
@@ -3755,14 +3655,14 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let (alive, stop, wrap) = (alive.clone(), tell(&io, &stop), wrap.clone());
+        let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
+        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels, taken: held.taken };
         task.spawn(wrap, io, service.clone(), peer);
     }
     drop(listener);
@@ -3781,6 +3681,8 @@ pub(crate) use oracle::HYPER_CONNECTIONS;
 struct OwnConnection {
     http: OwnHttp1,
     tunnels: bool,
+    /// [`Held::taken`].
+    taken: bool,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -3823,16 +3725,20 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
+        let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels, taken } = self;
         async move {
             use std::task::Poll;
-            // The step, until it is done, the clock expires the connection or shutdown begins.
+            // The step, until it is done, the clock expires the connection or shutdown begins (a
+            // connection taken at shutdown has its step, which `serve_emptied` bounds).
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
                 let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
+                    }
+                    if taken {
+                        return Poll::Pending;
                     }
                     stopping.as_mut().poll(cx).map(|_| None)
                 });
@@ -3841,12 +3747,13 @@ impl OwnConnection {
                     None => return,
                 }
             };
-            // The connection is told that shutdown began by `ending`, and polled again.
-            let ending = std::sync::atomic::AtomicBool::new(false);
+            // The connection is told that shutdown began by `ending`, and polled again. One taken
+            // at shutdown is told from the start, and waits for its first request ([`Ending`]).
+            let ending = Ending { told: taken.into(), hold: taken.into() };
             let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
-            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
+            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>, _>(
                 io,
                 data.service(connection),
                 http,
@@ -3864,7 +3771,8 @@ impl OwnConnection {
 
 /// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
 /// is told by `ending` and polled again, and it has until the closing's bound to end (a request
-/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`.
+/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`. One that holds
+/// for its first request ([`Ending::hold`]) holds until the grace, and is then polled again.
 ///
 /// The connection's task awaits this once, so the connection, which it lends here, is kept at
 /// one await: a future kept across several awaits has room of its own in the task, beside the
@@ -3876,7 +3784,7 @@ impl OwnConnection {
 fn until_done<'a, C, T>(
     mut conn: std::pin::Pin<&'a mut C>,
     stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
-    ending: &'a std::sync::atomic::AtomicBool,
+    ending: &'a Ending,
     bound: Option<&'a Bound>,
     alive: &'a tokio::sync::mpsc::Sender<()>,
 ) -> impl Future<Output = Option<T>> + 'a
@@ -3888,7 +3796,7 @@ where
             Ok(handed) => return handed,
             Err(closing) => closing,
         };
-        ending.store(true, std::sync::atomic::Ordering::Relaxed);
+        ending.told.store(true, std::sync::atomic::Ordering::Relaxed);
         {
             // The server gone without a shutdown: close now.
             let Some(closing) = closing else {
@@ -3896,9 +3804,13 @@ where
             };
             let until = |settled| closing.until(bound, settled);
             let mut by = until(false);
+            if ending.hold.load(std::sync::atomic::Ordering::Relaxed) {
+                by = closing.began.checked_add(closing.drain.grace).unwrap_or(by);
+            }
             loop {
                 match tokio::time::timeout_at(by, conn.as_mut()).await {
                     Ok(handed) => return handed,
+                    Err(_) if ending.hold.swap(false, std::sync::atomic::Ordering::Relaxed) => by = until(false).max(by),
                     Err(_) => match until(true) {
                         later if later > by => by = later,
                         _ => break,
@@ -3908,6 +3820,27 @@ where
         }
         let _ = alive.send(()).await;
         None
+    }
+}
+
+/// How a connection served by [`OwnConnection`] is told that shutdown began.
+struct Ending {
+    /// Shutdown began: the connection ends after the request it is in, and an idle one closes.
+    told: std::sync::atomic::AtomicBool,
+    /// Told, an idle connection still before its first request waits for it rather than
+    /// closing, until the grace: a connection taken at shutdown, whose client may not have
+    /// sent its request yet ([`serve_emptied`]). It reads as usual, and answers its first
+    /// request with `Connection: close`.
+    hold: std::sync::atomic::AtomicBool,
+}
+
+impl crate::h1::Ending for Ending {
+    fn told(&self) -> &std::sync::atomic::AtomicBool {
+        &self.told
+    }
+
+    fn holds(&self) -> bool {
+        self.hold.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

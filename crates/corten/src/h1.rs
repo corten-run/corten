@@ -1113,14 +1113,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// complete answer in the queue; unlike a reset, it does not end a pending delivery. A read
     /// that fails there is not followed by a send: the answers are offered once, by what ends the
     /// connection ([`Conn::offer`]).
-    fn poll_head(&mut self, cx: &mut Context<'_>, closing: &AtomicBool, first: bool) -> Poll<io::Result<usize>> {
+    ///
+    /// A connection that [holds](Ending::holds) waits for its first request rather than closing.
+    fn poll_head(&mut self, cx: &mut Context<'_>, closing: &impl Ending, first: bool) -> Poll<io::Result<usize>> {
         let waited = self.stalled;
         if !waited {
             if let Poll::Ready(Err(_)) = self.poll_send(cx) {
                 return Poll::Ready(Ok(0));
             }
         }
-        if closing.load(Relaxed) && (!first || self.nothing_unread()) {
+        if closing.told().load(Relaxed) && (!first || self.nothing_unread() && !closing.holds()) {
             return Poll::Ready(Ok(0));
         }
         // What is unread is part of a head, shorter than the limit (`parse`).
@@ -2589,7 +2591,7 @@ where
         }
     }
 
-    serve_with_readiness::<_, _, Immediate>(io, service, http, send_timeout, tunnels, closing)
+    serve_with_readiness::<_, _, Immediate, _>(io, service, http, send_timeout, tunnels, closing)
 }
 
 pin_project_lite::pin_project! {
@@ -2644,9 +2646,27 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
     Poll::Pending
 }
 
+/// How a connection is told that shutdown began ([`serve_with_readiness`]).
+pub(crate) trait Ending {
+    /// Set once shutdown began. Setting it wakes nothing: the caller polls again after setting it.
+    fn told(&self) -> &AtomicBool;
+
+    /// Told, a connection that has read nothing of its first request waits for it rather than
+    /// closing: one accepted at shutdown, whose client may not have sent it yet.
+    fn holds(&self) -> bool {
+        false
+    }
+}
+
+impl Ending for AtomicBool {
+    fn told(&self) -> &AtomicBool {
+        self
+    }
+}
+
 /// Serves one connection until the client closes it, a request or its answer ends it, an error
-/// does, or `closing` is set and the request in progress, if any, has been answered. Setting
-/// `closing` wakes nothing: the caller polls again after setting it. `http.clock`: the runtime that
+/// does, or `ending` is told and the request in progress, if any, has been answered. Telling
+/// it wakes nothing: the caller polls again after setting it. `http.clock`: the runtime that
 /// polls it has a clock, as its server found when it started ([`has_clock`]).
 ///
 /// A committed switch returns the IO, bytes after the request, and registered work only after
@@ -2658,18 +2678,19 @@ fn drain_turn<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, left: &mut
 /// only until its handler is called, or an answer only until its head is written, is in a block
 /// that ends before the next wait. The closing drain is the future's last wait, at its top level,
 /// so its timer has room no other wait uses ([`Drain`]).
-pub(crate) fn serve_with_readiness<'a, I, S, R>(
+pub(crate) fn serve_with_readiness<'a, I, S, R, T>(
     io: I,
     mut service: S,
     http: crate::app::OwnHttp1,
     send_timeout: Option<Duration>,
     tunnels: bool,
-    closing: &'a AtomicBool,
+    ending: &'a T,
 ) -> impl Future<Output = Option<(I, Bytes, Offered)>> + 'a
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower_service::Service<http::Request<Body>, Response = http::Response<Answered>, Error = Infallible> + 'a,
     R: Readiness<S>,
+    T: Ending,
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
@@ -2703,10 +2724,10 @@ where
                     }
                     let ended = poll_fn(|cx| {
                         if R::MAY_WAIT && held.occupied() {
-                            return poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)
+                            return poll_admission::<_, _, R>(&mut conn, &mut service, ending.told(), cx)
                                 .map(|admitted| admitted.map(|admitted| !admitted));
                         }
-                        let read = conn.poll_head(cx, closing, first);
+                        let read = conn.poll_head(cx, ending, first);
                         conn.waited |= read.is_pending();
                         read.map(|read| match read {
                             Ok(count) => Some(count == 0),
@@ -2748,8 +2769,9 @@ where
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
                         let service = &mut service;
-                        let answer = conn
-                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
+                        let answer = conn.poll_answer(cx, answering.as_mut(), asked, ending.told(), &mut turn, |index| {
+                            R::policy(service, index)
+                        });
                         conn.waits(answer.is_pending());
                         answer
                     });
@@ -2846,7 +2868,7 @@ where
                 // Shutdown that began while this answer was made or sent ends the connection here, as
                 // one that began before its head was written does (above): no request behind it is
                 // begun, whether it has been read or not, as hyper begins none once it is told.
-                if last || closing.load(Relaxed) {
+                if last || ending.told().load(Relaxed) {
                     break 'closed if conn.deliver().await { conn.close().await } else { DrainLeft::NONE };
                 }
             };
