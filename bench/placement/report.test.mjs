@@ -2318,6 +2318,8 @@ test("replay labels the saved admission and rejects a pilot citing itself", () =
   const digest = "a".repeat(64);
   const dir = freshResults({ part: "pilot", edit: (p) => { balanced(p); p.workloads[0].phaseFrom = digest; }, dry: { DRY_K: "30", DRY_R: "2", DRY_TURN: "3" } });
   rmSync(join(dir, "DRYRUN"));
+  const shell = join(dir, "plan", "resolved.sh");
+  writeFileSync(shell, readFileSync(shell, "utf8").replace(/^DRY='1'$/m, "DRY='0'"));
   const file = join(dir, "plan", "resolved.json"), saved = JSON.parse(readFileSync(file));
   saved.dry = null;
   const a = { record: digest, run: "sealed-v2-12345678-9abc-def0-1234-56789abcdef0", plan: "b".repeat(64), cpuModel: "Made-up CPU", eligible: true, noSizeThrough: 254, counts: Array(16).fill(6), explained: 0.8, reverified: true };
