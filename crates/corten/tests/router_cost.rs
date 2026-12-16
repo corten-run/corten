@@ -191,6 +191,77 @@ fn kept_method_cost() {
 }
 
 /// An OPTIONS request to a matched, staged GET-only route, including the default HTML error page.
+/// A static directory with a script module, for [`asset_url_cost`].
+struct Modules;
+
+impl corten::assets::Embed for Modules {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "router_cost::Modules";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[
+        ("app.js", b"import { subscribe } from \"corten\";\nexport const s = subscribe;\n"),
+        ("style.css", b"p { margin: 0 }\n"),
+    ];
+}
+
+const APP_JS: corten::assets::Asset = corten::assets::Asset::__embedded(<Modules as corten::assets::Embed>::OWNER, "app.js");
+
+/// A file's URL written `count` times, as a page that lists many files writes them.
+struct Urls<'a>(corten::assets::AssetUrl<'a>, usize);
+
+impl Render for Urls<'_> {
+    fn render(&self, out: &mut String) {
+        for _ in 0..self.1 {
+            self.0.render(out);
+            out.push(' ');
+        }
+    }
+}
+
+#[corten::routes]
+mod listed {
+    #[route("/files", get = crate::files)]
+    pub struct Files;
+}
+
+async fn files(req: Req) -> HtmlResult {
+    let count: usize = std::env::var("ROUTER_URLS").ok().map(|n| n.parse().unwrap()).unwrap_or(100);
+    let page = html! {
+        <html lang="en">
+            <head>
+                <title>"Files"</title>
+                <Corten />
+            </head>
+            <body>
+                <main><p>{Urls(req.asset(APP_JS), count)}</p></main>
+            </body>
+        </html>
+    };
+    req.page(page)
+}
+
+/// A page that says `<Corten />` and writes the URL of a script module of the app's own
+/// `ROUTER_URLS` times (100 unless set; 0 for the same page without them), for what each URL costs
+/// a page that does not say `<Corten handlers />`. Count at 200 and 1,200 as above.
+#[test]
+#[ignore]
+fn asset_url_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").ok().map(|n| n.parse().unwrap()).unwrap_or(200);
+    let router = App::new(listed::router()).assets(Modules).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || router.clone().oneshot(Request::get("/files").body(corten::http::Body::empty()).unwrap());
+        let answer = ask().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        let count: usize = std::env::var("ROUTER_URLS").ok().map(|n| n.parse().unwrap()).unwrap_or(100);
+        assert_eq!(String::from_utf8_lossy(&body).matches("/app.js ").count(), count);
+        for _ in 0..requests {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
 #[test]
 #[ignore]
 fn rendered_method_refusal_cost() {
