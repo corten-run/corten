@@ -91,7 +91,8 @@ then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmar
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
-The [counted refresh rule](#compatible-lock-refreshes) is for the workspace lock only.
+The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
+benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
 Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
 Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
@@ -854,7 +855,8 @@ establish a general ranking.
          instructions (Counted, below). It claims no cycle, time or throughput win.
 
       <a id="compatible-lock-refreshes"></a>**Compatible lock refreshes.** A pull request
-      that only takes compatible releases into the workspace `Cargo.lock` is counted with
+      that only takes compatible releases into the workspace `Cargo.lock`, with the matching
+      [benchmark lock moves](#tooling) that refresh requires, is counted with
       Request Cost. For each upstream change of kind 1, 2, 3 or 5, name the change and
       the kind in the description. Leave the cycle reading to the next
       [standing trend row](bench/placement/trend/README.md) on `main` instead of running
@@ -866,7 +868,7 @@ establish a general ranking.
       or idle memory, or a case the kit cannot count (kind 6). The exception does not cover
       a pull request that changes a version requirement in any manifest, adds a dependency,
       changes features or Corten source, or changes the allocator, toolchain or build
-      profile (kind 4).
+      profile (kind 4), or one whose reason is a win in cycles, time or throughput (kind 7).
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU

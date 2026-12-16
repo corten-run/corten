@@ -12724,8 +12724,8 @@ rules something out.
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: a trend row reveals a regression traced to a compatible lock refresh
-    that a placement run on the refresh would have caught before merge;
+    Revisit when: a placement comparison of a merged compatible lock refresh against its
+    base, run after a trend row rises, shows the refresh cost +1% or more of cycles in a case;
     two native traces of one binary differ by 10 or more calls in 1,000
     requests in a case, or a measured comparison shows a change with flat instructions,
     allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
