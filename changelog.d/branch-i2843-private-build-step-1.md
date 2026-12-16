@@ -1,1 +1,0 @@
-- Concurrent Fullstack build checks keep their logs and peak-memory sample files separate, so one step cannot report another step's failure. See [#2843 builds.mjs writes every step's output to a fixed /tmp/step.log, so concurrent checks read each other's output](https://github.com/corten-run/corten/issues/2843).

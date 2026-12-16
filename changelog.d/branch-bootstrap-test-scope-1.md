@@ -1,1 +1,0 @@
-- Editing the benchmark's workload CI or host bootstrap tests no longer builds unrelated Catalog apps. [#2488 A bootstrap-test-only change schedules all 20 Catalog adapters even though its Linux checks run separately](https://github.com/corten-run/corten/issues/2488).

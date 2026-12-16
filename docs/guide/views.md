@@ -21,6 +21,7 @@ render of that component reserves that size once (a 1-byte render right after a 
 | `{expr}` | an expression, escaped: anything that implements `Render` (strings, numbers, `Option`, other views) or else `Display`. `raw(html)` prints trusted HTML; markup a view rendered ahead goes in `req.rendered(view)` (a `corten::Rendered`) instead, which keeps the sizes and scripts its render noted. Not inside `<script>` or `<style>`: their text must be literal |
 | `href={url::Item { id: &id }}`, `aria-label={("Remove ", &item.name)}` | an attribute: a link is a route, and a tuple prints its parts without building a string. A path in the app written as text (`href="/items"`, `action="/watch"`) does not compile ([below](#typed-links-and-messages)) |
 | `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing; `None` leaves the attribute out |
+| `class={selected.then_some(Selected)}` | the component's scoped class when selected. In a `#[component(view)]`, [a handler can switch it](scripts.md#reading-and-writing) with `row.selected = true`, and a `#[local] selected: bool` parameter keeps it on the row's element, out of the row's data; use `selected.then_some("danger")` for a fixed name from an outside stylesheet |
 | `<input {..e.aria(field)}>` | spreads `Attrs` |
 | `for`, `if`/`else`, `match`, `let` | as in Rust, with markup in the braces; patterns too (`if let Shape::Circle { r } = shape`) |
 | `<Card title="x" compact>children</Card>` | a component: a struct with those fields (`compact` is `true`), children in `children` |
@@ -181,7 +182,7 @@ component with the page in it. `corten new` writes the layout in `src/views.rs`,
 app's to change; Corten adds nothing around it.
 
 Write `<!DOCTYPE html>` before `<html>` so the browser uses standards mode rather than quirks
-mode. A document component with refs, a `scope` argument or `keep` still has one root element:
+mode. A document component with `root`, refs or `keep` still has one root element:
 the doctype is a declaration, not another root, and `data-scope` goes on `<html>`.
 
 ```rust
@@ -226,7 +227,7 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 |---|---|---|---|
 | `<title>`'s text | yes | yes | yes, as `"title"` |
 | an expression or component in `<head>` (`{head}`): the page's own tags | yes | yes, each marked `data-corten-head` so the next page's replace them | no |
-| `<Corten />`: the runtime, the import map, the page's scripts and stylesheets | yes | the area stylesheets the page needs | no |
+| `<Corten />`: the runtime, the page's scripts and stylesheets | yes | the area stylesheets the page needs | no |
 | `<main>`'s children: the page | yes | yes | no |
 | an element of the layout marked `page` (`<nav page id={SectionNavId}>`): the page's, beside `<main>` | yes | yes, put in place of the one on screen by its id | no |
 | everything else: the header, the footer, the layout's own tags | yes | no: the runtime keeps what the page has (after a write that redirects, it draws again what changed: below) | no |
@@ -234,11 +235,13 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 So the layout costs a navigation nothing, and what the layout shows that a navigation cannot
 update (the signed-in user, from a `Caller` the handler took) is covered by the page key: when it
 changes, the runtime loads the next page in full. Keep a layout's props to what most pages set (the title,
-their head tags); a page that needs a different document uses another layout. Each layout's
-`html!` document has a key of its own (from where it is written), so a link from a page in one
-layout to a page in another loads it in full, with no `data-reload`. A prop that changes the
-layout around `<main>` is not seen by a navigation, unless the element it changes is marked
-`page`.
+their head tags); a page that needs a different document uses another layout. Each
+`html!` document gets its own key, even when one `macro_rules!` invocation generates
+several layouts. A link between them loads the whole page without `data-reload`.
+Different type arguments to the same generic layout share its key, so a page can
+pass different kinds of children. If a type argument changes the retained header,
+use separate `html!` documents or mark the changing element `page`. A navigation
+does not see changes to layout props outside `<main>` and those elements.
 
 A part of the layout that depends on the page, such as a section's nav beside `<main>` that lists
 the section's pages, is marked `page`:
@@ -564,10 +567,17 @@ that stays current on the pages under it). An SVG anchor with these nav attribut
 ranked: its `href` must be a path on this site and resolve against its base URL to this origin.
 Ranking only considers HTML and SVG anchors with both `href` and `data-nav`; it leaves other
 namespaces (including MathML) alone, and `xlink:href` alone does not enroll an SVG link.
+Only the unnamespaced `aria-current="page"` on enrolled links is ignored when comparing retained
+markup. Attributes with that name in other namespaces stay in the comparison, and ranking
+does not change them. App-owned `aria-current` changes on other links are drawn on navigation
+or a whole-page write, even if a label or another attribute contains the text `data-nav`.
+When a region mixes app-owned and managed marks, the runtime can compare it without copying
+the region if the real attributes account for every serialized mark in order.
 HTML anchors in SVG `foreignObject` content behave like any other HTML anchor. The full load
 renders `aria-current`, and the runtime moves it after each client navigation, so the header is
-right without rendering again. It does the same after a patch that puts a nav link on the page,
-which the server marked against the request that made the patch (a form's action), not the page.
+right without rendering again. It does the same after a patch that adds, removes or replaces a nav
+link. An added link was marked against the request that made the patch (a form's action), not the
+page; removing a winner can make a surviving link current.
 A link it makes current, or finds current when it first sees it (on a full load, or in a row a
 write's page or a patch draws again), is put in the middle of the nearest box around it that
 overflows sideways and scrolls (a nav row wider than the bar), or its start at the box's when it
@@ -582,12 +592,15 @@ does `data-nav` written by hand.
 Each `req.nav` link is judged alone, so a section and a page under it (Seller Desk at
 `/account/desk`, Money at `/account/desk/money`) are both current on Money's page. A nav whose
 entries nest, or that is read from data, is written whole with `req.nav_of`: of its entries
-that hold the page, only the deepest is current. Its links carry the group they were ranked in
-(`data-nav-group`), so the runtime ranks the same links after a client navigation wherever the
-markup puts them, so render every link it gives back: leave out an entry the user may not see
-before the call. Each entry comes with its item (a label, or the row it was read from), which
-`links()` hands back beside its link. An entry is a route or a `Local` path, written as the
-browser asks for it (a link to another site is a plain link, never current). A link of `req.nav`
+that hold the page, only the deepest is current. At the same depth, a match at the entry's own
+URL wins over one at an `also` address, then the first entry passed to `req.nav_of` wins. The
+links carry their group and original order, so the server and runtime choose the same entry after
+a navigation or patch, even if the markup splits or reorders the links. Equivalent copies of a nav,
+such as a desktop and a mobile copy, each mark that entry. Render every link the call gives back:
+leave out an entry the user may not see before the call. Each entry comes with its item (a label,
+or the row it was read from), which `links()` hands back beside its link. An entry is a route or a
+`Local` path, written as the browser asks for it (a link to another site is a plain link, never
+current). A link of `req.nav`
 or `req.nav_of` whose URL is not a path on this site, one `/` and then not `/` or `\` (`//host/x`,
 `/\host/x`, which only a route implemented by hand writes, or a full or a relative URL), is never
 current, on the server and in the runtime, which test the same `href` text; the browser would read
@@ -601,7 +614,7 @@ html! { <nav>for (link, item) in nav.links() { <a {..link}>{&item.label}</a> }</
 ```
 
 For a breadcrumb in the rendered page, read the same mark:
-`nav.links().find_map(|(link, item)| link.is_current().then_some(item))` gives the first marked
+`nav.links().find_map(|(link, item)| link.is_current().then_some(item))` gives the one marked
 item, or `None`. This reads the link's `aria-current="page"` decision, including other addresses;
 it does not write or compare its URL again. On a client navigation the runtime updates the links,
 not arbitrary breadcrumb text outside the swapped content.
@@ -629,10 +642,13 @@ key and the runtime `location.pathname`, and each compares
 the keys as plain text, so for every address Corten writes they mark the same entry at first render
 and after a client navigation in Playwright's Chromium, Firefox and WebKit builds, where these
 spellings were measured. A nav without other addresses compares the paths as written, as before.
-The nav's group name ends in `+` when an entry has other addresses, so the runtime reads
-`data-nav-also` and compares by key only in such a nav. Like `data-nav`, `html!` refuses
-`data-nav-also` written as an attribute by hand; a spread of pairs passes it through, as it does
-`data-nav` and `data-nav-group`.
+The runtime reads `data-nav-also` and compares by key only in a nav with other addresses.
+The group token (`data-nav-group`) and entry order (`data-nav-order`) are internal. The group
+token and its trailing `+` for aliases stay the same across deploys. An older runtime still
+marks all deepest entries in a tie. A new runtime reading mixed markup also marks all deepest
+entries if any of those entries lacks an order; other groups are unaffected. Like `data-nav`,
+`html!` refuses `data-nav-also`, `data-nav-group` and `data-nav-order` written by hand; a
+spread of pairs passes them through.
 
 WebKit asks for an escape of a letter, a digit, `-`, `.`, `_` or `~` decoded (`/old/%2e%2ex` as
 `/old/..x`) while its `location.pathname` keeps it, so Corten never writes one: a typed route writes
@@ -657,8 +673,15 @@ Structured data for search engines is a head tag too: `head={JsonLd { value: &pr
 `\u003c`, so a description that says `</script>` cannot end it. An expression written inside
 `<script>` in `html!` does not compile, because it would be escaped as HTML.
 
-`html!` that is one component is that component: its props are evaluated where the markup is,
-so `req={&req}` borrows the handler's `req`. A prop that borrows something the function made
+`html!` that is one component evaluates the props where the markup is,
+so `req={&req}` borrows the handler's `req`. The view holds the props and the
+[scope in which it was built](scripts.md#components-and-their-roots). Return a view as
+`impl Render` (or `impl Document` for a layout). To return the props struct itself,
+construct it directly, for example `Label { text }` instead of `html! { <Label text={text} /> }`.
+Borrow the view as `&impl Render` or `&dyn Render` to keep its scope. A borrow as
+`&Label` would discard that scope and does not compile. For the fields alone use
+`&view.props`, which does not carry the view's owner.
+A prop that borrows something the function made
 for the view is made inside the markup, where the view owns it:
 
 ```rust,ignore

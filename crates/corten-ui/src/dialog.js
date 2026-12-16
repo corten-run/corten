@@ -7,8 +7,6 @@
 /** @import { CortenError } from "corten" */
 import { patchRoots } from "corten";
 
-/** @typedef {{ signal: AbortSignal }} ModalLife */
-
 let opened = 0;
 const [patchRoot, drawnOpen] = patchRoots();
 /** @type {WeakMap<HTMLDialogElement, { opener: Element | null }>} */
@@ -72,9 +70,9 @@ const didClose = (event) => event.isTrusted && event.newState === "closed";
  * send one non-bubbling `close` to a closed replacement with the same id. An open replacement
  * carries the original opener; a replacement that opened and closed natively needs no event.
  * @param {HTMLDialogElement} dialog
- * @param {ModalLife} options
+ * @param {AbortSignal} signal
  */
-export function modal(dialog, options) {
+export function modal(dialog, signal) {
   if (!dialog.open || dialog.matches(":modal")) return;
   const doc = dialog.ownerDocument;
   const modalLife = { opener: doc.activeElement };
@@ -82,8 +80,7 @@ export function modal(dialog, options) {
   // Without `open` rather than close(): no `close` event for a dialog the user saw stay open.
   dialog.removeAttribute("open");
   dialog.showModal();
-  const signal = options?.signal;
-  if (signal && !signal.aborted && dialog.matches(":modal")) {
+  if (!signal.aborted && dialog.matches(":modal")) {
     modals.set(dialog, modalLife);
     let sameSession = true;
     doc.addEventListener("beforetoggle", (event) => {
@@ -151,7 +148,7 @@ export function modal(dialog, options) {
  * @param {AbortSignal} signal
  */
 export function modalClosedBy(dialog, close, signal) {
-  modal(dialog, { signal });
+  modal(dialog, signal);
   let followed = false;
   dialog.addEventListener(
     "cancel",

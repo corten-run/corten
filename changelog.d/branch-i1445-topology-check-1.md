@@ -1,1 +1,0 @@
-- The [multicore benchmark guide](https://github.com/corten-run/corten/blob/main/bench/workloads/multicore/README.md) adds a read-only check of a candidate container's CPU quota, memory limit and thread affinity ([#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445)).

@@ -58,13 +58,15 @@ declare module "corten/views" {
     cost: number;
     owned: number;
     in_deck: number;
+    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */
     selected: boolean;
+    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */
     hidden: boolean;
-    /** Writes every hole of `el` (a CollectionRow's root) from `data`. */
-    static fill(el: Element, data: { id: string; name: string; set: string; kind: string; rarity: string; cost: number; owned: number; in_deck: number; selected: boolean; hidden: boolean }): void;
+    /** Writes every hole but the #[local] ones of `el` (a CollectionRow's root) from `data`. */
+    static fill(el: Element, data: { id: string; name: string; set: string; kind: string; rarity: string; cost: number; owned: number; in_deck: number; selected?: never; hidden?: never }): void;
     /** The key of a CollectionRow's root (its key={id}). */
     static key(el: Element): string;
-    static keyOf(data: { id: string; name: string; set: string; kind: string; rarity: string; cost: number; owned: number; in_deck: number; selected: boolean; hidden: boolean }): string;
+    static keyOf(data: { id: string; name: string; set: string; kind: string; rarity: string; cost: number; owned: number; in_deck: number; selected?: never; hidden?: never }): string;
   }
   /** The view of #[component(view)] DeckEditor: its holes, read from and written to the page. */
   export class DeckEditor {

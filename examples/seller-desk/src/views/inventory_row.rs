@@ -9,7 +9,8 @@ pub struct RowId<'a>(pub &'a str);
 
 /// One item. `view` makes `InventoryRow` in `corten/views`, whose holes the grid's script writes
 /// by name: `selected` (the checkbox and the row's mark), `hidden` (the filter), `name` and `set`
-/// (the filter and the sort), `qty` and `sold_out` (the live levels).
+/// (the filter and the sort), `qty` and `sold_out` (the live levels). `selected` and `hidden` are
+/// screen state, `#[local]`: they live on the row's element and are not part of an item's data.
 /// Its key, the item's id, is also the price cell's and the row id the archive patch removes, so
 /// the server makes the rows and scripts find them by key (`rows(body, InventoryRow).get(id)`).
 /// `select` is the grid's ref: its one click handler on the table body gets the checkbox.
@@ -23,8 +24,8 @@ pub fn InventoryRow<'a>(
     sold_out: bool,
     price_cents: u32,
     refused: Option<&'a PriceCell<'a>>,
-    selected: bool,
-    hidden: bool,
+    #[local] selected: bool,
+    #[local] hidden: bool,
     select: Ref<el::HTMLInputElement>,
 ) -> impl Render {
     html! {

@@ -1,1 +1,0 @@
-- The Rails Marketplace benchmark now shows its native not-found page for a missing item, with HTTP `404` even without JavaScript. [#2518 Fullstack Browser r163 Rails Marketplace missing item returns an empty 404](https://github.com/corten-run/corten/issues/2518)

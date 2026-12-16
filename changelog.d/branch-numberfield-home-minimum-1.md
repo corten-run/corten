@@ -1,1 +1,0 @@
-- [#2311 A NumberField whose min has more decimals than its step draws and steps values off their step, so the form cannot be sent (min 0.5, step 1: 1.5 becomes 2)](https://github.com/corten-run/corten/issues/2311): Home keeps a stepped NumberField's exact minimum instead of rounding it off its grid.

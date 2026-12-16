@@ -4,5 +4,5 @@
 //   import { RowToggled } from "corten/events";
 //   row.dispatchEvent(new RowToggled({ id, selected: true }));
 //
-// The browser gets the classes from Corten (assets/{version}/events.js, mapped by the import map).
+// The browser gets the classes from Corten (assets/{version}/events.js, which Corten links each script that imports it to).
 declare module "corten/events" {}

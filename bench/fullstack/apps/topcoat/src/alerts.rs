@@ -209,7 +209,7 @@ mod tests {
 
     #[tokio::test]
     async fn readback_no_store_precedes_matched_profile_fallback() {
-        let router = Router::builder().route(read).layer(crate::profile_layer()).build();
+        let router = Router::builder().route(read).layer(crate::profile_layer(true)).build();
         let response = router.handle(Request::get("/api/alerts").body(Body::empty()).unwrap()).await;
         assert_eq!(response.status(), 200);
         let cache: Vec<_> = response.headers().get_all(header::CACHE_CONTROL).iter().collect();

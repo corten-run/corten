@@ -18,7 +18,8 @@ class MarketplaceFormat
   end
 
   def amount(value)
-    value.round(2, BigDecimal::ROUND_HALF_UP).localize(@locale).to_currency.to_s(currency: "USD", precision: 2)
+    # Use the locale's full CLDR symbol (French USD is $US, not the narrow $).
+    value.round(2, BigDecimal::ROUND_HALF_UP).localize(@locale).to_currency.to_s(currency: "USD", precision: 2, use_cldr_symbol: true)
   end
 
   def number(value)

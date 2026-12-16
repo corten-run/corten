@@ -1,7 +1,7 @@
-//! Request bodies on Corten's own HTTP/1.1 connection ([`crate::h1::body`], [`App::own_http1`]):
+//! Request bodies on Corten's own HTTP/1.1 connection ([`crate::h1::body`]):
 //! every test here sends the same bytes to one app served by hyper's connection and by Corten's
 //! own, over pipes in memory with tokio's time paused, says what each must answer, and, but for
-//! the one rule on which the two are meant to differ, holds them to the same bytes. `h1_fuzz`
+//! the listed differences, holds them to the same bytes. `h1_fuzz`
 //! sends bodies made at random to both.
 
 use super::h1::{dateless, find};
@@ -111,6 +111,46 @@ fn app(log: &Log) -> App {
         .route("/framing", any(framing))
         .route("/hints", any(hints))
         .route("/first", any(|req: Request<Body>| async move { first(&mut req.into_body()).await }))
+        // Two frames of the body, then the body dropped with the answer. What the two frames
+        // held is not said: Corten's own gathers chunks that have arrived into one, hyper does not.
+        .route(
+            "/second",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
+        // Two frames, then a moment with the body held, then the body dropped, and the answer a
+        // moment after that.
+        .route(
+            "/second-held-wait",
+            any(move |req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                moment().await;
+                drop(body);
+                moment().await;
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
+        // Frames of the body until it has three bytes, then the body dropped with the answer.
+        .route(
+            "/three-bytes",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let mut read = 0;
+                while read < 3 {
+                    match body.frame().await {
+                        Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+                        _ => break,
+                    }
+                }
+                "three"
+            }),
+        )
         // The first piece, then a moment with the body held, and then the answer.
         .route(
             "/first-held",
@@ -360,8 +400,8 @@ const HELLO: &str = "5\r\nhello\r\n0\r\n\r\n";
 
 /// How a request frames its body, in its head: every line a client can say it with, and get it
 /// wrong with. Both connections read a head's framing by the same rules (hyper 1.12's
-/// `Server::parse`), but for a head with both lines, so each case is one expectation and the
-/// same bytes from both. RFC 9112, section 6.3: a `Transfer-Encoding` whose last coding is
+/// `Server::parse`), but for conflicting framing and extra codings (tested separately).
+/// RFC 9112, section 6.3: a `Transfer-Encoding` whose last coding is
 /// `chunked` frames the body; one whose last coding is not `chunked` is a 400; a
 /// `Content-Length` that is not one number, or two that differ, is a 400; and on HTTP/1.0 a
 /// `Transfer-Encoding` is a 400.
@@ -411,15 +451,6 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
             Does::Refuses(400),
             "",
         ),
-        // A coding before `chunked` is not undone: the app is given the chunks' bytes as sent.
-        ("gzip, then chunked", coded("transfer-encoding: gzip, chunked\r\n"), Does::Answers, "te=[\"gzip, chunked\"] body=5"),
-        ("chunked twice", coded("transfer-encoding: chunked, chunked\r\n"), Does::Answers, "body=5"),
-        (
-            "gzip and chunked on two lines",
-            coded("transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n"),
-            Does::Answers,
-            "body=5",
-        ),
         (
             "chunked and gzip on two lines",
             coded("transfer-encoding: chunked\r\ntransfer-encoding: gzip\r\n"),
@@ -454,8 +485,43 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
         wrong.unless(ours == theirs, || format!("{name}: {} where hyper's {}", brief(&ours), brief(&theirs)));
     }
     wrong.none();
-    // The bodies were read by Corten's connection, not handed to hyper with theirs.
-    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
+    // Count the bodies Corten's connection read.
+    assert_eq!(crate::h1::BODIES.get(), 11, "the bodies Corten's connection read: every one of a request that was answered");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_transfer_codings_stop_at_the_head_where_hyper_only_dechunks() {
+    let pair = pair();
+    crate::h1::BODIES.set(0);
+    for coding in [
+        "gzip, chunked",
+        "chunked, chunked",
+        "identity, chunked",
+        "x-custom,\tCHUNKED",
+        ",chunked",
+        "gzip,, chunked",
+        "gzip\r\ntransfer-encoding: chunked",
+        "chunked\r\nTransfer-Encoding: chunked",
+        "gzip, chunked\r\nTransfer-Encoding: chunked",
+    ] {
+        let request = format!("{POST}transfer-encoding: {coding}\r\n\r\n{HELLO}");
+        let (theirs, ours) = pair.send(&[&request], false).await;
+        assert_eq!(did(&theirs), Does::Answers.did(), "{coding:?}");
+        assert!(find(&theirs.before.0, b"body=5").is_some(), "{coding:?}");
+        if coding == "gzip, chunked" {
+            assert!(find(&theirs.before.0, b"te=[\"gzip, chunked\"] body=5").is_some());
+        }
+        assert_eq!(did(&ours), Does::Refuses(501).did(), "{coding:?}");
+        assert!(ours.closed);
+    }
+    let head = format!("{POST}transfer-encoding: gzip, chunked\r\nexpect: 100-continue\r\n\r\n");
+    let (wire, closed) = dialogue(&pair.own, &[&head]).await;
+    assert!(closed && wire[0].starts_with("HTTP/1.1 501 "), "{wire:?}");
+    let (_, ours) = pair.send(&[&head, HELLO], false).await;
+    assert_eq!(did(&ours), Does::Refuses(501).did());
+    let (_, ours) = pair.send(&[&format!("{head}PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")], false).await;
+    assert_eq!(did(&ours), Does::Refuses(501).did());
+    assert_eq!(crate::h1::BODIES.get(), 0);
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
@@ -527,6 +593,62 @@ async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
     assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind kept HTTP/1.0: {}", brief(&ours));
     assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
+}
+
+/// A body of one-byte chunks that has all arrived, dropped by a handler that took a part of it:
+/// Corten's own gives the chunks behind the first gathered into one frame, and each chunk it
+/// gathered counts as a piece hyper gave the handler and read past. So a handler that takes two
+/// frames has its connection kept or closed as on hyper's, whatever the number of chunks; behind
+/// three, hyper's has read past the third and closes, where own, counting the gathered frame
+/// once, would find the end next and keep it. A handler that reads to three bytes is given them
+/// in two frames on own and three on hyper's: behind exactly three chunks hyper's keeps the
+/// connection and own closes it, the one difference, and never the other way.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_gathered_chunks_is_never_kept_where_hypers_closes() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for path in ["/three-bytes", "/second"] {
+        for chunks in 1..=6_u8 {
+            let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+            let sent = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}0\r\n\r\n");
+            let (theirs, ours) = pair.send(&[&sent], false).await;
+            let ((answered, kept), (hyper_answered, hyper_kept)) = (did(&ours), did(&theirs));
+            let what = || format!("{path}, {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            wrong.unless(answered == hyper_answered && (hyper_kept || !kept), what);
+            let differs = path == "/three-bytes" && chunks == 3;
+            wrong.unless((kept == hyper_kept) != differs, what);
+            // Where counting the gathered frame once would keep it and hyper's closes.
+            wrong.unless(!(path == "/second" && chunks == 3 && hyper_kept), what);
+        }
+    }
+    wrong.none();
+}
+
+/// A body found wrong, or cut short by its client's end, behind two frames a handler took and
+/// held a moment before it dropped the body, answering a moment later. Behind two one-byte
+/// chunks, the fault is in the piece hyper read ahead of the handler while it held the body, so
+/// neither answer says the connection closes, though it does. Behind three or four, own gave the chunks behind
+/// the first gathered into the second frame and counts each it gathered as a piece hyper gave
+/// the handler and read past, so no piece it reads behind the drop is the one hyper read ahead:
+/// the fault is past it, and both answers say `connection: close`.
+#[tokio::test(start_paused = true)]
+async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for chunks in 2..=4_u8 {
+        let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+        for (fault, tail, closes) in [("wrong", "zz\r\n", false), ("cut short", "", true)] {
+            let sent =
+                format!("POST /second-held-wait HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}{tail}");
+            let (theirs, ours) = pair.send(&[&sent], closes).await;
+            let what = || format!("{fault} behind {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            let says = |outcome: &Outcome| find(&outcome.before.0, b"\r\nconnection: close\r\n").is_some();
+            wrong.unless(did(&ours) == did(&theirs) && says(&ours) == says(&theirs), what);
+            let answered = answers(&theirs.before.0).len() == 1;
+            wrong.unless(answered && says(&theirs) == (chunks > 2) && !did(&theirs).1, what);
+        }
+    }
+    wrong.none();
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.
@@ -1307,7 +1429,7 @@ async fn a_handler_that_panics_with_its_body_half_read_is_answered_as_hyper_answ
 fn stoppable(own: bool, log: &Log) -> (Connect, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<std::io::Result<()>>) {
     let (connect, accepted) = tokio::sync::mpsc::unbounded_channel();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let served = app(log).own_http1(own).shutdown_grace(Duration::from_secs(1));
+    let served = app(log).test_connection(own).shutdown_grace(Duration::from_secs(1));
     let server = tokio::spawn(crate::app::run(vec![Piped(accepted)], crate::app::plain, served, async {
         let _ = stopped.await;
     }));
@@ -1421,10 +1543,11 @@ async fn a_body_its_handler_does_not_read_stays_in_the_socket() {
     }
 }
 
-/// What a body can make Corten's connection hold while it is read: one read of the socket, of
-/// 256 KiB at the most however fast the client sends, and of 8 KiB while the pieces a body comes
-/// in are small; no byte of a chunk's extensions or of the padding a size line is made long with,
-/// which are refused past 16 KiB; and trailers of the app's limit on a head at the most.
+/// What a body can make Corten's connection hold while it is read, under the default head limit:
+/// one read of the socket, of 256 KiB at the most however fast the client sends, and, in a buffer
+/// that has not grown (a short head, as here), of 8 KiB while the pieces a body comes in are small;
+/// no byte of a chunk's extensions or of the padding a size line is made long with, which are
+/// refused at 16 KiB; and trailers of the app's limit on a head at the most.
 #[tokio::test(start_paused = true)]
 async fn what_a_body_makes_the_connection_hold_is_bounded() {
     let pair = pair();

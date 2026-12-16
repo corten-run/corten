@@ -87,6 +87,24 @@ pub enum Format {
     note = "return `HtmlResult` (a page, a patch, a redirect), `JsonResult<T>`, or `Public<..>` of one; `Response` and `impl IntoResponse` hide what the route answers"
 )]
 pub trait Answer: IntoResponse + Sized {
+    /// An unwrapped, buffered answer with a fixed type and no response fields of its own.
+    ///
+    /// ```compile_fail,E0603
+    /// use corten::{Answer, answer::{AnyAnswer, AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}};
+    /// struct Mine;
+    /// impl IntoResponse for Mine {
+    ///     fn into_response(self) -> Response { "ordinary".into_response() }
+    /// }
+    /// impl Answer for Mine {
+    ///     const READ: corten::answer::sealed::Read = <String as Answer>::READ;
+    ///     const FORMAT: Format = Format::Html;
+    ///     type Inputs = AnyInputs;
+    ///     type Rows = NotAFeed;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
+    #[doc(hidden)]
+    const READ: sealed::Read = sealed::Read::Ordinary;
     /// How the route's failures are answered.
     const FORMAT: Format;
     /// What the handler may read: [`AnyInputs`], or [`AnonymousInputs`] for an answer that is
@@ -102,6 +120,52 @@ pub trait Answer: IntoResponse + Sized {
     /// a page says `const PAGE: bool = true;` (or forwards its page's), or its route starts no read
     /// and its layout's places draw nothing.
     const PAGE: bool = false;
+    /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
+    /// a document (its deadline and its error page), a live stream or a feed (which end with the
+    /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
+    /// `error_pages` does not compile with such an answer. True unless an answer says otherwise:
+    /// Corten's plain answers (text, a status, JSON, a file) say false, and an answer type of the
+    /// app's own keeps the stages unless it says false or forwards the answer it wraps, as it
+    /// forwards `PAGE`:
+    ///
+    /// ```
+    /// use corten::{answer::Format, http::{IntoResponse, Response}, Answer, AnyAnswer};
+    ///
+    /// struct Logged<A>(A);
+    ///
+    /// impl<A: IntoResponse> IntoResponse for Logged<A> {
+    ///     fn into_response(self) -> Response {
+    ///         self.0.into_response()
+    ///     }
+    /// }
+    ///
+    /// impl<A: Answer> Answer for Logged<A> {
+    ///     const FORMAT: Format = A::FORMAT;
+    ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    ///     type Inputs = A::Inputs;
+    ///     type Rows = A::Rows;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
+    ///
+    /// A page is not the answer of a route without the deadline or the error pages:
+    ///
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    ///
+    /// #[corten::routes]
+    /// mod url {
+    ///     #[route("/figure", get = figure, without(error_pages))]
+    ///     pub struct Figure;
+    /// }
+    ///
+    /// async fn figure() -> HtmlResult {
+    ///     Err(corten::Error::not_found())
+    /// }
+    /// # fn main() { let _ = App::new(url::router()).router(); }
+    /// ```
+    const KEEPS_STAGES: bool = true;
     /// The answer is one whole body that only the handler's inputs decide (JSON, text, a file): what the
     /// app keeps for a [`Public`] route from 1,024 bytes, as it keeps a page
     /// ([`crate::kept`]). Not a public API:
@@ -220,6 +284,7 @@ pub trait Answer: IntoResponse + Sized {
     /// impl<A: Answer> Answer for Logged<A> {
     ///     const FORMAT: Format = A::FORMAT;
     ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     ///     type Inputs = A::Inputs;
     ///     type Rows = A::Rows;
     ///     type Kind = A::Kind;
@@ -242,6 +307,7 @@ pub trait Answer: IntoResponse + Sized {
     /// impl<A: Answer> Answer for Logged<A> {
     ///     const FORMAT: Format = A::FORMAT;
     ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     ///     type Inputs = A::Inputs;
     ///     type Rows = A::Rows;
     ///     type Kind = AnyAnswer;
@@ -736,6 +802,15 @@ pub(crate) mod sealed {
     /// say yes.
     pub struct Whole(pub(crate) bool);
 
+    /// Fixed wire types for a native read. No app can promise this of its own answer.
+    #[derive(Clone, Copy)]
+    pub enum Read {
+        Ordinary,
+        #[cfg(feature = "json")]
+        Json,
+        Text,
+    }
+
     /// What `IntoResponse::may_share` says. Only Corten can name it, so only Corten's own types
     /// say no.
     pub struct MayShare(pub(crate) bool);
@@ -743,6 +818,7 @@ pub(crate) mod sealed {
     /// What `ToJson::__into_response` gives, the response `Json` sends. Only Corten can name it,
     /// so a `ToJson` of the app's own writes its value and no more: no whole response of its own
     /// (a `Public` one it converted) from a `Json<T>` route, whose handler is not watched.
+    #[cfg(feature = "json")]
     pub struct JsonBody(pub(crate) crate::response::Response);
 
     impl MayShare {
@@ -1292,6 +1368,7 @@ impl DerefMut for JsonResponse {
 
 #[cfg(feature = "json")]
 impl Answer for JsonResponse {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Json;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
@@ -1423,6 +1500,7 @@ impl IntoResponse for JsonError {
 impl<A: Answer> Answer for std::result::Result<A, JsonError> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1431,6 +1509,8 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
+    const KEEPS_STAGES: bool = false;
+    const READ: sealed::Read = if T::__KEPT.0 { sealed::Read::Json } else { sealed::Read::Ordinary };
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
     type Inputs = AnyInputs;
@@ -1441,6 +1521,7 @@ impl<T: crate::json::ToJson> Answer for crate::Json<T> {
 impl<A: Answer> Answer for Result<A, Error> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1448,6 +1529,8 @@ impl<A: Answer> Answer for Result<A, Error> {
 }
 
 impl Answer for &'static str {
+    const KEEPS_STAGES: bool = false;
+    const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -1456,6 +1539,8 @@ impl Answer for &'static str {
 }
 
 impl Answer for String {
+    const KEEPS_STAGES: bool = false;
+    const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -1473,6 +1558,7 @@ impl Answer for String {
 /// its next submit is the same submission: a write with a `SubmitKey` that must also work without
 /// JavaScript answers with a page or a redirect instead.
 impl Answer for StatusCode {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Html;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
@@ -1555,6 +1641,8 @@ impl IntoResponse for Relay {
 
 impl Answer for Relay {
     const FORMAT: Format = Format::Html;
+    // Another app's answer, whose marks the stages read.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
     type Kind = AnyAnswer;
@@ -1616,7 +1704,7 @@ impl Media {
         use http::HeaderValue;
         let mut res = Response::new(crate::body::Body::from(bytes.into()));
         // Room for the headers `App` adds too, so the map is allocated once.
-        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
+        crate::response::room_for_app_headers(res.headers_mut());
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         Media(res)
     }
@@ -1724,7 +1812,7 @@ impl Media {
         });
         let mut res = Response::new(crate::body::Body::from_stream(checked));
         // Room for the headers `App` adds too, as `Media::new` leaves.
-        *res.headers_mut() = http::HeaderMap::with_capacity(crate::response::APP_HEADERS);
+        crate::response::room_for_app_headers(res.headers_mut());
         res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(media_type));
         res.extensions_mut().insert(Streamed);
         Media(res)
@@ -1848,6 +1936,7 @@ impl IntoResponse for Media {
 }
 
 impl Answer for Media {
+    const KEEPS_STAGES: bool = false;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -2027,6 +2116,8 @@ impl IntoResponse for LiveResponse {
 
 impl Answer for LiveResponse {
     const FORMAT: Format = Format::Html;
+    // It ends with the deadline stage's signal, and its fragments are drawn into a page.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
     type Kind = AnyAnswer;
@@ -2036,6 +2127,8 @@ impl Answer for LiveResponse {
 #[cfg(feature = "feed")]
 impl<T> Answer for corten_feed::FeedResponse<T> {
     const FORMAT: Format = Format::Json;
+    // A stream that ends with the deadline stage's signal.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = T;
     type Kind = AnyAnswer;
@@ -2049,7 +2142,7 @@ impl<T> IntoResponse for corten_feed::FeedResponse<T> {
     }
 
     fn into_response(self) -> Response {
-        self.into_http().map(Body::new)
+        self.into_http().map(|body| Body::wrap_feed(body, std::convert::identity))
     }
 }
 
@@ -2115,7 +2208,7 @@ impl<A: Shareable> Public<A> {
     /// A public answer may be a patch, and `Public::new` finds its type around `action.patch` and
     /// `req.patch_or` as around `req.page`, with no turbofish, for a `Public<HtmlResult>` and for
     /// the `Public<HtmlResult<Patches>>` of a route that says `patches`
-    /// ([`Patches`](crate::Patches)):
+    /// ([`Patches`]):
     ///
     /// ```
     /// use std::time::Duration;
@@ -2432,6 +2525,7 @@ impl<A: Shareable> IntoResponse for Public<A> {
 impl<A: Answer + Shareable> Answer for Public<A> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = AnonymousInputs;
     type Rows = A::Rows;
@@ -2515,6 +2609,7 @@ where
 {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     type Kind = <A::Kind as KindOf<A>>::InNoStore;
@@ -2581,6 +2676,9 @@ pub trait Anonymous {
     ///
     /// Corten's own inputs are keyed only as Corten fills them: a `Form` of a type its extractor
     /// cannot read, which only an extractor of the app's own could fill, is not one at all.
+    /// `State<T>` is keyed for any `T`, as this cannot see the router's state; a page whose
+    /// `State<T>` an extractor of the app's own fills for that state is not kept all the same,
+    /// since the router asks which implementation fills each argument when the route is built.
     ///
     /// ```
     /// fn input<T: corten::answer::Anonymous>() {}
@@ -2742,6 +2840,10 @@ macro_rules! arities {
             const KEYED: bool = keyed!($($ty),*);
         }
         impl<$($ty: Unstaged,)*> AllUnstaged for ($($ty,)*) {}
+        impl<const DEADLINE: bool, const ERROR_PAGES: bool, $($ty: crate::stage::Reads<DEADLINE, ERROR_PAGES>,)*>
+            crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
+        // A handler's `Signature` names how its last argument is read first: from the head alone.
+        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody for (M, $($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };
@@ -2878,8 +2980,13 @@ where
     S: Send + 'static,
     T: 'static,
 {
+    type Output = Response;
+
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const READ: sealed::Read = if H::URL_ONLY { O::READ } else { sealed::Read::Ordinary };
+    const WRITE: sealed::Read = if H::PLANNED_BODY { O::READ } else { sealed::Read::Ordinary };
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2890,7 +2997,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed {
+        Some(if !self.keyed || !H::FILLED_BY_CORTEN {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)
@@ -2899,6 +3006,22 @@ where
         } else {
             Err(Verdict::NotWhole)
         })
+    }
+
+    #[inline]
+    fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, state, fields))
+    }
+
+    #[inline]
+    fn write(
+        self,
+        req: Request,
+        state: S,
+        fields: crate::app::ReadFields,
+        limit: usize,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.write(req, state, fields, limit))
     }
 
     #[inline]

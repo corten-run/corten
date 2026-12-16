@@ -50,11 +50,15 @@
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
 //   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
 //   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_CONNECT            old or current response for the release turnover control
+//   STAND_IN_BODY_RESET=1       serve the incomplete upload and synthesize its syscall trace
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { CONTINUE, resetUpload } from "./requests.mjs";
+import { answer } from "./test-answer.mjs";
 
 const state = process.env.STAND_IN;
 if (!state) throw new Error("STAND_IN names no directory");
@@ -74,27 +78,78 @@ if (argv[0] === "control") {
   serve();
 }
 
+/** @param {net.Socket} socket @param {string} trace @param {number} port @param {boolean} next @param {() => void} closed */
+function bodyResetSocket(socket, trace, port, next, closed) {
+  const { head, first } = resetUpload(port);
+  const row = (/** @type {number} */ nr, /** @type {string} */ call, /** @type {string} */ args, result = "Success(0)") =>
+    `SYSCALL[7,1](${nr}) sys_${call} ( ${args} ) [sync] --> ${result}`;
+  const log = (/** @type {string[]} */ rows) => appendFileSync(trace, rows.join("\n") + "\n");
+  const recv = (/** @type {string} */ result) => row(45, "recvfrom", "4, 0x10, 4096, 0, 0x0, 0x0", result);
+  const clocks = (/** @type {number} */ n) => Array(n).fill(row(228, "clock_gettime", "1, 0x10"));
+  const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 6, 0x10, 1024, -1 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const accept = (/** @type {string} */ result) => row(288, "accept4", "3, 0x10, 0x20, 526336", result);
+  log([...(next ? [wake, ...clocks(2)] : []), accept("Success(0x4)"),
+    row(233, "epoll_ctl", "5, EPOLL_CTL_DEL, 4, 0x10"), row(54, "setsockopt", "4, 6, 1, 0x10, 4"),
+    accept("Failure(0xb)"), recv("Failure(0xb)"), ...clocks(1), poll, wake, ...clocks(3), poll]);
+
+  let stage = 0, buffered = Buffer.alloc(0), reset = false;
+  socket.on("data", (chunk) => {
+    const expected = stage === 0 ? head : first;
+    buffered = Buffer.concat([buffered, chunk]);
+    if (buffered.length < expected.length) return;
+    if (stage >= 2 || !buffered.equals(expected)) throw new Error("unexpected body-reset fixture bytes");
+    buffered = Buffer.alloc(0);
+    if (stage++ === 0) {
+      log([wake, ...clocks(2), recv(`Success(${head.length})`), ...clocks(1), row(1, "write", "8, 0x10, 8", "Success(8)"),
+        row(44, "sendto", `4, 0x10, ${CONTINUE.length}, 16384, 0x0, 0`, `Success(${CONTINUE.length})`),
+        ...clocks(2), poll, wake, ...clocks(4), poll]);
+      socket.write(CONTINUE);
+    } else {
+      log([wake, ...clocks(2), recv(`Success(${first.length})`), ...clocks(2), poll]);
+    }
+  });
+  socket.on("error", error => { reset = error.code === "ECONNRESET"; });
+  socket.on("close", () => {
+    if (stage !== 2 || !reset) return;
+    closed();
+    log([wake, ...clocks(2), recv("Failure(0x68)"), row(48, "shutdown", "4, 1", "Failure(0x6b)"),
+      row(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), row(3, "close", "4"), ...clocks(1), poll]);
+  });
+}
+
 function serve() {
   const options = argv.filter((arg) => arg.startsWith("--"));
   const rest = argv.filter((arg) => !arg.startsWith("--"));
   const [port, configuration] = /** @type {[string, string]} */ (rest.slice(-2));
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
+  const bodyReset = process.env.STAND_IN_BODY_RESET === "1";
+  if (bodyReset) setTimeout(() => process.exit(1), 30_000).unref();
   // The wire client still sends its RST. Omit just the selected receive from the stand-in's syscall log.
-  const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
+  const trace = (bodyReset || process.env.STAND_IN_MISSING_RESET) && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const byteFile = process.env.PROBE_REQUESTED_BYTES;
+  const worker = byteFile && configuration === "static" ? 1 : 0;
+  const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null, byteObserver: Boolean(byteFile) }),
   );
-  // As the probe built without its own-http1 feature refuses the switch.
+  if (byteFile && process.env.STAND_IN_REFUSE_BYTE_PROBE) process.exit(1);
+  // As the probe built without its own-http1 feature refuses the switch. It does not
+  // recognize the feature-gated fin-reply mode at all.
+  if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {
+    process.stderr.write("usage: no fin-reply mode in this probe\n");
+    process.exit(1);
+  }
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
     process.stderr.write(`${process.env.STAND_IN_REFUSAL ?? "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1"}\n`);
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
   }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "api-hsts": { "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "planned-text": { "GET /baseline11?a=1&b=2": "3" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });
@@ -108,7 +163,7 @@ function serve() {
   let missingPause = false;
   let pending = 0;
   let forgotten = 0;
-  if (out && (configuration === "switch" || trace)) {
+  if (out && (configuration === "switch" || connectAnswer || trace)) {
     setInterval(() => {
       const delay = process.env.STAND_IN_DELAY_WATCHES;
       if (delay && delay === ["warm", "counted"][parts.length]) return;
@@ -136,7 +191,8 @@ function serve() {
     const growth = !end && n === 2 && (process.env.STAND_IN_GROWS === probe ||
       (process.env.STAND_IN_GROWS_ONCE === probe && !existsSync(grew)));
     if (growth) writeFileSync(grew, "1");
-    const otherMallocs = n === 2 ? Number(process.env.STAND_IN_OTHER_MALLOCS ?? 0) : 0;
+    const otherMallocs = n === 2 && process.env.STAND_IN_OTHER_MALLOCS !== undefined
+      ? Number(process.env.STAND_IN_OTHER_MALLOCS) : worker * part.requests;
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
       call(malloc, allocations) + (thread === 1 && growth ? call("realloc", 1) : "") +
@@ -187,7 +243,6 @@ function serve() {
     part.opened += 1;
     sockets.add(socket);
     const serial = connections.length + 1;
-    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
     // What this connection holds until it is closed, and the page it leaves behind once it is.
     let held = 2;
     hold(held);
@@ -198,6 +253,19 @@ function serve() {
     };
     const seen = /** @type {string[]} */ ([]);
     connections.push(seen);
+    if (bodyReset && trace) {
+      bodyResetSocket(socket, trace, Number(port), serial > 1, () => {
+        lastAnswer = performance.now();
+        part.requests++;
+        part.mostInARead = 1;
+        part.closed++;
+        pending++;
+        sockets.delete(socket);
+        release();
+      });
+      return;
+    }
+    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
     let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {
@@ -221,10 +289,29 @@ function serve() {
         if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
+        if (byteFile) {
+          const counters = [16, 96, 128, worker, 16 * worker, 32 * worker, 0];
+          writeFileSync(byteFile, Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer));
+        }
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
+          socket.write(answer(head.includes('If-Match: "stale"') ? "static-stale-range" : "static-range"));
+          continue;
+        }
+        if (line.startsWith("CONNECT ") && connectAnswer) {
+          const old = connectAnswer === "old";
+          const status = old ? "404 Not Found" : "501 Not Implemented";
+          const body = old ? '{"title":"Not Found","status":404}' : "Not implemented.";
+          const type = old ? "content-type: application/problem+json\r\n" : "";
+          part.closed += 1;
+          pending += 1;
+          release();
+          socket.end(`HTTP/1.1 ${status}\r\n${type}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`, "latin1");
+          return;
+        }
         if (configuration === "api" && line === "OPTIONS *" && process.env.STAND_IN_OPTIONS) {
           options += 1;
           socket.write("HTTP/1.1 204 No Content\r\nallow: GET,HEAD,POST,OPTIONS\r\n\r\n", "latin1");
@@ -246,14 +333,41 @@ function serve() {
           return;
         }
         let body = bodies[configuration]?.[line];
+        if (configuration === "api" && line === `POST http://localhost:${port}/baseline11?a=1&b=2`) body = "23";
         let type = "";
+        let found = "200 OK";
+        let fields = "";
+        if (configuration === "api-hsts") fields = "strict-transport-security: max-age=31536000; includeSubDomains\r\n";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
         }
+        if (configuration === "json-read" && line === "GET /read/7") {
+          body = "7";
+          type = "content-type: application/json\r\n";
+        }
+        if (configuration === "json-read" && line === "POST /read/sum/7") {
+          const refused = head.split("\r\n").includes("Origin: https://elsewhere.test");
+          body = refused ? '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}' : "27";
+          if (refused) found = "403 Forbidden";
+          type = `content-type: application/${refused ? "problem+json" : "json"}\r\n`;
+        }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
           body = "42";
           type = "content-type: application/json\r\n";
+        }
+        if (configuration === "response-fields") {
+          if (line === "GET /cookie-path") {
+            body = "1";
+            type = "content-type: application/json\r\n";
+            const path = process.env.STAND_IN_COOKIE_PATH === "raw" ? "/caf\xc3\xa9" : "/caf%C3%A9";
+            fields = "set-cookie: a=1; Path=" + path + "; SameSite=Lax; HttpOnly; Secure\r\n";
+          }
+          if (line === "GET /redirect-target") {
+            body = "";
+            found = "301 Moved Permanently";
+            fields = Buffer.from("location: /caf\u00e9?city=Z\u00fcrich\r\n").toString("latin1");
+          }
         }
         if (configuration === "screen" && line === "GET /listing") {
           const json = process.env.STAND_IN_FIXED_JSON === "1" || head.split("\r\n").includes("Accept: application/json");
@@ -261,9 +375,9 @@ function serve() {
           type = `content-type: ${json ? "application/json" : "text/html; charset=utf-8"}\r\n`;
         }
         if (requests >= notFoundFrom) body = undefined;
-        const [status, sent] = body === undefined ? ["404 Not Found", ""] : ["200 OK", body];
+        const [status, sent] = body === undefined ? ["404 Not Found", ""] : [found, body];
         const keep = http10 && head.split("\r\n").includes("Connection: keep-alive");
-        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
+        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${body === undefined ? "" : fields}${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
         if (http10 && !keep) {
           socket.end(response, "latin1");
           return;
@@ -365,7 +479,8 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }

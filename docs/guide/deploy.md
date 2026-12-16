@@ -135,12 +135,19 @@ passes the upstream's headers on, so a stream without the header can be buffered
 
 A proxy tells the app that a browser left by closing its connection to the app (nginx does unless
 [`proxy_ignore_client_abort`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ignore_client_abort)
-is on). With `App::own_http1` that clean close looks the same as a client that closed only its
-sending side and still reads, so the request is not cancelled by it: a handler or stream that has
-written nothing since is dropped after `App::send_timeout` (60 seconds, also when it is `None`),
-and a live stream or feed finds the departed viewer by its next keep-alive writes, 15 to 30
-seconds later. When the read for the next request's head finds a TCP reset, the server offers
-already-complete answers once and does not wait for the peer. Unread input can hide a reset.
+is on). The FIN alone does not tell a clean close from a client that closed only its sending side
+and still reads. On plain TCP on Linux, a handler that waits behind it on an HTTP/1.1 request,
+before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: the
+proxy's closed socket answers with a reset, which drops the handler a round trip later, and a
+client still reading gets its answer. That needs the proxy to speak HTTP/1.1 to the app (nginx
+before 1.29.7 speaks HTTP/1.0 to an upstream unless `proxy_http_version 1.1` is set) and to
+close its own socket: a TCP relay that passes the FIN on as a half-close, such as Docker's
+userland port proxy or a load balancer in TCP mode, takes the reset itself, and the handler
+waits for the bounds below. A started [live feed subscription](live-data.md#rows-feeds) is cut
+once EOF is known, the producer waits, and its output has flushed. Other responses keep the ordinary
+half-close rule and the quiet bound of `App::send_timeout` (60 seconds when it is `None`).
+When a read finds a TCP reset, the server offers already-complete answers once and does not wait
+for the peer. Unread input can hide a reset.
 A failed write alone does not trigger the offer. Keep `App::deadline` set so handlers end sooner
 ([Corten's own connection](app.md#cortens-own-connection), item 8).
 
@@ -283,6 +290,10 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
+When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
+`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
+must still vary the response on both request headers.
+
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
 so a cache in front may be sent one the app made earlier. Such an answer carries `Age`, and a cache
@@ -424,8 +435,13 @@ only. The build gives the copy a port, and runs the command once a connection to
 accepted.
 
 That port is a free one the build picks and gives the copy in `PORT`, whatever `PORT` holds
-where `corten build` runs: that one is the app's, set for running it, and is not read. An app
-that binds a port of its own and never reads `PORT` (`corten::serve_on` or `serve_wrapped` with
+where `corten build` runs: that one is the app's, set for running it, and is not read. Another
+process can take the port before the copy binds it. If the copy exits before the build sees it
+listening, the build starts it once more on a different port. It shows both copies' output
+and uses only the second copy's profile. Startup can therefore run twice even for an error
+unrelated to the port. The command runs at most once, and with `--port` there is no retry.
+
+An app that binds a port of its own and never reads `PORT` (`corten::serve_on` or `serve_wrapped` with
 listeners it bound itself, [Your own listeners](app.md#your-own-listeners)) never listens on a
 port the build picked, so the build is told the app's with `--port`, before `--profile-from`:
 
@@ -516,7 +532,7 @@ Unix socket) has no port to name, and is profiled with the steps by hand (below)
 When the command ends the build stops the copy with `SIGTERM` and waits for it: the copy
 writes its profile as it exits, which a Corten app does on `SIGTERM` (Shutdown, in
 [The app](app.md#the-app)), and a copy that is killed writes none. A command that fails stops
-the build, and so does a copy that exits early, does not listen within a minute, is still
+the build, and so does a copy that exits early on its last attempt, does not listen within a minute, is still
 running a minute after `SIGTERM` (it is killed then), or leaves no profile; `curl -f` fails this command on an answer that is not a success, so a profile of error
 pages is not taken for one of the app. The build cannot tell a command that sent the copy
 nothing, or sent its requests to another port, from one that did its work: the profile is then
@@ -727,9 +743,71 @@ JSON API's, whose cycles were 13% lower.
 
 ## Response compression
 
-The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
+The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
+up to 16 KiB, and zstd, then Brotli, then gzip past it (a client that offers gzip and Brotli at the
+same weight gets gzip at level 1 for a body up to 16 KiB, which there was smaller than Brotli at
+quality 1 on 99 of the 103 distinct bodies measured, and Brotli 1 for a longer one; a client that
+ranks one of them higher gets it; [Choice 82](../design.md#choice-request-gzip-first));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
-for event streams ([Choice 32](../design.md#choice-stream-coding)).
+for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
+with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
+the whole body in one call. Since gzip takes the tie up to 16 KiB, that scratch now serves only a
+client that takes Brotli without gzip or ranks Brotli above gzip
+([Choice 23](../design.md#choice-jemalloc-image)). The scratch does not cache a response or share a
+compression dictionary.
+Behind CloudFront with gzip and Brotli both on in its cache policy (the [Caching](#caching) table),
+a viewer that names both, as every current browser does, has the app sent `Accept-Encoding: br,gzip`
+without its other values or weights, so its pages compressed per request leave the app as gzip up
+to 16 KiB and as Brotli past it.
+
+Measured across placements on one host at one CPU, this change at `9480ab38dd` against
+`438f3c461b` ([result](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199)):
+JSON and text answers of 1.4 to 16 KB that went from Brotli 1 (through that scratch) to gzip 1
+took 19.9% to 23.8% fewer user plus kernel cycles a request at the median, with upper bounds of
+-19.7% to -23.7%, each past the 2% reduction declared for them. These were read as
+ordinary-path requests; a planned text or JSON read calls the same coder, so the saving is
+expected to carry to it but was not read ([Choice 82](../design.md#choice-request-gzip-first)).
+An answer to a client that offers gzip alone, now Corten's gzip in place of flate2's, took 11.5%
+fewer (bound -10.8%, no reduction declared), and zstd and uncompressed answers were unchanged
+within the +2% margin. These are cycles on that host, not latency, and do not cover other sizes,
+offers, worker counts or TLS.
+
+Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
+a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
+`Body::new` to completion just because it declares its length, so such a body goes out
+uncompressed and untagged, with its head before its last byte and its trailer frames left in
+the body (Corten's HTTP/1 connection does not send an answer's trailers; a layer that relays
+the body can). That holds for an event stream of known length too. When Corten compresses an
+event stream of no stated length, it compresses event by event and drops trailer frames. A request
+body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
+`If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
+no deadline of its own, when its exact size is at most 2 MiB; a larger one is sent untagged and
+unread, so a conditional request reads at most 2 MiB of it. On a successful read, the head waits
+until the body ends (its trailers too), its trailer frames and `Trailer` header are dropped, and
+it is still sent uncompressed. A body that fails while read, or goes on past 2 MiB after giving a
+smaller size, gives an empty `private, no-store` answer instead
+([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
+tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
+compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
+or one Corten cannot parse, Corten does not add a content coding under it; a bare `chunked` only
+frames the bytes, so a content coding goes inside it as usual. When your app already has the
+whole payload, return the bytes rather than a custom stream with the same length. If it knows
+a streamed representation's version without reading it, it can send its own `ETag` and answer
+conditional requests itself; setting the header alone does not implement that comparison.
+When middleware returns another
+router's answer to the same `HEAD`, discarding the content does not turn a stream into held
+bytes: the relayed head keeps the GET representation's coding and does not invent a zero length.
+For an unheld stream an HTTP/1.1 relay repeats the GET's chunked framing when applicable,
+without sending a chunk terminator. A direct HEAD need not repeat that transfer coding.
+
+To keep Corten from compressing a generated response, set the `no-transform` directive in
+`Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to
+case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off,
+even if that value spans multiple field lines.
+`NoStore` and a route's `no_store` forbid storage, not compression. They keep the answer's
+bare `no-transform` alongside `private, no-store` when the handler opts out.
+A typed public or immutable policy replaces the previous `Cache-Control` field; add the
+opt-out after applying that policy so the outgoing field still contains it.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
@@ -741,8 +819,37 @@ the server is not enough if the extra bytes make the page slower for the visitor
 By default `zstd-sys` builds its bundled C sources, which needs a C compiler, even when a
 system zstd is installed. The starter's Dockerfile instead sets `ZSTD_SYS_USE_PKG_CONFIG=1` to use the build image's libzstd, which needs
 `libzstd.so.1` in the runtime image. To keep compression in an image without that shared
-library, remove the setting so the build compiles zstd and links it into the app. To avoid
-zstd altogether, turn off the `compress` feature in the app's `Cargo.toml`.
+library, remove the setting so the build compiles zstd and links it into the app.
+
+To build with no C compiler at all (a cross build, a C-less image or CI), change `compress` to
+`compress-rust` in the app's `Cargo.toml`: the same compression in Rust alone, without zstd. A
+browser that offers zstd then gets, for a body compressed per request, what one that offers
+only gzip and Brotli gets: gzip 1 up to 16 KiB and Brotli 1 past it
+([Choice 82](../design.md#choice-request-gzip-first)); and gzip 3 for a stream. Held JSON's
+first sends, and a file's sends before its stored forms exist, follow the same rule for that
+browser, where `compress` sends zstd 1; the stored Brotli and gzip forms, and what is sent once
+they exist, are the same in both builds. This costs that browser bytes and the server CPU
+(measured in
+[#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268):
+the page rows with Corten's own gzip, the whole request at `9480ab38dd` and on it with zstd
+left out; the stream rows at `51c4113a13`):
+
+| What changes for a browser that offers zstd | `compress` (zstd 1) | `compress-rust` |
+| --- | ---: | ---: |
+| card-market's item page (9 KB), codec only, bytes a page | 2,208 | 2,225 (gzip 1, +0.8%) |
+| the same, instructions a page | 229,174 | 333,211 (gzip 1, +45%) |
+| Request Cost's `page-browser`, whole request, bytes | 787 | 1,144 (gzip 1, +45%) |
+| the same, instructions a request | 209,225 | 343,173 (+64%) |
+| a stream event redrawing 40 rows, codec instructions | 33,952 | 187,697 (gzip 3, 5.5 times) |
+| a 45 KB redraw (past gzip's 32 KiB window), bytes an event | 2,220 to 2,620 | 6,203 to 6,214 (gzip 3) |
+
+What it saves is the C compile: a clean release build of the starter took 13.9 s without zstd
+against 17.0 s compiling it, on 8 CPUs (three runs each), and 32 to 36 s against 40 to 45 s on
+2 (two runs). Linking the system libzstd, as the starter's Dockerfile does, already took 14.1 s
+on 8, so keep `compress` where a C compiler or libzstd is at hand. An app that names both
+features, or depends on a crate that turns on `compress`, gets `compress`, zstd included
+([design Choice 83](../design.md#choice-compress-rust)). To build without compression at all,
+remove the feature.
 
 Whichever compresses, the proxy passes the browser's `Accept-Encoding` on to the app (row 13
 above). With the feature or without, a page `GET` is hashed for an `ETag` only when the request

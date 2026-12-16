@@ -1,1 +1,0 @@
-- Express's benchmark JSON routes return a source error, not a missing record, when an upstream 404 is truncated. [JSON API native transport](https://github.com/corten-run/corten/issues/2412).

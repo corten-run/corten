@@ -8,10 +8,10 @@ import { once } from "node:events";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { boundedQualificationProbes, qualificationProbes } from "../marketplace/qualification-fixture.mjs";
-import { boundedFeatureProfile, featureProfile, produceBoundedQualification, qualification,
+import { boundedFeatureProfile, produceBoundedQualification, qualification,
   validateActiveQualification } from "../marketplace/feature-contract.mjs";
 import { checkNativeEvidenceStorage, cpuBoundary, nativeEvidenceStorage, replayCpuBoundary, participantEvidence,
-  packTimingEvidence, timingJsonMax, unpackTimingJson } from "./producer-evidence.mjs";
+  timingJsonMax } from "./producer-evidence.mjs";
 import { pageProjection, probeProjection, producerEvidenceFiles, qualificationEvidence, replayQualificationEvidence } from "./qualification-evidence.mjs";
 import { runQualificationWorker } from "./qualify-worker.mjs";
 
@@ -28,34 +28,13 @@ const rawCounters = () => JSON.stringify(Object.fromEntries(Object.values(partic
 const save = (file) => (receipt) => writeFileSync(file, JSON.stringify(receipt));
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 
-test("post-run timing compression preserves exact bytes and leaves other receipts alone", () => temporary((dir) => {
-  const path = join(dir, "measurement/corten/fixture/steady-1/cycle_0/request_1.json");
-  const small = join(dirname(path), "request_2.json"), unrelated = join(dirname(path), "operator.json");
-  const bytes = Buffer.from(`{\n  "observations": "${"fixture".repeat(5000)}"\n}\n`);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, bytes); writeFileSync(small, "{}\n"); writeFileSync(unrelated, bytes);
-  packTimingEvidence(dir);
-  assert.equal(existsSync(path), false);
-  const packed = readFileSync(`${path}.gz`);
-  assert.ok(packed.length < bytes.length);
-  assert.deepEqual(unpackTimingJson(packed), bytes);
-  assert.throws(() => unpackTimingJson(packed, bytes.length - 1));
-  assert.throws(() => unpackTimingJson(packed.subarray(0, -1)));
-  assert.equal(readFileSync(small, "utf8"), "{}\n");
-  assert.deepEqual(readFileSync(unrelated), bytes);
-  writeFileSync(path, bytes);
-  assert.throws(() => packTimingEvidence(dir), /already exists/);
-  assert.deepEqual(readFileSync(path), bytes);
-  assert.deepEqual(readFileSync(`${path}.gz`), packed);
-}));
-
-test("packing can clear the stored-byte budget but cannot clear the entry budget", () => temporary((dir) => {
+test("the live storage budget bounds both size and file count", () => temporary((dir) => {
   const path = join(dir, "measurement/corten/fixture/steady-1/cycle_0/request_1.json");
   const bytes = Buffer.from(`{"sample":"${"fixture".repeat(5000)}"}`);
   mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes);
   const limits = { ...nativeEvidenceStorage, bytes: bytes.length - 1, files: 6 };
   assert.throws(() => checkNativeEvidenceStorage(dir, limits), /artifact bytes exceeded/);
-  packTimingEvidence(dir);
+  limits.bytes = bytes.length;
   checkNativeEvidenceStorage(dir, limits);
   assert.throws(() => checkNativeEvidenceStorage(dir, { ...limits, files: 5 }), /artifact count exceeded/);
 }));
@@ -64,8 +43,7 @@ test("an oversized plain timing receipt stays intact but blocks finalization", (
   const path = join(dir, "measurement/corten/fixture/steady-1/settings.json");
   mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, "{}");
   truncateSync(path, timingJsonMax + 1);
-  packTimingEvidence(dir);
-  assert.throws(() => checkNativeEvidenceStorage(dir), /timing JSON exceeds replay limit/);
+  assert.throws(() => checkNativeEvidenceStorage(dir), /timing JSON exceeds size limit/);
   assert.equal(statSync(path).size, timingJsonMax + 1);
   assert.equal(existsSync(`${path}.gz`), false);
 }));
@@ -102,7 +80,7 @@ test("invalid/missing/duplicate CPU facts are retained, never replaced with gues
 }));
 
 const inspectFixture = () => ({ Id: participants.app.id, Image: `sha256:${"a".repeat(64)}`, RestartCount: 0,
-  State: { StartedAt: "2026-11-12T00:00:00Z", Running: true, OOMKilled: false, Paused: false },
+  State: { StartedAt: "2026-11-12T00:00:00Z", ExitCode: 0, Running: true, OOMKilled: false, Paused: false },
   Config: { Env: ["PORT=8080", "MIXED_CONTROL_TOKEN=credential"] },
   HostConfig: { Memory: 1024, NanoCpus: 1e9, CpusetCpus: "1", NetworkMode: "test" } });
 test("participant restart counts are stored before failed admission, without environment credentials", () => temporary(async (dir) => {
@@ -116,6 +94,8 @@ test("participant restart counts are stored before failed admission, without env
     assert.equal(read(file).restartCount, restartCount);
     assert.doesNotMatch(readFileSync(file, "utf8"), /credential|Env/);
   }
+  await assert.rejects(participantEvidence({ inspect: async () => { const info = inspectFixture(); info.State.ExitCode = 1; return info; },
+    name: "native", imageId: inspectFixture().Image, role: "app", onReceipt: save(file) }), /nonzero exit/);
   for (const change of ["Running", "OOMKilled", "Paused"]) {
     const info = inspectFixture(); info.State[change] = !info.State[change];
     await assert.rejects(participantEvidence({ inspect: async () => info, name: "native", imageId: info.Image, role: "app", onReceipt: save(file) }));
@@ -295,14 +275,13 @@ test("actual native HTTP probe failure retains safe response facts without body/
     const changed = structuredClone(saved); changed.events[0].response.status = 200; changed.events[1].response.status = 200;
     assert.throws(() => replayQualificationEvidence(changed, result, config));
     const archived = { ...saved }, archivedResult = { ...result }; delete archived.profile; delete archivedResult.profile;
-    assert.equal(replayQualificationEvidence(archived, archivedResult, config, featureProfile).profile, featureProfile);
     assert.throws(() => replayQualificationEvidence(archived, archivedResult, config));
     assert.doesNotMatch(readFileSync(file, "utf8"), /credentialXYZ123|set-cookie|<form/);
   } finally { await server.terminate(); }
 }));
 
 test("active sources capture bounded acquisition, not legacy probe executables", () => {
-  const active = producerEvidenceFiles(boundedFeatureProfile);
+  const active = producerEvidenceFiles();
   assert.ok(active.includes("bench/hardening/qualification.mjs"));
   assert.ok(!active.some((path) => /conform-(?:probe|hold)/.test(path)));
 });

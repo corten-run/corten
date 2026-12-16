@@ -407,7 +407,7 @@ export async function shellChanges(prices, page, formatLoaded, signsIn, swaps, n
       await page.evaluate(async (more) => {
         const badge = /** @type {Element} */ (document.getElementById("viewer-badge")).cloneNode(true);
         if (more) badge.appendChild(document.createTextNode(" (patched)"));
-        const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {string} */ ("corten")));
+        const corten = /** @type {typeof import("../crates/corten/js/corten.js")} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html(/** @type {Element} */ (badge).outerHTML));
       }, more);
       await page.evaluate(() => {
@@ -446,7 +446,7 @@ export async function navigationMarks(page) {
   // the patch (#347): the server marked "elsewhere" (the form's action) and not this page.
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<div id="nav-part"></div>')));
   const patchedMarks = await page.evaluate(async () => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const here = location.pathname;
     await patch(__html(`<div id="nav-part"><a id="patched-here" href="${here}" data-nav>Here</a><a id="patched-there" href="/elsewhere" data-nav aria-current="page">There</a></div>`));
     // Appended (`Append`) as well as replaced.
@@ -454,7 +454,7 @@ export async function navigationMarks(page) {
     const marks = ["patched-here", "patched-there", "appended-here"].map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
     // A group (Req::nav_of) whose deepest link a patch removes: the section at "/" takes the mark.
     await patch(
-      __html(`<div id="nav-part"><a id="group-root" href="/" data-nav="section" data-nav-group="p">All</a><span id="group-deep"><a href="${here}" data-nav data-nav-group="p">Here</a></span></div>`),
+      __html(`<div id="nav-part"><a id="group-root" href="/" data-nav="section" data-nav-group="dddddddd" data-nav-order="-">All</a><span id="group-deep"><a href="${here}" data-nav data-nav-group="dddddddd" data-nav-order="0">Here</a></span></div>`),
     );
     const root = () => document.getElementById("group-root")?.getAttribute("aria-current") ?? "-";
     const before = root();

@@ -62,6 +62,19 @@
 //! the current file's strong tag, and a range of it is answered as this version's is. A server
 //! cannot tell an older version from a newer one, so an old server answers a new URL the same way
 //! (`docs/design.md#choice-asset-ranges` has what that costs a player).
+//!
+//! A script names the runtime by the runtime's own URL ([`crate::script::link`]), a hash of the
+//! runtime's content, not through the page, so this matters only for a deploy that changes the
+//! runtime. A page that imports a script late (an upload field's module, a component a live
+//! fragment or a patch brings) from a server of the other version, during a rolling deploy or, for
+//! a page the old version drew, any time after it, gets a script that names the other runtime. The
+//! browser loads that runtime beside the page's own, or asks a server of the page's version, which
+//! serves only its own runtime, and the import fails with a 404. A second runtime adds no listener,
+//! policy or element, so events are handled once: the first puts its exports under
+//! `Symbol.for("corten.runtime")` on `globalThis`, and the second's hand each call to them. A
+//! runtime from before that slot (found by its `<corten-live>` definition) has none, so beside it a
+//! call throws an error that asks for a reload. A navigation meets the new shell key
+//! (`corten-shell`) and loads the whole page, which ends it.
 
 use std::{
     collections::HashMap,
@@ -79,7 +92,7 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 
-use crate::router::{get, Table};
+use crate::router::{get, MatchedPath, Table};
 
 use crate::{fnv, Component};
 
@@ -243,18 +256,20 @@ pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
 }
 
 struct File {
-    #[cfg(not(feature = "compress"))]
+    #[cfg(not(feature = "compress-rust"))]
     body: Bytes,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     body: crate::compress::Precompressed,
     content_type: &'static str,
     hash: u64,
     identity_tag: HeaderValue,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
+    weak_identity_tag: Option<HeaderValue>,
+    #[cfg(feature = "compress-rust")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 impl File {
     fn stored_tag(&self, body: &Bytes, coding: crate::compress::Coding) -> HeaderValue {
         use crate::compress::Coding;
@@ -262,6 +277,7 @@ impl File {
         let slot = match coding {
             Coding::Brotli => &self.stored_tags[0],
             Coding::Gzip => &self.stored_tags[1],
+            #[cfg(feature = "compress")]
             Coding::Zstd => unreachable!("static files store only Brotli and gzip"),
         };
         // The encoder can change without changing the identity bytes or the URL.
@@ -561,8 +577,8 @@ impl Assets {
             sources.push((VIEWS.to_string(), views.into_bytes().into()));
         } else if let Some(name) = imports_views.iter().min() {
             // `tsc` sees `rows()` and `view()` declared for every app (they ship with the crate),
-            // but the import map names `corten/views` only for an app with a view, so the import
-            // would fail in the browser.
+            // but only an app with a view serves `corten/views` and links its scripts to it, so
+            // the import would fail in the browser.
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("scripts/{name}.js imports corten/views, which Corten serves only to an app that lists a #[component(view)]: list the view's component, or import nothing from corten/views"),
@@ -592,6 +608,42 @@ impl Assets {
             sources.push((file.clone(), format!("{hidden_in_sections}{css}").into_bytes().into()));
             section_files.push(Section { prefixes, href: file, components });
         }
+        // Every script imports Corten's modules by URL, so a page needs no import map, an inline
+        // script a strict `script-src 'self'` refuses: the runtime at its own versioned URL, the
+        // others relative to the script, as their URLs carry the version these files make. That is
+        // every module served, the static directory's own (`app.js`) as well as `scripts/`.
+        for (url, body) in sources.iter_mut() {
+            if !(url.ends_with(".js") || url.ends_with(".mjs")) {
+                continue;
+            }
+            let depth = url.matches('/').count();
+            let Ok(text) = std::str::from_utf8(body) else { continue };
+            // A module at the top (`app.js`) names its neighbours `./`: a bare `events.js` is a
+            // specifier the browser refuses with no import map.
+            let up = if depth == 0 { "./".to_string() } else { "../".repeat(depth) };
+            let linked = crate::script::link(text, |name| match name {
+                "corten" => Some(crate::runtime_path().to_string()),
+                "corten/views" => Some(format!("{up}{VIEWS}")),
+                "corten/events" => Some(format!("{up}{EVENTS}")),
+                _ => crate::script::IMPORTED
+                    .iter()
+                    .find(|(specifier, ..)| *specifier == name)
+                    .map(|(_, module, ..)| format!("{up}scripts/{module}.js")),
+            });
+            // A name still in a string after linking is one the scanner did not take for an import:
+            // a computed specifier, or an import it misread. The browser would refuse it, so say
+            // so now; a string that only happens to read `corten` can be ignored.
+            let left = without_comments(linked.as_bytes());
+            let specifiers = ["corten", "corten/views", "corten/events"].into_iter();
+            if let Some(name) = specifiers.chain(crate::script::IMPORTED.iter().map(|(s, ..)| *s)).find(|s| names(&left, s)) {
+                tracing::warn!(
+                    "corten: {url} still names {name:?} in a string after its imports were linked; an import that is not a string after from, import or import( is not linked and fails in the browser"
+                );
+            }
+            if linked != text {
+                *body = linked.into_bytes().into();
+            }
+        }
         sources.sort_by(|a, b| a.0.cmp(&b.0));
         let mut files = HashMap::new();
         let mut digest = fnv::OFFSET;
@@ -619,16 +671,22 @@ impl Assets {
             digest = fnv::extend(digest, url.as_bytes());
             digest = fnv::extend(digest, &hash.to_le_bytes());
             let content_type = content_type(&url);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let body = crate::compress::Precompressed::new(body, content_type);
+            #[cfg(feature = "compress-rust")]
+            let (identity_tag, weak_identity_tag) = file_identity_tags(hash, body.worth_coding());
+            #[cfg(not(feature = "compress-rust"))]
+            let identity_tag = etag(hash, None);
             files.insert(
                 url.clone(),
                 File {
                     body,
                     content_type,
                     hash,
-                    identity_tag: etag(hash, None),
-                    #[cfg(feature = "compress")]
+                    identity_tag,
+                    #[cfg(feature = "compress-rust")]
+                    weak_identity_tag,
+                    #[cfg(feature = "compress-rust")]
                     stored_tags: Default::default(),
                 },
             );
@@ -818,12 +876,6 @@ impl Assets {
         self.files.contains_key(&file).then(|| format!("{}{file}", self.prefix))
     }
 
-    /// Each of Corten's modules a script of the app imports by name (`corten/keys`,
-    /// `corten/read`), with its URL, for the import map.
-    pub(crate) fn imported(&self) -> Vec<(&'static str, String)> {
-        crate::script::IMPORTED.iter().filter_map(|(specifier, module, ..)| Some((*specifier, self.own(module)?))).collect()
-    }
-
     /// The URL of the views' module, when the app lists any `#[component(view)]`.
     pub fn views(&self) -> Option<String> {
         self.files.contains_key(VIEWS).then(|| format!("{}{VIEWS}", self.prefix))
@@ -859,16 +911,23 @@ impl Assets {
                     let (parts, _) = req.into_parts();
                     // A path that is not one is no file's answer, as a missing file's is not:
                     // the error page in its place may be about who is asking.
-                    let (version, path) = match crate::route::read_path::<(String, String)>(&parts) {
-                        Ok(read) => read,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                    let decoded;
+                    let pair = parts.extensions.get::<MatchedPath>().and_then(MatchedPath::unescaped_pair);
+                    let (version, path) = if let Some(pair) = pair {
+                        pair
+                    } else {
+                        decoded = match crate::route::read_path::<(String, String)>(&parts) {
+                            Ok(read) => read,
+                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                        };
+                        (decoded.0.as_str(), decoded.1.as_str())
                     };
                     let (cache, url) = if version == assets.version {
                         (IMMUTABLE, Url::Current)
                     } else {
                         (HeaderValue::from_static("no-cache"), Url::Old)
                     };
-                    assets.serve(&path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
+                    assets.serve(path, (&parts.method, &parts.headers, Some(&parts.extensions)), cache, url, delivery)
                 }
             }),
         )
@@ -888,30 +947,30 @@ impl Assets {
         let Some(file) = self.files.get(path) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let (body, coding) = file.body.pick(headers);
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let body = file.body.clone();
         let etag = if url == Url::Fixed {
             // Its URL is revalidated: keep the same weak content tag while background
             // compression changes the encoded bytes. Versioned files keep per-coding tags.
             weak_etag(file.hash)
         } else {
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             {
                 match coding {
                     Some(coding) => file.stored_tag(&body, coding),
                     None => file.identity_tag.clone(),
                 }
             }
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             {
                 file.identity_tag.clone()
             }
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let ranged = url != Url::Fixed && coding.is_none() && method == Method::GET;
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let ranged = url != Url::Fixed && method == Method::GET;
         let strong = match_file(headers, &etag);
         // Compared weakly, as RFC 9110 has `If-None-Match` compared: a proxy that marks the tag
@@ -920,7 +979,7 @@ impl Assets {
         let named = headers.get_all(header::IF_NONE_MATCH).iter().find(|line| crate::cache::names(line.as_bytes(), opaque));
         // A whole identity file can still be encoded after middleware returns. Neither the
         // request headers here nor the response headers here decide that last encoding.
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let may_encode = url != Url::Fixed
             && coding.is_none()
             && (body.len() as u64) >= crate::compress::MIN_SIZE
@@ -934,7 +993,7 @@ impl Assets {
                         }
                         _ => false,
                     }));
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let may_encode = false;
         // An App refusal is sent after error rendering, even if middleware discarded extensions.
         let late = !matches!(delivery, Delivery::Direct) && (strong == Some(FileMatch::Miss) || may_encode);
@@ -944,22 +1003,20 @@ impl Assets {
         if !late && named.is_some() {
             // With no App or scoped middleware the offer and whole file would reach compression
             // unchanged. This version's cache line never says `no-transform`.
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let etag = if matches!(delivery, Delivery::AppUnchanged)
                 && strong.is_none()
                 && url != Url::Fixed
                 && coding.is_none()
                 && headers.contains_key(header::ACCEPT_ENCODING)
-                && file.body.worth_coding()
-                && crate::compress::negotiate(headers).any()
             {
-                weak_identity_etag(&etag)
+                file.weak_identity_tag.as_ref().filter(|_| crate::compress::negotiate(headers).any()).cloned().unwrap_or(etag)
             } else {
                 etag
             };
             #[allow(unused_mut)]
             let mut res = (StatusCode::NOT_MODIFIED, [(header::ETAG, etag), (header::CACHE_CONTROL, cache)]).into_response();
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             crate::compress::encoded_headers(res.headers_mut(), file.content_type, None);
             return res;
         }
@@ -980,23 +1037,34 @@ impl Assets {
         // comparison; the files have no date). No `Accept-Ranges`: a browser asks for a range
         // unprompted (#1133).
         if late {
-            let answer = match named {
+            let (answer, validator) = match named {
                 Some(line) if line.as_bytes().trim_ascii() == b"*" && matches!(strong, None | Some(FileMatch::Any)) => {
-                    ConditionalAnswer::Existing(body.clone())
+                    (ConditionalAnswer::Existing(body.clone()), &etag)
                 }
-                Some(_) => ConditionalAnswer::Revalidate,
+                Some(_) => {
+                    #[cfg(feature = "compress-rust")]
+                    let cached = may_encode && strong.is_none();
+                    #[cfg(feature = "compress-rust")]
+                    if let Some(tag) = file.weak_identity_tag.as_ref().filter(|_| cached) {
+                        (ConditionalAnswer::RevalidateWithWeakTag, tag)
+                    } else {
+                        (ConditionalAnswer::Revalidate, &etag)
+                    }
+                    #[cfg(not(feature = "compress-rust"))]
+                    (ConditionalAnswer::Revalidate, &etag)
+                }
                 None => match may_encode.then(|| range_header(headers, &etag, ranged)).flatten() {
-                    Some(value) => ConditionalAnswer::Range(value.clone()),
-                    None => ConditionalAnswer::Whole,
+                    Some(value) => (ConditionalAnswer::Range(value.clone()), &etag),
+                    None => (ConditionalAnswer::Whole, &etag),
                 },
             };
-            let condition = PendingMatch { strong, answer, etag: etag.clone() };
+            let condition = PendingMatch { strong, answer, etag: validator.clone() };
             let body = crate::http::Body::conditional_asset(body, Box::new(condition));
             let mut res = crate::response::typed(body, file.content_type);
             let headers = res.headers_mut();
             headers.insert(header::CACHE_CONTROL, cache);
             headers.insert(header::ETAG, etag);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             crate::compress::encoded_headers(headers, file.content_type, coding);
             return res;
         }
@@ -1017,7 +1085,7 @@ impl Assets {
             }
             Some(Err(())) => return unsatisfiable(body.len()),
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
         res
     }
@@ -1067,13 +1135,13 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[derive(Clone, Copy)]
 struct IdentityOffer;
 
 /// Remember the App's original identity offer for an asset conditional. If middleware adds
 /// a condition later or rebuilds the request without its extensions, resolve it at the end.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 pub(crate) fn mark_identity_offer(req: &mut crate::http::Request) {
     if req.headers().contains_key(header::IF_NONE_MATCH) {
         req.extensions_mut().insert(IdentityOffer);
@@ -1092,6 +1160,9 @@ enum ConditionalAnswer {
     Whole,
     Range(HeaderValue),
     Revalidate,
+    #[cfg(feature = "compress-rust")]
+    // PendingMatch holds the file-owned weak identity tag, not its strong suffix.
+    RevalidateWithWeakTag,
     // The wildcard asks about existence, not a validator. Retain the exact file bytes so
     // middleware can strip its tag without breaking the check or lending it to a new body.
     Existing(Bytes),
@@ -1105,13 +1176,25 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
         return false;
     }
     let strong = condition.strong == Some(FileMatch::Strong);
+    #[cfg(feature = "compress-rust")]
+    let cached_weak = matches!(condition.answer, ConditionalAnswer::RevalidateWithWeakTag);
+    #[cfg(not(feature = "compress-rust"))]
+    let cached_weak = false;
+    #[cfg(feature = "compress-rust")]
+    if encoded && cached_weak && condition.strong.is_none() && res.headers().len() <= crate::response::APP_HEADERS {
+        if let Some(settled) = finish_cached_match(res, &condition.etag) {
+            return settled;
+        }
+    }
     let tag = res.headers().get(header::ETAG);
-    let unchanged = tag == Some(&condition.etag);
+    let file_tag = condition.etag.as_bytes();
+    let file_tag = if cached_weak { &file_tag[2..] } else { file_tag };
+    let unchanged = tag.is_some_and(|tag| tag.as_bytes() == file_tag);
     if !unchanged {
         // A weak copy of the same tag identifies the selected file. It satisfies
         // If-None-Match, but must fail an exact If-Match.
-        let same_weak = condition.etag.as_bytes().starts_with(b"\"")
-            && tag.is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(condition.etag.as_bytes()));
+        let same_weak =
+            file_tag.starts_with(b"\"") && tag.is_some_and(|tag| tag.as_bytes().strip_prefix(b"W/") == Some(file_tag));
         if !same_weak
             && !matches!(&condition.answer, ConditionalAnswer::Existing(file) if res.body().held().is_some_and(|held| {
                 (held.len() == file.len() && held.as_ptr() == file.as_ptr()) || held == file
@@ -1128,11 +1211,17 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
             _ => {}
         }
     }
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     if encoded {
         // Only our strong identity tag is a quoted 16-digit hash without a coding suffix.
-        if unchanged && condition.etag.as_bytes().len() == IDENTITY_TAG_LEN {
-            res.headers_mut().insert(header::ETAG, weak_identity_etag(&condition.etag));
+        if unchanged && file_tag.len() == IDENTITY_TAG_LEN {
+            let tag = if cached_weak {
+                condition.etag.clone()
+            } else {
+                // Middleware can make a file compressible by changing its response type.
+                weak_identity_etag(&condition.etag)
+            };
+            res.headers_mut().insert(header::ETAG, tag);
         } else {
             crate::compress::weaken_etag(res.headers_mut());
         }
@@ -1149,6 +1238,8 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     }
     headers.remove(header::ACCEPT_RANGES);
     if refused {
+        // The refusal does not send the app's body, so it cannot use that body's transfer coding.
+        headers.remove(header::TRANSFER_ENCODING);
         crate::cache::Cache::no_store().apply(res);
         crate::cache::settle_refused(res);
         res.extensions_mut().insert(crate::page::AsIs);
@@ -1156,9 +1247,51 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     true
 }
 
+/// For the small map of an ordinary encoded 304, find the ETag and the fields to discard in
+/// one pass. Leave multiple values to the usual first-value lookup and replacement.
+#[cfg(feature = "compress-rust")]
+fn finish_cached_match(res: &mut Response, weak: &HeaderValue) -> Option<bool> {
+    let headers = res.headers_mut();
+    let mut tag = None;
+    let mut length = false;
+    let mut ranges = false;
+    for (name, value) in headers.iter_mut() {
+        if name == header::ETAG {
+            if tag.replace(value).is_some() {
+                return None;
+            }
+        } else if name == header::CONTENT_LENGTH {
+            length = true;
+        } else if name == header::ACCEPT_RANGES {
+            ranges = true;
+        }
+    }
+    let Some(tag) = tag else { return Some(false) };
+    if tag.as_bytes() == &weak.as_bytes()[2..] {
+        *tag = weak.clone();
+    } else if tag.as_bytes() != weak.as_bytes() {
+        return Some(false);
+    }
+    headers.remove(header::CONTENT_TYPE);
+    if length {
+        headers.remove(header::CONTENT_LENGTH);
+    }
+    if ranges {
+        headers.remove(header::ACCEPT_RANGES);
+    }
+    *res.status_mut() = StatusCode::NOT_MODIFIED;
+    *res.body_mut() = crate::http::Body::empty();
+    Some(true)
+}
+
 fn finish_range(res: &mut Response, value: &[u8]) -> bool {
-    // Leave a wrapped or already encoded body alone rather than unpacking it to cut bytes.
-    if res.headers().contains_key(header::CONTENT_ENCODING) || res.headers().contains_key(header::CONTENT_RANGE) {
+    // Range describes representation bytes, not bytes already transfer-coded by middleware.
+    // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
+    let headers = res.headers();
+    if headers.contains_key(header::CONTENT_ENCODING)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || crate::http::transfer_coded(headers)
+    {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };
@@ -1169,7 +1302,12 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             let at = content_range(&range, len);
             let bytes = bytes.slice(range);
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            *res.body_mut() = crate::http::Body::from(bytes);
+            let body = res.body_mut();
+            if let Some(held) = body.held_mut() {
+                *held = bytes;
+            } else {
+                *body = crate::http::Body::from(bytes);
+            }
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.insert(header::CONTENT_RANGE, at);
@@ -1181,6 +1319,7 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             headers.remove(header::CONTENT_TYPE);
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::ETAG);
+            headers.remove(header::TRANSFER_ENCODING);
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
@@ -1193,10 +1332,27 @@ fn weak_etag(hash: u64) -> HeaderValue {
     HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const IDENTITY_TAG_LEN: usize = b"\"0000000000000000\"".len();
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
+fn file_identity_tags(hash: u64, worth_coding: bool) -> (HeaderValue, Option<HeaderValue>) {
+    if !worth_coding {
+        return (etag(hash, None), None);
+    }
+    // Both validators reference one compact file-owned buffer. The common strong tag
+    // is still prepared once, so ordinary responses just clone a HeaderValue.
+    let mut tag = String::with_capacity(24);
+    tag.push_str("W/\"");
+    tag.push_str(crate::ascii::hex(hash, &mut [0; 16]));
+    tag.push('"');
+    let tag = Bytes::from(tag);
+    let strong = HeaderValue::from_maybe_shared(tag.slice(2..)).expect("hex tag");
+    let weak = HeaderValue::from_maybe_shared(tag).expect("hex tag");
+    (strong, Some(weak))
+}
+
+#[cfg(feature = "compress-rust")]
 fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
     let mut weak = *b"W/\"0000000000000000\"";
     weak[2..].copy_from_slice(etag.as_bytes());
@@ -1209,7 +1365,15 @@ fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) ->
 }
 
 fn content_range(range: &std::ops::Range<usize>, len: usize) -> HeaderValue {
-    HeaderValue::try_from(format!("bytes {}-{}/{len}", range.start, range.end - 1)).expect("digits")
+    let mut text = [0; b"bytes -/".len() + 3 * 20];
+    let mut at = 0;
+    for (prefix, n) in [("bytes ", range.start), ("-", range.end - 1), ("/", len)] {
+        for part in [prefix.as_bytes(), crate::ascii::digits(n as u64, &mut [0; 20])] {
+            text[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+    }
+    HeaderValue::from_bytes(&text[..at]).expect("digits are a valid header")
 }
 
 #[derive(Clone, Copy)]
@@ -1236,12 +1400,23 @@ enum Url {
 /// send the whole body, as a server may for a header it does not parse, another unit or several
 /// ranges.
 fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>, ()>> {
-    let (unit, set) = std::str::from_utf8(value).ok()?.split_once('=')?;
-    if !unit.trim_ascii().eq_ignore_ascii_case("bytes") || set.contains(',') {
+    let mut field = value.splitn(2, |&b| b == b'=');
+    if !field.next()?.trim_ascii().eq_ignore_ascii_case(b"bytes") {
         return None;
     }
-    let (first, last) = set.trim_ascii().split_once('-')?;
-    let number = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse::<u64>().ok()).flatten();
+    let mut bounds = field.next()?.trim_ascii().splitn(2, |&b| b == b'-');
+    let (first, last) = (bounds.next()?, bounds.next()?);
+    // Each bound is decimal digits only; a comma (another range) fails here too.
+    fn number(digits: &[u8]) -> Option<u64> {
+        let mut n = 0u64;
+        for &b in digits {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            n = n.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
+        }
+        (!digits.is_empty()).then_some(n)
+    }
     let len64 = len as u64;
     let (start, end) = if first.is_empty() {
         // The last `n` bytes; none at all cannot be sent, and of an empty body they are the whole
@@ -1257,7 +1432,7 @@ fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>,
     } else {
         let start = number(first)?;
         let end = match last {
-            "" => len64,
+            [] => len64,
             last => number(last).filter(|&last| last >= start)?.saturating_add(1).min(len64),
         };
         if start >= len64 {
@@ -1280,7 +1455,14 @@ fn unsatisfiable(len: usize) -> Response {
 }
 
 fn unsatisfied_range(len: usize) -> HeaderValue {
-    HeaderValue::try_from(format!("bytes */{len}")).expect("digits")
+    const PREFIX: &[u8] = b"bytes */";
+    let mut text = [0; PREFIX.len() + 20];
+    text[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0; 20];
+    let digits = crate::ascii::digits(len as u64, &mut digits);
+    let end = PREFIX.len() + digits.len();
+    text[PREFIX.len()..end].copy_from_slice(digits);
+    HeaderValue::from_bytes(&text[..end]).expect("digits are a valid header")
 }
 
 /// A file's ETag: the selected bytes' hash in hex, quoted, and a suffix for a stored coding.
@@ -1611,7 +1793,101 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
+    #[test]
+    fn the_files_identity_tags_share_one_buffer_and_replace_duplicate_etags() {
+        let (strong, weak) = file_identity_tags(42, true);
+        let weak = weak.unwrap();
+        assert_eq!(strong, etag(42, None));
+        assert_eq!(weak, weak_identity_etag(&strong));
+        assert_eq!(strong.as_bytes().as_ptr(), weak.as_bytes()[2..].as_ptr());
+        assert_eq!(file_identity_tags(42, false), (strong.clone(), None));
+
+        let mut res = StatusCode::OK.into_response();
+        res.headers_mut().insert(header::ETAG, strong.clone());
+        res.headers_mut().append(header::ETAG, HeaderValue::from_static("\"another-value\""));
+        let backing = weak.as_bytes().as_ptr();
+        let condition = PendingMatch { strong: None, answer: ConditionalAnswer::RevalidateWithWeakTag, etag: weak };
+        let mut identity = StatusCode::OK.into_response();
+        identity.headers_mut().insert(header::ETAG, strong.clone());
+        assert!(finish_match(&condition, &mut identity, false));
+        assert_eq!(identity.headers()[header::ETAG], strong);
+
+        let mut replaced = StatusCode::OK.into_response();
+        replaced.headers_mut().insert(header::ETAG, etag(43, None));
+        assert!(!finish_match(&condition, &mut replaced, true));
+        assert_eq!(replaced.status(), StatusCode::OK);
+        assert_eq!(replaced.headers()[header::ETAG], etag(43, None));
+
+        assert!(finish_match(&condition, &mut res, true));
+        assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+        drop(condition);
+        let mut tags = res.headers().get_all(header::ETAG).iter();
+        let tag = tags.next().expect("the weak validator");
+        assert_eq!(tag, "W/\"000000000000002a\"");
+        assert_eq!(tag.as_bytes().as_ptr(), backing);
+        assert!(tags.next().is_none());
+    }
+
+    #[cfg(feature = "compress-rust")]
+    #[test]
+    fn cached_asset_match_keeps_the_same_header_rules_in_small_and_large_maps() {
+        use http_body::Body as _;
+
+        let (strong, weak) = file_identity_tags(42, true);
+        let weak = weak.unwrap();
+        let other = etag(43, None);
+        let condition = PendingMatch { strong: None, answer: ConditionalAnswer::RevalidateWithWeakTag, etag: weak.clone() };
+        for extra in [0, crate::response::APP_HEADERS] {
+            for (first, plural) in [
+                (None, false),
+                (Some(&other), true),
+                (Some(&strong), false),
+                (Some(&strong), true),
+                (Some(&weak), false),
+                (Some(&weak), true),
+            ] {
+                let mut res = crate::response::typed(Body::from("asset"), "image/svg+xml");
+                let headers = res.headers_mut();
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                for n in 0..extra {
+                    headers.insert(
+                        header::HeaderName::from_bytes(format!("x-test-asset-{n}").as_bytes()).unwrap(),
+                        HeaderValue::from_static("preserved"),
+                    );
+                }
+                if let Some(first) = first {
+                    headers.append(header::ETAG, first.clone());
+                    if plural {
+                        // A matching second value does not make an unrelated first one match.
+                        headers.append(header::ETAG, strong.clone());
+                    }
+                }
+                let before = res.headers().clone();
+                let matches = first.is_some_and(|tag| tag == strong || tag == weak);
+                assert_eq!(finish_match(&condition, &mut res, true), matches);
+                if matches {
+                    let mut expected = before;
+                    if first == Some(&strong) {
+                        expected.insert(header::ETAG, weak.clone());
+                    }
+                    for field in [header::CONTENT_TYPE, header::CONTENT_LENGTH, header::ACCEPT_RANGES] {
+                        expected.remove(field);
+                    }
+                    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+                    assert_eq!(res.headers(), &expected);
+                    assert_eq!(res.body().size_hint().exact(), Some(0));
+                } else {
+                    assert_eq!(res.status(), StatusCode::OK);
+                    assert_eq!(res.headers(), &before);
+                    assert_eq!(res.body().size_hint().exact(), Some(5));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn encoded_conditional_assets_weaken_the_original_tag() {
         use crate::compress::Coding;
@@ -1727,9 +2003,28 @@ mod tests {
         assert_eq!(at("bytes=100-"), Some(Err(())));
         assert_eq!(at("bytes=-0"), Some(Err(())));
         assert_eq!(byte_range(b"bytes=-1", 0), None, "of an empty body, the last bytes are all of it");
+        assert_eq!(at("bytes=00090-18446744073709551615"), Some(Ok(90..100)));
+        assert_eq!(at("bytes=100-18446744073709551616"), None, "invalid end before unsatisfiable start");
+        assert_eq!(byte_range(b"bytes=100-\xff", 100), None);
+        assert_eq!(at("bytes=18446744073709551620-"), None, "overflows in the multiplication");
         for ignored in ["bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
             assert_eq!(at(ignored), None, "{ignored}");
         }
+    }
+
+    #[test]
+    fn content_range_prints_the_inclusive_last_byte() {
+        assert_eq!(content_range(&(0..1), 1), "bytes 0-0/1");
+        assert_eq!(content_range(&(3..1024), 3520), "bytes 3-1023/3520");
+        let len = usize::MAX;
+        assert_eq!(content_range(&(len - 2..len), len), format!("bytes {}-{}/{len}", len - 2, len - 1));
+    }
+
+    #[test]
+    fn unsatisfied_range_prints_the_complete_body_length() {
+        assert_eq!(unsatisfied_range(0), "bytes */0");
+        assert_eq!(unsatisfied_range(3520), "bytes */3520");
+        assert_eq!(unsatisfied_range(usize::MAX), format!("bytes */{}", usize::MAX));
     }
 
     /// A video seeks: a range of a file is sent as a 206 of those bytes, named by `Content-Range`,
@@ -1848,7 +2143,7 @@ mod tests {
 
     /// Captions compressed for the client are sent whole: an encoded body's offsets are not the
     /// file's. A client that takes them unencoded gets its range.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn an_encoded_file_is_sent_whole() {
         let captions = format!("WEBVTT\n\n{}", "00:00.000 --> 00:01.000\nA line of captions.\n\n".repeat(60));
@@ -1916,7 +2211,7 @@ mod tests {
     /// Through compression as `App` applies it, a range of a compressible file sent as it is stored
     /// (before its compressed forms exist, or to a client that takes only zstd) stays the exact
     /// bytes asked for: compression never encodes an answer that has a `Content-Range`.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn compression_leaves_a_range_as_it_is() {
         let captions = format!("WEBVTT\n\n{}", "00:00.000 --> 00:01.000\nA line of captions.\n\n".repeat(60));
@@ -1928,7 +2223,7 @@ mod tests {
             let req = Request::get(&url).header(header::RANGE, "bytes=100-1299").header(header::ACCEPT_ENCODING, encodings);
             let req = req.body(Body::empty()).unwrap();
             let coding = crate::compress::negotiate(req.headers());
-            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, None).await;
+            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, None, None);
             assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{encodings}");
             assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{encodings}: a range is never encoded");
             let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
@@ -2017,7 +2312,7 @@ mod tests {
     }
 
     /// The fixed icon's content is unchanged when its background-compressed form becomes ready.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn the_favicon_tag_survives_background_compression() {
         let svg = format!("<svg>{}</svg>", "<path d=\"M0 0h1v1\"/>".repeat(200));
@@ -2033,7 +2328,7 @@ mod tests {
             async move {
                 let coding = crate::compress::negotiate(req.headers());
                 let res = app.oneshot(req).await?;
-                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, None).await)
+                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, None, None))
             }
         };
         let cold = request(None).await.unwrap();
@@ -2168,7 +2463,7 @@ mod tests {
         assert!(error.to_string().contains("Corten's keys module"), "{error}");
     }
 
-    /// `corten/read` is served the same way, and the import map names each module served.
+    /// `corten/read` is served the same way.
     #[test]
     fn corten_read_is_served_only_for_a_listed_script_that_imports_it() {
         const fn script(name: &'static str, imports: &'static [&'static str]) -> Component {
@@ -2194,7 +2489,7 @@ mod tests {
         const PLAIN: Component = script("plain", &[]);
         let assets = Assets::build(None, &[READER, PLAIN], "/assets").unwrap();
         let dir = &assets.scripts_dir;
-        assert_eq!(assets.imported(), [("corten/read", format!("{dir}corten-read.js"))]);
+        assert!(assets.files.contains_key("scripts/corten-read.js"));
         assert_eq!(assets.keys(), None, "keys only when imported");
         assert!(assets
             .module("reader")
@@ -2202,10 +2497,7 @@ mod tests {
             .0
             .ends_with(&format!(r#"<link rel="modulepreload" href="{dir}corten-read.js">"#)));
         assert!(!assets.module("plain").unwrap().0.contains("corten-read"));
-        assert!(
-            crate::import_map(None, None, &assets.imported()).ends_with(&format!(r#","corten/read":"{dir}corten-read.js"}}}}"#))
-        );
-        assert!(Assets::build(None, &[PLAIN], "/assets").unwrap().imported().is_empty());
+        assert!(!Assets::build(None, &[PLAIN], "/assets").unwrap().files.contains_key("scripts/corten-read.js"));
         let importer = vec![("scripts/app.js".to_string(), Bytes::from_static(b"import { read } from 'corten/read';"))];
         let error = Assets::build_with(importer, &[PLAIN], &[], "/assets").err().expect("nothing serves corten/read");
         assert!(error.to_string().contains("scripts/app.js imports corten/read"), "{error}");
@@ -2229,6 +2521,80 @@ mod tests {
         let taken = vec![("scripts/corten-read.js".to_string(), Bytes::from_static(b"export const read = 1;"))];
         let error = Assets::build_with(taken, &[PLAIN], &[], "/assets").err().expect("the name is Corten's");
         assert!(error.to_string().contains("Corten's read module"), "{error}");
+    }
+
+    /// Every script Corten serves imports its modules by URL, so a page needs no import map: the
+    /// runtime at its versioned URL, the rest relative to the script (their URLs carry the version
+    /// these files make). Names in comments, other strings and regular expressions stay as written.
+    #[test]
+    fn served_scripts_import_corten_s_modules_by_url() {
+        const READER: Component = Component {
+            name: "reader",
+            script: Some(crate::Script {
+                name: "reader",
+                file: "reader",
+                source: "import { keep } from \"corten\";\nimport { read } from 'corten/read';\n\
+                          // import \"corten\"\nconst a = \"corten\", r = /from \"corten\"/;\nexport function go() { return import(`corten/read`); }\n",
+                handlers: &[],
+                events: &[],
+                imports: &[crate::script::READ_MODULE],
+                #[cfg(feature = "types")]
+                types: &[],
+            }),
+            style: None,
+            event: None,
+            view: None,
+            anchor: &0,
+        };
+        let helper =
+            ("scripts/lib/helper.js".to_string(), Bytes::from_static(b"import{keep as k}from\"corten\";export const x=k;"));
+        // A module of the static directory's own, outside scripts/ (card-market's app.js).
+        let app = (
+            "app.js".to_string(),
+            Bytes::from_static(
+                b"import { ready } from \"corten\";\nimport \"corten/events\";\nimport { read } from \"corten/read\";\n",
+            ),
+        );
+        let module = ("lib/x.mjs".to_string(), Bytes::from_static(b"export { patch } from 'corten';"));
+        let text = ("notes.txt".to_string(), Bytes::from_static(b"import \"corten\";"));
+        // Two levels down, the views are two up (an app with a view serves them).
+        const ROW: Component = Component {
+            name: "Row",
+            script: None,
+            style: None,
+            event: None,
+            view: Some(crate::script::ViewDef { class: "Row", js: "export class Row {}\n", ts: "" }),
+            anchor: &0,
+        };
+        let rows = ("scripts/lib/rows.js".to_string(), Bytes::from_static(b"import { Row } from \"corten/views\";\n"));
+        let assets = Assets::build_with(vec![helper, app, module, text, rows], &[READER, ROW], &[], "/assets").unwrap();
+        let body = |path: &str| {
+            #[cfg(feature = "compress-rust")]
+            let body = assets.files[path].body.identity();
+            #[cfg(not(feature = "compress-rust"))]
+            let body = &assets.files[path].body;
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        let runtime = crate::runtime_path();
+        let footer = crate::script::served("reader", "").replacen('\n', "", 1);
+        assert_eq!(
+            body("scripts/reader.js"),
+            format!(
+                "import {{ keep }} from \"{runtime}\";\nimport {{ read }} from '../scripts/corten-read.js';\n\
+                 // import \"corten\"\nconst a = \"corten\", r = /from \"corten\"/;\nexport function go() {{ return import(`../scripts/corten-read.js`); }}\n{}",
+                footer.replace("import \"corten\";", &format!("import \"{runtime}\";"))
+            )
+        );
+        assert_eq!(body("scripts/lib/helper.js"), format!("import{{keep as k}}from\"{runtime}\";export const x=k;"));
+        assert_eq!(body("scripts/lib/rows.js"), format!("import {{ Row }} from \"../../{VIEWS}\";\n"));
+        // At the top of the directory, `./`: a bare `events.js` is no URL to the browser.
+        assert_eq!(
+            body("app.js"),
+            format!("import {{ ready }} from \"{runtime}\";\nimport \"./{EVENTS}\";\nimport {{ read }} from \"./scripts/corten-read.js\";\n")
+        );
+        assert_eq!(body("lib/x.mjs"), format!("export {{ patch }} from '{runtime}';"));
+        // Only modules are linked.
+        assert_eq!(body("notes.txt"), "import \"corten\";");
     }
 
     /// `corten/views` is mapped only for an app with a view, though `tsc` sees `rows()` and
@@ -2400,9 +2766,9 @@ mod tests {
         let carried = Assets::build(None, &[GRID], "/assets").unwrap();
         assert_eq!(carried.events(), Some(carried.url(EVENTS)));
         let module = |a: &Assets| {
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let body = a.files[EVENTS].body.identity();
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let body = &a.files[EVENTS].body;
             String::from_utf8(body.to_vec()).unwrap()
         };

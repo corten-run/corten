@@ -1,0 +1,37 @@
+{
+  "plan": 1,
+  "name": "placement-multiworker",
+  "base": "b1de7c7723358d9ad1664c9eba25b98bb1c76498",
+  "head": "b1de7c7723358d9ad1664c9eba25b98bb1c76498",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged, a short text response on one shared app with two per-core workers. This example compares one commit to itself, not a change.",
+      "request": { "path": "/unstaged", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary",
+      "seed": 2026121401,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

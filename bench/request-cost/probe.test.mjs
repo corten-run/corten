@@ -1,20 +1,234 @@
 // node --test bench/request-cost/probe.test.mjs
 // The client against a stand-in server; it needs no probe.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
+import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Connection, send, sendEach } from "./probe.mjs";
-import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Connection, checkFileRepresentation, connect, feedReleases, send, sendEach, start } from "./probe.mjs";
+import { checkDiscardReads, discardTask, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
-import { checkBodyResets } from "./body-reset.mjs";
+import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
+import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
+import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
-import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { checkFeedClose, checkPostReads, checkRefusalClose, checkSplitReads, followFeeds, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { answer } from "./test-answer.mjs";
+import { reportCase, syscallWindow } from "./syscalls.mjs";
+
+test("native syscall totals subtract warm calls and count completed calls on all threads", async () => {
+  const trace = [
+    "17 clone3(0x1234, 0x58) = 0x12",
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 epoll_ctl(0x4, 0x1, 0xa, 0x1234) = 0",
+    "18 clock_nanosleep(0x1, 0, 0, 0 <unfinished ...>",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    "17 recvfrom(0xa, 0x1234, 0xa00, 0, 0, 0) = -1 EAGAIN (Resource temporarily unavailable)",
+    "18 <... clock_nanosleep resumed>) = 0",
+    "17 writev(0xa, 0x2000, 0x2) = 0x10",
+    "17 sendto(0xa, 0x2000, 0x30, 0, 0, 0) = 0x30",
+    "17 close(0xa) = 0",
+    "18 +++ exited with 0 +++",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(trace)), { epoll_ctl: 0, sendto: 1, recvfrom: 1, clock_nanosleep: 1, writev: 1 });
+  const report = await reportCase("head", "get", async () => read(trace));
+  assert.match(report, /epoll_ctl \| 0 \| 0 \|/);
+  assert.match(report, /Total\*\* \| 4 \| 0\.004 \|/);
+  for (const bad of ["", trace.trimEnd(), trace.replace("17 recvfrom", "bad 17 recvfrom"),
+    trace.replace("clock_nanosleep resumed", "futex resumed"), trace.replace("= 0x30\n", "= 0x31\n"),
+    trace.replace("17 close(0xa)", "17 close(0xb)"), trace.replace("17 +++ exited with 0 +++\n", ""),
+    trace.replace("18 +++ exited with 0 +++\n", "")]) {
+    assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
+  }
+  assert.match(await reportCase("head", "get", async () => { throw new Error("strace not installed"); }), /unavailable/);
+});
+
+const forkTrace = [
+  "17 fork() = 0x12",
+  "17 accept4(0x3, 0, 0, 0) = 0xa",
+  "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+  "18 openat(0xffffff9c, 0x1234, 0) = 0xa",
+  "18 write(0xa, 0x1000, 0x40) = 0x40",
+  "18 close(0xa) = 0",
+  "18 +++ exited with 0 +++",
+  "17 recvfrom(0xa, 0x1234, 0xa00, 0, 0, 0) = 0x20",
+  "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+  "17 close(0xa) = 0",
+  "17 +++ exited with 0 +++", "",
+];
+
+test("a fork's private fd counts calls but cannot supply either socket cut or close", () => {
+  const read = (rows) => syscallWindow(rows.join("\n"), 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(forkTrace)), { sendto: 1, openat: 1, write: 1, close: 1, recvfrom: 1 });
+  assert.throws(() => read(forkTrace.filter(line => !line.startsWith("17 close"))));
+  assert.throws(() => read(["17 clone3(0x1000, 0x58) = 0x12", ...forkTrace.slice(1)]));
+});
+
+test("every known child needs an exit, even when its entire trace is missing", async () => {
+  const parent = forkTrace.filter(line => !line.startsWith("18 ")).join("\n");
+  for (const call of ["fork()", "vfork()", "clone(0x400, 0)", "clone3(0x1234, 0x58)"]) {
+    const read = async () => syscallWindow(parent.replace("fork()", call), 17, 64, 128);
+    assert.match(await reportCase("head", "get", read), /unavailable \| unavailable \|$/);
+  }
+  const early = parent.replace("17 fork() = 0x12", [
+    "17 clone(0x400, 0 <unfinished ...>", "18 exit(0) = ?", "18 +++ exited with 0 +++",
+    "17 <... clone resumed>) = 0x12",
+  ].join("\n"));
+  assert.equal(syscallWindow(early, 17, 64, 128).get("recvfrom"), 1);
+});
+
+test("a thread observed between cuts needs a successful creation, even if it runs before clone3 resumes", async () => {
+  const creation = "17 clone3(0x1234, 0x58) = 0x12";
+  const child = "18 gettid() = 0x12";
+  const trace = [
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    creation, child,
+    "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+    "18 +++ exited with 0 +++",
+    "17 close(0xa) = 0",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  const early = trace.replace(creation + "\n" + child, [
+    "17 clone3(0x1234, 0x58 <unfinished ...>", child, "17 <... clone3 resumed>) = 0x12",
+  ].join("\n"));
+  for (const complete of [trace, early]) {
+    assert.deepEqual(Object.fromEntries(read(complete)), { sendto: 1, clone3: 1, gettid: 1 });
+  }
+  const missing = trace.replace(creation + "\n", "");
+  assert.match(await reportCase("head", "get", async () => read(missing)), /unavailable \| unavailable \|$/);
+});
+
+test("a child ID declared twice or equal to the root cannot stand for two lifetimes", async () => {
+  const trace = [
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    "17 clone3(0x1234, 0x58) = 0x12",
+    "18 gettid() = 0x12",
+    "18 +++ exited with 0 +++",
+    "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+    "17 close(0xa) = 0",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(trace)), { sendto: 1, clone3: 1, gettid: 1 });
+  // A reused ID whose second lifetime left no records, and a creation that
+  // returns the root's own ID, must both refuse rather than undercount.
+  const reused = trace.replace("18 +++ exited with 0 +++\n", "18 +++ exited with 0 +++\n17 clone3(0x1234, 0x58) = 0x12\n");
+  const root = trace.replace("17 clone3(0x1234, 0x58) = 0x12\n", "17 clone3(0x1234, 0x58) = 0x12\n17 fork() = 0x11\n");
+  for (const bad of [reused, root]) {
+    assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
+  }
+});
+
+const skipPython = process.platform !== "linux" || spawnSync("python3", ["--version"]).status !== 0;
+test("aborting a stopped tracer reaps it and its probe before the next case", {
+  skip: skipPython ||
+    spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0,
+}, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "stalled-tracer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binary = join(dir, "probe");
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
+  const options = { cpu, port: 8080, syscallLog: join(dir, "trace") };
+  writeFileSync(binary, `#!/usr/bin/env python3
+import os, signal, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if os.path.exists(__file__ + ".ids"):
+    print("READY api on 8080", file=sys.stderr)
+else:
+    tracer = next(line.split()[1] for line in open("/proc/self/status") if line.startswith("TracerPid:"))
+    with open(__file__ + ".tmp", "w") as out:
+        print(os.getpid(), tracer, file=out)
+    os.rename(__file__ + ".tmp", __file__ + ".ids")
+signal.pause()
+`, { mode: 0o755 });
+  const cancel = new AbortController();
+  const deadline = AbortSignal.any([cancel.signal, AbortSignal.timeout(10_000)]);
+  const row = reportCase("head", "get", async () => {
+    const probe = await start(binary, "api", { ...options, deadline });
+    await probe.stop();
+    return new Map();
+  });
+  while (!existsSync(binary + ".ids")) await sleep(10, undefined, { signal: deadline });
+  const [pid, tracer] = readFileSync(binary + ".ids", "utf8").trim().split(" ").map(Number);
+  assert.ok(tracer > 1);
+  process.kill(tracer, "SIGSTOP");
+  try {
+    while (!/^State:\s+T/m.test(readFileSync("/proc/" + tracer + "/status", "utf8"))) await sleep(10, undefined, { signal: deadline });
+    cancel.abort();
+    assert.match(await Promise.race([row, sleep(2000, "still pending", { ref: false })]), /unavailable \| unavailable \|$/);
+    for (const id of [pid, tracer]) assert.equal(existsSync("/proc/" + id), false);
+  } finally {
+    cancel.abort();
+    // Release a stalled old collector even when the regression fails.
+    if (existsSync("/proc/" + pid + "/status") &&
+        Number(/^TracerPid:\s*(\d+)/m.exec(readFileSync("/proc/" + pid + "/status", "utf8"))?.[1]) === tracer) {
+      process.kill(tracer, "SIGCONT");
+    }
+    await row;
+  }
+  const next = await start(binary, "api", { ...options, deadline: AbortSignal.timeout(5000) });
+  await next.stop();
+});
+
+/** @param {import("node:test").TestContext} t @param {string} script */
+async function fakeTracer(t, script) {
+  const dir = mkdtempSync(join(tmpdir(), "failed-tracer-"));
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.PATH = dir + ":" + path;
+  writeFileSync(join(dir, "strace"), `#!/usr/bin/env python3\n${script}`, { mode: 0o755 });
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
+  const probe = await start("unused", "api", { cpu, port: 8080, syscallLog: join(dir, "trace"), deadline: AbortSignal.timeout(5000) });
+  return { dir, probe };
+}
+
+test("a successful probe cannot hide a failed tracer", { skip: skipPython }, async (t) => {
+  // Like strace -I 3, the parent ignores the group's normal stop signal.
+  const { probe } = await fakeTracer(t, `
+import os, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork() != 0:
+    assert os.wait()[1] == 0
+    sys.exit(7)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("READY api on 8080", file=sys.stderr)
+signal.pause()
+`);
+  await assert.rejects(probe.stop(), /probe and tracer/);
+});
+
+test("a tracer that exits without its probe cannot hold the supervisor open", { skip: skipPython }, async (t) => {
+  const { dir, probe } = await fakeTracer(t, `
+import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+if os.fork() == 0:
+    signal.alarm(15)
+    with open(__file__ + ".pid", "w") as out:
+        print(os.getpid(), file=out)
+    print("READY api on 8080", file=sys.stderr)
+    signal.pause()
+else:
+    signal.sigwait({signal.SIGTERM})
+`);
+  const pid = readFileSync(join(dir, "strace.pid"), "utf8").trim();
+  await assert.rejects(probe.stop(), /probe and tracer/);
+  assert.ok(!existsSync(`/proc/${pid}`));
+});
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
   const atCap = abandonedUpload(8123, true);
@@ -91,32 +305,219 @@ test("a count uses calls to the production offer, not the adapter or a name pref
   assert.equal(offerCalls(other + hit.replace("cfn=", "fn=")), 0);
 });
 
-test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async () => {
+test("an incomplete body reset is proved by a same-socket read error after the interim and prefix", async (t) => {
   const plan = { head: 37, first: 1, connections: 1 };
-  const continued = write(`[sync] --> Success(${CONTINUE.length})`);
+  const ok = (nr, name, args, result = "Success(0x0)") =>
+    `SYSCALL[7,1](${nr}) sys_${name} ( ${args} ) [sync] --> ${result}`;
+  const clock = ok(228, "clock_gettime", "1, 0x123");
+  const clocks = (n) => Array(n).fill(clock);
+  const continued = ok(44, "sendto", "4, 0x123, 25, 16384, 0x0, 0", `Success(${CONTINUE.length})`);
+  const notify = ok(1, "write", "8, 0x123, 8", "Success(8)");
   const first = read("[sync] --> Success(1)");
   const reset = read("[sync] --> Failure(0x68)");
   const asyncReset = [read("--> [async] ..."), "SYSCALL[7,2](45) ... [async] --> Failure(0xb)", "SYSCALL[7,1](45) ... [async] --> Failure(0x68)"];
-  const prefix = [accept, data, continued, first];
-  const complete = [...prefix, ...asyncReset, close];
-  assert.deepEqual(await checkBodyResets(complete, plan), plan);
+  const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 6, 0x111, 1024, -1 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const interrupted = wake.replace("Success(0x1)", "Failure(0x4)");
+  const repair = [interrupted, ...clocks(3), poll];
+  const turn = [poll, wake];
+  const next = [wake, ...clocks(2)];
+  const listenerEmpty = accept.replace("Success(0x4)", "Failure(0xb)");
+  const setup = [accept, ok(233, "epoll_ctl", "5, EPOLL_CTL_DEL, 4, 0x123"), ok(54, "setsockopt", "4, 6, 1, 0x123, 4"), listenerEmpty];
+  const waiting = [...setup, read("[sync] --> Failure(0xb)"), clock, ...turn, ...clocks(3), ...turn, ...clocks(2)];
+  const interim = [...waiting, data, clock, notify, continued];
+  const prefix = [...interim, ...clocks(2), ...turn, ...clocks(4), ...turn, ...clocks(2), first, ...clocks(2), ...turn, ...clocks(2)];
+  const finish = [ok(48, "shutdown", "4, 1", "Failure(0x6b)"), ok(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), close, clock, poll];
+  const complete = [...prefix, ...asyncReset, ...finish];
+  const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
+  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v5" });
   const two = { ...plan, connections: 2 };
-  const other = [accept.replace("Success(0x4)", "Success(0x5)"), ...[data, continued, first, reset, close].map(line => line.replace("( 4", "( 5"))];
-  assert.deepEqual(await checkBodyResets([...prefix, ...other.slice(0, -1), reset, close, other.at(-1)], two), two);
-  for (const [lines, why] of [
-    [[...prefix, eof, close], /saw EOF instead of a reset/],
-    [[...prefix, read("[sync] --> Failure(0x6e)"), close], /did not read ECONNRESET/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 5), close], /closed without reading the reset/],
-    [[...prefix, read("[sync] --> Failure(0x68)", 4, 4096, 2), close], /closed without reading the reset/],
-    [[...prefix.slice(0, -1), reset, close], /did not read ECONNRESET after the first upload byte/],
-    [[...prefix, write("[sync] --> Failure(0xb)"), reset, close], /attempted a write outside the interim/],
-    [[...prefix, reset, write(), close], /attempted a write after the reset/],
-    [[...prefix, reset, write("[sync] --> Failure(0x20)"), close], /attempted a write after the reset/],
-    [[...prefix, reset], /lacks a completed socket close/],
-  ]) {
-    assert.ok(why instanceof RegExp && Array.isArray(lines));
-    await assert.rejects(checkBodyResets(lines, plan), why);
-  }
+  const counted = { ...plan, connections: WARM + 1 };
+  const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
+  await t.test("accepts the hosted setsockopt descriptor with unrelated upper register bits", async () => {
+    const hosted = ok(54, "setsockopt", "133143986186, 6, 1, 0x1ffefeddb0, 4");
+    const lines = complete.map(line => line.startsWith("SYSCALL[7,1](54)") ? hosted : line
+      .replace("Success(0x4)", "Success(0xa)").replace("( 4", "( 10")
+      .replace("EPOLL_CTL_DEL, 4,", "EPOLL_CTL_DEL, 10,").replace("EPOLL_CTL_MOD, 4,", "EPOLL_CTL_MOD, 10,"));
+    assert.deepEqual(await countedTrace(lines), receipt(plan));
+    await assert.rejects(countedTrace(lines.with(2, hosted.replace("133143986186", "133143986187"))),
+      /expected setsockopt\("10".*133143986187/);
+  });
+  await t.test("normalizes only 32-bit arguments and still refuses descriptor aliases", async () => {
+    const rows = complete.map(line => line
+      .replace("( 3, 0x10, 0x20, 526336", "( 0xffffffff00000003, 0x10, 0x20, 0x100080800")
+      .replace("( 5, EPOLL_CTL_", "( 0x100000005, EPOLL_CTL_")
+      .replace(/EPOLL_CTL_(?:DEL|MOD), 4,/, args => args.replace(" 4,", " 0x100000004,"))
+      .replace("( 4, 6, 1, 0x123, 4", "( 0x100000004, 0x100000006, 0x100000001, 0x123, 0x100000004")
+      .replace("( 4, 0x123, 4096, 0,", "( 0x100000004, 0x123, 4096, 0x100000000,")
+      .replace("( 1, 0x123", "( 0x100000001, 0x123")
+      .replace("( 6, 0x111, 1024, -1", "( 0x100000006, 0x111, 4294968320, 18446744073709551615")
+      .replace("( 8, 0x123, 8", "( 0x100000008, 0x123, 8")
+      .replace("( 4, 0x123, 25, 16384, 0x0, 0", "( 0x100000004, 0x123, 25, 0x100004000, 0x0, 0x100000000")
+      .replace("( 4, 1 )", "( 0x100000004, 0x100000001 )").replace("( 4 )", "( 0x100000004 )"));
+    assert.deepEqual(await countedTrace(rows), receipt(plan));
+    for (const [from, to, why] of [
+      ["0x100000008, 0x123, 8", "0x100000004, 0x123, 8", /expected distinct descriptors/],
+      ["0x100004000, 0x0,", "0x100004000, 0x100000000,", /expected sendto/],
+      ["0x123, 25, 0x100004000", "0x123, 4294967321, 0x100004000", /expected sendto/],
+      ["0xffffffff00000003", "18446744073709551619", /expected accept4/],
+    ]) await assert.rejects(countedTrace(rows.map(line => line.replace(from, to))), why);
+  });
+  await t.test("a syscall argument refusal shows the expected fields and the observed arguments", async () => {
+    const withOption = (args) => countedTrace([...setup.slice(0, 2), ok(54, "setsockopt", args)]);
+    const expected = String.raw`body reset trace expected setsockopt("4", "6", "1", /^0x[\da-f]*[1-9a-f][\da-f]*$/, "4"), got setsockopt`;
+    for (const args of [["4", "6", "2", "0xabc", "4"], ["4", "6", "1", "0xabc", "4", "0"]]) {
+      await assert.rejects(withOption(args.join(", ")), { message: expected + "(" + args.map(x => JSON.stringify(x)).join(", ") + ")" });
+    }
+    const oversized = ["9".repeat(2048), ...Array(99).fill("0")];
+    await assert.rejects(withOption(oversized.join(", ")), error =>
+      error instanceof Error && error.message.startsWith(expected) && error.message.includes("...") &&
+      error.message.includes("92 more") && error.message.length <= 300);
+  });
+  await t.test("refuses every other serving-thread call between connections", async () => {
+    for (const [nr, name] of [[7, "poll"], [270, "pselect6"], [426, "io_uring_enter"], [777, "unknown_call"]]) {
+      await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
+    }
+  });
+  await t.test("refuses the observed private futex wait and the clock thread's page purge", async () => {
+    // One real Valgrind 3.26 accept through the following EAGAIN, PID and addresses rebased.
+    const rows = readFileSync(new URL("./fixtures/body-reset-contended.trace", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+    await assert.rejects(countedTrace(rows),
+      /unsupported syscall at warmup entry 4: sys_futex \(202\).*expected accept4 then result -11/);
+    // Even if the serving thread didn't have to wait, the window counted this other work.
+    for (const name of ["madvise", "futex"]) {
+      const row = rows.find(line => line.startsWith("SYSCALL[7,2]") && line.includes("sys_" + name)) ?? assert.fail(name);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, row)), { message: `body reset trace has an off-thread ${name} during warmup` });
+      // The same entry with a number that disagrees with its name is still that call.
+      const renumbered = row.replace(/^(SYSCALL\[\d+,\d+\]\()\d+(\))/, "$1777$2");
+      assert.notEqual(renumbered, row);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, renumbered)), { message: `body reset trace has an off-thread ${name} during warmup` });
+    }
+  });
+  await t.test("identifies the unknown syscall or wrong number without publishing arguments", async () => {
+    const pointer = "0x1ffefeddb0";
+    const args = `3, ${pointer}, 0x0, 526336`;
+    for (const [nr, name] of [[777, "unknown_call"], [43, "accept4"]]) {
+      const rejected = ok(nr, name, args, "Failure(0xb)");
+      const lines = complete.with(setup.length - 1, rejected);
+      await assert.rejects(countedTrace(lines), {
+        message: `body reset trace has an unsupported syscall at warmup entry 4: sys_${name} (${nr}), args [dec:1, hex:10, hex:1, dec:6]; expected accept4 then result -11`,
+      });
+    }
+  });
+  await t.test("names both valid paths when a syscall replaces the optional clock or first read", async () => {
+    const lines = complete.with(setup.length, ok(777, "unknown_call", ""));
+    await assert.rejects(countedTrace(lines), {
+      message: "body reset trace has an unsupported syscall at warmup entry 5: sys_unknown_call (777), args []; expected clock_gettime then result 0, or recvfrom then result -11",
+    });
+  });
+  await t.test("bounds the refusal for oversized names, numbers and arguments", async () => {
+    const secret = "private_argument";
+    const rejected = ok("9".repeat(1000), "unknown_" + "x".repeat(1000),
+      ["0x" + "b".repeat(1000), secret, ...Array(20).fill("-99")].join(", "));
+    await assert.rejects(countedTrace(complete.with(setup.length - 1, rejected)), error =>
+      error instanceof Error &&
+      error.message.includes("warmup entry 4: sys_unknown_") &&
+      error.message.includes("args [hex:99+, symbol, signed:2") &&
+      error.message.includes("16 more]; expected accept4 then result -11") &&
+      !error.message.includes(secret) && !error.message.includes("bbbb") && !error.message.includes("9999") &&
+      !error.message.includes("-99") && error.message.length <= 300 && !error.message.includes("\n"));
+  });
+  await t.test("refuses duplicate and orphan wait completions", async () => {
+    for (const orphan of [wake, interrupted]) {
+      await assert.rejects(countedTrace([...complete, wake, orphan, ...clocks(2), ...complete], two), /unmatched syscall result/);
+    }
+  });
+  await t.test("cannot end the counted dump on an interrupted poll", async () => {
+    await assert.rejects(checkBodyResets([...complete, resetDumpStart, interrupted], plan), /body reset trace/);
+  });
+  await t.test("the warmup connection count does not authorize a dump interrupt", async () => {
+    for (const cuts of [[...repair], [...repair, warmDumpStart, warmDumpEnd], [warmDumpStart, warmDumpEnd, ...repair]]) {
+      await assert.rejects(countedTrace([...warm, ...cuts, ...next, ...complete], counted), /body reset trace/);
+    }
+  });
+  await t.test("refuses extra reactor turns before the counted dump", async () => {
+    const extraTurns = Array.from({ length: 100 }, () => turn).flat();
+    await assert.rejects(countedTrace([...complete, wake.replace("0x1", "0x2"), ...extraTurns]), /blocked final poll/);
+  });
+  await t.test("refuses an unverified serving-thread epoll_pwait2", async () => {
+    const pwait2 = poll.replace("(232) sys_epoll_wait", "(441) sys_epoll_pwait2").replace(", -1 )", ", 0x0, 0x0, 8 )");
+    const result = wake.replace("(232)", "(441)").replace("0x1", "0x2");
+    await assert.rejects(countedTrace([...waiting, pwait2, result, ...complete.slice(waiting.length)]), /unsupported syscall/);
+  });
+  await t.test("requires one same-listener EAGAIN after every successful accept", async () => {
+    const failedAccept = accept.replace("Success(0x4)", "Failure(0x4)");
+    for (const unexpected of [failedAccept, listenerEmpty]) {
+      await assert.rejects(countedTrace([...complete, ...next, unexpected, ...complete], two), /new accepted socket/);
+    }
+    for (const replacement of [[], [failedAccept], [listenerEmpty, listenerEmpty], [listenerEmpty.replace("( 3,", "( 7,")]]) {
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 1, ...replacement)), /body reset trace/);
+    }
+  });
+  assert.deepEqual(await countedTrace(complete), receipt(plan));
+  await assert.rejects(countedTrace([], { ...plan, connections: 0 }), /body reset trace/);
+  assert.deepEqual(await countedTrace(complete.toSpliced(setup.length, 0, clock.replace("( 1,", "( 6,"))), receipt(plan));
+  assert.deepEqual(await countedTrace([...complete, ...next, ...complete], two), receipt(two));
+  await assert.rejects(checkBodyResets(complete, plan), /body reset trace/);
+  await assert.rejects(countedTrace([...complete, ...repair]), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, wake], plan), /blocked final poll/);
+  await assert.rejects(checkBodyResets([...complete, resetDumpStart, ...repair, ...repair], plan), /blocked final poll/);
+  await t.test("replays both dump extents without consuming shutdown", async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "body-reset-trace-"));
+    const path = join(directory, "syscalls");
+    t.after(() => rmSync(directory, { recursive: true }));
+    writeFileSync(path, warm.join("\n") + "\n");
+    const append = (lines) => { appendFileSync(path, [...lines, ""].join("\n")); return statSync(path).size; };
+    const cuts = { warmBefore: statSync(path).size, warmAfter: append(repair), before: append([...next, ...complete]), after: append(repair) };
+    const shutdown = append([wake, ...turn]);
+    assert.deepEqual(await checkBodyResetTrace(path, cuts, counted), receipt(counted));
+    for (const key of Object.keys(cuts)) {
+      await assert.rejects(checkBodyResetTrace(path, { ...cuts, [key]: cuts[key] - 1 }, counted), /partial line/);
+    }
+    await assert.rejects(checkBodyResetTrace(path, { ...cuts, after: shutdown }, counted), /blocked final poll/);
+    const withMismatch = complete.with(setup.length - 1, listenerEmpty.replace("(288)", "(43)"));
+    await assert.rejects(countedTrace([...warm, warmDumpStart, ...repair, warmDumpEnd, ...next, ...withMismatch], counted), {
+      message: "body reset trace has an unsupported syscall at counted entry 6: sys_accept4 (43), args [dec:1, hex:2, hex:2, dec:6]; expected accept4 then result -11",
+    });
+  });
+  for (const [name, between] of [
+    ["two ready events", [wake.replace("0x1", "0x2"), ...clocks(2)]],
+    ["a zero-event wake and an extra poll", [wake.replace("0x1", "0x0"), ...turn]],
+    ["an accept before the wake", []],
+    ["an extra poll after a one-event wake", [...next, ...turn]],
+    ["an interrupted poll outside the warmup dump", [...repair, ...next]],
+  ]) await t.test(`refuses ${name} between connections`, async () => {
+    await assert.rejects(countedTrace([...complete, ...between, ...complete], two), /body reset trace/);
+  });
+  for (const lines of [
+    [accept, data, continued, first, reset, close], // old, unwitnessed sequence
+    complete.toSpliced(interim.length, 4), // shared ready turn before the first byte
+    complete.with(waiting.indexOf(wake), wake.replace("0x1", "0x2")),
+    complete.with(waiting.indexOf(poll), poll.replace(", -1", ", 0")),
+    ...[eof, read("[sync] --> Failure(0x6e)"), read("[sync] --> Failure(0x68)", 5),
+      read("[sync] --> Failure(0x68)", 4, 4096, 2)].map((line) => [...prefix, line, ...finish]),
+    [...interim, reset, close], [...prefix, write("[sync] --> Failure(0xb)"), reset, ...finish],
+    [...prefix, reset, write(), ...finish], [...prefix, reset, write("[sync] --> Failure(0x20)"), ...finish],
+    [...prefix, reset], [...prefix, reset, close], [...prefix, accept, reset, close], [...complete, wake, accept],
+    complete.with(interim.indexOf(notify), notify.replace("( 8,", "( 4,")),
+    complete.with(complete.indexOf(close), close.replace("Success", "Failure")),
+    [...setup, clock, ...complete.slice(setup.length)], // only the coarse clock is optional here
+    complete.toSpliced(waiting.indexOf(clock), 0, clock),
+    complete.toSpliced(prefix.length + 1, 0, clock), // an entry before the preceding call returned
+    complete.with(prefix.length + 2, asyncReset[2].replace("(45)", "(3)")),
+  ]) await assert.rejects(countedTrace(lines), /body reset trace/);
+
+  await t.test("the warmup dump may interrupt one poll but still needs a new poll and one-event result", async () => {
+    for (const during of [[], repair]) {
+      assert.deepEqual(await countedTrace([...warm, warmDumpStart, ...during, warmDumpEnd, ...next, ...complete], counted), receipt(counted));
+    }
+    for (const between of [
+      [warmDumpStart, interrupted, warmDumpEnd],
+      [warmDumpStart, ...repair, warmDumpEnd], // no one-event result before the next accept
+      [warmDumpStart, ...repair, ...repair, warmDumpEnd, ...next],
+      [warmDumpStart, ...repair, warmDumpEnd, wake.replace("0x1", "0x0"), ...turn],
+    ]) await assert.rejects(countedTrace([...warm, ...between, ...complete], counted), /body reset trace/);
+  });
 });
 
 test("a closing drain proves the direct kernel read after writing and shutting the same socket", async () => {
@@ -151,6 +552,109 @@ test("a closing drain proves the direct kernel read after writing and shutting t
   ]) {
     assert.ok(why instanceof RegExp && Array.isArray(lines));
     await assert.rejects(checkClosingDrains(lines, plan), why);
+  }
+});
+
+test("the upload cap counts the inclusive connection polls, not elapsed reactor turns", () => {
+  const task = "tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<T>>>";
+  const edge = `cfn=${task}`;
+  const run = "fn=<tokio::runtime::scheduler::current_thread::Context>::run_task";
+  const conn = "<corten::h1::Conn<Socket>>";
+  const timer = ["cfn=corten::h1::timer", "calls=2 0 ", "0 350"];
+  // The timer and the last write are made under the poll, as in a real serving profile.
+  const profileOf = (writer = 2000) => [
+    "thread: 1", "events: Ir", run, edge, "calls=12 0 ", `0 ${50101 + writer}`, "0 100",
+    "cfn=<tokio::runtime::time::Driver>::park_internal", "calls=11 0 ", "0 8400",
+    `fn=${task}`, "0 1000", "cfn=corten::h1::serve_with_readiness<T>", "calls=12 0 ", `0 ${49101 + writer}`,
+    "fn=corten::h1::serve_with_readiness<T>", "0 48751",
+    `cfn=${conn}::poll_quiet`, "calls=2 0 ", "0 350", `cfn=${conn}::unavailable`, "calls=2 0 ", `0 ${writer}`,
+    `fn=${conn}::poll_quiet`, ...timer,
+    `fn=${conn}::unavailable`, `cfn=${conn}::write_last`, "calls=2 0 ", `0 ${writer}`,
+    "fn=corten::h1::timer", "0 350", `fn=${conn}::write_last`, `0 ${writer}`,
+    "fn=<tokio::runtime::time::Driver>::park_internal", "0 8400", `totals: ${67900 + writer}`, "",
+  ].join("\n");
+  const profile = profileOf();
+  const sample = { instructions: 52101, serving: 69900, polls: 12, armed: 2, fired: 2 };
+  assert.deepEqual(discardTask(profile, 2), sample);
+  const slower = profile.replace("calls=11", "calls=16").replaceAll("8400", "12300").replace("69900", "73800");
+  assert.deepEqual(discardTask(slower, 2), { ...sample, serving: 73800 });
+  // A dearer last write, charged through every caller, raises the figure by its cost.
+  assert.deepEqual(discardTask(profileOf(2300), 2), { ...sample, instructions: 52401, serving: 70200 });
+  const writer = `fn=${conn}::write_last\n0 2000`;
+  for (const [before, after] of [
+    ["thread: 1", "thread: 2"], ["events: Ir", "events: Dr"], [edge, "cfn=other"],
+    [edge, edge + "\ncalls=12 0\n0 100\n" + edge], ["OwnConnection", "OtherConnection"],
+    ["calls=12", "calls=11"], ["calls=12", "calls=13"], ["cfn=corten::h1::timer\ncalls=2 ", "cfn=corten::h1::timer\ncalls=1 "],
+    [`cfn=${conn}::write_last`, `cfn=${conn}::write_other`], ["0 52101", "0 0"], ["0 52101", "0 70001"], ["0 52101", "0 52101 extra"],
+    // The writer costs more but its callers do not: the profile does not add up.
+    [writer, `fn=${conn}::write_last\n0 2300`],
+    // The last write, or the timer, made by the scheduler beside the poll.
+    [`fn=${conn}::unavailable\ncfn=${conn}::write_last\ncalls=2 0 \n0 2000`, `fn=${conn}::unavailable\n0 2000\n${run}\ncfn=${conn}::write_last\ncalls=2 0 \n0 2000`],
+    [`fn=${conn}::poll_quiet\n${timer.join("\n")}`, `fn=${conn}::poll_quiet\n0 350\n${run}\n${timer.join("\n")}`],
+    // A caller of the writer that the scheduler also calls.
+    [run, `${run}\ncfn=${conn}::unavailable\ncalls=1 0 \n0 10`],
+  ]) {
+    assert.ok(profile.includes(before), before);
+    assert.throws(() => discardTask(profile.replace(before, after), 2), /upload discard/, after);
+  }
+  // The shape of the earlier positive: the timer and writer are siblings of the poll, outside it.
+  const siblings = [
+    "thread: 1", "events: Ir", run, edge, "calls=12 0 ", "0 52101", "0 100", ...timer,
+    `cfn=${conn}::write_last`, "calls=2 0 ", "0 2000", `fn=${task}`, "0 52101",
+    "fn=corten::h1::timer", "0 350", `fn=${conn}::write_last`, "0 2000", "totals: 70000", "",
+  ].join("\n");
+  assert.throws(() => discardTask(siblings, 2), /outside the connection task's polls/);
+  assert.throws(() => discardTask(siblings.replace("0 2000\nfn=", "0 2300\nfn=").replace(`write_last\n0 2000`, `write_last\n0 2300`), 2), /outside the connection task's polls/);
+});
+
+test("only the staged discard requires would-block before each head and whole discard reads", async () => {
+  const plan = { head: 37, first: 1, tail: 4096, connections: 1 };
+  const miss = read("[sync] --> Failure(0xb)");
+  const whole = [accept, miss, data, write(`[sync] --> Success(${CONTINUE.length})`),
+    read("[sync] --> Success(1)"), read("[sync] --> Success(4096)"), write(), close];
+  assert.deepEqual(await checkDiscardReads([...whole, ...whole], { ...plan, connections: 2 }, true), { ...plan, connections: 2 });
+  for (const rows of [whole.toSpliced(1, 1), whole.toSpliced(1, 0, miss), whole.toSpliced(5, 0, miss),
+    whole.with(1, read("[sync] --> Failure(0xb)", 7)), whole.toSpliced(5, 1, read("[sync] --> Success(2048)"), read("[sync] --> Success(2048)", 4, 2048))]) {
+    await assert.rejects(checkDiscardReads(rows, plan, true), /wait for the head|unexpected staged read/);
+  }
+  await assert.rejects(checkDiscardReads([...whole, ...whole.toSpliced(1, 1)], { ...plan, connections: 2 }, true), /connection 2/);
+});
+
+test("the staged discard sends each reply once, without a split or a retried send", async () => {
+  const plan = { head: 37, first: 1, tail: 4096, connections: 1 };
+  const two = { ...plan, connections: 2 };
+  const whole = [accept, read("[sync] --> Failure(0xb)"), data, write(`[sync] --> Success(${CONTINUE.length})`),
+    read("[sync] --> Success(1)"), read("[sync] --> Success(4096)"), write("[sync] --> Success(0x91)"), close];
+  const splitInterim = whole.toSpliced(3, 1, write("[sync] --> Success(1)"), write(`[sync] --> Success(${CONTINUE.length - 1})`));
+  const splitFinal = whole.toSpliced(6, 1, write("[sync] --> Success(0x1)"), write("[sync] --> Success(0x90)"));
+  const retriedInterim = whole.toSpliced(3, 0, write("[sync] --> Failure(0xb)"));
+  const retriedFinal = whole.toSpliced(6, 0, write("[sync] --> Failure(0xb)"));
+  for (const [rows, why] of [[splitInterim, /interim reply in more than one attempt/], [retriedInterim, /interim reply in more than one attempt/],
+    [splitFinal, /final reply in more than one attempt/], [retriedFinal, /final reply in more than one attempt/]]) {
+    assert.ok(Array.isArray(rows) && why instanceof RegExp);
+    await assert.rejects(checkDiscardReads(rows, plan, true), why);
+    // One socket of a window that sends the other in one piece still refuses the window.
+    await assert.rejects(checkDiscardReads([...whole, ...rows], two, true), /on connection 2/);
+    // Outside the staged instruction window, how a reply was sent is not checked.
+    const unstaged = rows.toSpliced(1, 1);
+    assert.deepEqual(await checkDiscardReads(unstaged, plan), plan);
+  }
+  assert.deepEqual(await checkDiscardReads([...whole, ...whole], two, true), two);
+});
+
+test("the live upload holds each head for its accepted socket's first would-block read", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "discard-reads-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "trace");
+  const miss = read("[sync] --> Failure(0xb)");
+  writeFileSync(path, [accept, miss, data, close, accept, read("[sync] --> Failure(0xb)", 7), ""].join("\n"));
+  const live = followReads(path, true, "upload");
+  try {
+    await assert.rejects(live.beforeHead(2, AbortSignal.timeout(25)), /aborted/);
+    appendFileSync(path, miss + "\n");
+    await live.beforeHead(2, AbortSignal.timeout(500));
+  } finally {
+    live.close();
   }
 });
 
@@ -190,6 +694,63 @@ test("the discard trace binds the interim, separate first byte, cap and final re
     assert.ok(why instanceof RegExp && Array.isArray(lines));
     await assert.rejects(checkDiscardReads(lines, plan), why);
   }
+});
+
+test("each idle feed waits after writing, reads FIN and closes before descriptor reuse", async () => {
+  const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const blocked = read("[sync] --> Failure(0xb)");
+  const head = [accept, blocked, park, wake, park, wake, data];
+  const waiting = [...head, write(), park, wake, park];
+  const good = [...waiting, wake, eof, close];
+  assert.deepEqual(await checkFeedClose([...good, ...good], 37, 2), { requestBytes: 37, connections: 2, sequence: "idle-feed-fin/v1" });
+  for (const bad of [good.slice(0, -1), [accept, ...good.slice(6)], [...head, park, wake, write(), eof, close],
+    [...waiting, eof, wake, close], [...waiting, wake, blocked, eof, close], [...head, write(), park, wake, eof, close],
+    [...waiting, wake, eof, write(), close], [...waiting, wake, accept, eof, close],
+    ...[data, write(), eof, close].map(line => good.map(row => row === line ? row.replace("( 4", "( 8") : row)),
+    ...[read("[sync] --> Failure(0x68)"), read("[sync] --> Success(0x0)", 4, 0), data].map(row => [...good.slice(0, -2), row, close])]) {
+    await assert.rejects(checkFeedClose([...good, ...bad], 37, 2), /idle feed/);
+  }
+  const call = "cfn=probe::feed_released\ncalls=240 0\n";
+  assert.equal(feedReleases(call + call.replace("240", "1")), 241);
+  assert.equal(feedReleases(call.replace("cfn=", "fn=") + call.replace("released", "released_late")), 0);
+});
+
+test("idle feed FIN waits for the entire opening chunk and the accepted socket's reactor wait", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "feed-trace-"));
+  const path = join(dir, "log");
+  writeFileSync(path, "");
+  const name = "idle-feed-own";
+  const bytes = answer(name).toString().replace("date: -", "date: Sun, 13 Dec 2026 16:20:50 GMT");
+  const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  let ended = false;
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    appendFileSync(path, [accept, read("[sync] --> Failure(0xb)"), park, wake, park, ""].join("\n"));
+    socket.once("end", () => {
+      ended = true;
+      appendFileSync(path, [wake, eof, close, ""].join("\n"));
+      socket.end();
+    });
+    socket.once("data", async () => {
+      socket.write(bytes.slice(0, -1));
+      await sleep(20);
+      assert.equal(ended, false);
+      socket.write(bytes.slice(-1));
+      appendFileSync(path, [wake, read("[sync] --> Success(" + n + ")"), write("[sync] --> Success(" + bytes.length + ")"), park, wake, ""].join("\n"));
+      await sleep(20);
+      assert.equal(ended, false);
+      appendFileSync(path, park + "\n");
+    });
+  });
+  t.after(() => { server.close(); steps.close(); rmSync(dir, { recursive: true }); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const n = cases[name].request(port).length;
+  const steps = followFeeds(path, n);
+  assert.deepEqual(await sendEach(name, port, 1, 2000, { feedSteps: steps }), answer(name));
+  assert.equal(ended, true);
 });
 
 test("each serial accepted socket reads the whole request and EOF before replying", async () => {
@@ -561,9 +1122,9 @@ test("half-close and closing-drain cases send the complete request and FIN, and 
 });
 
 /**
- * A server that answers each GET it reads with `answer(n)`, n counting from 0 over the
+ * A server that answers each GET it reads with `answer(n, request)`, n counting from 0 over the
  * connection, and notes how many requests each read brought.
- * @param {(n: number) => string | null} answer null closes the connection instead
+ * @param {(n: number, request: string) => string | null} answer null closes the connection instead
  */
 async function standIn(answer) {
   /** @type {number[]} */
@@ -576,8 +1137,8 @@ async function standIn(answer) {
       const requests = unread.split("\r\n\r\n");
       unread = /** @type {string} */ (requests.pop());
       reads.push(requests.length);
-      for (const _ of requests) {
-        const next = answer(n++);
+      for (const request of requests) {
+        const next = answer(n++, request);
         if (next === null) return void socket.destroy();
         socket.write(Buffer.from(next, "latin1"));
       }
@@ -608,6 +1169,79 @@ test("send writes every request, one after each answer, and gives the first answ
   assert.equal(total(reads), 12);
   assert.equal(Math.max(...reads), 1);
   assert.equal(String(first), "HTTP/1.1 200 OK\r\ncontent-length: 1\r\ndate: -\r\n\r\n3");
+});
+
+test("an ordinary kept count refuses an unsolicited 304 in the same read as the expected 200", async () => {
+  // Deliver one exact data event, independent of how loopback might split a TCP write.
+  const socket = new net.Socket();
+  const connection = new Connection(socket, 8123);
+  const response = send(connection, "get", 1);
+  socket.emit("data", Buffer.from(ok("3") + "HTTP/1.1 304 Not Modified\r\n\r\n"));
+  try {
+    await assert.rejects(response, /an answer without Content-Length/);
+  } finally {
+    socket.destroy();
+  }
+});
+
+test("the whole-file control refuses a stand-in that revalidates any tag", async () => {
+  for (const name of ["static-304-identity", "static-304-zstd"]) {
+    const zstd = name.endsWith("-zstd");
+    const reply = answer(name).latin1Slice().replace("date: -", "date: Sun, 06 Nov 1994 08:49:37 GMT");
+    let whole = answer("static-get").latin1Slice();
+    if (zstd) {
+      const end = whole.indexOf("\r\n\r\n") + 4;
+      const encoded = zstdCompressSync(Buffer.from(whole.slice(end), "latin1"));
+      whole = whole.slice(0, end)
+        .replace(/content-length: \d+/, "content-length: " + encoded.length)
+        .replace("etag: ", "content-encoding: zstd\r\netag: W/") + encoded.latin1Slice();
+    }
+    for (const ignoresValue of [true, false]) {
+      const requests = [];
+      const server = await standIn((_, request) => {
+        requests.push(request);
+        const tag = /\r\nIf-None-Match: ([^\r\n]+)/.exec(request)?.[1];
+        const match = /\r\nIf-None-Match: ([^\r\n]+)/.exec(cases[name].request(0).latin1Slice())?.[1];
+        return tag && (ignoresValue || tag === match) ? reply : whole;
+      });
+      const connection = await connect(name, server.port);
+      try {
+        if (ignoresValue) {
+          await assert.rejects(checkFileRepresentation(connection, name, server.port), /stale.*not a 200/);
+        } else {
+          await checkFileRepresentation(connection, name, server.port);
+          assert.deepEqual(await send(connection, name, 1), answer(name));
+          await connection.finishAnswers();
+        }
+        assert.equal(requests.length, ignoresValue ? 2 : 3);
+        for (const request of requests) assert.equal(request.includes("\r\nAccept-Encoding: zstd"), zstd);
+        assert.doesNotMatch(requests[0], /\r\nIf-None-Match:/);
+        assert.match(requests[1], /\r\nIf-None-Match: "stale"/);
+      } finally {
+        connection.socket.destroy();
+        await server.close();
+      }
+    }
+  }
+});
+
+test("only the revalidation cases read header-only 304s and a kept count refuses leftover bytes", async () => {
+  for (const name of Object.keys(cases).filter((name) => cases[name].status === 304)) {
+    const saved = answer(name).latin1Slice();
+    const reply = saved.replace("date: -", "date: Sun, 06 Nov 1994 08:49:37 GMT");
+    for (const extra of ["", reply, "HTTP/1.1 "]) {
+      const server = await standIn(() => reply + extra);
+      const connection = await connect(name, server.port);
+      try {
+        assert.equal((await send(connection, name, 1)).latin1Slice(), saved);
+        if (extra) await assert.rejects(connection.finishAnswers(), /bytes after the last answer/, name);
+        else await connection.finishAnswers();
+      } finally {
+        connection.socket.destroy();
+        await server.close();
+      }
+    }
+  }
 });
 
 test("turnover sends one request per socket and receives the bytes through server EOF", async (t) => {

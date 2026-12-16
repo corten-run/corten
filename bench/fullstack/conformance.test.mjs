@@ -1,13 +1,7 @@
-// Checks conformance.mjs's cells, what each column counts as doing its thing, the form reader,
-// and that a stored round's rows are what its probes score now, without Docker.
+// Feature scoring and form parsing shared by the workload groups.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { join } from "node:path";
 import { test } from "node:test";
-import { capBelow, capHeld, errorOf, features, featuresOf, format, formBody, formOf, logLinesOf, parseAnswer, rowOf, scriptPolicyOf, securityOf, statusOf } from "./conformance.mjs";
+import { capBelow, capHeld, errorOf, features, featuresOf, formBody, formOf, logLinesOf, rowOf, scriptPolicyOf, securityOf, statusOf } from "./conformance.mjs";
 
 const answer = (/** @type {number} */ status, /** @type {Record<string, string>} */ headers = {}, body = "x", ms = 5) => ({ status, headers, bodyLength: body.length, ms });
 const secure = { "content-security-policy": "default-src 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cross-origin-opener-policy": "same-origin" };
@@ -23,6 +17,15 @@ test("security headers are all, none, or the ones missing; frame-ancestors count
   assert.equal(securityOf(answer(200)), "none");
   assert.equal(securityOf(answer(200, { "x-content-type-options": "nosniff", "x-frame-options": "DENY" })), "missing csp, referrer, opener");
   assert.equal(securityOf(null), "no answer");
+});
+
+test("JSON security does not require a referrer header, but page security does", () => {
+  const { "referrer-policy": _, ...withoutReferrer } = secure;
+  const probe = answer(200, withoutReferrer);
+  assert.ok(meets("jsonHeaders", { json: probe }));
+  assert.equal(column("pageHeaders").cell({ page: probe }), "missing referrer");
+  assert.equal(column("jsonHeaders").cell({ json: answer(200) }), "none");
+  assert.equal(column("jsonHeaders").cell({ json: answer(200, { "x-content-type-options": "nosniff" }) }), "missing csp, frame, opener");
 });
 
 test("a CSP is strict unless it lets inline scripts run without a nonce or hash", () => {
@@ -176,94 +179,6 @@ test("the form is the page's first that posts: where it posts, its encoding, hid
   assert.equal(formBody(choices).body, "on=on&cond=lp&title=a");
   assert.equal(formBody(choices, "BIG").body, "on=on&cond=lp&title=BIG");
   assert.equal(formOf('<form action="/search"><input name="q"></form>', "/x"), null);
-});
-
-test("an answer read from raw bytes gives its status, headers and the length after them", () => {
-  const raw = Buffer.from("HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain\r\nSet-Cookie: a=1\r\nset-cookie: b=2\r\n\r\ntoo big");
-  assert.deepEqual(parseAnswer(raw), { status: 413, headers: { "content-type": "text/plain", "set-cookie": ["a=1", "b=2"] }, bodyLength: 7 });
-  assert.equal(parseAnswer(Buffer.from("HTTP/1.1 200 OK\r\nX-A: 1"))?.bodyLength, 0);
-  assert.equal(parseAnswer(Buffer.from("")), null);
-  assert.equal(parseAnswer(Buffer.from("garbage\r\n\r\n")), null);
-});
-
-test("complete form POSTs can succeed or be refused, followed by successful GET and HEAD", async (t) => {
-  const seen = [];
-  const record = '{"id":"item_5"}';
-  const server = createServer(async (req, res) => {
-    let body = "";
-    for await (const chunk of req.setEncoding("utf8")) body += chunk;
-    seen.push([req.method, req.url, body, req.headers.connection]);
-    const post = req.method === "POST";
-    const refused = post && req.headers.origin !== "http://localhost";
-    const response = post ? (refused ? "refused" : "saved") : record;
-    res.writeHead(refused ? 403 : 200, {
-      "Content-Type": post ? "text/plain" : "application/json",
-      "Content-Length": Buffer.byteLength(response),
-    });
-    res.end(req.method === "HEAD" ? undefined : response);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => new Promise((resolve) => {
-    server.close(resolve);
-    server.closeAllConnections();
-  }));
-  const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
-  const probe = (/** @type {Record<string, any>} */ request) => new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [join(import.meta.dirname, "conform-probe.mjs")],
-      { timeout: 5000, maxBuffer: 16 * 1024 }, (error, stdout) => {
-        if (error) return reject(error);
-        try { resolve(JSON.parse(stdout)); } catch (error) { reject(error); }
-      });
-    child.stdin.on("error", reject);
-    child.stdin.end(JSON.stringify({ host: "127.0.0.1", port, timeoutMs: 2000, ...request }));
-  });
-
-  const submit = (/** @type {string} */ origin) => probe({
-    method: "POST", path: "/form", headers: { host: "localhost", origin, "content-type": "application/x-www-form-urlencoded" },
-    body: "email=a%40example.com&target_price=1",
-  });
-  const read = (/** @type {string} */ method) => probe({
-    method, path: "/api/items/item_5", headers: { host: "localhost" }, keepBody: true,
-  });
-  const ownPost = await submit("http://localhost");
-  const crossSite = await submit("https://other.invalid");
-  const json = await read("GET");
-  const head = await read("HEAD");
-  assert.deepEqual([ownPost.status, crossSite.status, json.status, head.status], [200, 403, 200, 200]);
-  assert.deepEqual([ownPost.bodyLength, crossSite.bodyLength, json.bodyLength, head.bodyLength], [5, 7, Buffer.byteLength(record), 0]);
-  assert.equal(Buffer.from(json.body, "base64").toString("utf8"), record);
-  assert.deepEqual(seen, [
-    ["POST", "/form", "email=a%40example.com&target_price=1", "close"],
-    ["POST", "/form", "email=a%40example.com&target_price=1", "close"],
-    ["GET", "/api/items/item_5", "", "close"],
-    ["HEAD", "/api/items/item_5", "", "close"],
-  ]);
-  const row = rowOf({ pages: true, tier: "matched", ownPost, crossSite, json, head });
-  assert.deepEqual([row.crossSite, row.head], ["403", "200"]);
-  for (const key of ["unfinishedHead", "connectionCap"]) assert.equal(row[key], "n/a: not probed");
-});
-
-// A round of the current format is scored as stored; an older one keeps each cell it had, and its
-// unmet columns, plus the 64 KiB header where it was not refused (counted from format 2).
-test("every stored round's rows are what its probes score now", () => {
-  const results = join(import.meta.dirname, "results");
-  for (const round of readdirSync(results)) {
-    const file = join(results, round, "conformance.json");
-    if (!existsSync(file)) continue;
-    const stored = JSON.parse(readFileSync(file, "utf8"));
-    for (const [app, r] of Object.entries(stored.results)) {
-      if (!r.probes) continue;
-      const row = rowOf(r.probes);
-      if (stored.format === format) assert.deepEqual(row, r.row, `${round} ${app}`);
-      else {
-        for (const [key, cell] of Object.entries(r.row)) if (key !== "unmet") assert.equal(row[key], cell, `${round} ${app} ${key}`);
-        const bigHead = features.find((f) => f.key === "bigHead");
-        const unmet = [...r.row.unmet, ...(bigHead && !bigHead.meets(row.bigHead) ? ["bigHead"] : [])];
-        assert.deepEqual([...row.unmet].sort(), unmet.sort(), `${round} ${app} unmet`);
-      }
-    }
-  }
 });
 
 test("a failed read, the header limit and the log lines are scored from format 2's probes", () => {

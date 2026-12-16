@@ -23,13 +23,15 @@
 #               the bodies too when the headers alone differ
 #   WARMUP      unrecorded pairs before the recorded ones
 #   TURN        seconds of load in a turn; WRK_T and WRK_C, wrk's threads and connections
-#   CPU_SERVER  the CPU every server is pinned to; CPU_LOAD, wrk's CPUs
+#   CPU_SERVER  the CPU or CPU pair every server is pinned to; CPU_LOAD, wrk's CPUs
 #   EVENTS      the perf events counted over each turn; every one must be counted once, a count
 #               above zero, and running 100% of the turn
 #   PORT_A, PORT_B  the ports on 127.0.0.1 A's and B's servers listen on (18081 and 18082, as
 #               plan.mjs writes them)
 # A compared answer is the status line, every header line but Date with the plan's mask applied,
-# each header byte but the CR before each line's end, and the body as received, byte for byte.
+# each header byte but the CR before each line's end, and the body, byte for byte except for
+# the checked shell key across distinct binary digests (answers.mjs, comparisonBytes). Repeated replies
+# from one server must keep the original key.
 # For declarative requests answers.mjs captures an ordered batch with the same wire definition
 # as the generated wrk script. For the default GET, curl takes each answer once,
 # with the request verify.sh's starts send too (Host and the plan's header lines, curl's own Accept
@@ -83,11 +85,16 @@
 # (set -e), so it is that line and status 4 together that say the answers differ and the stop
 # after them passed those checks.
 set -eu
-[ $# -eq 5 ] || { sed -n '2,82p' "$0"; exit 2; }
+[ $# -eq 5 ] || { [ $# -eq 7 ] && { [ "$6" = --verification ] || [ "$6" = --placement ]; }; } || { sed -n '2,82p' "$0"; exit 2; }
 out=$1; workload=$2; pairs=$3; abin=$4; bbin=$5
+shift 5
 status=$STATUS; warmup=$WARMUP; secs=$TURN; events=$EVENTS; cpu=$CPU_SERVER; load=$CPU_LOAD; path=$REQ_PATH
 # One command of its own, so its status is the one checked (a pipeline's is its last stage's).
 columns=$(printf '%s\n' "$events" | sed 's/[^A-Za-z0-9,]/_/g')
+case $cpu in
+    *,*) columns="$columns,workers_sha256"; scope=standalone
+         if [ "${1:-}" = --placement ]; then scope=$2; fi ;;
+esac
 mkdir -p "$out"
 csv=$out/counts-$workload.csv; raw=$out/raw-$workload.log; ans=$out/answers
 rm -rf "$ans"; mkdir -p "$ans"; : >"$raw"
@@ -105,9 +112,19 @@ answers() {
 
 wire=
 if [ -n "${PLACEMENT_PLAN:-}" ]; then
-    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status") || exit 1
+    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$HEADERS" "$MASK_JSON" "$cpu") || exit 1
+    if [ "$wire" != yes ]; then
+        get_headers_sha=$(if [ -n "$wire" ]; then printf '%s\n' "$wire"; fi | sha256sum) || exit 1
+        get_headers_sha=${get_headers_sha%% *}
+    fi
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || fail "only the kit's default GET can run without a resolved plan"
+fi
+# Verification already supplies the two digests. A placement ID alone is
+# opaque, and the trend's unpadded comparison has no ID at all.
+if [ "${1:-}" != --verification ]; then
+    a_sum=$(sha256sum <"$abin") && b_sum=$(sha256sum <"$bbin") || fail "cannot hash the two probe binaries"
+    set -- "$@" --binaries "${a_sum%% *}" "${b_sum%% *}"
 fi
 aport=$PORT_A; bport=$PORT_B
 # Before any start, nothing takes a connection on either port: curl's 7 is a refused one, and
@@ -230,8 +247,11 @@ ready() { # <A|B> <port>: that server answers, its process number from serve.mjs
     # A command substitution is a subshell of this one, with its descriptors: it closes them first.
     p=$(exec 5>&- 6>&-; cat "$out/serve-$1.pid")
     case $p in ''|*[!0-9]*) fail "serve.mjs gave no process number for $1's server: $p";; esac
-    aff=$(exec 5>&- 6>&-; taskset -cp "$p") || fail "taskset could not read the CPUs of pid $p (status $?)"
-    [ "${aff##*: }" = "$cpu" ] || fail "pid $p is not on cpu $cpu"
+    case $cpu in
+        *,*) before=$(exec 5>&- 6>&-; env -i PATH="$PATH" node "$KIT/workers.mjs" "$p" "$cpu" "$2") || exit 1 ;;
+        *)   aff=$(exec 5>&- 6>&-; taskset -cp "$p") || fail "taskset could not read the CPUs of pid $p (status $?)"
+             [ "${aff##*: }" = "$cpu" ] || fail "pid $p is not on cpu $cpu" ;;
+    esac
     if [ "$1" = A ]; then a=$p; else b=$p; fi
 }
 fresh() { # <A|B>: (re)starts that binary; its server's process number is then in $a or $b
@@ -241,7 +261,7 @@ fresh() { # <A|B>: (re)starts that binary; its server's process number is then i
 fresh A; fresh B
 
 # The two binaries answer the same: status and headers but Date, after the plan's mask, and the
-# body as received. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
+# body, normalizing the shell key only for distinct binaries. answers.mjs takes A's answer (or batch) twice and B's once, and has diff
 # compare the masked headers once (see the header). It runs in a subshell of its own, a command
 # substitution that closes descriptors 5 and 6 before it runs anything, so it does not hold the
 # servers' inputs open, and a KILL of this shell while it stalls still stops both servers. It
@@ -249,9 +269,11 @@ fresh A; fresh B
 # difference says, or differ) and the SHA-256 of the handoff.json it sealed, and says why when it
 # fails, which ends this shell with status 1.
 if [ "$wire" = yes ]; then
-    res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}") || exit 1
+    res=$(exec 5>&- 6>&-; answers compare-wire "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "${EXPECT:-}" "$@") || exit 1
+elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+    res=$(exec 5>&- 6>&-; answers compare-get "$ans" $aport $bport "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$get_headers_sha" "$MASK_JSON" "${EXPECT:-}" "$@") || exit 1
 else
-    res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}") || exit 1
+    res=$(exec 5>&- 6>&-; answers compare "$ans" $aport $bport "$path" "$HEADERS" "$status" "$MASK_JSON" "${EXPECT:-}" "$@") || exit 1
 fi
 outcome=${res%% *}; seal=${res#* }
 case $seal in *[!0-9a-f]*|'') fail "the answers' comparison named no handoff: $res";; esac
@@ -277,7 +299,7 @@ esac
 # then left running.
 halt A B || fail "stopping the two servers after their answers were compared failed or is unconfirmed: no verdict"
 answers put "$ans/verdict.txt" "$verdict" || exit 1
-[ "$wire" != yes ] || answers put "$ans/confirmed.txt" "turns: $workload: handoff sha256 $seal" || exit 1
+answers put "$ans/confirmed.txt" "turns: $workload: handoff sha256 $seal" || exit 1
 echo "$verdict"
 echo "turns: $workload: handoff sha256 $seal"
 turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head rows
@@ -295,7 +317,12 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     turn_cleanup=1
     if [ "$2" = base ]; then fresh A; pid=$a; port=$aport; else fresh B; pid=$b; port=$bport; fi
     set -- -t"$WRK_T" -c"$WRK_C" -d"${secs}s"
-    if [ "$wire" != yes ]; then
+    if [ "$wire" != yes ] && [ -n "${PLACEMENT_PLAN:-}" ]; then
+        # The planned GET's preflight returns only verified header lines, in order.
+        while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <<EOF
+$wire
+EOF
+    elif [ "$wire" != yes ]; then
         while IFS= read -r h; do [ -z "$h" ] || set -- "$@" -H "$h"; done <"$HEADERS"
     fi
     hold
@@ -318,11 +345,17 @@ turn() { # <pair> <base|head>: A's turns are the CSV's base rows, B's its head r
     # The supervisor records the failure. Another stderr write here could wait on the same
     # unread pipe that the helper just stopped waiting on.
     [ "$result" = 0 ] || exit 1
+    set -- "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv"
+    case $cpu in
+        *,*) printf '%s\n' "$scope $pair_ $version_" "$before" >&4
+             env -i PATH="$PATH" node "$KIT/workers.mjs" "$pid" "$cpu" "$port" 5>&- 6>&- >&4 2>&4 || exit 1
+             set -- "$@" "$cpu" "$scope" ;;
+    esac
     turn_cleanup=
     exec 4>&-
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.
-    answers turn "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv" || exit 1
+    answers turn "$@" || exit 1
     rm -f "$tp" "$tw" 5>&- 6>&-
     if [ "$version_" = base ]; then halt A || exit 1; else halt B || exit 1; fi
 }
@@ -336,4 +369,7 @@ while [ $pair -le "$pairs" ]; do
     if [ $((pair % 2)) = 1 ]; then one $pair base; one $pair head; else one $pair head; one $pair base; fi
     pair=$((pair + 1))
 done
+if [ "${1:-}" = --placement ]; then
+    printf 'answers sha256 %s\n' "$seal" >>"$out/placement.txt"
+fi
 echo "$workload: done, $csv"

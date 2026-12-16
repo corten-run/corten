@@ -52,14 +52,17 @@ fn body(parts: &[Part<'_>]) -> Vec<u8> {
     out
 }
 
+/// Direct extractor fixtures supply the body's scope limit in place of the app's stages.
+fn multipart_request() -> http::request::Builder {
+    Request::post("/")
+        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
+        .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+}
+
 /// The request for `bytes`, arriving in pieces of `size`.
 fn request(bytes: &[u8], size: usize) -> Request {
     let pieces: Vec<Result<Bytes, std::io::Error>> = bytes.chunks(size.max(1)).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(futures_util::stream::iter(pieces)))
-        .unwrap()
+    multipart_request().body(Body::from_stream(futures_util::stream::iter(pieces))).unwrap()
 }
 
 /// The request for `bytes`, arriving in pieces whose sizes cycle through `sizes`.
@@ -71,11 +74,7 @@ fn request_in(bytes: &[u8], sizes: &[usize]) -> Request {
         pieces.push(Ok(Bytes::copy_from_slice(&bytes[at..end])));
         at = end;
     }
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(futures_util::stream::iter(pieces)))
-        .unwrap()
+    multipart_request().body(Body::from_stream(futures_util::stream::iter(pieces))).unwrap()
 }
 
 /// What a handler reads: each file's field, name, type and content, then the fields.
@@ -174,7 +173,7 @@ async fn a_large_piece_then_small_ones_are_all_kept() {
 }
 
 /// A small file that came in one piece is copied out of it, so keeping it does not hold the
-/// buffer it was cut from (in a server, hyper's read buffer, up to about 408 KiB).
+/// larger buffer it was cut from.
 #[tokio::test]
 async fn a_small_file_in_one_piece_does_not_hold_the_piece_it_came_in() {
     let photo: Vec<u8> = (0..2048u32).map(|i| b'a' + (i % 26) as u8).collect();
@@ -184,11 +183,7 @@ async fn a_small_file_in_one_piece_does_not_hold_the_piece_it_came_in() {
         ("photos", Some("big.png"), Some("image/png"), passed_over.as_slice()),
         ("title", None, None, b"Mew"),
     ]));
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(whole)])))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(whole)]))).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     let mut file = upload.next_file().await.unwrap().unwrap();
     let kept = file.bytes_up_to(photo.len()).await.unwrap().unwrap();
@@ -302,11 +297,7 @@ async fn a_body_over_its_limit_is_too_large_on_every_read_and_read_to_its_end() 
         counted.fetch_add(c.len(), std::sync::atomic::Ordering::Relaxed);
         Ok::<_, std::io::Error>(c)
     });
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(pieces))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(pieces)).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     upload.limit(1024);
     let mut file = upload.next_file().await.unwrap().unwrap();
@@ -459,11 +450,7 @@ fn streamed_counting(mib: usize, sent: std::sync::Arc<std::sync::atomic::AtomicU
             sent.fetch_add(piece.len(), std::sync::atomic::Ordering::Relaxed);
             Ok::<_, std::io::Error>(piece)
         });
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(futures_util::stream::iter(pieces)))
-        .unwrap()
+    multipart_request().body(Body::from_stream(futures_util::stream::iter(pieces))).unwrap()
 }
 
 #[tokio::test]
@@ -525,11 +512,7 @@ async fn a_read_past_given_up_hands_out_nothing_more() {
         Ok(rest)
     };
     let pieces = futures_util::stream::iter([Ok::<_, std::io::Error>(head)]).chain(futures_util::stream::once(later));
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(pieces))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(pieces)).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     upload.limit(1024);
     let mut file = upload.next_file().await.unwrap().unwrap();
@@ -558,11 +541,7 @@ async fn a_body_given_up_on_while_it_is_read_past_is_not_read_past_again() {
             Some((Ok(Bytes::from(vec![b'a'; 1000])), counted))
         },
     ));
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(pieces))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(pieces)).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     upload.limit(1024);
     assert!(tokio::time::timeout(std::time::Duration::from_millis(50), upload.next_file()).await.is_err());
@@ -596,11 +575,7 @@ async fn what_follows_a_file_read_past_still_counts() {
         Ok(rest)
     };
     let pieces = futures_util::stream::iter([Ok::<_, std::io::Error>(head)]).chain(futures_util::stream::once(later));
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(pieces))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(pieces)).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     upload.limit(1024);
     {
@@ -621,6 +596,7 @@ async fn a_body_that_is_not_multipart_is_a_415_and_a_broken_one_a_400() {
     let req = Request::builder()
         .method("POST")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
         .body(Body::from("title=Mew"))
         .unwrap();
     let rejected = Upload::<Listing>::from_request(req, &()).await.err().unwrap();
@@ -852,21 +828,13 @@ fn sent_slowly(
             Ok::<_, std::io::Error>(piece)
         }
     });
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(pieces))
-        .unwrap()
+    multipart_request().body(Body::from_stream(pieces)).unwrap()
 }
 
 /// A request whose body is the first `sent` bytes of `bytes`, then nothing more.
 fn stops_after(bytes: &[u8], sent: usize) -> Request {
     let first = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::copy_from_slice(&bytes[..sent]))]);
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(first.chain(futures_util::stream::pending())))
-        .unwrap()
+    multipart_request().body(Body::from_stream(first.chain(futures_util::stream::pending()))).unwrap()
 }
 
 /// A client that sends nothing for the idle time is a 408, while the handler reads a file, passes
@@ -953,11 +921,7 @@ async fn stalled_after(apart: u64, pieces: usize, idle: Option<u64>) -> std::tim
         tokio::time::sleep(apart).await;
         Ok::<_, std::io::Error>(piece)
     });
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(sent.chain(futures_util::stream::pending())))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(sent.chain(futures_util::stream::pending()))).unwrap();
     let mut upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     if let Some(idle) = idle {
         upload.idle(std::time::Duration::from_secs(idle));
@@ -989,11 +953,7 @@ async fn an_upload_trickled_in_is_stalled_once_it_falls_behind_the_rate() {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         Ok::<_, std::io::Error>(piece)
     });
-    let req = Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(sent))
-        .unwrap();
+    let req = multipart_request().body(Body::from_stream(sent)).unwrap();
     let upload = Upload::<Listing>::from_request(req, &()).await.unwrap();
     let started = tokio::time::Instant::now();
     assert!(matches!(upload.fields().await, Err(UploadError::Stalled)));
@@ -1260,10 +1220,7 @@ async fn a_body_read_past_its_limit_at_the_deadline_is_the_413() {
     assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
 }
 
-/// So is a body `String` (or `Bytes`, `Json`, `Form`) reads whole, over its 2 MiB: still being
-/// read past at the deadline, it is the 413, not a 408 that would have the client send it again.
-#[tokio::test(start_paused = true)]
-async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
+async fn whole_body_413_after_sending(sent: usize) {
     async fn whole(text: String) -> String {
         text
     }
@@ -1274,11 +1231,23 @@ async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
         "/up",
         "accept: text/html\r\n",
         Some(bytes.len()),
-        (std::time::Duration::ZERO, &bytes[..(5 << 19)]),
+        (std::time::Duration::ZERO, &bytes[..sent]),
     )
     .await;
     assert!(page.starts_with("HTTP/1.1 413"), "{page}");
-    assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
+    // We time through EOF. After the 413 at 30 s, unread bytes can start a 50 ms closing
+    // drain. Tokio 1.51.1 advances the paused clock even when EOF wakes the reader, to the
+    // first 64 ms timer-wheel boundary for that drain (30,016 ms), not its expiry.
+    let deadline = std::time::Duration::from_secs(30);
+    let slack = std::time::Duration::from_millis(16);
+    assert!((deadline..=deadline + slack).contains(&took), "at the default deadline: {took:?}");
+}
+
+/// A body `String` (or `Bytes`, `Json`, `Form`) reads whole, over its 2 MiB: still being read
+/// past at the deadline, it is the 413, not a 408 that would have the client send it again.
+#[tokio::test(start_paused = true)]
+async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
+    whole_body_413_after_sending(5 << 19).await;
 }
 
 /// A whole body whose length says it is over the limit is read past from its first piece, none
@@ -1286,21 +1255,7 @@ async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
 /// deadline: kept, its wait would have been a read of the body, answered 408.
 #[tokio::test(start_paused = true)]
 async fn a_whole_body_declared_over_its_limit_that_stalls_early_is_the_413() {
-    async fn whole(text: String) -> String {
-        text
-    }
-    let app = crate::App::new(crate::Routes::from(crate::router::Table::new().route("/up", crate::router::post(whole))));
-    let bytes = vec![b'a'; 3 << 20];
-    let (page, took) = stalled_over_a_socket(
-        app,
-        "/up",
-        "accept: text/html\r\n",
-        Some(bytes.len()),
-        (std::time::Duration::ZERO, &bytes[..(1 << 20)]),
-    )
-    .await;
-    assert!(page.starts_with("HTTP/1.1 413"), "{page}");
-    assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
+    whole_body_413_after_sending(1 << 20).await;
 }
 
 /// What reading an upload costs per piece of its body: `UPLOAD_READS` (200) reads of a form with
@@ -1349,9 +1304,5 @@ fn waiting_for_each_byte(bytes: &[u8]) -> Request {
         wait = true;
         std::task::Poll::Ready(pieces.next().map(Ok::<_, std::io::Error>))
     });
-    Request::builder()
-        .method("POST")
-        .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={BOUNDARY}"))
-        .body(Body::from_stream(stream))
-        .unwrap()
+    multipart_request().body(Body::from_stream(stream)).unwrap()
 }

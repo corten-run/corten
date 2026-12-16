@@ -9,6 +9,11 @@ export function run(root) {
   root.title = "Changed";
 }
 
+/** @param {HTMLButtonElement} save @param {HTMLElement} root */
+export function enable(save, root) {
+  save.disabled = !root.isConnected;
+}
+
 /** @param {HTMLElement} el @param {string[]} names */
 export function named(el, names) {
   el.title = names.join(", ");

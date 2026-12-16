@@ -16,7 +16,7 @@ export async function namedFormNavigation(browser) {
       await page.goto(base);
       const patched = await Promise.race([
         page.evaluate(async (names) => {
-          const { patch, ready } = await import("corten");
+          const { patch, ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
           await ready;
           const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
           document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
@@ -51,7 +51,7 @@ export async function generatedFormViews(browser) {
   try {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -76,8 +76,67 @@ export async function generatedFormViews(browser) {
           const read = nested.label;
           nested.label = "Set";
           const set = shown(nestedForm, "span");
-          FormNested.fill(nestedForm, { label: "Filled" });
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
           return `${read};${set};${shown(nestedForm, "span")}`;
+        }),
+        formClass: run(() => {
+          const read = nested.selected;
+          nested.selected = false;
+          // The server leaves out an empty class attribute; clearing the last class does too.
+          const cleared = !nested.selected && !own.hasAttribute.call(nestedForm, "class");
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
+          return read && cleared && own.getAttribute.call(nestedForm, "class") === "danger";
+        }),
+        choices: run(() => {
+          const list = rows(document.querySelector("[data-choices]"), ChoiceRow, document.querySelector("[data-choice]"));
+          const first = list.get("1");
+          const el = first.el;
+          const span = el.firstElementChild;
+          if (!first.selected || el.className !== "styled-note__note" || span.className !== "danger") return "server";
+          el.classList.add("kept");
+          first.selected = false;
+          if (first.selected || el.getAttribute("class") !== "kept" || span.hasAttribute("class")) return "clear";
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
+          if (list.at(1).el !== el || !first.selected || !el.classList.contains("kept") || span.className !== "danger") return "refill";
+          const second = list.get("2");
+          if (!second.selected || second.el.firstElementChild.className !== "danger") return "clone";
+          second.selected = false;
+          if (second.selected || !first.selected || second.el.hasAttribute("class") || second.el.firstElementChild.hasAttribute("class")) return "unset";
+          list.replace([{ id: 3, selected: false }]);
+          const third = list.get("3");
+          return !third.selected && !third.el.hasAttribute("class") && !third.el.firstElementChild.hasAttribute("class");
+        }),
+        // PickRow's `picked` is #[local]: it lives on the row's element, so rows' data has none and fill leaves it.
+        picks: run(() => {
+          const list = rows(document.querySelector("[data-picks]"), PickRow, document.querySelector("[data-pick]"));
+          const first = list.get("1");
+          const el = first.el;
+          if (!first.picked || el.className !== "danger" || first.label !== "One") return "server";
+          list.replace([{ id: 2, label: "Two" }, { id: 1, label: "Uno" }]);
+          // The kept row is filled again and holds on to its value; the new one shows the template's.
+          if (list.at(1).el !== el || first.label !== "Uno" || !first.picked || el.className !== "danger") return "kept";
+          const second = list.get("2");
+          if (second.picked || second.el.hasAttribute("class") || second.label !== "Two") return "made";
+          second.picked = true;
+          first.picked = false;
+          if (!second.picked || second.el.className !== "danger" || first.picked || el.hasAttribute("class")) return "set";
+          PickRow.fill(second.el, { id: 2, label: "Dos" });
+          if (!second.picked || second.label !== "Dos") return "fill";
+          list.push([{ id: 3, label: "Three" }]);
+          const third = list.get("3");
+          if (third.picked || third.el.hasAttribute("class") || PickRow.keyOf({ id: 3, label: "Three" }) !== "3") return "pushed";
+          // Two kept rows in reverse order (2, 1 to 1, 2): each keeps its element and its value.
+          list.replace([{ id: 1, label: "Uno" }, { id: 2, label: "Dos" }, { id: 3, label: "Three" }]);
+          if (list.at(0).el !== el || list.at(1).el !== second.el || first.picked || el.hasAttribute("class") || !second.picked || second.el.className !== "danger") return "reversed";
+          // A picked row that replace leaves out is gone with its value: brought back by its key, it
+          // is a new clone and shows the template's.
+          third.picked = true;
+          const dropped = third.el;
+          list.replace([{ id: 1, label: "Uno" }, { id: 2, label: "Dos" }]);
+          if (list.get("3") || dropped.isConnected || list.length !== 2) return "dropped";
+          list.push([{ id: 3, label: "Three again" }]);
+          const back = list.get("3");
+          return back.el !== dropped && !back.picked && !back.el.hasAttribute("class") && back.label === "Three again" && second.picked;
         }),
         past: run(() => {
           const read = past.note;
@@ -102,7 +161,10 @@ export async function generatedFormViews(browser) {
     check("a generated view reads, writes and fills a hole two elements into a form with a control named firstElementChild", seen.nested === "Nested;Set;Filled", seen.nested);
     check("a generated view reads, writes and fills a hole past a form with a control named nextElementSibling", seen.past === "Past;Set;Filled", seen.past);
     check("a generated view reads, writes and fills a form's whole text with a control named textContent", seen.whole === "string:;string:Set:Set;Filled", seen.whole);
-    check("a generated view's named form controls are left as they were", seen.controls === Array(9).fill("kept/0").join(), seen.controls);
+    check("a class hole reads past a form control named classList", seen.formClass === "true", seen.formClass);
+    check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
+    check("a #[local] property keeps a retained row's value through a refill and a reorder, takes the template's on a new row or one brought back after a replace dropped it, and fill leaves it alone", seen.picks === "true", seen.picks);
+    check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
   } finally {
     await page.context().close();
   }
@@ -251,7 +313,7 @@ export async function formFailures(page, failWatch, openFeeds) {
   // goes to the new form when that field is gone, and to the element around it when a patch
   // removes it.
   const ways = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const w = /** @type {any} */ (window);
     const own = Element.prototype;
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
@@ -863,7 +925,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   // And an answer that carries such controls itself, as the server's would for a form that has
   // them: drawn as any other, its reads of the new form go through Element's own methods too.
   const carried = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const form = /** @type {HTMLFormElement} */ (document.getElementById("watch-form"));
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
     // With a custom property of its own (`style={..}`), which the runtime sets through the
@@ -959,6 +1021,27 @@ export async function formSubmission(browser) {
     const by = r.headers()["corten"] === "action" ? " (runtime)" : "";
     return `${r.method()} ${url.pathname}${url.search} ${r.postData() ?? ""}`.trim() + by;
   };
+  // No mutation observer or module load can run between insertion and submission.
+  const immediate = await firstSent("", () =>
+    forms.evaluate(() => {
+      const form = document.createElement("form");
+      form.setAttribute("data-patch", "");
+      const key = document.createElement("input");
+      key.type = "hidden";
+      key.name = "key";
+      key.setAttribute("data-submit", "");
+      const button = document.createElement("button");
+      button.formMethod = "post";
+      button.formAction = "/watch";
+      button.name = "seen";
+      form.addEventListener("submit", () => (button.value = key.value));
+      form.append(key, button);
+      document.body.append(form);
+      form.requestSubmit(button);
+      key.value = "too late";
+    }),
+  );
+  check("a form submitted as it joins the page sends the key its handler saw", /^POST \/watch key=([0-9a-f-]{36})&seen=\1 \(runtime\)$/.test(immediate));
   // A data-patch form reads its button as the browser does (#196): an invalid formmethod is a GET,
   // and an empty formaction is the page's own address.
   const invalid = await firstSent(

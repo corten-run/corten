@@ -1,1 +1,0 @@
-- Workload plans no longer relabel detached benchmark coverage cells as evidence for the current contract. Import the full coverage ledger from the measured checkout; the plan shows that it has not replayed the native evidence. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)

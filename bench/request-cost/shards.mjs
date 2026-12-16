@@ -73,7 +73,7 @@ function buildPair(/** @type {string} */ builds, /** @type {Identity} */ id) {
     const sha256 = hash(/** @type {Buffer} */ (bytes(builds, `bin/${commit}`)));
     assert.ok(read(builds, `${side}/sha256`) === `${sha256}\n`, `${side} probe checksum differs from its build`);
     const capability = read(builds, `bin/${commit}.own-http1`);
-    assert.ok(capability === "with\n" || capability === "without\n", "invalid HTTP/1 capability");
+    assert.ok(capability === "with\n" || capability === "without\n" || capability === "native\n", "invalid HTTP/1 capability");
     probes.push({ commit, sha256, capability });
   }
   const [base, head] = probes;
@@ -104,7 +104,7 @@ function allowed(/** @type {typeof parts[number]} */ part, /** @type {readonly t
   const names = Object.keys(cases).filter((name) => Boolean(cases[name]?.turnover) === (part === "turnover"));
   return observed.flatMap((side) => [
     ...plan.flatMap(({ file }) => [`${side}/${file}`, `${side}/${file}.refused`]),
-    ...names.flatMap((name) => [`${side}/answers/${name}.http`, `${side}/answers/${name}.unsupported`]),
+    ...names.flatMap((name) => [`${side}/answers/${name}.http`, `${side}/answers/${name}.http.connection`, `${side}/answers/${name}.unsupported`]),
   ]);
 }
 

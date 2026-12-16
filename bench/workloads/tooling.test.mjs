@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+
+const nativeAot = "bench/fullstack/apps/aspnet-aot";
+const signedApt = `${nativeAot}/apt-update.sh`;
+const root = new URL("../../", import.meta.url);
 
 test("browser CI keeps its pinned Playwright base and prepares immutable-source Git", () => {
   const root = new URL("../../", import.meta.url);
@@ -49,7 +53,10 @@ test("the tools image refuses a security source it did not move to the mirror", 
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const dockerfile = readFileSync(new URL("test-tools.Dockerfile", import.meta.url), "utf8");
   const command = dockerfile.replace(/\\\r?\n/g, "").match(/^RUN (.*apt-get.*update.*)$/m)?.[1];
-  assert.ok(command);
+  assert.ok(command?.includes("sh /tmp/update-apt.sh"));
+  copyFileSync(new URL(signedApt, root), join(cwd, "update-apt.sh"));
+  const fixtureCommand = command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')
+    .replace("sh /tmp/update-apt.sh", "sh ./update-apt.sh");
   const sources = join(cwd, "ubuntu.sources"), calls = join(cwd, "calls");
   writeFileSync(join(cwd, "apt-get"), `#!/bin/sh
 if test "$*" = '--print-uris update'; then
@@ -61,13 +68,83 @@ fi
   const key = "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
   for (const [scheme, status] of [["https", 1], ["http", 0]]) {
     writeFileSync(sources, `URIs: ${scheme}://security.ubuntu.com/ubuntu/\nSuites: noble-security\n${key}`);
-    const r = spawnSync("/bin/sh", ["-ec", command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')],
+    const r = spawnSync("/bin/sh", ["-ec", fixtureCommand],
       { cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls }, encoding: "utf8", timeout: 5000 });
     assert.ifError(r.error); assert.equal(r.status, status, r.stderr);
     assert.equal(existsSync(calls), status === 0);
     assert.equal(readFileSync(sources, "utf8"), `URIs: https://${status ? "security.ubuntu.com" : "azure.archive.ubuntu.com"}/ubuntu/\nSuites: noble-security\n${key}`);
   }
   assert.match(readFileSync(calls, "utf8"), /update -qq --error-on=any\n.*install -y -qq/);
+});
+
+test("both APT recipes use the same helper from their own build contexts", () => {
+  const read = (file) => readFileSync(new URL(file, root), "utf8").replaceAll("\r\n", "\n");
+  const recipe = "bench/workloads/test-tools.Dockerfile";
+  assert.ok(read(`${nativeAot}/Dockerfile`).includes("COPY apt-update.sh /tmp/update-apt.sh\n"));
+  assert.ok(read(recipe).includes(`COPY ${signedApt} /tmp/update-apt.sh\n`));
+  assert.deepEqual(read(`${recipe}.dockerignore`).trimEnd().split("\n"), [
+    "**", `!${signedApt}`, "!scripts/benchmark-evidence-git.sh", "!git-install.tar.gz",
+  ]);
+  const job = parse(read(".github/workflows/benchmark-evidence.yml")).jobs["evidence-tools"];
+  assert.ok(job.steps.some(step => step.run === `python3 scripts/benchmark-evidence-apt.test.py --helper ${signedApt}`));
+});
+
+test("Native AOT only installs after verifying all four signed sources and updating", { skip: process.platform !== "linux" }, t => {
+  const cwd = mkdtempSync(join(tmpdir(), "ci-aot-apt-mirror-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const dockerfile = readFileSync(new URL(`${nativeAot}/Dockerfile`, root), "utf8");
+  const command = dockerfile.replace(/\\\r?\n/g, "").match(/^RUN (sed -Ei .*apt-get.*update.*)$/m)?.[1];
+  assert.ok(command?.includes("sh /tmp/update-apt.sh"));
+  const fixtureCommand = command.replace("/etc/apt/sources.list.d/ubuntu.sources", '"$SOURCES"')
+    .replace("sh /tmp/update-apt.sh", "sh ./update-apt.sh")
+    .replace("rm -rf /var/lib/apt/lists/*", "true");
+  assert.doesNotMatch(fixtureCommand, /\/var\/lib\/apt|\/etc\/apt/);
+  copyFileSync(new URL(signedApt, root), join(cwd, "update-apt.sh"));
+  const sources = join(cwd, "ubuntu.sources"), calls = join(cwd, "calls");
+  writeFileSync(join(cwd, "apt-get"), `#!/bin/sh
+if test "$*" = '--print-uris update'; then
+  root=$(sed -n 's/^URIs: //p' "$SOURCES" | head -1)
+  for suite in $SUITES; do
+    printf "'%sdists/%s/InRelease' target 0\\n" "$root" "$suite"
+  done
+else
+  printf '%s\\n' "$*" >> "$CALLS"
+  case " $* " in
+    *" update "*) printf '%s' "$UPDATE_LOG" >&2; exit "$UPDATE_EXIT";;
+  esac
+fi
+`, { mode: 0o700 });
+  const suites = "resolute resolute-updates resolute-backports resolute-security";
+  const keyring = "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
+  // Real APT can suppress the size diagnostic once signature verification fails.
+  // Exercise the retry classifier when both diagnostics reach the same transcript.
+  const mixedFailure = [
+    "E: Failed to fetch https://fixture.invalid/Packages.gz  File has unexpected size (102 != 101). Mirror sync in progress?",
+    "W: OpenPGP signature verification failed: https://other.invalid fixture InRelease: NO_PUBKEY",
+    "E: Some index files failed to download. They have been ignored, or old ones used instead.",
+  ].join("\n") + "\n";
+  for (const [scheme, exposed, update, status, log = ""] of [
+    ["https", suites, 0, 1],
+    ["http", "resolute resolute-updates resolute-security", 0, 1],
+    ["http", `${suites} resolute-security`, 0, 1],
+    ["http", suites, 124, 124],
+    ["http", suites, 100, 100, mixedFailure],
+    ["http", suites, 0, 0],
+  ]) {
+    writeFileSync(sources, `URIs: ${scheme}://archive.ubuntu.com/ubuntu/\nSuites: ${suites}\n${keyring}`);
+    writeFileSync(calls, "");
+    const r = spawnSync("/bin/sh", ["-ec", fixtureCommand], {
+      cwd, env: { PATH: `${cwd}:/usr/bin:/bin`, SOURCES: sources, CALLS: calls, SUITES: exposed,
+        UPDATE_EXIT: String(update), UPDATE_LOG: log },
+      encoding: "utf8", timeout: 5000,
+    });
+    assert.ifError(r.error);
+    assert.equal(r.status, status, r.stderr);
+    assert.equal(readFileSync(calls, "utf8"), status === 1 ? "" :
+      "-o Acquire::Retries=5 update -qq --error-on=any\n" +
+      (status === 0 ? "install -y --no-install-recommends clang zlib1g-dev\n" : ""));
+    assert.ok(readFileSync(sources, "utf8").endsWith(keyring));
+  }
 });
 
 test("a substituted CI Git archive fails before extraction or another download", { skip: process.platform !== "linux" }, t => {
@@ -140,9 +217,7 @@ test("Benchmark Evidence uses a verified main Git install only on direct PRs, or
   assert.equal(downloadMain.with["digest-mismatch"], "warn");
   const build = steps.findIndex((entry) => entry.run?.includes("benchmark-evidence-tools.sh reuse"));
   const install = steps.findIndex((entry) => entry.run === "npm ci");
-  // Tool replay also reads the bench package's locked classic TypeScript archive.
-  const bench = steps.findIndex((entry) => entry.run === "npm --prefix bench ci");
-  assert.ok(install >= 0 && bench > install && bench < build);
+  assert.ok(install >= 0 && install < build);
   assert.equal(steps[build].env.MAIN_TOOL_SHA256, '${{ needs.evidence-tools.outputs.main-sha256 }}');
   assert.match(steps[build].run, /reuse-main .* "\$MAIN_TOOL_KEY" "\$MAIN_TOOL_SHA256"\n/);
   assert.match(steps[build].run, /if \[\[ "\$MAIN_DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse-main [^\n]+\nelif \[\[ "\$DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse [^\n]+\nelse\n[^\n]+\n[^\n]+ cold\nfi/);
@@ -174,8 +249,9 @@ test("Evidence image preparation never uses an unavailable main download or retr
 test("Benchmark Evidence binds the exact build inputs before letting Docker read the Git archive", { skip: process.platform !== "linux" }, t => {
   const root = new URL("../../", import.meta.url), cwd = mkdtempSync(join(tmpdir(), "ci-evidence-git-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const inputs = ["bench/workloads/test-tools.Dockerfile", "scripts/benchmark-evidence-git.sh",
-    "scripts/benchmark-evidence-tools.sh", "package-lock.json", ".dockerignore"];
+  const script = "scripts/benchmark-evidence-tools.sh";
+  const inputs = ["bench/workloads/test-tools.Dockerfile", "bench/workloads/test-tools.Dockerfile.dockerignore",
+    signedApt, "scripts/benchmark-evidence-git.sh", script, "package-lock.json"];
   for (const path of inputs) {
     const dest = join(cwd, path);
     mkdirSync(dirname(dest), { recursive: true });
@@ -185,18 +261,20 @@ test("Benchmark Evidence binds the exact build inputs before letting Docker read
   const workflowPath = ".github/workflows/benchmark-evidence.yml";
   mkdirSync(dirname(join(cwd, workflowPath)), { recursive: true });
   copyFileSync(new URL(workflowPath, root), join(cwd, workflowPath));
-  const script = inputs[2], artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
+  const artifact = join(cwd, "artifact"), archive = join(artifact, "git-install.tar.gz");
   const calls = join(cwd, "calls"), output = join(cwd, "output");
   const base = "mcr.microsoft.com/playwright@sha256:" + "a".repeat(64);
   const env = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, CALLS: calls, OUTPUT_ARCHIVE: archive,
-    GITHUB_SHA: "b".repeat(40), GITHUB_RUN_ID: "100", GITHUB_OUTPUT: output, BASE: base, PULL_STATUS: "0" };
+    GITHUB_SHA: "b".repeat(40), GITHUB_RUN_ID: "100", GITHUB_OUTPUT: output, BASE: base, PULL_STATUS: "0", RETRY_STATUS: "0" };
   writeFileSync(join(cwd, "docker"), `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> "$CALLS"
 case "$1" in
   image) printf '%s\\n' "$BASE" ;;
   buildx) printf 'stand-in archive' > "$OUTPUT_ARCHIVE" ;;
-  pull) exit "$PULL_STATUS" ;;
+  pull)
+    if [ "$(wc -l < "$CALLS")" -eq 1 ]; then exit "$PULL_STATUS"; fi
+    exit "$RETRY_STATUS" ;;
 esac
 `, { mode: 0o700 });
   mkdirSync(artifact);
@@ -222,10 +300,22 @@ esac
   const pin = call(["base"]);
   assert.equal(pin.status, 0, pin.stderr);
   assert.equal(pin.stdout.trim(), base);
-  const beforeFailedPull = readFileSync(calls, "utf8");
-  const failedPull = call(["export", artifact], { PULL_STATUS: "124" });
-  assert.equal(failedPull.status, 124, failedPull.stderr);
-  assert.equal(readFileSync(calls, "utf8").slice(beforeFailedPull.length).trim().split("\n").length, 1);
+  const version = JSON.parse(readFileSync(join(cwd, "package-lock.json"))).packages["node_modules/@playwright/test"].version;
+  const tag = `mcr.microsoft.com/playwright:v${version}-noble`;
+  for (const [args, image] of [[["export", artifact], tag], [["cold"], tag], [reuse, base]]) {
+    for (const [first, retry, expected] of [[124, 124, 124], [124, 0, 0], [124, 1, 1], [1, 0, 1], [137, 0, 137]]) {
+      writeFileSync(calls, "");
+      const result = call(args, { PULL_STATUS: String(first), RETRY_STATUS: String(retry) });
+      assert.equal(result.status, expected, result.stderr);
+      const commands = readFileSync(calls, "utf8").trimEnd().split("\n");
+      const pulls = Array(first === 124 ? 2 : 1).fill(`pull --platform linux/amd64 ${image}`);
+      if (expected !== 0) assert.deepEqual(commands, pulls);
+      else {
+        assert.deepEqual(commands.slice(0, -1), args[0] === "export" ? [...pulls, `image inspect --format {{index .RepoDigests 0}} ${tag}`] : pulls);
+        assert.match(commands.at(-1), /^buildx? /);
+      }
+    }
+  }
   const beforeReuseBase = readFileSync(calls, "utf8");
   const reusedBase = call(["export", artifact, base], { PULL_STATUS: "124" });
   assert.equal(reusedBase.status, 0, reusedBase.stderr);
@@ -275,7 +365,7 @@ esac
   refuseMain(["reuse-main", download, base.replace(/a$/, "b"), row.input_key, main[4]]);
   refuseMain(["reuse-main", download, base, "unknown", main[4]]);
   refuseMain(["reuse-main", download, base, row.input_key, "f".repeat(64)], badDigest);
-  for (const path of inputs.slice(0, 2).concat(inputs.slice(3))) {
+  for (const path of inputs.filter(path => path !== script)) {
     const original = readFileSync(join(cwd, path));
     writeFileSync(join(cwd, path), Buffer.concat([original, Buffer.from("\n")]));
     refuse(reuse);
@@ -317,47 +407,4 @@ test("Django qualification checks its Playwright install and resource cleanup wi
   const run = spawnSync(process.execPath, ["--experimental-vm-modules", "--test", suite], { encoding: "utf8", timeout: 30000 });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-});
-
-test("the harness's classic compiler loads only from the bench install, and its absence names the install", async (t) => {
-  const repo = fileURLToPath(new URL("../../", import.meta.url));
-  // Every harness importer goes through bench/typescript.mjs: a bare import beside only the
-  // root install would load 7.0.2, which has no classic API. Nested apps have their own
-  // packages; the validation test's sources are evaluated by the worker's pinned loader,
-  // and this test's own probe below shows the fallback.
-  const nested = spawnSync("git", ["-C", repo, "ls-files", "bench/**/package.json"], { encoding: "utf8" }).stdout.split("\n")
-    .filter((path) => path && path !== "bench/package.json").map((path) => dirname(path) + "/");
-  const grep = spawnSync("git", ["-C", repo, "grep", "-l", "-E", "(from |import\\(|require\\()[\"']typescript[\"']", "--", "bench"], { encoding: "utf8" });
-  assert.ok([0, 1].includes(grep.status));
-  assert.deepEqual(grep.stdout.split("\n").filter((path) => path && !nested.some((dir) => path.startsWith(dir))),
-    ["bench/workloads/cloud-validation.test.mjs", "bench/workloads/tooling.test.mjs"]);
-
-  const temp = mkdtempSync(join(tmpdir(), "bench-classic-compiler-")), links = [];
-  t.after(() => {
-    // Remove only our links, nonrecursively, so neither real install can be touched.
-    for (const link of links) { assert.ok(lstatSync(link).isSymbolicLink()); if (process.platform === "win32") rmdirSync(link); else unlinkSync(link); }
-    rmSync(temp, { recursive: true, force: true });
-  });
-  const link = (target, path) => { mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path, "junction"); links.push(path); };
-  const root7 = realpathSync(join(repo, "node_modules/typescript")), bench6 = realpathSync(join(repo, "bench/node_modules/typescript"));
-  // Each case is its own checkout layout with the root's 7.0.2 installed and the real entry point.
-  const layout = (name, benchCompiler) => {
-    const checkout = join(temp, name);
-    link(root7, join(checkout, "node_modules/typescript"));
-    if (benchCompiler) link(benchCompiler, join(checkout, "bench/node_modules/typescript"));
-    mkdirSync(join(checkout, "bench"), { recursive: true });
-    copyFileSync(join(repo, "bench/typescript.mjs"), join(checkout, "bench/typescript.mjs"));
-    return pathToFileURL(join(checkout, "bench/typescript.mjs")).href;
-  };
-  const absent = layout("absent");
-  // The control is real: from bench/, a bare import resolves the root's compiler.
-  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", 'import ts from "typescript"; console.log(ts.version, typeof ts.createSourceFile);'],
-    { cwd: join(temp, "absent/bench"), encoding: "utf8" });
-  assert.equal(probe.stdout.trim(), "7.0.2 undefined");
-  const install = /run npm --prefix bench ci/;
-  await assert.rejects(import(absent), install);
-  await assert.rejects(import(layout("root-compiler-at-bench-path", root7)), install);
-  const ts = (await import(layout("installed", bench6))).default;
-  assert.equal(ts.version, JSON.parse(readFileSync(join(repo, "bench/package-lock.json"), "utf8")).packages["node_modules/typescript"].version);
-  assert.equal(ts.createSourceFile("probe.js", "let x = 1;", ts.ScriptTarget.Latest).statements.length, 1);
 });

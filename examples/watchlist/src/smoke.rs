@@ -10,8 +10,11 @@
 //! controls named after the members their paths read, a nav whose entry is current at an older
 //! address of its page, one whose entry names an older address holding a raw NUL, and navs whose
 //! entries lead off the site.
+use std::sync::OnceLock;
+
 use corten::{
-    Error, LiveResponse,
+    Error, LiveResponse, NavTo,
+    feed::{Cursor, Feed, FeedResponse, Since},
     prelude::*,
     script::{Ref, script},
 };
@@ -34,10 +37,21 @@ pub mod url {
     #[route("/smoke/live/large", get = large)]
     pub struct LargeLive;
 
+    /// A subscription with no publisher, to observe browser disconnect while idle.
+    #[route("/smoke/feed/idle", get = idle_feed, rows = crate::market::Stock)]
+    pub struct IdleFeed;
+
+    #[route("/smoke/feed/idle/readers", get = idle_feed_readers)]
+    pub struct IdleFeedReaders;
+
     /// A handler given text and a JSON value that have an apostrophe, quotes, `&` and `<` in them,
     /// and elements with the text or a `bool` each gives its ref.
     #[route("/smoke/quoted", get = quoted)]
     pub struct Quoted;
+
+    /// Two elements with one data-on text and a JSON array argument, which the handler adds to.
+    #[route("/smoke/pushed", get = pushed)]
+    pub struct Pushed;
 
     /// A page for checking nested scope roots against elements inside and outside the component.
     #[route("/smoke/scope", get = scope_page)]
@@ -108,6 +122,11 @@ pub mod url {
     /// (`NavTo::also`, #2119), each of which this route serves as well.
     #[route("/smoke/nav/{name}", get = nav_page)]
     pub struct NavPage<'a> {
+        pub name: &'a str,
+    }
+
+    #[route("/smoke/nav-tie/{name}", get = nav_tie_page)]
+    pub struct NavTiePage<'a> {
         pub name: &'a str,
     }
 
@@ -214,6 +233,53 @@ fn team_nav(req: Req) -> HtmlResult {
     })
 }
 
+#[derive(Id)]
+struct NavTieCopiesId;
+
+#[derive(Id)]
+struct NavTieSeparateId;
+
+async fn nav_tie_page(req: Req, Params(_): Params<url::NavTiePage<'_>>) -> HtmlResult {
+    let settings = url::NavTiePage { name: "settings" };
+    let old = url::NavTiePage { name: "before" };
+    let legacy = url::NavTiePage { name: "legacy" };
+    let first = corten::Local::parse("/smoke/nav-tie/legacy?view=first").expect("a local path");
+    let ranked = || {
+        req.nav_of([
+            (NavTo::page(&settings).also(&legacy).also(&old), "Alias"),
+            (NavTo::page(&first), "First own"),
+            (NavTo::page(&legacy).also(&old), "Second own"),
+        ])
+    };
+    let copies = [ranked(), ranked()];
+    let other = req.nav_of([(NavTo::page(&legacy), "Separate"), (NavTo::page(&first), "Separate later")]);
+    let mut other = other.links();
+    let (separate, label) = other.next().expect("the separate nav's first entry");
+    let (later, later_label) = other.next().expect("the other entry");
+    let desktop: Vec<_> = copies[0].links().collect();
+    let mobile: Vec<_> = copies[1].links().collect();
+    let independent = req.nav(&legacy);
+    req.page(html! {
+        <Layout req={&req} title="Nav tie" viewer={None} head="">
+            <div id={NavTieCopiesId}>
+                for (links, label) in [(desktop, "Desktop"), (mobile, "Mobile")] {
+                    // Render the first two entries after the third, in a different container.
+                    <section aria-label={label}>
+                        <aside>for (link, item) in &links[2..] { <a {..link}>{**item}</a> }</aside>
+                        <nav>for (link, item) in &links[..2] { <a {..link}>{**item}</a> }</nav>
+                    </section>
+                }
+            </div>
+            <nav>
+                <a {..later}>{*later_label}</a>
+                <span id={NavTieSeparateId}><a {..separate}>{*label}</a></span>
+            </nav>
+            <a {..independent}>"Independent"</a>
+            <a href={old}>"Earlier page"</a>
+        </Layout>
+    })
+}
+
 /// The NUL nav: the section `/smoke/nul` and Here, which names `/smoke/nul/raw<NUL>x` as an older
 /// address and leaves it out, since engines ask for it at different addresses (Chromium and WebKit
 /// with `%00`, Firefox cut at the NUL, `/smoke/nul/raw`), and `/smoke/nul/esc%00x`, the address
@@ -292,11 +358,14 @@ async fn far_page(req: Req, Params(_): Params<url::FarPage<'_>>) -> HtmlResult {
 /// The components the smoke's pages draw.
 pub const COMPONENTS: &[corten::Component] = &[
     Quoted,
+    Pushed,
     ScopeProbe,
     StyledNote,
     ShipForm,
     Reader,
     FormNested,
+    ChoiceRow,
+    PickRow,
     PastForm,
     FormText,
     ScopedPage,
@@ -354,6 +423,26 @@ fn Quoted() -> impl Render {
             </ul>
         </div>
     }
+}
+
+/// Two elements with one `data-on` text and a JSON array argument, `[0]`: its handler adds to the
+/// array it is given, and each element keeps its own.
+#[component(js)]
+fn Pushed() -> impl Render {
+    html! {
+        <div>
+            <button type="button" data-push="first" on:click={js::push(target, [0])}>"push"</button>
+            <button type="button" data-push="second" on:click={js::push(target, [0])}>"push"</button>
+        </div>
+    }
+}
+
+async fn pushed(req: Req) -> HtmlResult {
+    req.page(html! {
+        <Layout req={&req} title="Pushed arguments" viewer={None} head="">
+            <Pushed />
+        </Layout>
+    })
 }
 
 async fn quoted(req: Req) -> HtmlResult {
@@ -674,11 +763,31 @@ struct TextFormId;
 
 /// A hole two elements into a form: its class reads the form's first child.
 #[component(view)]
-fn FormNested<'a>(label: &'a str) -> impl Render {
+fn FormNested<'a>(label: &'a str, selected: bool) -> impl Render {
     html! {
-        <form id={NestedFormId}>
+        <form id={NestedFormId} class={selected.then_some("danger")}>
             <p><span>{label}</span></p>
         </form>
+    }
+}
+
+#[component(view, css = StyledNote)]
+fn ChoiceRow(id: u32, selected: bool) -> impl Render {
+    html! {
+        <li key={id} class={selected.then_some(Note)}>
+            <span class={selected.then_some("danger")}>{id}</span>
+        </li>
+    }
+}
+
+/// A row whose selection lives on its element (`#[local]`): `fill` leaves it alone, so a new row
+/// shows the template's value and a row `replace` keeps holds on to its own.
+#[component(view)]
+fn PickRow<'a>(id: u32, label: &'a str, #[local] picked: bool) -> impl Render {
+    html! {
+        <li key={id} class={picked.then_some("danger")}>
+            <span>{label}</span>
+        </li>
     }
 }
 
@@ -699,14 +808,19 @@ fn FormText<'a>(text: &'a str) -> impl Render {
     html! { <form id={TextFormId}>{text}</form> }
 }
 
-/// The three views, and outside them a control joined to each form for every member a view's
+/// Views, and outside them a control joined to each form for every member a view's
 /// path reads: each is the form's member of that name.
 async fn views_page(req: Req) -> HtmlResult {
     req.page(html! {
         <Layout req={&req} title="Views" viewer={None} head="">
-            <FormNested label="Nested" />
+            <FormNested label="Nested" selected />
             <PastForm note="Past" />
             <FormText text="" />
+            <ul data-choices><ChoiceRow id={1} selected /></ul>
+            <template data-choice><ChoiceRow id={0} selected={false} /></template>
+            <ul data-picks><PickRow id={1} label="One" picked /></ul>
+            <template data-pick><PickRow id={0} label="" picked={false} /></template>
+            <input type="hidden" name="classList" value="kept" form={NestedFormId}>
             <input type="hidden" name="firstElementChild" value="kept" form={NestedFormId}>
             <input type="hidden" name="nextElementSibling" value="kept" form={NestedFormId}>
             <input type="hidden" name="textContent" value="kept" form={NestedFormId}>
@@ -720,6 +834,20 @@ async fn views_page(req: Req) -> HtmlResult {
     })
 }
 
+fn quiet_feed() -> &'static Feed<crate::market::Stock> {
+    static FEED: OnceLock<Feed<crate::market::Stock>> = OnceLock::new();
+    FEED.get_or_init(|| Feed::new([]))
+}
+
+async fn idle_feed() -> FeedResponse<crate::market::Stock> {
+    let feed = quiet_feed();
+    feed.live(Since(Some(Cursor::new(feed.generation(), 0))))
+}
+
+async fn idle_feed_readers() -> Json<usize> {
+    Json(quiet_feed().subscribers())
+}
+
 /// One large event and then nothing: the browser must show it without more of the stream coming.
 async fn large() -> LiveResponse {
     corten::live(stream::once(async { LargeList {}.to_html() }).chain(stream::pending()))
@@ -730,10 +858,33 @@ struct SharedRefPartId(u32);
 
 script!(mod shared_ref_scope = "shared_ref_scope.js");
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
+macro_rules! scope_button {
+    ($label:literal) => {
+        html! { <button type="button" on:click={shared_ref_scope::run(scope)}>{$label}</button> }
+    };
+}
+
+fn scope_button() -> impl Render {
+    scope_button!("Check function handler scope")
+}
+
 #[component(js)]
-fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
+fn SharedRefsPage<'a>(req: &'a Req, instance: u32, replaced: bool) -> impl Render {
     let out = refs();
     let part: Ref<el::HTMLParagraphElement> = refs();
+    let opaque = opaque_markup(html! {
+        <button type="button" on:click={shared_ref_scope::run(scope)}>"Check opaque handler scope"</button>
+    });
+    let factory = || scope_button!("Check closure handler scope");
+    let save = refs();
+    let detached = req.rendered(html! {
+        <button type="button" ref={save} disabled>"Owner save"</button>
+        <button type="button" on:click={js::mark_save(save, scope)}>"Check detached save"</button>
+    });
     html! {
         <section>
             <output ref={out}></output>
@@ -742,6 +893,12 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                    <button type="button" on:click={shared_ref_scope::run(scope)}>"Check inline handler scope"</button>
+                    {opaque}
+                    {scope_button!("Check macro handler scope")}
+                    {scope_button()}
+                    {detached}
+                    {factory()}
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
@@ -750,28 +907,37 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     }
 }
 
+#[component(root)]
+fn DocumentKey() -> impl Render {
+    html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
+}
+
 #[component]
 fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let boundary = refs();
+    let save = refs();
     html! {
         <div ref={boundary}>
+            <button type="button" ref={save} disabled>"Child save"</button>
             <input aria-label="Check shared handler scope" on:change={on_change}>
+            <DocumentKey />
             {children}
         </div>
     }
 }
 
-#[component]
+#[component(js = SharedRefsPage)]
 fn SharedRefPart(bundle: SharedRefsPageRefs, instance: u32, replaced: bool) -> impl Patch {
     let status = if replaced { "Replacement" } else { "Original" };
-    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()}>{status} " " {instance}</p> }
+    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()} on:click={js::mark(scope)}>{status} " " {instance}</p> }
 }
 
 fn shared_refs_document(req: &Req, replaced: Option<u32>) -> HtmlResult {
     req.page(html! {
         <Layout req={req} title="Shared patch refs" viewer={None} head="">
-            <SharedRefsPage instance={1} replaced={replaced == Some(1)} />
-            <SharedRefsPage instance={2} replaced={replaced == Some(2)} />
+            <a href={url::ReplaceSharedRefPart { instance: 1 }}>"Navigate with part"</a>
+            <SharedRefsPage req={req} instance={1} replaced={replaced == Some(1)} />
+            <SharedRefsPage req={req} instance={2} replaced={replaced == Some(2)} />
         </Layout>
     })
 }

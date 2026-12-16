@@ -9,6 +9,8 @@ if (target === "page" ? __ENV.LOCALE !== "rotating" : __ENV.LOCALE !== undefined
 const attempts = target === "page" ? locales.map((l) => new Counter("marketplace_locale_" + l.replace("-", "_"))) : [];
 const mode = __ENV.MODE;
 if (!["fixed", "closed"].includes(mode)) throw new Error("MODE must be fixed or closed");
+const acceptEncoding = __ENV.ACCEPT_ENCODING;
+if (!acceptEncoding) throw new Error("ACCEPT_ENCODING is required");
 export const options = {
   discardResponseBodies: true,
   summaryTrendStats: ["avg", "p(50)", "p(95)", "p(99)", "max"],
@@ -29,7 +31,7 @@ export default function () {
   const path = slot === null ? "/api/marketplace/item_" : `/marketplace/${locales[slot]}/item_`;
   if (slot !== null) attempts[slot].add(1);
   const response = http.get(`${__ENV.BASE}${path}${id}`, {
-    headers: { "Accept-Encoding": "identity", Accept: target === "json" ? "application/json" : "text/html" },
+    headers: { "Accept-Encoding": acceptEncoding, Accept: target === "json" ? "application/json" : "text/html" },
     redirects: 0, timeout: "10s", tags: { name: target === "json" ? "/api/marketplace/:id" : "/marketplace/:id" },
   });
   check(response, { "marketplace status 200": (r) => r.status === 200,

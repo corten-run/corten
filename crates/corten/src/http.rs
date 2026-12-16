@@ -71,6 +71,35 @@ pub(crate) fn list_items(header: &[u8]) -> impl Iterator<Item = std::ops::Range<
     })
 }
 
+/// Whether a message's `Transfer-Encoding` may name a coding other than `chunked`: one that
+/// changes its bytes in transit, which a content coding or a range must not be put under. Only
+/// bare `chunked`, which only frames the bytes, and an empty list item, which names nothing
+/// (RFC 9110 5.6.1), leave the bytes as they are; anything else, a line that does not parse
+/// included (a quote that never closes), counts as a coding. An answer without the header,
+/// nearly every one, pays the one lookup it paid before bare `chunked` was told apart.
+#[inline]
+pub(crate) fn transfer_coded(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::TRANSFER_ENCODING) && names_a_transfer_coding(headers)
+}
+
+#[cold]
+#[inline(never)]
+fn names_a_transfer_coding(headers: &HeaderMap) -> bool {
+    headers.get_all(header::TRANSFER_ENCODING).iter().any(|line| {
+        // Not `list_items`: it skips an item with an open quote, which would hide its coding.
+        let mut rest = line.as_bytes();
+        loop {
+            let Ok(comma) = unquoted_comma(rest) else { return true };
+            let coding = rest[..comma.unwrap_or(rest.len())].trim_ascii();
+            if !coding.is_empty() && !coding.eq_ignore_ascii_case(b"chunked") {
+                return true;
+            }
+            let Some(at) = comma else { return false };
+            rest = &rest[at + 1..];
+        }
+    })
+}
+
 /// The next separator, or the byte offset of a quote that never closes.
 fn unquoted_comma(item: &[u8]) -> std::result::Result<Option<usize>, usize> {
     let mut quote = None;

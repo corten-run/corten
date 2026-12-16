@@ -111,10 +111,12 @@ function render(changelog, fragments, version, date) {
     if (!number) throw new Error(`CHANGELOG.md has an unexpected release heading: ${heading[1]}`);
     if (versions.has(number)) throw new Error(`CHANGELOG.md already has a section for ${number}`);
     versions.add(number);
+    const section = changelog.slice(heading.index, (older[i + 1] ?? archive)?.index);
+    const content = section.replace(/(\r?\n)(?:[ \t]*\r?\n)*[ \t]*$/, "$1");
     return {
       version: number,
       name: archiveName(number),
-      content: changelog.slice(heading.index, (older[i + 1] ?? archive)?.index),
+      content: content.endsWith("\n") ? content : content + (heading[2] || eol),
     };
   });
   if (!fragments.length && !legacy.trim()) throw new Error("no unreleased changelog entries");

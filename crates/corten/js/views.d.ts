@@ -6,7 +6,7 @@
 //   import { Row } from "corten/views";
 //   new Row(el).label = "Lamp";
 //
-// The browser gets the classes from Corten (assets/{version}/views.js, mapped by the import map).
+// The browser gets the classes from Corten (assets/{version}/views.js, which Corten links each script that imports it to).
 declare module "corten/views" {
   /** What #[component(view)] generates for a component. */
   export interface KeylessViewClass<D, V> {

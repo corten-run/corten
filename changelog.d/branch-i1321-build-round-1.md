@@ -1,1 +1,0 @@
-- Standalone build benchmarks keep each round's declared build inputs with its rows and refuse to mix different inputs. Use a new round name when those inputs change; historical rounds are still readable. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)

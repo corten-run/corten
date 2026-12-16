@@ -1817,7 +1817,7 @@ mod tests {
     fn the_formats_scripts_get_are_the_ones_the_cases_check() {
         use crate::script::{__private::Ctx, ts, Arg};
         let locales: &[(&str, &__private::LocaleData)] = corten_macros::__all_locales!();
-        let ctx = Ctx { current: None, home: None };
+        let ctx = Ctx::UNSCOPED;
         let styles = [DateStyle::Short, DateStyle::Medium, DateStyle::Long, DateStyle::Full];
         let times = [TimeStyle::Short, TimeStyle::Medium];
         let mut specs = std::collections::BTreeMap::new();
@@ -2065,7 +2065,7 @@ mod tests {
 
     /// Callgrind in release at NEGOTIATION_REQUESTS=200 and 1200, difference / 1000:
     /// a request through the stages reading both Accept-Language and Accept-Encoding.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     #[ignore]
     fn what_negotiation_costs() {

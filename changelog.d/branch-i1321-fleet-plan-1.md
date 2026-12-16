@@ -1,1 +1,0 @@
-- Read-only benchmark group plans now point every group to the fleet runbook without implying a launch or qualification. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321)

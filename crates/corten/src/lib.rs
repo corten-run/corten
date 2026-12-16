@@ -51,11 +51,16 @@
 //! (handlers: behavior in the browser), [`style`] (component stylesheets and design tokens), [`route`] (typed links),
 //! [`i18n`] (typed messages), [`security`], [`assets`], [`pwa`], [`form`], [`seo`].
 //! Features: `json` (handler values, data screens), `feed` (live rows), `types` (TypeScript
-//! declarations from Rust types), `agent` (MCP tools), `compress`, `log` (a log subscriber in
-//! [`serve`]).
+//! declarations from Rust types), `agent` (MCP tools), `compress` (or `compress-rust`, the same
+//! without zstd, for a build with no C compiler), `log` (a log subscriber in [`serve`]).
 
 // So the code `html!` generates (`::corten::view::...`) also compiles inside this crate.
 extern crate self as corten;
+
+// Free templates have no declaration to check. Component expansions select
+// the lexical value without requiring the prelude or a named macro import.
+#[doc(hidden)]
+pub const __CORTEN_LOCAL_ROOT: bool = true;
 
 /// What Corten's derives name in the code they generate, so an app needs no dependency of its own
 /// for it: serde, whose `Deserialize` `#[derive(Fields)]` and `#[derive(UrlValue)]` implement. Not
@@ -63,6 +68,11 @@ extern crate self as corten;
 #[doc(hidden)]
 pub mod __private {
     pub use serde;
+
+    pub mod without_root {
+        pub use crate::*;
+        pub const __CORTEN_LOCAL_ROOT: bool = false;
+    }
 }
 
 /// What `#[derive(ToJson)]` and `#[derive(FromJson)]` wrap their JSON Schema impls in: kept with
@@ -504,7 +514,7 @@ mod body;
 pub mod cache;
 pub mod caller;
 mod client;
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 pub mod compress;
 mod deadline;
 pub mod extract;
@@ -534,6 +544,7 @@ pub mod security;
 pub mod seo;
 mod signal;
 mod sse;
+pub mod stage;
 pub mod style;
 mod task;
 pub mod testing;
@@ -564,7 +575,7 @@ pub use answer::{
 #[cfg(feature = "json")]
 pub use answer::{JsonError, JsonResponse, JsonResult};
 pub use api::Api;
-pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area};
+pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Server};
 pub use caller::{Caller, Challenge, Identify, Refused};
 pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// Form field names as constants: `#[derive(Fields)] struct AlertInput { email: String }`
@@ -575,7 +586,7 @@ pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// The derive also reads the form: it implements serde's `Deserialize` as serde's derive would
 /// from the same `#[serde(..)]`, so the names posted and the names read are one list and the
 /// struct derives nothing else for [`Form`]. With the `json` feature it is a
-/// [`FromJson`](json::FromJson) too, and with `types` it has its schema, so the same struct is
+/// [`FromJson`] too, and with `types` it has its schema, so the same struct is
 /// a JSON body or an agent tool's input, and `FromJson` beside it is a second impl (E0119). A
 /// generic struct is one wherever its `Deserialize` applies (`Offer<u32>`), read by serde_json
 /// rather than Corten's reader. One whose
@@ -757,6 +768,7 @@ pub use handler::FromRef;
 pub use html::escape;
 #[cfg(feature = "json")]
 pub use json::{FromJson, Json, ToJson};
+pub use kept::KeptAnswers;
 pub use layout::{later, Later, LayoutRead};
 pub use listener::Listener;
 pub use middleware::{Middleware, Next};
@@ -873,16 +885,6 @@ pub(crate) fn part_path() -> &'static str {
     &PART_URL
 }
 
-/// The import map's JSON: `corten`, `corten/events` (the app's typed events) when `events` is the
-/// URL of their module, `corten/views` (the app's view classes) when `views` is, and each of
-/// Corten's modules the app's scripts import (`corten/keys`, `corten/read`) at its URL in `own`.
-pub(crate) fn import_map(events: Option<&str>, views: Option<&str>, own: &[(&str, String)]) -> String {
-    let events = events.map(|url| format!(r#","corten/events":"{url}""#)).unwrap_or_default();
-    let views = views.map(|url| format!(r#","corten/views":"{url}""#)).unwrap_or_default();
-    let own: String = own.iter().map(|(specifier, url)| format!(r#","{specifier}":"{url}""#)).collect();
-    format!(r#"{{"imports":{{"corten":"{}"{events}{views}{own}}}}}"#, runtime_path())
-}
-
 /// Streams fragments to `<corten-live src="...">` as server-sent events. Each item is applied like a
 /// form patch: top-level elements replace the elements with the same `id`. In debug builds a
 /// fragment with a top-level element the browser would drop (no id, or text outside an element)
@@ -936,7 +938,7 @@ where
     let patches = shared.clone().watch(patches);
     // An event with no data is never dispatched, so `end` carries some.
     let end = futures_util::stream::once(async { Event::new().event("end").data("end") });
-    let res = unbuffered(sse::response(patches.chain(end).take_until(draining())));
+    let res = unbuffered(sse::response(patches.chain(end).take_until(signal::draining())));
     #[cfg(debug_assertions)]
     let res = {
         let mut res = res;
@@ -1110,6 +1112,7 @@ pub struct LiveSince(pub Option<String>);
 /// A feed's cursor ([`feed::Since`]), read by [`feed::Since::read`].
 #[cfg(feature = "feed")]
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
@@ -1118,6 +1121,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for corten_feed::Since 
 }
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
@@ -1133,14 +1137,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// Set when the process starts shutting down; open live streams end on it.
-static DRAINING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
-
-/// Resolves once [`shutdown_signal`] has fired.
-async fn draining() {
-    let _ = DRAINING.subscribe().wait_for(|draining| *draining).await;
-}
-
 /// The runtime's route, at [`runtime_path`], and its part module's, at [`part_path`], versioned
 /// and cached forever.
 pub(crate) fn runtime_routes() -> router::Table {
@@ -1154,7 +1150,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// A script Corten serves from memory, at a versioned URL.
 struct Served {
     source: &'static str,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     packed: std::sync::OnceLock<compress::Precompressed>,
 }
 
@@ -1165,14 +1161,14 @@ impl Served {
     const fn new(source: &'static str) -> Self {
         Served {
             source,
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             packed: std::sync::OnceLock::new(),
         }
     }
 
     fn respond(&self, headers: &HeaderMap) -> Response {
         let head = [(header::CONTENT_TYPE, HeaderValue::from_static(JS)), (header::CACHE_CONTROL, assets::IMMUTABLE)];
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         {
             let packed = self.packed.get_or_init(|| compress::Precompressed::new(self.source.as_bytes().into(), JS));
             let (body, coding) = packed.pick(headers);
@@ -1180,7 +1176,7 @@ impl Served {
             compress::encoded_headers(res.headers_mut(), JS, coding);
             res
         }
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         {
             let _ = headers;
             (head, self.source).into_response()
@@ -1324,7 +1320,7 @@ pub async fn shutdown_signal() {
     };
     select(std::pin::pin!(asked), select(std::pin::pin!(interrupt), std::pin::pin!(terminate))).await;
     tracing::info!("corten: shutting down");
-    DRAINING.send_replace(true);
+    signal::drain();
     #[cfg(feature = "feed")]
     corten_feed::drain();
 }
@@ -1430,7 +1426,7 @@ impl std::fmt::Display for Error {
 /// Any error passed on with `?`: a 500, the handler's own failure. A rejection Corten's extractor
 /// made, which a handler met as a value ([`extract::BodyRejection`], [`form::FormRejection`]: it
 /// took `Result<Json<T>, BodyRejection>` and ran the extractor itself), is still a 500, and still
-/// Corten's ([`Error::corten`]), so the error page in its place is never shared; wrapped by hand
+/// Corten's, so the error page in its place is never shared; wrapped by hand
 /// (`Error::new(rejection)`), it is the handler's. A `FormRejection` the handler made itself
 /// ([`form::FormRejection::new`]) is the handler's too; only an extractor makes a `BodyRejection`.
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {

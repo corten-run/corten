@@ -125,10 +125,9 @@
 //! One listener per event type on the document runs the handlers; nothing runs per element until
 //! an event reaches it.
 //!
-//! A component is scoped (one root element, marked `data-scope`) when it has refs, one of its
-//! handlers takes `scope`, or its script imports `keep` (state each instance keeps); in a part
-//! (`js = Owner`, below), the owner's handlers' `scope` is the owner's root and does not count. A
-//! variable that happens to be named `scope` does not count:
+//! Only `#[component(root)]`, a top-level `refs()` or a script that imports `keep`
+//! declares a root. A handler's `scope` uses one; it never adds one. An ordinary
+//! variable named `scope` is still just a variable:
 //!
 //! ```
 //! use corten::prelude::*;
@@ -138,7 +137,7 @@
 //! #     pub selected: bool,
 //! # }
 //!
-//! #[component(js)]
+//! #[component(js, root)]
 //! fn StockGrid() -> impl Render {
 //!     html! { <table><caption><button on:click={js::clear(scope)}>"Clear"</button></caption></table> }
 //! }
@@ -187,8 +186,42 @@
 //! assert!(html.contains(r#"<span data-scope="quantity"><input value="2" data-on='input:cart_line.enable(@save)'>"#), "{html}");
 //! ```
 //!
+//! A rooted component must render its root on every successful return. Put the
+//! condition inside the element, or conditionally render the whole component at its caller.
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Panel(show: bool) -> impl Render {
+//!     if !show { return; }
+//!     html! { <section></section> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Layout(show: bool) -> impl Document {
+//!     if !show { return; }
+//!     html! { <html><head><title>"Test"</title><Corten /></head><body><main></main></body></html> }
+//! }
+//! ```
+//!
+//! The document's own render closure cannot skip the root either:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Layout(show: bool) -> impl Document {
+//!     html! {
+//!         let true = show else { return; };
+//!         <html><head><title>"Test"</title><Corten /></head><body><main></main></body></html>
+//!     }
+//! }
+//! ```
+//!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
-//! ref, a handler that takes `scope`, or a script that keeps state); a part whose owner has none
+//! `root` declaration, a ref or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:
 //!
 //! ```
@@ -209,7 +242,7 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! use corten::prelude::*;
 //!
 //! #[component(js)]
@@ -221,6 +254,292 @@
 //! fn RemoveButton() -> impl Render {
 //!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
 //! }
+//! ```
+//!
+//! A typed helper preserves the argument's requirement. A local root
+//! cannot substitute for the script owner's missing root:
+//!
+//! ```compile_fail,E0277
+//! use corten::{component, html, Render, script::{Arg, el}};
+//! fn pass<A: Arg<el::HTMLElement>>(a: A) -> A { a }
+//! #[component(js)]
+//! fn CartLine() -> impl Render { html! { <article></article> } }
+//! #[component(js = CartLine, root)]
+//! fn Part() -> impl Render {
+//!     html! { <button on:click={js::remove(pass(scope))}></button> }
+//! }
+//! ```
+//!
+//! The same check applies to a document handler:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! Passing the handler through a macro after a `:` still requires the owner's root:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//!
+//! macro_rules! control {
+//!     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:document:keydown={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:corten-x={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:my-event={js::remove(scope)})
+//! }
+//! ```
+//!
+//! A nested component declares its own root; its call makes no demand on the outer script:
+//!
+//! ```
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled {
+//! #     pub id: String,
+//! #     pub selected: bool,
+//! # }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Stock /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Stock() -> impl Render {
+//!     #[component(js)]
+//!     fn StockGrid() -> impl Render {
+//!         let grid = refs();
+//!         html! { <div ref={grid} on:x-y={js::clear(scope)}></div> }
+//!     }
+//!     html! { <StockGrid /> }
+//! }
+//! # fn main() {
+//! # let html = CartLine {}.to_html();
+//! # assert!(html.starts_with(r#"<li><div data-scope="stock-grid""#), "{html}");
+//! # }
+//! ```
+//!
+//! A shared handler needs a root **here**, even in a nested definition, through a
+//! macro and under another name for `html!`:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! use corten::html as markup;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! macro_rules! button {
+//!     () => { markup! { <button on:click={shared::remove(scope)}></button> } };
+//! }
+//! #[component(root)]
+//! fn Outer() -> impl Render {
+//!     #[component]
+//!     fn Inner() -> impl Render {
+//!         let child = button!();
+//!         html! { <div>{child}</div> }
+//!     }
+//!     html! { <section><Inner /></section> }
+//! }
+//! ```
+//!
+//! A component body cannot rebind `corten`. Use `::corten::...` or rename the import:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     use ::corten; // error: a component body cannot rebind `corten`
+//!     corten::html! { <button on:click={shared::remove(scope)}></button> }
+//! }
+//! ```
+//!
+//! The same applies to grouped imports and aliases in nested blocks:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     { use ::corten::{{self}, Render}; }
+//!     ::corten::html! { <button></button> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     { use std::{fmt, io as corten}; }
+//!     ::corten::html! { <button></button> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     extern crate core as corten;
+//!     "Panel"
+//! }
+//! ```
+//!
+//! A module or type with that name would redirect the same path:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     mod corten {}
+//!     "Panel"
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     struct corten;
+//!     "Panel"
+//! }
+//! ```
+//!
+//! Absolute paths, renamed imports and value names do not hide the component's declaration:
+//!
+//! ```
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     use ::corten::{self as framework, html as markup};
+//!     fn corten() -> &'static str { "Save" }
+//!     let corten = corten();
+//!     let label = markup! { <span>{corten}</span> };
+//!     let button = framework::html! { <button>{label}</button> };
+//!     ::corten::html! { <section>{button}</section> }
+//! }
+//! assert_eq!(Panel {}.to_html(), "<section><button><span>Save</span></button></section>");
+//! ```
+//!
+//! Both alternatives of a function pointer must accept the argument. The owner's
+//! root suffices for its own handler, not for the shared one. Add `root` to `Part`:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! # struct Options;
+//! corten::script::script!(mod shared = "script/shared.js");
+//! #[component(js, root)]
+//! fn CartLine() -> impl Render { html! { <li></li> } }
+//! #[component(js = CartLine)]
+//! fn Part(own: bool) -> impl Render {
+//!     let run: fn(_) -> _ = if own { js::remove } else { shared::run };
+//!     html! { <button on:click={run(scope)}></button> }
+//! }
+//! # fn main() {}
+//! ```
+//!
+//! The owner stays marked even when its own button is absent. The replacement
+//! addresses that owner by name across a nested root, with or without the button:
+//!
+//! ```
+//! use corten::{prelude::*, Mode};
+//! #[derive(Id)] struct ActionId;
+//! #[component(root)]
+//! fn Pane(children: impl Render) -> impl Render {
+//!     html! { <section>{children}</section> }
+//! }
+//! #[component(js, root)]
+//! fn CartLine(show: bool) -> impl Render {
+//!     html! {
+//!         <article>
+//!             if show { <button on:click={js::remove(scope)}></button> }
+//!             <Pane><button id={ActionId}></button></Pane>
+//!         </article>
+//!     }
+//! }
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Patch {
+//!     html! { <button id={ActionId} on:click={(js::remove)(scope)}></button> }
+//! }
+//! # #[corten::routes] mod url { #[route("/", get=home, post=replace)] pub struct Home; }
+//! # async fn home(req: Req) -> HtmlResult {
+//! #     req.page(html! { <html><head><title>"Order"</title><Corten /></head>
+//! #         <body><main><CartLine show={false} /></main></body></html> })
+//! # }
+//! # async fn replace(req: Req) -> HtmlResult {
+//! #     req.patch_or(RemoveButton {}, || async { req.redirect(&url::Home) }).await
+//! # }
+//! # fn main() { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+//! for show in [false, true] {
+//!     let line = CartLine { show }.to_html();
+//!     assert!(line.starts_with(r#"<article data-scope="cart-line">"#));
+//!     assert_eq!(line.contains("cart_line.remove($c)"), show);
+//! }
+//! # let app = App::new(url::router()).components(&[CartLine]).test();
+//! # let first = app.get(&url::Home).await;
+//! # assert_eq!(first.status(), 200);
+//! # assert!(first.text().contains(&CartLine { show: false }.to_html()));
+//! # let patch = app.post(&url::Home).mode(Mode::Action).await;
+//! # assert_eq!(patch.status(), 200);
+//! # assert!(patch.text().contains("cart_line.remove($c/cart-line)"));
+//! # }); }
+//! ```
+//!
+//! A declaration needs one local element, not two siblings or a child component:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Pair() -> impl Render { html! { <div></div><div></div> } }
 //! ```
 //!
 //! The owner has a script, or `js = Owner` does not compile:
@@ -1593,7 +1912,7 @@ pub struct Field {
 }
 
 /// What `#[component(view)]` generates: a class whose properties are the component's holes (a
-/// parameter that is the whole text of an element, or an attribute's whole value), read from and
+/// parameter that is the whole text of an element, a whole attribute or a class switch), read from and
 /// written to the page. Scripts import it from `corten/views`.
 ///
 /// ```
@@ -1619,6 +1938,61 @@ pub struct Field {
 /// // `key={id}` keys the rows.
 /// assert!(view.js.contains(r#"static key(el) { return el.getAttribute("data-key") ?? ""; }"#));
 /// # }
+/// ```
+///
+/// A boolean switches one class. Use the component's own constant, or a fixed outside name
+/// (`class={hot.then_some("danger")}`). Handlers write the boolean, not the class name.
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: bool) -> impl Render {
+///     html! { <ul class={hot.then_some(Hot)}></ul> }
+/// }
+///
+/// # fn main() {
+/// assert_eq!(BadgeList { hot: true }.to_html(), r#"<ul class="badge-list__hot"></ul>"#);
+/// assert_eq!(BadgeList { hot: false }.to_html(), "<ul></ul>");
+/// let view = BadgeList.view.unwrap();
+/// assert!(view.js.contains(r#"this.el.classList.contains("badge-list__hot")"#));
+/// assert!(view.ts.contains("hot: boolean;"));
+/// # }
+/// ```
+///
+/// A name in the component's sheet is not an outside class, even inside `then_some`:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: bool, count: u32) -> impl Render {
+///     html! { <span class={hot.then_some("hot")}>{count}</span> }
+/// }
+/// ```
+///
+/// An arbitrary class name is not a hole:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(name: &'a str) -> impl Render {
+///     html! { <tr class={name}></tr> }
+/// }
+/// ```
+///
+/// Nor is a switch to a name read at run time (`on.then_some(name)`): the server renders it, but
+/// a script could not tell which class it switches, so `on` is no property. The switch is a
+/// `bool`:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: u32, count: u32) -> impl Render {
+///     html! { <ul class={hot.then_some(Hot)}><li>{count}</li></ul> }
+/// }
 /// ```
 ///
 /// A hole on a `<form>` is read and written through Element's own members, since a form's
@@ -1760,6 +2134,87 @@ pub struct Field {
 /// # }
 /// ```
 ///
+/// A property that is screen state rather than the row's data (which row is selected) is marked
+/// `#[local]`: it lives on the row's element. The server still renders it from the prop and the
+/// view keeps its getter and setter, but `fill` does not write it and the data type refuses it
+/// (`selected?: never`), so data that carries it does not compile rather than lose it. A row that
+/// `push` or `replace` makes is a clone of the template and shows the template's value; a row
+/// already on the page that `replace` keeps keeps its own.
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// pub fn Row<'a>(id: u32, label: &'a str, #[local] selected: bool) -> impl Render {
+///     html! {
+///         <tr key={id} class={selected.then_some("danger")}>
+///             <td>{id}</td>
+///             <td>{label}</td>
+///         </tr>
+///     }
+/// }
+///
+/// # fn main() {
+/// assert_eq!(Row { id: 1, label: "a", selected: true }.to_html(), r#"<tr data-key="1" class="danger"><td>1</td><td>a</td></tr>"#);
+/// let view = Row.view.unwrap();
+/// assert!(view.js.contains("set selected(v) {"), "{}", view.js);
+/// assert!(!view.js.contains("data.selected"), "fill leaves it alone: {}", view.js);
+/// let data = "{ id: number; label: string; selected?: never }";
+/// assert!(view.ts.contains(&format!("static fill(el: Element, data: {data}): void;")), "{}", view.ts);
+/// assert!(view.ts.contains(&format!("static keyOf(data: {data}): string;")), "{}", view.ts);
+/// assert!(view.ts.contains("    selected: boolean;\n"), "{}", view.ts);
+/// # }
+/// ```
+///
+/// `#[local]` marks a property: a parameter that is no hole is refused, as is the key, which a new
+/// row's data gives it, the attribute on a component that is not a view, the attribute written
+/// twice, and arguments to it.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(id: u32, #[local] label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td><td>"Label: "{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(#[local] id: u32, label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Row(#[local] selected: bool) -> impl Render {
+///     html! { <tr data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local] #[local] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local(page)] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
+/// }
+/// ```
+///
 /// `corten/views` exports one class of a name, so two views of one name in different modules of
 /// one crate fail to compile, rather than the app when it starts. `cargo check` reports it too:
 /// E0428 at both views, naming `corten__two_views_are__Row`. In two crates, the program fails to
@@ -1825,9 +2280,8 @@ pub fn views_module(components: &[Component]) -> Result<Option<String>, String> 
 /// runtime (a `corten:module` event on `document`), so the page can load it with a module script
 /// and the runtime finds it without an `import()`. The runtime exports nothing for this: it takes
 /// the event only from the module the page's own script tag for that name loaded, once, while the
-/// page loads. The
-/// bench uses it for the same reason.
-#[doc(hidden)]
+/// page loads. Those lines import the runtime as `corten`, so a page that serves the result
+/// itself passes it through [`link`] as Corten does.
 pub fn served(name: &str, source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 200 + 2 * name.len());
     out.push_str(source);
@@ -1841,6 +2295,213 @@ pub fn served(name: &str, source: &str) -> String {
     out.push_str(name);
     out.push_str("\", url: import.meta.url, exports: __corten_self } }));\n");
     out
+}
+
+/// `source`, a JavaScript module, with each import of one of Corten's modules pointing at the URL
+/// `url` gives for its name, so the page needs no import map (an inline script, which a strict
+/// `script-src 'self'` refuses). Corten links every script it serves at startup: `corten` becomes
+/// the runtime's URL, `corten/views` the views module's. A page served some other way (a static
+/// build) links its own scripts with the URLs it serves them at:
+///
+/// ```
+/// let linked = corten::script::link(
+///     "import { keep } from \"corten\";\nimport { Row, rows } from 'corten/views';\n",
+///     |name| match name {
+///         "corten" => Some("./corten.js".into()),
+///         "corten/views" => Some("./views.js".into()),
+///         _ => None,
+///     },
+/// );
+/// assert_eq!(linked, "import { keep } from \"./corten.js\";\nimport { Row, rows } from './views.js';\n");
+/// ```
+///
+/// An import is the string after `from` or `import` (`import "corten"`, `export { a } from
+/// "corten"`, `import("corten")` with a literal), read the way the browser does: a name in a comment,
+/// another string, a template literal or a regular expression is none. Only `corten` and the names
+/// under it are asked about, and a name `url` gives no URL for is left as written.
+///
+/// It reads tokens, not the grammar, so three forms are misread, and an import after one may be
+/// left as written or a string that is no import linked: a regular expression after `)` (`if (x)
+/// /"/.test(s)` reads as a division, so its quote opens a string), a string continued over a CRLF
+/// line break (a `\` before `\r\n` leaves the string ended at the line feed), and a `}` in a
+/// regular expression inside a template's `${..}` (it ends the expression). `App` warns at startup
+/// about a served module that still names one of Corten's modules in a string after linking.
+pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut last = Token::Start;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match b {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = bytes[i..].iter().position(|&c| c == b'\n').map_or(bytes.len(), |at| i + at);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = source[i + 2..].find("*/").map_or(bytes.len(), |at| i + 2 + at + 2);
+            }
+            b'"' | b'\'' | b'`' => {
+                let end = if b == b'`' { template_end(bytes, i) } else { string_end(bytes, i) };
+                let closed = end > i + 1 && bytes[end - 1] == b;
+                // A template literal names a module only in `import(..)`, and only without `${..}`.
+                let named = match b {
+                    b'`' => last == Token::ImportCall && !source[i..end].contains("${"),
+                    _ => matches!(last, Token::From | Token::Import | Token::ImportCall),
+                };
+                if closed && named {
+                    let name = &source[i + 1..end - 1];
+                    let ours = name == "corten" || name.starts_with("corten/");
+                    if let Some(to) = ours.then(|| url(name)).flatten() {
+                        out.push_str(&source[copied..i + 1]);
+                        out.push_str(&to);
+                        copied = end - 1;
+                    }
+                }
+                last = Token::Value;
+                i = end;
+            }
+            b'/' if last.starts_expression() => {
+                i = regex_end(bytes, i);
+                last = Token::Value;
+            }
+            b'(' => {
+                last = if last == Token::Import { Token::ImportCall } else { Token::Punct };
+                i += 1;
+            }
+            b')' | b']' => {
+                last = Token::Value;
+                i += 1;
+            }
+            _ if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80)
+                {
+                    i += 1;
+                }
+                // `a.import(..)` and `a.from` are properties, not the keywords.
+                let property = source[..start].trim_end().ends_with('.') && !source[..start].trim_end().ends_with("...");
+                last = match &source[start..i] {
+                    _ if property => Token::Value,
+                    "from" => Token::From,
+                    "import" => Token::Import,
+                    "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
+                    | "else" | "yield" | "await" => Token::Punct,
+                    _ => Token::Value,
+                };
+            }
+            _ if b.is_ascii_whitespace() => i += 1,
+            _ => {
+                last = Token::Punct;
+                i += 1;
+            }
+        }
+    }
+    if copied == 0 {
+        return source.to_string();
+    }
+    out.push_str(&source[copied..]);
+    out
+}
+
+/// What came before, for [`link`]: what a `/` starts, and whether a string is an import's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Start,
+    /// An operator, punctuation or a keyword an expression follows: a `/` starts a regular expression.
+    Punct,
+    /// A name, number, literal or closing bracket: a `/` divides.
+    Value,
+    From,
+    Import,
+    /// `import(`: a literal next is the name of a dynamic import.
+    ImportCall,
+}
+
+impl Token {
+    fn starts_expression(self) -> bool {
+        !matches!(self, Token::Value)
+    }
+}
+
+/// Just past the string literal that starts at `at`, or at the line feed that ends one left open.
+fn string_end(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the template literal that starts at `at`, its `${..}` expressions included.
+fn template_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return i + 1,
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                let mut depth = 0usize;
+                i += 2;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'"' | b'\'' => i = string_end(bytes, i),
+                        b'`' => i = template_end(bytes, i),
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' if depth == 0 => {
+                            i += 1;
+                            break;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the regular expression literal (and its flags) that starts at `at`.
+fn regex_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    let mut class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            b'[' => {
+                class = true;
+                i += 1;
+            }
+            b']' => {
+                class = false;
+                i += 1;
+            }
+            b'/' if !class => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return i;
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 /// A Rust type that is a DOM event: [`event`] implements it.
@@ -2390,7 +3051,7 @@ macro_rules! ref_values {
             type Kind = $kind;
             #[inline]
             fn write_value(&self, out: &mut String) {
-                Arg::<$kind>::write_arg(self, &__private::Ctx { current: None, home: None }, out)
+                Arg::<$kind>::write_arg(self, &__private::Ctx::UNSCOPED, out)
             }
         }
     )*};
@@ -2499,6 +3160,10 @@ mod refused {
     /// Implemented by nothing, so [`super::Refused`] is not either.
     pub trait Sealed {}
 }
+
+/// A custom [`Arg`] for an element or `unknown` that does not address a component root.
+/// This lets a shared handler or a script with no root take it in place of `scope`.
+pub trait NonScope {}
 
 /// DOM element interfaces, named as in TypeScript's lib.dom.
 #[allow(clippy::upper_case_acronyms)]
@@ -2949,9 +3614,20 @@ const fn less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 
+// Every deferred view captures its construction owner. Read that pointer
+// alone, not a copy of the whole frame, so an immediate draw can fold it away.
+struct Scopes {
+    /// The nearest root in the output, for refs and handler qualification.
+    rendering: Cell<__private::Owner>,
+    into: Cell<usize>,
+    /// The owner of the view building markup, which may differ from the nearest root.
+    building: Cell<__private::Owner>,
+}
+
 thread_local! {
-    /// The component whose markup is rendering (one with refs), for refs and handlers.
-    static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static SCOPES: Scopes = const {
+        Scopes { rendering: Cell::new(&None), into: Cell::new(0), building: Cell::new(&None) }
+    };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3149,7 +3825,7 @@ pub(crate) const READ_MODULE: &str = "corten-read";
 pub(crate) const READ_JS: &str = include_str!("../js/dist/read.js");
 
 /// Corten's modules a script imports by name, each served with the app's scripts only when a
-/// listed script imports it (the import map names it then), and preloaded with each script that
+/// listed script imports it (its scripts are linked to it then), and preloaded with each script that
 /// does: (the name scripts import, the module it is served as, its source, what it is called in
 /// an error). `corten-macros` writes the module's name into such a script's imports.
 pub(crate) const IMPORTED: &[(&str, &str, &str, &str)] =
@@ -3199,8 +3875,13 @@ pub mod __private {
 
     /// Where an argument is written: the component rendering and the one that made the handler.
     pub struct Ctx {
-        pub current: Option<&'static str>,
-        pub home: Option<&'static str>,
+        current: Option<&'static str>,
+        home: Option<&'static str>,
+        declared_home: bool,
+    }
+
+    impl Ctx {
+        pub(crate) const UNSCOPED: Self = Self { current: None, home: None, declared_home: false };
     }
 
     /// An argument, written with the parameter type it was checked against.
@@ -3310,6 +3991,8 @@ pub mod __private {
         module: &'static str,
         name: &'static str,
         home: Option<&'static str>,
+        /// The component script declares its owner, even when called in markup built elsewhere.
+        declared_home: bool,
         /// Its script imports `keep`, so the runtime needs its home.
         keeps: bool,
         /// A shared module's own component, marked rendered for the dev check (debug builds).
@@ -3324,11 +4007,12 @@ pub mod __private {
             module: &'static str,
             name: &'static str,
             home: Option<&'static str>,
+            declared_home: bool,
             keeps: bool,
             owner: Option<&'static Component>,
             args: A,
         ) -> Self {
-            Call { module, name, home, keeps, owner, args }
+            Call { module, name, home, declared_home, keeps, owner, args }
         }
     }
 
@@ -3336,7 +4020,47 @@ pub mod __private {
     /// belong to it.
     #[inline]
     pub fn current_scope() -> Option<&'static str> {
-        SCOPE.with(Cell::get)
+        SCOPES.with(|s| *s.rendering.get())
+    }
+
+    // Materializing a nested view (including Req::rendered) opens a different
+    // destination. The active component still owns the call, not that buffer.
+    #[inline]
+    fn nearest(out: &String) -> Option<&'static str> {
+        SCOPES.with(|s| if s.into.get() == buffer(out) { *s.rendering.get() } else { None })
+    }
+
+    /// The macro supplies a promoted constant. A snapshot, including the absence of an
+    /// owner, takes one non-null pointer rather than a full string slice.
+    pub type Owner = &'static Option<&'static str>;
+
+    #[inline]
+    pub fn markup_scope() -> Owner {
+        SCOPES.with(|s| s.building.get())
+    }
+
+    /// Restore only the construction context. Refs and relative handler addresses still
+    /// resolve against the nearest root in the output.
+    #[inline]
+    pub(crate) fn with_markup_scope<T>(owner: Owner, draw: impl FnOnce() -> T) -> T {
+        struct Restore(Owner);
+        impl Drop for Restore {
+            #[inline]
+            fn drop(&mut self) {
+                SCOPES.with(|s| s.building.set(self.0));
+            }
+        }
+        // When a component builds and renders a view together, inlining can prove
+        // the owner is already installed. Equal names at distinct addresses just
+        // take the guarded path. Keep one call site for the renderer either way.
+        let previous = markup_scope();
+        let _restore = if std::ptr::eq(owner, previous) {
+            None
+        } else {
+            SCOPES.with(|s| s.building.set(owner));
+            Some(Restore(previous))
+        };
+        draw()
     }
 
     impl<A: Args> Bind for Call<A> {
@@ -3350,8 +4074,8 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = SCOPE.with(Cell::get);
-            self.args.write_args(&Ctx { current, home: self.home }, out);
+            let current = nearest(out);
+            self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
             // whose state `keep` gives it (the element's nearest root is the child's). Only a
@@ -3367,39 +4091,45 @@ pub mod __private {
 
     /// Marks the component whose markup renders while `f` runs.
     #[inline]
-    pub fn scoped<T>(scope: &'static str, f: impl FnOnce() -> T) -> T {
+    pub fn scoped<T>(scope: Owner, f: impl FnOnce() -> T) -> T {
         scoped_at(scope, None, f)
     }
 
     /// [`scoped`] for a component's render into `out`, which `f` is given: debug builds count the
     /// keys of its refs' elements written into `out`, not those of a view its markup renders into a
-    /// string of its own (`html! { .. }.to_html()` in an attribute). In a release build it is
-    /// [`scoped`].
+    /// string of its own (`html! { .. }.to_html()` in an attribute). The same buffer
+    /// identity decides whether a handler can use a relative address in all builds.
     #[inline]
-    pub fn scoped_into<T>(scope: &'static str, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
+    pub fn scoped_into<T>(scope: Owner, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
         let into = buffer(out);
         scoped_at(scope, Some(into), || f(out))
     }
 
-    /// The string `out` by its address, which debug builds compare and release builds ignore.
+    /// The string `out` by its address, stable during the exclusive borrow.
     #[inline]
     fn buffer(out: &String) -> usize {
         std::ptr::from_ref(out) as usize
     }
 
     #[inline]
-    fn scoped_at<T>(scope: &'static str, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
-        struct Restore(Option<&'static str>);
+    fn scoped_at<T>(scope: Owner, into: Option<usize>, f: impl FnOnce() -> T) -> T {
+        struct Restore(Owner, usize, Owner);
         impl Drop for Restore {
+            #[inline]
             fn drop(&mut self) {
-                SCOPE.with(|s| s.set(self.0));
+                SCOPES.with(|s| {
+                    s.rendering.set(self.0);
+                    s.into.set(self.1);
+                    s.building.set(self.2);
+                });
                 #[cfg(debug_assertions)]
                 keys::leave();
             }
         }
         #[cfg(debug_assertions)]
-        keys::enter(scope, _into);
-        let _restore = Restore(SCOPE.with(|s| s.replace(Some(scope))));
+        keys::enter(scope.expect("a component scope has a name"), into);
+        let _restore = SCOPES
+            .with(|s| Restore(s.rendering.replace(scope), s.into.replace(into.unwrap_or_default()), s.building.replace(scope)));
         f()
     }
 
@@ -3425,7 +4155,9 @@ pub mod __private {
 
     /// A ref of another component's markup is written with its component: `offer-list/rows`.
     fn qualified(out: &mut String, owner: &'static str, current: Option<&'static str>) {
-        if current != Some(owner) {
+        // A local ref and its root usually share a string literal. Equal names
+        // need not share storage, so pointer equality is only a shortcut.
+        if !current.is_some_and(|name| std::ptr::eq(name, owner) || name == owner) {
             out.push_str(owner);
             out.push('/');
         }
@@ -3447,7 +4179,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { SCOPE.with(Cell::get) });
+        qualified(out, r.scope, if EXPORTED { None } else { nearest(out) });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);
@@ -3576,6 +4308,9 @@ pub mod __private {
     }
     /// ` data-on='click:m.f(..) input:m.g(..)'`, or nothing when no handler is there. Single-quoted,
     /// so the JSON in its arguments keeps its quotes as they are (`docs/design.md#choice-data-on-single-quoted`).
+    // At the call site the slice length and usually the handler are known.
+    // In particular a single binding needs neither a loop nor a virtual present() call.
+    #[inline(always)]
     pub fn data_on(out: &mut String, binds: &[(&str, &dyn Bind)]) {
         let mut first = true;
         for (event, bind) in binds {
@@ -3618,9 +4353,38 @@ pub mod __private {
     /// `signal`: aborts when the element with the `on:` leaves the page.
     #[derive(Clone, Copy)]
     pub struct SignalKw;
-    /// `scope`: the root element of the component that made the handler.
+
+    // Capture before deferring the view. LOCAL is the supplying component's
+    // declaration, not a guess from the owner's name or the current output.
     #[derive(Clone, Copy)]
-    pub struct ScopeKw;
+    pub struct ScopeKw<const LOCAL: bool>(Option<&'static str>);
+
+    impl<const LOCAL: bool> ScopeKw<LOCAL> {
+        #[inline]
+        pub fn capture() -> Self {
+            Self(*markup_scope())
+        }
+    }
+    pub enum Shared {}
+    pub enum Rootless {}
+
+    // Only a parameter that accepts scope needs this extra proof. Keep Arg
+    // itself open to user implementations and to type-preserving helpers.
+    #[diagnostic::on_unimplemented(
+        message = "this handler cannot supply the required scope",
+        note = "scope requires #[component(root)] on the script owner or, for a shared handler, on the supplying component"
+    )]
+    pub trait Accepted<Site> {}
+    impl<A: super::NonScope, Site> Accepted<Site> for A {}
+    impl Accepted<Shared> for ScopeKw<true> {}
+
+    #[cfg(feature = "json")]
+    impl<T: crate::json::ToJson> super::NonScope for T {}
+    impl<T, V, W, K, const EXPORTED: bool> super::NonScope for Ref<T, V, W, K, EXPORTED> {}
+    impl<T> super::NonScope for Closest<T> {}
+    impl<T> super::NonScope for TargetKw<T> {}
+    impl<E> super::NonScope for EventKw<E> {}
+    impl super::NonScope for SignalKw {}
 
     /// What a parameter type gets for a ref of an `T` that holds `V`, whose elements give values
     /// of kind `W` and have keys or not (`K`): the first element (`@`), every one (`*`), every one
@@ -3693,10 +4457,11 @@ pub mod __private {
             out.push_str("$t");
         }
     }
-    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
+    impl<P: OneParam<el::HTMLElement>, const LOCAL: bool> Arg<P> for ScopeKw<LOCAL> {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
-            if let Some(home) = ctx.home {
+            let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
+            if let Some(home) = home {
                 if ctx.current != Some(home) {
                     out.push('/');
                     out.push_str(home);

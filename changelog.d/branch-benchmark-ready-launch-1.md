@@ -1,1 +1,0 @@
-- The [independent benchmark launch](https://github.com/corten-run/corten/blob/main/bench/workloads/CLOUD.md#independent-group-continuation) rebuilds the approved plan once under the attempt lock, with the same exact approval and placement checks.

@@ -5,6 +5,8 @@
 //! whole document its handler made for a `GET` that tells nothing about who is asking, and for
 //! that lifetime (`s-maxage` where the answer has one, else `max-age`, RFC 9111 section 4.2.1)
 //! gives it to the next such request in the handler's place, with an `Age`.
+//! A HEAD dispatched to the GET handler may read that entry, but on a miss it neither keeps
+//! the answer nor records demand for the URL.
 //!
 //! While the store has room every such answer is kept. Once it is full, keeping an answer may
 //! drop another page, so an answer is kept then only when its URL was asked for before, as far
@@ -85,9 +87,9 @@
 //! the app's middleware (another site's, one for another host) is not counted.
 //! A write that went through also drops what is kept at the place on this site its
 //! answer names (`Location`, `Content-Location`; RFC 9111 section 4.4). A page whose handler
-//! was reading while a write went through is not kept. Nothing else drops a page before its
-//! lifetime ends, but a write from before the app counted writes by path (below): the lifetime
-//! is how stale the app said the page may be. Off in an app with no route that keeps a page,
+//! was reading while a write went through is not kept. [`KeptAnswers::changed`] counts an explicit
+//! local change even without a write. If a change is not counted, the lifetime is how stale the
+//! app said the page may be. Off in an app with no route that keeps a page,
 //! whose writes are then not counted. Under `corten dev` the store stands and counts writes, so
 //! the code that decides what it keeps runs, but it keeps nothing and gives nothing: each
 //! `Public` route says in the log instead whether a release build would keep its answer while
@@ -115,9 +117,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-#[cfg(feature = "compress")]
-use std::sync::Weak;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -577,7 +577,7 @@ impl Drop for Told {
 const BODY_FROM: u64 = 1024;
 
 // One size in the guide for both: a build in which they differ does not compile.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const _: () = assert!(BODY_FROM == crate::compress::MIN_SIZE);
 
 /// How many words of marks ([`Store::asked`]) a store of `bound` bytes has, made when it first
@@ -589,7 +589,74 @@ fn marks_for(bound: usize) -> usize {
 }
 
 /// The app's kept answers, at most `bound` bytes of them.
+#[derive(Clone)]
 pub(crate) struct Answers(Arc<Store>);
+
+/// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
+/// then held in route state or captured by a task. It is not taken from the request's extensions.
+/// Holding it does not keep the app's store alive.
+///
+/// A clone writes a count that every worker shares. The router clones a route's whole state for
+/// each request it serves, so a handle in that state adds one increment and one decrement of that
+/// count to every request of every route under the state, whether or not its handler calls
+/// [`KeptAnswers::changed`]. The app's own routes module has one state for all its routes; to keep
+/// the cost to the routes that name a change, give the handle only to their state: an area's or an
+/// API's routes module with a state of its own (`#[corten::routes(area = super::Admin, state = Editing)]`),
+/// or a route mounted with [`crate::Methods::with_state`]. In the app's shared state it costs every
+/// request under that state, so put it there only where that is acceptable.
+#[derive(Clone)]
+pub struct KeptAnswers(Arc<OnceLock<Weak<Store>>>);
+
+impl KeptAnswers {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(OnceLock::new()))
+    }
+
+    pub(crate) fn bind(&self, answers: &Answers) {
+        assert!(self.0.set(Arc::downgrade(&answers.0)).is_ok(), "corten: the invalidation handle already has an app");
+    }
+
+    /// Whether an app's router has given the handle its store.
+    #[cfg(test)]
+    pub(crate) fn bound(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// Drop what this process kept at the link's path, for every query and host, and for every
+    /// language a request's `Accept-Language` chose at that path. A page whose path names its
+    /// language (`/{lang}/..`, a `Locale` route field) has one path per language, so name each
+    /// language's link.
+    ///
+    /// Call once the change is visible to readers, for example after the transaction commits.
+    /// An answer being made across the call can still go to its own request but is not kept.
+    /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
+    /// the app keeps no answers (`App::kept_answers(0)`, no `Public` route, `corten dev`) or its
+    /// store is gone. As with a write, different paths can share
+    /// a count, and a change before the app has per-path counts may also stop other in-flight
+    /// fills. The link is typed like any other link; its type does not prove the route is mounted.
+    ///
+    /// ```compile_fail,E0277
+    /// fn invalidate(kept: corten::KeptAnswers) {
+    ///     kept.changed("/items");
+    /// }
+    /// ```
+    pub fn changed(&self, to: &(impl crate::OnSite + ?Sized)) {
+        let Some(answers) = self.0.get().and_then(Weak::upgrade).map(Answers) else { return };
+        let text;
+        let link = if let Some(link) = to.as_text() {
+            link
+        } else {
+            text = crate::route::link(to);
+            &text
+        };
+        let path = link.split(['?', '#']).next().unwrap_or_default();
+        if let Some(counts) = answers.0.written.get() {
+            counts[count_of(path.as_bytes())].fetch_add(1, Ordering::AcqRel);
+        } else {
+            answers.early();
+        }
+    }
+}
 
 struct Store {
     bound: usize,
@@ -755,7 +822,7 @@ struct Place {
     /// In the clock's slots.
     slot: usize,
     /// The store, to count what is made for the entry later and make room for that.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     store: Weak<Store>,
 }
 
@@ -842,10 +909,10 @@ pub(crate) struct Entry {
     cache: crate::cache::Typed,
     style: Option<crate::security::StyleBlock>,
     body: Bytes,
-    /// The tag's hasher once it has read the body ([`crate::cache::tag`]).
-    hashed: OnceLock<DefaultHasher>,
+    /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
+    tags: OnceLock<Box<Tags>>,
     /// The body in each coding, once a request asked for it.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     coded: [OnceLock<Bytes>; 3],
     used: AtomicBool,
     /// What it counts for in the store's bytes, or [`GONE`].
@@ -859,6 +926,30 @@ pub(crate) struct Entry {
 #[derive(Clone)]
 pub(crate) struct Kept(Arc<Entry>);
 
+struct Tags {
+    body: DefaultHasher,
+    // no-transform contributes one bit to the validator of the same body and fields.
+    wire: [OnceLock<HeaderValue>; 2],
+}
+
+fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
+    let mut hasher = key.build_hasher();
+    // The length first, so no body and headers read as another body and fewer headers.
+    hasher.write_usize(body.len());
+    hasher.write(body);
+    hasher
+}
+
+impl Entry {
+    fn has_body(&self, bytes: &Bytes) -> bool {
+        self.body.as_ptr() == bytes.as_ptr() && self.body.len() == bytes.len()
+    }
+
+    fn tags<S: BuildHasher<Hasher = DefaultHasher>>(&self, key: &S) -> &Tags {
+        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), wire: Default::default() }))
+    }
+}
+
 impl Kept {
     /// The cache's mark of the kept answer these are the extensions of, which its handler's
     /// answer carried as an extension of its own (`crate::cache::Typed`).
@@ -868,32 +959,36 @@ impl Kept {
 
     fn of<'a>(extensions: &'a http::Extensions, body: &Bytes) -> Option<&'a Entry> {
         let Kept(entry) = extensions.get::<Kept>()?;
-        (entry.body.as_ptr() == body.as_ptr() && entry.body.len() == body.len()).then_some(&**entry)
+        entry.has_body(body).then_some(&**entry)
     }
 
-    /// The tag's hasher with `body` read, which `start` makes: kept with the answer `body` is
-    /// from, so only its first tag reads the body.
-    pub(crate) fn hashed<S: BuildHasher<Hasher = DefaultHasher>>(
+    /// Called only after the ordinary request and response eligibility checks. Middleware may
+    /// replace the body or edit/reorder the lines that contribute to its validator.
+    pub(crate) fn validator(
         extensions: &http::Extensions,
         body: &Bytes,
-        key: &S,
-    ) -> DefaultHasher {
-        let start = || {
-            let mut hasher = key.build_hasher();
-            // Its length first, so no body and headers read as another body and fewer headers.
-            hasher.write_usize(body.len());
-            hasher.write(body);
-            hasher
+        headers: &HeaderMap,
+        ready: bool,
+        opted_out: bool,
+    ) -> HeaderValue {
+        let make = |hash| {
+            HeaderValue::from_bytes(&crate::cache::tagged(hash, headers, ready, opted_out)).expect("hex is a header value")
         };
-        match Kept::of(extensions, body) {
-            Some(entry) => entry.hashed.get_or_init(start).clone(),
-            None => start(),
+        let key = &*crate::cache::TAG_KEY;
+        let Some(entry) = Self::of(extensions, body) else { return make(body_hash(body, key)) };
+        let tags = entry.tags(key);
+        let make = || make(tags.body.clone());
+        let original = entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v));
+        if !ready && headers.iter().filter(|(n, _)| crate::cache::counts(n)).eq(original) {
+            tags.wire[usize::from(opted_out)].get_or_init(make).clone()
+        } else {
+            make()
         }
     }
 
     /// `body` in `coding`, which `encode` makes: kept with the answer `body` is from, so only the
     /// first request for a coding compresses it.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     pub(crate) fn coded(
         extensions: &http::Extensions,
         body: &Bytes,
@@ -919,7 +1014,7 @@ impl Kept {
 impl Entry {
     /// Counts `more` bytes made for it, unless it is no longer kept, and makes room for them when
     /// they take the store past its bound, as keeping a page does.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     fn grew(&self, more: usize) {
         let Some(store) = self.place.store.upgrade() else { return };
         // Added first and taken back if it is gone, so the total never falls below what the
@@ -1119,7 +1214,7 @@ impl Answers {
         let entry = Arc::new(make(
             Place {
                 slot,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 store: Arc::downgrade(&self.0),
             },
             written,
@@ -1201,9 +1296,9 @@ impl Answers {
     }
 }
 
-/// A request a kept answer can stand for: a `GET` that shows nothing about who is asking, for
-/// the whole document where the route answers a page, read as the handler would see it (after
-/// the app's middleware).
+/// A request a kept answer can stand for: a `GET` (or a `HEAD` using its handler) that shows
+/// nothing about who is asking, for the whole document where the route answers a page, read
+/// as the handler would see it after the app's middleware.
 pub(crate) struct Asked<'a> {
     answers: &'a Answers,
     signal: &'a crate::Signal,
@@ -1234,7 +1329,7 @@ impl<'a> Sent<'a> {
     /// (`req.mode`).
     // `TELL` is [`Asked::checked`]'s: `corten dev`'s reading is its own copy, closures and all, so
     // the one a release build runs has `Asked::of` as its only caller, and is made as it was then.
-    fn read<const TELL: bool>(headers: &'a HeaderMap, shape: Shape) -> Option<Self> {
+    fn read<const TELL: bool>(headers: &'a HeaderMap, shape: Shape, data: Option<bool>) -> Option<Self> {
         // By their names and first, since they are what most requests a page is not kept for
         // carry: a session's cookie, and the runtime's header on a navigation inside the app.
         // Each is a lookup of about 100 instructions that the pass below could make in its
@@ -1247,7 +1342,10 @@ impl<'a> Sent<'a> {
             return None;
         }
         // The rest in one pass over the headers, where each would be a lookup by its name.
-        let (mut host, mut language, mut data) = (None, None, None);
+        if data == Some(true) && shape == Shape::Page {
+            return None;
+        }
+        let (mut host, mut language, mut data) = (None, None, data);
         // Who asks, by the rule for a request's mode ([`Mode::said`]) with no `corten` header,
         // as none was found above: a browser for the document, or a data client where the route
         // answers a whole body.
@@ -1260,12 +1358,10 @@ impl<'a> Sent<'a> {
             // The first line of each, which is what a lookup gives.
             if name == header::HOST {
                 host = host.or(Some(value));
-            } else if name == header::ACCEPT {
+            } else if data.is_none() && name == header::ACCEPT {
                 // A request no kept answer stands for leaves here, as it left before the rest
                 // was read.
-                if data.is_none() {
-                    data = Some(asks(Some(value))?);
-                }
+                data = Some(asks(Some(value))?);
             } else if name == header::ACCEPT_LANGUAGE {
                 language = language.or(Some(value));
             } else if name == header::CONTENT_LENGTH
@@ -1285,8 +1381,8 @@ impl<'a> Sent<'a> {
 }
 
 impl<'a> Asked<'a> {
-    pub(crate) fn of(req: &'a Request, shape: Shape) -> Option<Self> {
-        Self::checked::<false>(req, shape).ok()
+    pub(crate) fn of(req: &'a Request, shape: Shape, data: Option<bool>) -> Option<Self> {
+        Self::checked::<false>(req, shape, data).ok()
     }
 
     /// [`Asked::of`], with, when `TELL` (`corten dev`, before the handler runs: [`Verdict`]), the
@@ -1296,10 +1392,12 @@ impl<'a> Asked<'a> {
     /// release build reads none of it: with `TELL` false every `Err` is `None`, and this is the
     /// code `of` always was.
     #[inline(always)]
-    pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape) -> Result<Self, Option<Verdict>> {
-        if *req.method() != http::Method::GET {
-            return Err(None);
-        }
+    pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape, data: Option<bool>) -> Result<Self, Option<Verdict>> {
+        let head = match *req.method() {
+            http::Method::GET => false,
+            http::Method::HEAD if !TELL => true,
+            _ => return Err(None),
+        };
         let signal = req.extensions().get::<crate::Signal>().ok_or(None)?;
         let answers = signal.shared().and_then(|shared| shared.kept.as_ref());
         // An app that keeps no answers asks nothing more. Under `corten dev` that is said, below,
@@ -1313,7 +1411,7 @@ impl<'a> Asked<'a> {
         if (signal.is_personal() && !TELL) || signal.is_error_page() {
             return Err(None);
         }
-        let Sent { host, language, data } = Sent::read::<TELL>(req.headers(), shape).ok_or(None)?;
+        let Sent { host, language, data } = Sent::read::<TELL>(req.headers(), shape, data).ok_or(None)?;
         // In origin form: a URL that names its own host is a proxy's.
         if req.uri().authority().is_some() {
             return Err(None);
@@ -1329,9 +1427,12 @@ impl<'a> Asked<'a> {
         // The URL the router matched: a route's parameters are read from the path as it was then
         // ([`crate::router::MatchedPath`]), so after a middleware changed the URI, the one the
         // handler sees no longer names the page it makes.
-        let matched = req.extensions().get::<crate::router::MatchedPath>();
-        if matched.is_none_or(|matched| matched.matched() != at) {
-            return Err(if TELL && matched.is_some() { Some(Verdict::Rewritten) } else { None });
+        let matched = req.extensions().get::<crate::router::MatchedPath>().ok_or(None)?;
+        if !matched.keeps_method(head) {
+            return Err(None);
+        }
+        if matched.matched() != at {
+            return Err(if TELL { Some(Verdict::Rewritten) } else { None });
         }
         let hash = answers.0.keys.hash_one(at.as_str());
         Ok(Asked { answers, signal, at, hash, host, language, data })
@@ -1536,9 +1637,9 @@ impl Missed {
             Err(error) => {
                 let error: &(dyn std::error::Error + 'static) = &*error;
                 tracing::error!(error, "corten: a page to keep could not be read");
-                let failed =
-                    crate::response::IntoResponse::into_response(crate::Error::corten("corten: the page could not be read"));
-                return crate::cache::unshared_in_place_of(&parts.extensions, failed);
+                // Typed::shared admitted a positive lifetime, never NoStore. Error::corten
+                // marks its own answer Unshared, so there is no cache mark left to carry.
+                return crate::response::IntoResponse::into_response(crate::Error::corten("corten: the page could not be read"));
             }
         };
         // A copy of its own length: a page's buffer is sized for the last page rendered and an
@@ -1564,8 +1665,8 @@ impl Missed {
             cache,
             style,
             body: body.clone(),
-            hashed: OnceLock::new(),
-            #[cfg(feature = "compress")]
+            tags: OnceLock::new(),
+            #[cfg(feature = "compress-rust")]
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(size),
@@ -1652,7 +1753,7 @@ where
         return res;
     }
     let kept = Verdict::Kept { lifetime, read: true };
-    res.map(|body| Body::new(Reading { body, kept, tell: Some(tell) }))
+    res.map(|body| Body::piece(Reading { body, kept, tell: Some(tell) }))
 }
 
 /// Under `corten dev`, the body of an answer a release build would keep once it reads it
@@ -1661,6 +1762,13 @@ struct Reading<F> {
     body: Body,
     kept: Verdict,
     tell: Option<F>,
+}
+
+impl<F: FnOnce(Verdict) + Send + Unpin + 'static> crate::body::Piece for Reading<F> {
+    #[cfg(feature = "feed")]
+    fn is_live_feed(&self) -> bool {
+        self.body.is_live_feed()
+    }
 }
 
 impl<F: FnOnce(Verdict) + Unpin> http_body::Body for Reading<F> {
@@ -2004,14 +2112,14 @@ mod tests {
                         headers.append(sent[at].0.clone(), HeaderValue::from_bytes(line).unwrap());
                     }
                 }
-                let page = Sent::read::<false>(&headers, Shape::Page).map(|sent| (sent.host, sent.language, sent.data));
+                let page = Sent::read::<false>(&headers, Shape::Page, None).map(|sent| (sent.host, sent.language, sent.data));
                 assert_eq!(page, by_name(&headers, Shape::Page), "{headers:?}");
                 match page {
                     Some(_) => kept += 1,
                     None => left += 1,
                 }
                 // A whole body is kept for a data client too, apart, and for no one a page is not.
-                let body = Sent::read::<false>(&headers, Shape::Body).map(|sent| (sent.host, sent.language, sent.data));
+                let body = Sent::read::<false>(&headers, Shape::Body, None).map(|sent| (sent.host, sent.language, sent.data));
                 assert_eq!(body, by_name(&headers, Shape::Body), "{headers:?}");
                 assert!(page.is_none() || body == page, "{headers:?}");
                 apart += usize::from(matches!(body, Some((_, _, true))));
@@ -2051,8 +2159,8 @@ mod tests {
             cache: crate::cache::Typed::for_test(),
             style: None,
             body: Bytes::from(vec![b'x'; body]),
-            hashed: OnceLock::new(),
-            #[cfg(feature = "compress")]
+            tags: OnceLock::new(),
+            #[cfg(feature = "compress-rust")]
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(body + OVERHEAD),
@@ -2220,6 +2328,48 @@ mod tests {
         assert_ne!(count_of(b"/files/a%2Fb"), count_of(b"/files/a/b"));
     }
 
+    #[test]
+    fn an_invalidation_handle_does_not_own_the_store() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let store = Arc::downgrade(&answers.0);
+        let kept = KeptAnswers::new();
+        kept.bind(&answers);
+        let link = crate::Local::parse("/items").unwrap();
+        kept.changed(&link);
+        assert!(store.upgrade().is_some());
+        drop(answers);
+        assert!(store.upgrade().is_none(), "a retained handle must not keep the old store alive");
+        kept.changed(&link);
+    }
+
+    #[test]
+    #[should_panic(expected = "already has an app")]
+    fn an_invalidation_handle_binds_one_store() {
+        let (first, second) = (Answers::new(1 << 20).expect("a bound"), Answers::new(1 << 20).expect("a bound"));
+        let kept = KeptAnswers::new();
+        kept.bind(&first);
+        kept.bind(&second);
+    }
+
+    #[test]
+    fn an_explicit_change_rejects_old_fills_without_displacing_a_new_one() {
+        let answers = Answers::new(1 << 20).expect("a bound");
+        let kept = KeptAnswers::new();
+        kept.bind(&answers);
+        let target = crate::Local::parse("/items?from=change#top").unwrap();
+        let before_counts = Written::of(&answers.0, "/items?page=2");
+        kept.changed(&target);
+        assert!(!before_counts.stands(&answers.0));
+        assert!(answers.0.written.get().is_none(), "an explicit change alone makes no counters");
+        let stale = entry(&answers, "/items?page=2", None, 60, 10);
+        kept.changed(&target);
+        answers.keep(entry(&answers, "/items?page=2", None, 60, 100)).expect("new fill");
+        let bytes = answers.bytes();
+        assert!(answers.keep(stale).is_none());
+        assert!(answers.find("/items?page=2", None, None, false).is_some());
+        assert_eq!(answers.bytes(), bytes, "the old fill did not change what was kept");
+    }
+
     /// The counts of writes by path are made with the first answer that may be kept, not with
     /// the first asked for. A write before then reads nothing of its path and is counted with
     /// the others like it, however it ends: a request that asked before one ended has no answer
@@ -2377,7 +2527,7 @@ mod tests {
                             0 | 1 => drop(answers.keep(entry(answers, &at, None, 60, 500 + n % 300))),
                             2 => {
                                 if let Some((found, _)) = answers.find(&at, None, None, false) {
-                                    #[cfg(feature = "compress")]
+                                    #[cfg(feature = "compress-rust")]
                                     found.grew(100);
                                     drop(found);
                                 }
@@ -2525,6 +2675,32 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn an_identity_data_fill_and_hit_do_not_allocate_validator_state() {
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        let items = || async { crate::Public::new(Duration::from_secs(60), crate::Json("record".repeat(256))) };
+        let routes = crate::router::Table::new().route("/items", crate::route::get(items).0);
+        let router = crate::App::new(crate::Routes::from(routes)).router();
+        let ask = |method| {
+            let req = http::Request::builder().method(method).uri("/items").header(header::ACCEPT, "application/json");
+            router.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        for hit in [false, true] {
+            let res = ask("GET").await.unwrap();
+            assert_eq!(res.headers().contains_key(header::AGE), hit);
+            assert!(!res.headers().contains_key(header::ETAG));
+            assert!(res.extensions().get::<Kept>().unwrap().0.tags.get().is_none());
+        }
+        let first = ask("HEAD").await.unwrap();
+        let again = ask("HEAD").await.unwrap();
+        assert_eq!(first.headers()[header::ETAG].as_bytes().as_ptr(), again.headers()[header::ETAG].as_bytes().as_ptr());
+        let res = ask("GET").await.unwrap();
+        assert!(res.headers().contains_key(header::AGE) && !res.headers().contains_key(header::ETAG));
+    }
+
     /// The tag's hash of a kept body and its bytes in a coding are made once and counted, while
     /// the response still carries the kept bytes: a body put in their place is hashed and coded
     /// for itself, and nothing is counted for an answer that is no longer kept.
@@ -2534,17 +2710,18 @@ mod tests {
         let kept = answers.keep(entry(&answers, "/p", None, 60, 2000)).expect("kept");
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(kept.clone()));
-        let key = std::hash::RandomState::new();
-        let hash = |body: &Bytes| Kept::hashed(&extensions, body, &key).finish();
+        let headers = HeaderMap::new();
+        let hash = |body: &Bytes| Kept::validator(&extensions, body, &headers, false, false);
         let copy = Bytes::copy_from_slice(&kept.body);
-        assert!(kept.hashed.get().is_none());
+        assert!(kept.tags.get().is_none());
         assert_eq!(hash(&copy), hash(&kept.body), "the same bytes, the same hash, kept or not");
-        assert!(kept.hashed.get().is_some(), "kept for the next tag");
+        let tag = hash(&kept.body);
+        assert_eq!(tag.as_bytes().as_ptr(), hash(&kept.body).as_bytes().as_ptr(), "reuse the finished header allocation");
         assert_eq!(hash(&kept.body), hash(&copy));
         let other = Bytes::from_static(b"another body");
         assert_ne!(hash(&other), hash(&kept.body), "a body a middleware put in its place");
 
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         {
             use crate::compress::Coding;
             let made = std::cell::Cell::new(0);
@@ -2570,7 +2747,7 @@ mod tests {
 
     /// The bound holds for what is made after a page is kept too: a coded form that takes the
     /// store past it makes room as a new page does, and not by dropping the page it was made for.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn a_coded_form_that_passes_the_bound_makes_room() {
         use crate::compress::Coding;
@@ -2581,7 +2758,7 @@ mod tests {
         assert_eq!(answers.bytes(), size * 2);
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(second.clone()));
-        let coded = Kept::coded(&extensions, &second.body, Coding::Zstd, || Bytes::from(vec![b'z'; 400]));
+        let coded = Kept::coded(&extensions, &second.body, Coding::Gzip, || Bytes::from(vec![b'z'; 400]));
         assert_eq!(coded.len(), 400);
         assert_eq!(answers.bytes(), size + 400, "the other page went, and the bound holds");
         assert!(answers.find("/a", None, None, false).is_none() && answers.find("/b", None, None, false).is_some());

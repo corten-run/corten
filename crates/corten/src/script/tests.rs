@@ -6,6 +6,8 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+const X: script::__private::Owner = &Some("x");
+
 #[test]
 fn a_href_ref_value_uses_the_same_wire_as_text() {
     for url in ["/?order=up", "/?order=up&page=2"] {
@@ -245,9 +247,8 @@ struct Live;
 fn a_float_argument_is_written_as_display_writes_it() {
     for (n, text) in [(2.0f64, "2"), (1e21, "1000000000000000000000"), (-0.0, "-0"), (f64::NAN, "null"), (f64::INFINITY, "null")]
     {
-        let html = scoped("x", || {
-            html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html()
-        });
+        let html =
+            scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{text},true)")), "{html}");
     }
 }
@@ -260,15 +261,15 @@ fn a_float_argument_is_written_as_display_writes_it() {
 fn an_integer_argument_is_written_as_display_writes_it() {
     let ints: [i64; 10] = [0, 7, 10, 99, 100, 1250, -1, -100, 9_007_199_254_740_991, -9_007_199_254_740_991];
     for n in ints {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [0u8, 9, 255] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [i32::MIN, i32::MAX] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
 }
@@ -279,7 +280,7 @@ fn an_integer_argument_is_written_as_display_writes_it() {
 #[test]
 fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
     let value = ["It's \"<b>\" & more"];
-    let html = scoped("x", || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
+    let html = scoped(X, || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
     assert_eq!(html, r#"<p data-on='connect:shared.listed($t,["It&#39;s \"&lt;b&gt;\" &amp; more"])'></p>"#);
     let attr = &html["<p data-on='connect:shared.listed($t,".len()..html.len() - ")'></p>".len()];
     let json = attr.replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
@@ -289,7 +290,7 @@ fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
 #[test]
 fn a_live_elements_status_event_takes_a_handler() {
     let html =
-        scoped("x", || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
+        scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
     assert_eq!(html, r#"<corten-live src="/live" data-on='corten-status:shared.log("x",1,true)'></corten-live>"#);
 }
 
@@ -422,6 +423,921 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
     );
 }
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
+#[component]
+fn OpaqueScopeChild(children: impl Render) -> impl Render {
+    let child = refs();
+    html! { <section ref={child}>{children}</section> }
+}
+
+#[component]
+fn OpaqueScopeParent() -> impl Render {
+    let parent = refs();
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Parent"</button> });
+    html! { <div ref={parent}><OpaqueScopeChild>{button}</OpaqueScopeChild></div> }
+}
+
+#[test]
+fn a_scoped_handler_keeps_its_owner_through_opaque_markup() {
+    assert_eq!(
+        OpaqueScopeParent {}.to_html(),
+        concat!(
+            r#"<div data-scope="opaque-scope-parent" data-ref="parent"><section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c/opaque-scope-parent)'>Parent</button></section></div>"#,
+        ),
+    );
+}
+
+#[test]
+fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Child"</button> });
+    assert_eq!(
+        OpaqueScopeChild { children: button }.to_html(),
+        concat!(
+            r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c)'>Child</button></section>"#,
+        ),
+    );
+}
+
+#[test]
+fn children_build_markup_in_the_callers_scope() {
+    macro_rules! btn {
+        () => {
+            html! { <button on:click={shared::run(scope)}></button> }
+        };
+    }
+    fn button() -> impl Render {
+        btn!()
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let pane = refs();
+        html! { <section ref={pane}>{children} {button()}</section> }
+    }
+
+    #[component(root)]
+    fn Inside() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    #[component]
+    fn Outside(unscoped: impl Render) -> impl Render {
+        let outer = refs();
+        let prebuilt = button();
+        let factory = || btn!();
+        html! {
+            <article ref={outer}>
+                <Pane>
+                    <Inside />
+                    <button on:click={shared::run(scope)}></button>
+                    {btn!()} {button()} {factory()} {prebuilt} {unscoped}
+                </Pane>
+            </article>
+        }
+    }
+
+    let page = Outside { unscoped: button() }.to_html();
+    let caller = r#"<button data-on='click:shared.run($c/outside)'></button>"#;
+    let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+    assert_eq!(
+        page,
+        format!(
+            concat!(
+                r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">"#,
+                r#"<button data-scope="inside" data-on='click:shared.run($c)'></button>{}{}</section></article>"#,
+            ),
+            caller.repeat(5),
+            receiver.repeat(2),
+        )
+    );
+}
+
+mod deferred_scope {
+    use super::*;
+
+    #[test]
+    fn nested_renders_restore_the_building_owner_on_unwind() {
+        use script::__private::{current_scope, markup_scope};
+
+        fn fail() -> String {
+            assert_eq!(current_scope(), Some("x"));
+            assert_eq!(*markup_scope(), None);
+            panic!("unowned child");
+        }
+
+        let child = html! { {fail()} };
+        scoped(X, || {
+            let parent = html! { {child} };
+            let error = std::panic::catch_unwind(move || parent.to_html()).unwrap_err();
+            assert_eq!(error.downcast_ref::<&str>(), Some(&"unowned child"));
+            assert_eq!(*markup_scope(), Some("x"));
+            assert_eq!(current_scope(), Some("x"));
+        });
+        assert_eq!(*markup_scope(), None);
+    }
+
+    fn button() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    #[test]
+    fn ref_qualification_compares_names_not_just_addresses() {
+        use script::__private::{new_ref, scoped_into, RefAttr};
+
+        const BOTH: &str = "xx";
+        const FIRST: &str = BOTH.split_at(1).0;
+        let second: script::Ref = new_ref(BOTH.split_at(1).1, "same");
+        let longer: script::Ref = new_ref(BOTH, "other");
+        scoped_into(&Some(FIRST), &mut String::new(), |out| {
+            second.write_ref(out);
+            longer.write_ref(out);
+            assert_eq!(out, r#" data-ref="same" data-ref="xx/other""#);
+        });
+    }
+
+    #[test]
+    fn unwinding_a_nested_root_restores_the_output_as_well_as_the_owner() {
+        use script::__private::{markup_scope, scoped_into};
+
+        scoped_into(X, &mut String::new(), |outer| {
+            let error = std::panic::catch_unwind(|| {
+                scoped_into(&Some("inner"), &mut String::new(), |_| panic!("inner render"));
+            });
+            assert_eq!(error.unwrap_err().downcast_ref::<&str>(), Some(&"inner render"));
+            assert_eq!(*markup_scope(), Some("x"));
+            button().render(outer);
+            assert!(outer.contains("shared.run($c)"), "{outer}");
+            let detached = button().to_html();
+            assert!(detached.contains("shared.run($c/x)"), "{detached}");
+        });
+    }
+
+    fn pair() -> impl Render {
+        html! {
+            <aside>
+                <button on:click={shared::run(scope)}></button>
+                {button()}
+            </aside>
+        }
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let p = refs();
+        html! { <section ref={p}>{children}</section> }
+    }
+
+    #[component]
+    fn Outside(prebuilt: impl Render) -> impl Render {
+        let a = refs();
+        let get = move || prebuilt;
+        html! { <article ref={a}><Pane>{get()}</Pane></article> }
+    }
+
+    async fn request(render: fn(&Req) -> String) -> String {
+        use crate::router::{get, Table};
+        let routes = Table::new().route("/", get(move |req: Req| async move { render(&req) }));
+        let answer = App::new(Routes::from(routes)).test().get(&crate::Local::parse("/").unwrap()).await;
+        assert_eq!(answer.status(), 200);
+        answer.text().to_owned()
+    }
+
+    #[tokio::test]
+    async fn detached_ref_closest_and_scope_name_the_same_owner() {
+        #[component]
+        fn Child(children: impl Render) -> impl Render {
+            let save = refs();
+            html! { <section><button ref={save}></button>{children}</section> }
+        }
+
+        #[component]
+        fn Panel<'a>(req: &'a Req, inside: bool) -> impl Render {
+            let save = refs();
+            let detached = req.rendered(html! {
+                if inside { <button ref={save}></button> }
+                <button on:click={shared::enable(save, scope)} on:focus={shared::enable(save.closest(), scope)}></button>
+            });
+            html! {
+                <article>
+                    if !inside { <button ref={save}></button> }
+                    <Child>{detached}</Child>
+                </article>
+            }
+        }
+
+        for (inside, page) in [
+            (false, request(|req| Panel { req, inside: false }.to_html()).await),
+            (true, request(|req| Panel { req, inside: true }.to_html()).await),
+        ] {
+            assert_eq!(page.matches(r#"data-ref="save""#).count(), if inside { 1 } else { 2 }, "{page}");
+            assert_eq!(page.contains(r#"data-ref="panel/save""#), inside, "{page}");
+            assert!(page.contains("shared.enable(@panel/save,$c/panel)"), "{page}");
+            assert!(page.contains("shared.enable(^panel/save,$c/panel)"), "{page}");
+        }
+    }
+
+    #[test]
+    fn a_single_component_keeps_its_construction_scope_with_or_without_a_binding() {
+        #[component]
+        fn Plain<T: Render>(f: fn() -> T) -> impl Render {
+            html! { <div>{f()}</div> }
+        }
+
+        fn passes() -> impl Render {
+            let plain = html! { <Plain f={button} /> };
+            let bound = html! {
+                let _n = 1;
+                <Plain f={button} />
+            };
+            html! {
+                <Outside prebuilt={plain} />
+                <Outside prebuilt={bound} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[test]
+    fn borrowing_a_single_tag_as_a_view_keeps_its_owner() {
+        #[component]
+        fn Plain() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        fn passes() -> impl Render {
+            let plain = html! { <Plain /> };
+            let erased = html! { <Plain /> };
+            html! {
+                <Outside prebuilt={&plain} />
+                <Outside prebuilt={&erased as &dyn Render} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[test]
+    fn a_deferred_handler_prop_takes_scope_where_the_caller_supplies_it() {
+        use crate::script::Bind;
+
+        struct Later<F>(F);
+        impl<F: Fn() -> T, T: Bind> Bind for Later<F> {
+            fn write_bind(&self, out: &mut String) {
+                (self.0)().write_bind(out);
+            }
+        }
+
+        #[component]
+        fn Pane<'a, T: Bind>(on_go: &'a dyn Fn() -> T, on_other: Handler<'a>) -> impl Render {
+            let p = refs();
+            html! {
+                <section ref={p}>
+                    <button on:click={on_go()}></button>
+                    <button on:click={on_other}></button>
+                </section>
+            }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            html! {
+                <article ref={a}>
+                    <Pane on:go={|| shared::run(scope)} on:other={Later(|| shared::run(scope))} />
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert!(page.contains(r#"<section data-scope="pane""#), "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 2, "{page}");
+    }
+
+    #[tokio::test]
+    async fn serializing_before_placement_names_the_owner_in_the_new_buffer() {
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let done = req.rendered(pair());
+            html! { <main ref={f}><Pane>{done}</Pane></main> }
+        }
+
+        let page = request(|req| First { req }.to_html()).await;
+        assert!(page.contains(r#"<section data-scope="pane" data-ref="p"><aside>"#), "{page}");
+        assert_eq!(page.matches("shared.run($c/first)").count(), 2, "{page}");
+    }
+
+    #[tokio::test]
+    async fn returning_or_rendering_a_prebuilt_view_keeps_its_owner_including_no_owner() {
+        #[component]
+        fn Through<'a>(req: &'a Req, prebuilt: impl Render) -> impl Render {
+            let a = refs();
+            html! { <article ref={a}><Pane>{req.rendered(prebuilt)}</Pane></article> }
+        }
+
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let direct = pair();
+            let rendered = pair();
+            html! {
+                <main ref={f}>
+                    <Outside prebuilt={direct} />
+                    <Through req={req} prebuilt={rendered} />
+                </main>
+            }
+        }
+
+        let page = request(|req| {
+            let direct = Outside { prebuilt: pair() };
+            let rendered = Through { req, prebuilt: pair() };
+            html! {
+                {direct} {rendered}
+                <First req={req} />
+            }
+            .to_html()
+        })
+        .await;
+        let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+        let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
+        let pairs: Vec<_> = page.split("<aside>").skip(1).map(|s| s.split_once("</aside>").unwrap().0).collect();
+        // The unowned view bound its handler at Pane. In the second case the
+        // button was written into a separate string, so that address must be named.
+        let pane = r#"<button data-on='click:shared.run($c/pane)'></button>"#;
+        assert_eq!(pairs, [receiver.repeat(2), pane.repeat(2), first.repeat(2), first.repeat(2)], "{page}");
+    }
+
+    #[test]
+    fn laziness_and_control_flow_do_not_change_the_childrens_owner() {
+        fn lazy() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        #[component]
+        fn Port(value: impl Render) -> impl Render {
+            html! { <div>{value}</div> }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            let factory = || html! { <div>{button()}</div> };
+            html! {
+                <article ref={a}>
+                    <Pane>
+                        {lazy()} {factory()} {pair()}
+                        let b = button();
+                        {b}
+                        if let Some(b) = Some(button()) { {b} }
+                        match Some(button()) {
+                            Some(b) => { {b} }
+                            None => {}
+                        }
+                        for b in (0..2).map(|_| button()) { {b} }
+                        <Port value={button()} />
+                    </Pane>
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert_eq!(page.matches("<button").count(), 10, "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 10, "{page}");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn request_cost_items_layout_and_children_sizes() {
+        // Match Layout and items in bench/request-cost/probe. Compare with the measured
+        // sizes, not another view that can grow by the same amount.
+        #[component]
+        fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+            html! {
+                <!DOCTYPE html>
+                <html lang={req.lang()}>
+                    <head>
+                        <meta charset="utf-8">
+                        <title>{title}</title>
+                        <Corten />
+                    </head>
+                    <body><main>{children}</main></body>
+                </html>
+            }
+        }
+
+        let sizes = request(|req| {
+            let page = html! {
+                <Layout req={req} title="Items">
+                    <h1>"Items"</h1>
+                    <table>
+                        for n in 0..120u32 {
+                            <tr>
+                                <td>{n}</td>
+                                <td>"A row of the page, about as long as a row of a listing is"</td>
+                                <td>{n * 7}</td>
+                            </tr>
+                        }
+                    </table>
+                </Layout>
+            };
+            format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.props.children))
+        })
+        .await;
+        // The single-tag view adds one owner pointer to the 40-byte props struct.
+        assert_eq!(sizes, "48 16");
+    }
+}
+
+#[test]
+fn an_erased_choice_changes_the_button_not_either_boundary() {
+    fn select<'a>(show: bool, first: &'a dyn Render, second: &'a dyn Render) -> &'a dyn Render {
+        if show {
+            first
+        } else {
+            second
+        }
+    }
+
+    #[component(root)]
+    fn Port<'a>(content: &'a dyn Render) -> impl Render {
+        html! { <section>{content}<button on:click={shared::run(scope)}></button></section> }
+    }
+
+    #[component(root)]
+    fn Parent(show: bool) -> impl Render {
+        let button = html! { <button on:click={shared::run(scope)}></button> };
+        let plain = html! { <button></button> };
+        html! { <article><Port content={select(show, &button, &plain)} /></article> }
+    }
+
+    for show in [false, true] {
+        let binding = if show { " data-on='click:shared.run($c/parent)'" } else { "" };
+        assert_eq!(
+            Parent { show }.to_html(),
+            format!(
+                concat!(
+                    r#"<article data-scope="parent"><section data-scope="port"><button{}></button>"#,
+                    r#"<button data-on='click:shared.run($c)'></button></section></article>"#
+                ),
+                binding
+            )
+        );
+    }
+}
+
+#[test]
+fn a_document_root_keys_the_shell_without_drawing_the_header() {
+    use crate::view::{Part, SHELL};
+    use std::cell::Cell;
+
+    // These documents share a source location, but each expansion has its own identity.
+    macro_rules! layouts {
+        () => {
+            #[component]
+            fn Plain() -> impl Document {
+                html! {
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body><main></main></body>
+                    </html>
+                }
+            }
+            #[component(root)]
+            fn Layout() -> impl Document {
+                html! {
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body><main></main></body>
+                    </html>
+                }
+            }
+            #[component(root)]
+            fn WithHeader<'a>(calls: &'a Cell<u32>) -> impl Document {
+                html! {
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body>
+                            <Banner calls={calls} />
+                            <main><button on:click={shared::run(scope)}></button></main>
+                        </body>
+                    </html>
+                }
+            }
+        };
+    }
+    struct Banner<'a> {
+        calls: &'a Cell<u32>,
+    }
+
+    impl Render for Banner<'_> {
+        fn render(&self, out: &mut String) {
+            self.calls.set(self.calls.get() + 1);
+            html!(<header><Toolbar /></header>).render(out);
+        }
+    }
+
+    #[component(root)]
+    fn Toolbar() -> impl Render {
+        html! { <nav>"Cart"</nav> }
+    }
+
+    layouts!();
+    let calls = Cell::new(0);
+    let mut swap = String::new();
+    WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
+    let shell = SHELL.get();
+    assert_eq!(calls.get(), 0);
+    assert!(!swap.contains("data-scope"));
+    assert!(swap.contains("shared.run($c)"));
+    let full = WithHeader { calls: &calls }.to_html();
+    assert_eq!(calls.get(), 1);
+    assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
+    assert!(full.contains(r#"<header><nav data-scope="toolbar">"#), "{full}");
+    assert_eq!(SHELL.get(), shell);
+    Plain {}.to_html();
+    let plain = SHELL.get();
+    Layout {}.to_html();
+    assert_ne!(SHELL.get(), plain);
+
+    // Hold the expansion and location fixed to isolate the root's contribution.
+    use crate::view::__private::{shell_id, with_expansion, with_root};
+    struct Site;
+    let location = shell_id(file!(), line!(), column!());
+    assert_ne!(with_expansion::<Site>(location), with_expansion::<Site>(with_root(location, "layout")));
+}
+
+#[test]
+fn component_tags_need_no_metadata_and_quoted_tags_do_not_resolve() {
+    #[component]
+    fn Quote() -> impl Render {
+        stringify! { <Missing /> }
+    }
+    #[component]
+    fn Branch(depth: usize) -> impl Render {
+        html! {
+            if depth > 0 { <Branch depth={depth - 1} /> } else { <Quote /> }
+        }
+    }
+    assert!(Branch { depth: 2 }.to_html().contains("Missing"));
+}
+
+mod explicit_imports {
+    use super::shared;
+    use corten::{html, Render};
+
+    fn pass<A: corten::script::Arg<corten::script::el::HTMLElement>>(a: A) -> A {
+        a
+    }
+
+    fn button() -> impl Render {
+        html! { <button on:click={shared::run(pass(scope))}></button> }
+    }
+
+    #[corten::component(root)]
+    fn Panel() -> impl Render {
+        html! { <section>{button()}<button on:click={shared::run(pass(scope))}></button></section> }
+    }
+
+    #[test]
+    fn shared_scope_needs_no_prelude_and_survives_a_typed_helper() {
+        assert_eq!(Panel {}.to_html().matches("shared.run($c)").count(), 2);
+    }
+}
+
+#[test]
+fn mixed_handlers_use_the_declared_script_or_the_local_boundary() {
+    use corten::html as markup;
+
+    #[component(js = Tally, root)]
+    fn Choice(borrow: bool) -> impl Render {
+        let run: fn(_) -> _ = if borrow { js::bump } else { shared::run };
+        markup! { <div><button on:sl-change={run(scope)}></button><span></span></div> }
+    }
+    let owned = Choice { borrow: true }.to_html();
+    let local = Choice { borrow: false }.to_html();
+    assert!(owned.contains("tally.bump($c/tally)/tally"), "{owned}");
+    assert!(local.contains("shared.run($c)"), "{local}");
+}
+
+mod handler_roots {
+    use super::{shared as js, Live};
+    use crate::prelude::*;
+
+    #[test]
+    fn a_nested_root_applies_to_separate_markup_too() {
+        #[component]
+        fn Parent() -> impl Render {
+            #[component(root)]
+            fn Child() -> impl Render {
+                let button = html! { <button on:click={js::run(scope)}></button> };
+                html! { <section>{button}</section> }
+            }
+            html! { <Child /> }
+        }
+        assert_eq!(
+            Parent {}.to_html(),
+            r#"<section data-scope="child"><button data-on='click:shared.run($c)'></button></section>"#
+        );
+    }
+
+    #[test]
+    fn a_lent_tag_copies_scope_but_borrows_the_other_child_inputs() {
+        #[component(root)]
+        fn Pane(children: impl Render) -> impl Render {
+            html! { <section>{children}</section> }
+        }
+        #[component]
+        fn Holder<'a>(action: &'a dyn Render) -> impl Render {
+            html! { <div>{action}</div> }
+        }
+        #[component(root)]
+        fn Panel() -> impl Render {
+            let label = String::from("Save");
+            html! {
+                <article>
+                    <Holder action={&html! { <Pane><button on:click={js::run(scope)}>{label}</button></Pane> }} />
+                    {label}
+                </article>
+            }
+        }
+        assert_eq!(
+            Panel {}.to_html(),
+            concat!(
+                r#"<article data-scope="panel"><div><section data-scope="pane">"#,
+                r#"<button data-on='click:shared.run($c/panel)'>Save</button></section></div>Save</article>"#
+            )
+        );
+    }
+
+    #[test]
+    fn nested_components_see_their_sibling_items() {
+        fn label() -> &'static str {
+            "outside"
+        }
+
+        #[component]
+        fn Parent() -> impl Render {
+            fn label() -> &'static str {
+                "inside"
+            }
+
+            #[component(root)]
+            fn Child() -> impl Render {
+                html! { <button on:click={js::run(scope)}>{label()}</button> }
+            }
+            html! {
+                <div>
+                    {label()}
+                    <Child />
+                </div>
+            }
+        }
+
+        assert_eq!(label(), "outside");
+        assert_eq!(
+            Parent {}.to_html(),
+            r#"<div>inside<button data-scope="child" data-on='click:shared.run($c)'>inside</button></div>"#
+        );
+    }
+
+    #[test]
+    fn compound_names_use_the_same_declarations_as_click() {
+        // Use the same component names in every expansion so only the event bytes can differ.
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component]
+                fn Outer() -> impl Render {
+                    #[component(root)]
+                    fn Child() -> impl Render {
+                        html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::run(scope)}></form> }
+                    }
+                    html! { <section><Child /></section> }
+                }
+                #[component(js = super::Tally)]
+                fn Direct() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::bump(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Wrapped() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump(scope))}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Callee() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump)(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Block() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {{ js::bump(scope) }}></form> }
+                }
+                #[component]
+                fn Quoted() -> impl Render {
+                    let _ = stringify!($($on)+ = {js::run(scope)});
+                    html! { <div></div> }
+                }
+                [
+                    Outer {}.to_html(),
+                    Direct {}.to_html(),
+                    Wrapped {}.to_html(),
+                    Callee {}.to_html(),
+                    Block {}.to_html(),
+                    Quoted {}.to_html(),
+                ]
+            }};
+        }
+
+        let click = render!(on:click);
+        assert!(click[0].starts_with(r#"<section><form data-scope="child""#));
+        for part in &click[1..5] {
+            assert_eq!(part, &click[1]);
+            assert!(!part.contains("data-scope"));
+            assert!(part.contains("tally.bump($c/tally)"));
+        }
+        assert_eq!(click[5], "<div></div>");
+        for (event, actual) in [
+            ("document.keydown", render!(on:document:keydown)),
+            ("corten:error", render!(on:corten:error)),
+            ("corten:progress", render!(on:corten:progress)),
+            ("document.corten:notice", render!(on:document:corten:notice)),
+            ("x-y", render!(on:x-y)),
+        ] {
+            assert_eq!(actual, click.each_ref().map(|html| html.replace("click:", &format!("{event}:"))));
+        }
+    }
+
+    #[component(root)]
+    fn DocumentKey() -> impl Render {
+        html! { <div on:document:keydown={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_key() {
+        assert_eq!(
+            DocumentKey {}.to_html(),
+            r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#
+        );
+    }
+
+    #[component(root)]
+    fn FormError() -> impl Render {
+        html! { <form method="post" action={Live} data-patch on:corten:error={js::run(scope)}></form> }
+    }
+
+    #[test]
+    fn form_error() {
+        assert_eq!(
+            FormError {}.to_html(),
+            r#"<form data-scope="form-error" method="post" action="/live" data-patch data-on='corten:error:shared.run($c)'></form>"#
+        );
+    }
+
+    #[component(root)]
+    fn Upload() -> impl Render {
+        html! {
+            <form method="post" action={Live} data-patch enctype="multipart/form-data" on:corten:progress={js::run(scope)}></form>
+        }
+    }
+
+    #[test]
+    fn upload_progress() {
+        assert_eq!(
+            Upload {}.to_html(),
+            concat!(
+                r#"<form data-scope="upload" method="post" action="/live" data-patch enctype="multipart/form-data" "#,
+                r#"data-on='corten:progress:shared.run($c)'></form>"#,
+            )
+        );
+    }
+
+    #[component(root)]
+    fn Notice() -> impl Render {
+        html! { <div on:document:corten:notice={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_notice() {
+        assert_eq!(Notice {}.to_html(), r#"<div data-scope="notice" data-on='document.corten:notice:shared.run($c)'></div>"#);
+    }
+
+    #[component(root)]
+    fn Dashed() -> impl Render {
+        html! { <div on:x-y={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn dashed_event() {
+        assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed" data-on='x-y:shared.run($c)'></div>"#);
+    }
+
+    #[component(root)]
+    fn Outer() -> impl Render {
+        html! { <section on:click={js::run(scope)}><DocumentKey /></section> }
+    }
+
+    #[test]
+    fn nested_document_handler_has_its_own_root() {
+        assert_eq!(
+            Outer {}.to_html(),
+            concat!(
+                r#"<section data-scope="outer" data-on='click:shared.run($c)'>"#,
+                r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div></section>"#,
+            )
+        );
+    }
+
+    #[component]
+    fn Plain() -> impl Render {
+        html! { <div on:click={js::run(target)}></div> }
+    }
+
+    #[test]
+    fn a_target_alone_needs_no_root() {
+        assert_eq!(Plain {}.to_html(), r#"<div data-on='click:shared.run($t)'></div>"#);
+    }
+
+    #[test]
+    fn attribute_suffixes_count_like_click() {
+        macro_rules! render {
+            ($($name:tt)+) => {{
+                #[component]
+                fn Attribute() -> impl Render {
+                    let scope = "value";
+                    html! { <div $($name)+ = {scope}></div> }
+                }
+                Attribute {}.to_html()
+            }};
+        }
+
+        let click = render!(data-on:click);
+        assert_eq!(click, r#"<div data-on:click="value"></div>"#);
+        assert_eq!(render!(data-on:x-y), click.replace("click", "x-y"));
+        assert_eq!(render!(data-on:1), r#"<div data-on:1="value"></div>"#);
+    }
+
+    #[test]
+    fn a_macro_separator_before_a_handler_does_not_hide_its_scope() {
+        use super::shared;
+
+        macro_rules! control {
+            (($label:literal): $($attr:tt)+) => {
+                html! { <button type="button" $($attr)+>{$label}</button> }
+            };
+        }
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component(root)]
+                fn Panel() -> impl Render {
+                    html! { <section>{control!(("Save"): $($on)+ = {shared::run(scope)})}</section> }
+                }
+                Panel {}.to_html()
+            }};
+        }
+
+        let click = render!(on:click);
+        assert_eq!(
+            click,
+            r#"<section data-scope="panel"><button type="button" data-on='click:shared.run($c)'>Save</button></section>"#
+        );
+        assert_eq!(render!(on:document:keydown), click.replace("click:", "document.keydown:"));
+        assert_eq!(render!(on:corten-x), click.replace("click:", "corten-x:"));
+        assert_eq!(render!(on:my-event), click.replace("click:", "my-event:"));
+    }
+}
+
 /// A component whose script keeps state, with no refs and no `scope`: still scoped, so each
 /// instance keeps its own.
 #[component(js)]
@@ -552,13 +1468,13 @@ fn shared_modules_and_events_are_components() {
     assert_eq!(shared::COMPONENT.script.map(|s| s.name), Some("shared"));
     let event = RowToggled.event.expect("an event");
     assert_eq!((event.class, event.name, event.fields.len()), ("RowToggled", "row-toggled", 2));
-    let html = scoped("x", || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
+    let html = scoped(X, || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
     assert_eq!(html, r#"<p data-on='click:shared.log("hi",2,true)'>x</p>"#);
 }
 
 #[test]
 fn repeated_handler_calls_share_one_attribute() {
-    let html = scoped("x", || {
+    let html = scoped(X, || {
         html! {
             <p on:click={shared::log("first", 1, true)} on:click={shared::log("second", 2, false)}>"x"</p>
         }
@@ -970,7 +1886,7 @@ fn TitledKeys() -> impl Render {
 fn a_key_a_view_writes_into_a_string_of_its_own_is_not_the_page_s() {
     let html = TitledKeys {}.to_html();
     assert_eq!(html.matches(r#"<span data-ref="mark" data-key="a"></span>"#).count(), 1, "{html}");
-    assert_eq!(html.matches("&lt;span data-ref=&quot;mark&quot; data-key=&quot;a&quot;&gt;").count(), 2, "{html}");
+    assert_eq!(html.matches("&lt;span data-ref=&quot;titled-keys/mark&quot; data-key=&quot;a&quot;&gt;").count(), 2, "{html}");
 }
 
 /// Writes its children as its paragraph's title.
@@ -995,7 +1911,7 @@ fn ChildTitledKeys() -> impl Render {
 fn a_key_among_children_a_component_writes_into_a_string_of_its_own_is_not_the_page_s() {
     let html = ChildTitledKeys {}.to_html();
     assert_eq!(html.matches(r#"<span data-ref="mark" data-key="a"></span>"#).count(), 1, "{html}");
-    assert!(html.contains("&lt;span data-ref=&quot;mark&quot; data-key=&quot;a&quot;&gt;"), "{html}");
+    assert!(html.contains("&lt;span data-ref=&quot;child-titled-keys/mark&quot; data-key=&quot;a&quot;&gt;"), "{html}");
 }
 
 /// Two keyed marks in the page beside a view written into a string of its own: the page's are
@@ -1274,12 +2190,106 @@ fn Order(id: u64) -> impl Render {
     html! { <b>{id}</b> }
 }
 
+#[test]
+fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
+    #[component(view)]
+    fn Choice<'a>(id: u32, selected: bool, other: &'a str, warm: bool) -> impl Render {
+        html! {
+            <tr key={id} class={selected.then_some("danger")}>
+                <td class={other}>{id}</td>
+                // A class read at run time is not a property: a script could not tell which
+                // name it switches.
+                <td class={warm.then_some(other)}></td>
+            </tr>
+        }
+    }
+    let view = Choice.view.unwrap();
+    assert!(view.ts.contains("selected: boolean;"), "{}", view.ts);
+    assert!(!view.ts.contains("other:"), "{}", view.ts);
+    assert!(!view.ts.contains("warm:"), "{}", view.ts);
+    assert!(view.js.contains(r#"this.el.classList.contains("danger")"#), "{}", view.js);
+    // Clearing the last class removes the attribute, as the server leaves it out.
+    let set =
+        r#"{ const e = this.el; const c = e.classList; if (!c.toggle("danger", v) && !c.length) e.removeAttribute("class"); }"#;
+    assert!(view.js.contains(set), "{}", view.js);
+    assert!(view.js.contains(r#"if (!c.toggle("danger", data.selected) && !c.length)"#), "{}", view.js);
+    assert_eq!(
+        Choice { id: 1, selected: true, other: "cell", warm: true }.to_html(),
+        r#"<tr data-key="1" class="danger"><td class="cell">1</td><td class="cell"></td></tr>"#
+    );
+    assert_eq!(
+        Choice { id: 1, selected: false, other: "cell", warm: false }.to_html(),
+        r#"<tr data-key="1"><td class="cell">1</td><td></td></tr>"#
+    );
+}
+
+#[test]
+fn a_views_class_switch_is_the_sheets_class_on_the_server_and_in_the_page() {
+    #[component(view, css)]
+    fn ShadowedChoice(id: u32, hot: bool) -> impl Render {
+        // An item named like the sheet's class, where the markup is: the switch is still `.hot`,
+        // the class the view's script reads and switches.
+        #[allow(dead_code, non_upper_case_globals)]
+        const Hot: crate::style::Class = crate::style::Class::__new("elsewhere");
+        html! { <li key={id} class={hot.then_some(Hot)}>{id}</li> }
+    }
+    let view = ShadowedChoice.view.unwrap();
+    assert!(view.js.contains(r#"this.el.classList.contains("shadowed-choice__hot")"#), "{}", view.js);
+    assert!(view.js.contains(r#"c.toggle("shadowed-choice__hot", data.hot)"#), "{}", view.js);
+    assert_eq!(ShadowedChoice { id: 1, hot: true }.to_html(), r#"<li data-key="1" class="shadowed-choice__hot">1</li>"#);
+    assert_eq!(ShadowedChoice { id: 1, hot: false }.to_html(), r#"<li data-key="1">1</li>"#);
+}
+
+#[test]
+fn only_the_class_attribute_switches_a_sheets_class_not_one_ending_in_class() {
+    #[component(css)]
+    fn DataClassBeside(hot: bool) -> impl Render {
+        // `data-class` keeps whatever `Hot` names where the markup is.
+        #[allow(non_upper_case_globals)]
+        const Hot: &str = "priority";
+        html! { <p class={hot.then_some(Hot)} data-class={hot.then_some(Hot)}>"x"</p> }
+    }
+    assert_eq!(DataClassBeside { hot: true }.to_html(), r#"<p class="data-class-beside__hot" data-class="priority">x</p>"#);
+    assert_eq!(DataClassBeside { hot: false }.to_html(), "<p>x</p>");
+}
+
+#[test]
+fn a_view_property_named_by_a_raw_identifier_is_its_plain_name_in_the_page() {
+    #[component(view)]
+    fn Keyword<'a>(r#type: &'a str, r#loop: u32, r#async: bool) -> impl Render {
+        html! {
+            <p key={r#loop} data-type={r#type} class={r#async.then_some("busy")}>
+                <b>{r#loop}</b>
+            </p>
+        }
+    }
+    let view = Keyword.view.unwrap();
+    assert!(!view.js.contains("r#") && !view.ts.contains("r#"), "{}\n{}", view.js, view.ts);
+    for part in ["get type() {", "set loop(v) {", "get async() {", "String(data.loop)", "data.type", "data.async"] {
+        assert!(view.js.contains(part), "{part}: {}", view.js);
+    }
+    for part in ["type: string;", "loop: number;", "async: boolean;"] {
+        assert!(view.ts.contains(part), "{part}: {}", view.ts);
+    }
+    assert_eq!(
+        Keyword { r#type: "t", r#loop: 7, r#async: true }.to_html(),
+        r#"<p data-key="7" data-type="t" class="busy"><b>7</b></p>"#
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "view property id = 18446744073709551615 is beyond what a JavaScript number holds exactly")]
 fn a_view_number_javascript_cannot_hold_exactly_stops_debug_builds() {
     assert_eq!(Order { id: (1 << 53) - 1 }.to_html(), "<b>9007199254740991</b>");
     Order { id: u64::MAX }.to_html();
+}
+
+/// The whole URL in `body` that ends with `end`, from the quote before it.
+fn url_in<'a>(body: &'a str, end: &str) -> &'a str {
+    let at = body.find(&format!("{end}\"")).unwrap_or_else(|| panic!("no URL ending {end} in {body}")) + end.len();
+    let start = body[..at].rfind('"').expect("a quoted URL") + 1;
+    &body[start..at]
 }
 
 #[tokio::test]
@@ -1302,8 +2312,9 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
             }),
         );
     let body = get_page(crate::App::new(Routes::from(handlers)).components(&[LineItem, Badge]).router()).await;
-    let views = body.split_once(r#""corten/views":""#).expect("the import map maps corten/views").1.split_once('"').unwrap().0;
-    assert!(views.ends_with("/views.js"), "{body}");
+    // No import map names the views: their URL is beside the scripts', which carry the assets' version.
+    assert!(!body.contains("importmap"), "{body}");
+    let views = format!("{}views.js", url_in(&body, "scripts/line_item.js").trim_end_matches("scripts/line_item.js"));
     // Its module does not import the views, so the page does not fetch them.
     assert!(!body.contains(&format!(r#"<link rel="modulepreload" href="{views}">"#)), "{body}");
     // The handler module is a module script of the page, and hands its exports to the runtime as it runs.
@@ -1321,11 +2332,15 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
         source.lines().position(|l| l.starts_with("export function confirm")),
         file.lines().position(|l| l.starts_with("export function confirm"))
     );
+    // The lines import the runtime by its URL.
     assert!(
-        source.ends_with(concat!(
-            "import \"corten\";\n",
-            "import * as __corten_self from \"./line_item.js\";\n",
-            "document.dispatchEvent(new CustomEvent(\"corten:module\", { detail: { name: \"line_item\", url: import.meta.url, exports: __corten_self } }));\n"
+        source.ends_with(&format!(
+            concat!(
+                "import \"{}\";\n",
+                "import * as __corten_self from \"./line_item.js\";\n",
+                "document.dispatchEvent(new CustomEvent(\"corten:module\", {{ detail: {{ name: \"line_item\", url: import.meta.url, exports: __corten_self }} }}));\n"
+            ),
+            crate::runtime_path()
         )),
         "{source}"
     );
@@ -1337,7 +2352,7 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
 }
 
 /// A script that imports a typed event brings it: the app lists the script alone, and a page
-/// whose handlers are in it maps `corten/events` and fetches it with the script, not after it.
+/// whose handlers are in it fetches `corten/events` with the script, not after it.
 #[tokio::test]
 async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it() {
     use crate::body::Body;
@@ -1355,7 +2370,7 @@ async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it
         get(|req: crate::Req| async move { crate::tests::TestPage::test_page(&req, "Stock", StockGrid { rows: &[("a", 1)] }) }),
     );
     let body = get_page(crate::App::new(Routes::from(grid)).components(&[js::COMPONENT]).router()).await;
-    let events = body.split_once(r#""corten/events":""#).expect("the import map maps corten/events").1.split_once('"').unwrap().0;
+    let events = url_in(&body, "/events.js");
     assert!(events.ends_with("/events.js"), "{body}");
     assert!(body.contains(&format!(r#"<link rel="modulepreload" href="{events}">"#)), "{body}");
     let app = crate::App::new(Routes::new()).components(&[js::COMPONENT]).router();
@@ -1379,8 +2394,8 @@ fn KeyPause() -> impl Render {
     html! { <button on:document:keydown={js::press(event, target)}>"Pause"</button> }
 }
 
-/// `corten/keys` is served only to an app with a script that imports it: the import map names it
-/// then, and a page whose handlers are in that script fetches it with the script, not after it.
+/// `corten/keys` is served only to an app with a script that imports it, which imports it by URL,
+/// and a page whose handlers are in that script fetches it with the script, not after it.
 #[tokio::test]
 async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_with_it() {
     use crate::body::Body;
@@ -1405,7 +2420,7 @@ async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_wit
     };
     let app = || crate::App::new(Routes::from(routes())).components(&[KeyPause, LineItem]).router();
     let body = fetch(app(), "/".into()).await;
-    let keys = body.split_once(r#""corten/keys":""#).expect("the import map maps corten/keys").1.split_once('"').unwrap().0;
+    let keys = url_in(&body, "/scripts/corten-keys.js");
     assert!(keys.ends_with("/scripts/corten-keys.js"), "{body}");
     let pause = keys.replace("/corten-keys.js", "/key_pause.js");
     assert!(
@@ -1685,7 +2700,7 @@ fn handlers_write_the_shared_wire_vectors() {
         Tallies {}.to_html(),
         StockGrid { rows: &[("a", 1)] }.to_html(),
         PriceList { prices: &[("a", 1.0)] }.to_html(),
-        scoped("x", || {
+        scoped(X, || {
             html! {
                 <p on:click={shared::log("hi", 2, true)}></p>
                 <p on:click={shared::log(nasty, -1.5, false)}></p>
@@ -1728,9 +2743,9 @@ fn handlers_write_the_shared_wire_vectors() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "beyond what a JavaScript number holds exactly")]
 fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
-    let at_limit = scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
+    let at_limit = scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
     assert!(at_limit.contains("9007199254740991"), "{at_limit}");
-    scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
+    scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
 }
 
 /// What a large `ToJson` argument costs: 300 products of a set, as an inventory screen hands them
@@ -1741,7 +2756,7 @@ fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
 /// `cargo test --release -p corten-run --all-features --lib -- --ignored json_argument_cost --nocapture`
 /// It writes the three forms to `target/data-on-cost/`, which `bench/browser/data-on-cost.mjs`
 /// parses in the three browsers.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress"))] // prints zstd's size too
 #[test]
 #[ignore]
 fn json_argument_cost() {
@@ -1791,7 +2806,7 @@ fn json_argument_cost() {
         .collect();
     let products = &products;
     let json = crate::json::ToJson::to_json(products);
-    let render = || scoped("x", || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
+    let render = || scoped(X, || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
     // The attribute as it was: double-quoted, every quote of the JSON `&quot;`.
     let double = || {
         let mut out = String::from("<span hidden data-on=\"connect:shared.listed($t,");
@@ -1853,5 +2868,73 @@ fn json_argument_cost() {
             cost.1,
             cost.2
         );
+    }
+}
+
+/// What `script::link` takes for an import of one of Corten's modules, and what it leaves: each
+/// case's source, then what it links to.
+#[test]
+fn link_replaces_only_a_string_that_names_a_module() {
+    let url = |name: &str| match name {
+        "corten" => Some("/rt.js".to_string()),
+        "corten/views" => Some("./views.js".to_string()),
+        _ => None,
+    };
+    let cases = [
+        // `export .. from`, on one line and across lines.
+        ("export { a } from \"corten\";", "export { a } from \"/rt.js\";"),
+        ("export * from 'corten/views';", "export * from './views.js';"),
+        ("export {\n  a,\n} from \"corten\";", "export {\n  a,\n} from \"/rt.js\";"),
+        // A default and named imports together.
+        ("import x, { y as z } from \"corten\";", "import x, { y as z } from \"/rt.js\";"),
+        // A dynamic import in double or single quotes, or a template with no `${..}`.
+        ("const m = await import(\"corten\");", "const m = await import(\"/rt.js\");"),
+        ("import('corten/views').then(f);", "import('./views.js').then(f);"),
+        ("import(`corten`);", "import(`/rt.js`);"),
+        // A property named `import` or `from` is no keyword.
+        (
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+        ),
+        ("a\n  .import(\"corten\");", "a\n  .import(\"corten\");"),
+        // A template with `${..}` is computed and stays as written; an import inside a template's
+        // `${..}` is skipped with the template, and the startup warning names its string.
+        ("import(`corten/${name}`);", "import(`corten/${name}`);"),
+        ("const t = `${import(\"corten\")}`;", "const t = `${import(\"corten\")}`;"),
+        // After `)` a `/` divides; after `}` it starts a regular expression.
+        ("const q = (a) / 2, s = \"/\";\nimport \"corten\";", "const q = (a) / 2, s = \"/\";\nimport \"/rt.js\";"),
+        (
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"corten\";",
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"/rt.js\";",
+        ),
+        ("if (ok) /\"corten\"/.test(s);\nimport \"corten\";", "if (ok) /\"corten\"/.test(s);\nimport \"/rt.js\";"),
+        // A string left open ends at its line, so the next line's import is still read.
+        ("const s = \"open\nimport \"corten\";", "const s = \"open\nimport \"/rt.js\";"),
+        ("const s = 'open\nexport * from 'corten';", "const s = 'open\nexport * from '/rt.js';"),
+        ("import \"corten", "import \"corten"),
+        // Text that is not ASCII, in strings, comments and names.
+        ("const é = \"ü\"; // ö\nimport { a } from \"corten\";", "const é = \"ü\"; // ö\nimport { a } from \"/rt.js\";"),
+        ("importé \"corten\"; ñfrom \"corten\";", "importé \"corten\"; ñfrom \"corten\";"),
+        // A name in a comment is none, and the import after it is read.
+        (
+            "// import \"corten\"\n/* from \"corten\" */ import \"corten\";",
+            "// import \"corten\"\n/* from \"corten\" */ import \"/rt.js\";",
+        ),
+        // An escaped quote does not end a string.
+        (
+            "const s = \"a\\\" import \\\"corten\";\nimport \"corten\";",
+            "const s = \"a\\\" import \\\"corten\";\nimport \"/rt.js\";",
+        ),
+        // A `/` in a regular expression's class does not end it.
+        ("const r = /[/]\"corten\"/;\nimport \"corten\";", "const r = /[/]\"corten\"/;\nimport \"/rt.js\";"),
+        // No space around the keyword.
+        ("import{a}from\"corten\";export*from'corten/views'", "import{a}from\"/rt.js\";export*from'./views.js'"),
+        // A template inside a template's `${..}`.
+        ("const t = `a${`b${c}` + \"`\"}d`;\nimport \"corten\";", "const t = `a${`b${c}` + \"`\"}d`;\nimport \"/rt.js\";"),
+        // A name `url` gives no URL for stays as written.
+        ("import \"corten/keys\";", "import \"corten/keys\";"),
+    ];
+    for (source, linked) in cases {
+        assert_eq!(script::link(source, url), linked, "{source:?}");
     }
 }

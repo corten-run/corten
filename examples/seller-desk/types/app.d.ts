@@ -27,10 +27,12 @@ declare module "corten/views" {
     condition: string;
     qty: number;
     sold_out: boolean;
+    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */
     selected: boolean;
+    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */
     hidden: boolean;
-    /** Writes every hole of `el` (a InventoryRow's root) from `data`. */
-    static fill(el: Element, data: { name: string; set: string; condition: string; qty: number; sold_out: boolean; selected: boolean; hidden: boolean }): void;
+    /** Writes every hole but the #[local] ones of `el` (a InventoryRow's root) from `data`. */
+    static fill(el: Element, data: { name: string; set: string; condition: string; qty: number; sold_out: boolean; selected?: never; hidden?: never }): void;
     /** The key of a InventoryRow's root (its key={id}). */
     static key(el: Element): string;
   }

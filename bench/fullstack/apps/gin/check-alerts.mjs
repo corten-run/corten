@@ -12,14 +12,16 @@ import { records as marketplaceRecords } from '../../../marketplace/fixtures.mjs
 import { records as catalogRecords } from '../../../catalog/fixtures.mjs';
 import { cleanUp, closeServer, containerBase, dockerCommand, ownedContainers, recordedFirst, reconcileWindow, reportCleanupFailure,
   startupFailure, writeFixtures } from './compiled-check.mjs';
-import { containerTimeline, hostEventsEnabled, hydrationArtifactPath, observeHydration, readDockerEvents } from './hydration-diagnostics.mjs';
+import { containerTimeline, hostEventsEnabled, hostNetworkReader, hydrationArtifactPath, observeHydration,
+  readDockerEvents } from './hydration-diagnostics.mjs';
 
 // Runs the check. The defaults are the real Docker client, Chromium, fetch and clock; a test
 // replaces them to drive this exact sequence without a daemon or a browser.
 export async function checkAlerts({ app, image, profile = 'defaults', focus = 'all', docker: run = dockerCommand,
   browserType = createRequire(import.meta.url)('@playwright/test').chromium, fetch: get = fetch,
   runId = `compiled-alerts-${randomBytes(5).toString('hex')}`, window = reconcileWindow, wait, now,
-  dockerEvents = hostEventsEnabled() ? readDockerEvents : undefined, report = reportCleanupFailure, log = console.log } = {}) {
+  dockerEvents = hostEventsEnabled() ? readDockerEvents : undefined, hostNetworkEvents = hostNetworkReader(),
+  report = reportCleanupFailure, log = console.log } = {}) {
   assert.ok(['gin', 'drogon', 'topcoat', 'leptos'].includes(app) && image && ['defaults', 'matched'].includes(profile), 'usage: node check-alerts.mjs APP IMAGE [defaults|matched] [all|money]');
   assert.ok(['all', 'money'].includes(focus), 'focus must be all or money');
   // The diagnostic artifact places this check's own container starts and removals against
@@ -153,7 +155,7 @@ export async function checkAlerts({ app, image, profile = 'defaults', focus = 'a
           const page = await context.newPage();
           const hydration = javaScriptEnabled ? observeHydration(page, {
             app, source, profile, artifactPath: hydrationArtifactPath(app, source, profile),
-            timeline, dockerEvents,
+            timeline, dockerEvents, hostNetworkEvents,
           }) : undefined;
           if (javaScriptEnabled) await hydration.goto(() => page.goto(pageURL)); else await page.goto(pageURL);
           if (javaScriptEnabled) await hydration.wait();

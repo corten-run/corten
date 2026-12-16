@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import test from "node:test";
-import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
+import { contractSha256, definition, groupNames, groups, retainedFamilies, runnerFor, selectedApps, validateInventory } from "./registry.mjs";
 import { coverage } from "./evidence.mjs";
-import { resultSchema, timedProfilesFor, v5Schema } from "../marketplace/run-contract.mjs";
-import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
-import { parseDropletArgs, remoteFiles, nightly } from "../marketplace/droplet-contract.mjs";
+import { inventory, parseArgs, resultSchema, timedProfiles } from "../marketplace/run-contract.mjs";
+import { locales } from "../marketplace/contract.mjs";
+import { plan } from "../remote.mjs";
 
 test("approved membership is independent of current qualification and includes every adapter", () => {
   assert.equal(validateInventory(), true);
@@ -43,10 +43,12 @@ test("hardening keeps both deployments and cannot reuse the old pressure workloa
 
 test("locale/source/target work is explicit, numeric JSON is not repeated under locales", () => {
   const group = "localized-marketplace", d = definition(group);
-  const nativeCases = (schema) => timedProfilesFor(schema).map((p) => ({ ...p, payload: "marketplace-v2", key: `marketplace-v2-${p.key}` }));
+  const { run } = plan({ group, extra: [] }, "a".repeat(40));
+  assert.deepEqual(parseArgs(run.slice(run.indexOf("node") + 2), inventory).apps, selectedApps(group));
   assert.equal(d.nativeResultSchema, resultSchema);
-  assert.deepEqual(d.cases, nativeCases(resultSchema));
-  assert.deepEqual(d.parityCases, nativeCases(v5Schema));
+  assert.deepEqual(d.cases, timedProfiles.map((p) => ({ ...p, payload: "marketplace-v2", key: `marketplace-v2-${p.key}` })));
+  assert.deepEqual(d.parityCases, d.cases.flatMap((p) => p.target === "json" ? [p] :
+    locales.map((locale) => ({ ...p, key: p.key.replace("rotating", locale), locale }))));
   const measured = { app: "corten", case: "marketplace-v2-api-rotating-page", implementation: "implemented", parity: "passed",
     measurement: "complete", reason: "synthetic test", artifact: "raw.json" };
   const ledger = coverage(group, [measured]);
@@ -81,67 +83,38 @@ test("failures, unsupported and unimplemented cells remain selected, never becom
   assert.equal(coverage(name, [{ ...complete, metrics: { rps: 1 } }]).cells[0].metrics.rps, 1);
 });
 
-test("every auxiliary family remains backed by its original entry point", () => {
-  const cortenOnly = [
-    "cost-under-load",
-    "default-cost",
-    "distributed-failover",
-    "distributed-reliability",
-    "render-allocation-and-json-cost",
-    "tcp-nodelay",
-    "watchlist-save-to-reload",
-  ];
-  const expected = {
-    "browser-readiness-actions": "bench/fullstack/browser.mjs",
-    "clean-incremental-dev-build": "bench/fullstack/build.mjs",
-    "client-runtime": "bench/browser/README.md",
-    "cold-efficiency-latency": "bench/marketplace/run.mjs",
-    "cost-under-load": "bench/fullstack/cost-under-load.mjs",
-    "default-cost": "bench/fullstack/cost-by-default.mjs",
-    "distributed-failover": "examples/listings-feed/bench/failover.mjs",
-    "distributed-reliability": "examples/listings-feed/bench/run.mjs",
-    "docker-rebuild": "bench/fullstack/docker-rebuild.mjs",
-    "editor-diagnostics": "bench/fullstack/rust-analyzer.mjs",
-    "hardware-instructions": "bench/fullstack/count.mjs",
-    "html-css-js-wasm-bytes": "bench/fullstack/bytes.mjs",
-    "render-allocation-and-json-cost": "examples/card-market/src/app.rs",
-    "save-to-reload": undefined,
-    "tcp-nodelay": "bench/nodelay/README.md",
-    "test-build-disk-core-scaling": "bench/fullstack/build.mjs",
-    "watchlist-save-to-reload": "bench/fullstack/watchlist-reload.mjs",
+test("each group keeps its contract and selects the same runner as the remote command", () => {
+  const hashes = {
+    "catalog-page": "fff1d9843a1f4934744a0022f36d042c20fb4d7d910e3dc7eb96fef7b4fbc779",
+    "json-api": "ad8cf64f1285022b63ace2972c141996fda6cc7efcb792cd4e8a0ea6eea04ea4",
+    "localized-marketplace": "9aa3ff1dd0561a54fe37419a5e71af474381f0df8cf1837e90faa1f4e6a9813b",
+    "mixed-production": "147a4689167b2bfa0edba103a5fdbe533f7f7b17126fe15e1d0f782983b9a894",
+    "fullstack-browser": "d646a05d78b6fd381ce25e92ae7042e36d6141fe29cbe26ae809cf3f537e5dd9",
+    "client-heavy": "29842bba6ec897e5a86a42cc7f8f777ac69f64b89f41d7c6f6774f9c067486d1",
+    "live-delivery": "ca5d6010d1a3ea088849d5ac40ec9aa8d41791c4e316f47a86233ce829b33328",
+    "recoverable-live": "b6d91c14ed20babdc0e56719826a6d01bb993de6b16224f5f9b0e2544f3e9eff",
+    hardening: "635b2b9946a7fe96de1f2ab7eb49a2a16b397dbfb95f959790e94b2c9a114a03",
   };
-  assert.deepEqual(retainedFamilies.map((f) => f.id).sort(), Object.keys(expected).sort());
-  assert.deepEqual(retainedFamilies.filter((f) => f.scope === "corten-only").map((f) => f.id).sort(), cortenOnly);
+  for (const group of groupNames) {
+    assert.equal(contractSha256(group), hashes[group], group);
+    const { entry, selection } = runnerFor(group);
+    const { run } = plan({ group, extra: [] }, "a".repeat(40));
+    assert.equal(entry, run[run.indexOf("node") + 1], group);
+    assert.ok(existsSync(new URL(`../../${entry}`, import.meta.url)), entry);
+    const flag = run.indexOf("--group");
+    assert.deepEqual(selection, flag < 0 ? [] : run.slice(flag, flag + 2), group);
+  }
+});
+
+test("retained evidence names only existing benchmarks", () => {
+  assert.deepEqual(retainedFamilies.map((f) => f.id), [
+    "cold-efficiency-latency", "render-allocation-and-json-cost", "distributed-reliability", "distributed-failover",
+  ]);
   for (const family of retainedFamilies) {
-    assert.equal(family.entry, expected[family.id], family.id);
-    if (family.entry === undefined) {
-      assert.equal(family.status, "not-implemented", family.id);
-      assert.ok(family.reason, family.id);
-    } else {
-      assert.notEqual(family.status, "not-implemented", family.id);
-      assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
-    }
+    assert.ok(existsSync(new URL(`../../${family.entry}`, import.meta.url)), family.id);
+    if (family.id !== "cold-efficiency-latency") assert.equal(family.scope, "corten-only");
   }
   const rust = retainedFamilies.find((f) => f.id === "render-allocation-and-json-cost");
   assert.equal(rust.kind, "ignored-rust-tests");
   assert.deepEqual(rust.tests, ["render_cost", "read_cost"]);
-  assert.equal(retainedFamilies.find((f) => f.id === "save-to-reload").reason,
-    "No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic.",
-    "preserve the serialized group receipt; standalone coverage is separate");
-  const [paired] = standaloneDiagnostics;
-  assert.equal(paired.id, "paired-save-to-reload");
-  assert.deepEqual(paired.apps, ["corten", "nextjs"]);
-  assert.ok(existsSync(new URL(`../../${paired.entry}`, import.meta.url)));
-});
-
-test("explicit marketplace integration preserves old reservations and propagates exact approved selection", () => {
-  assert.deepEqual(groupApps("production"), ["corten", "nextjs", "aspnet", "fastapi", "express", "topcoat", "leptos"]);
-  assert.equal(scheduledGroup("r21"), "production", "do not change live automation through a new registry");
-  const flags = ["r21", "--detach", "--ssh-key", "42", "--state-dir", "control", "--group", "localized-marketplace"];
-  assert.equal(parseDropletArgs(flags).group, "localized-marketplace");
-  const s = { round: "r21", workload: "marketplace-v2", name: "corten-marketplace-r21", unit: "corten-marketplace-r21.service",
-    tag: "corten-marketplace-run-0123456789abcdef", commit: "a".repeat(40), options: nightly,
-    group: "localized-marketplace", apps: selectedApps("localized-marketplace") };
-  assert.deepEqual(groupApps(s.group), s.apps);
-  assert.match(remoteFiles(s)["job.sh"], / --group localized-marketplace\n/);
 });

@@ -8,6 +8,7 @@ use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 mod nesting;
 
+use crate::style::Css;
 use crate::tokens::{
     compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream, string_value, Error,
 };
@@ -98,11 +99,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
 
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
     let (inside, input) = inside_marker(input);
-    // A view written as another view's prop renders inside it, so it borrows what it uses (see
-    // `borrowing`); any other owns it, since it may be returned.
-    let capture = if inside { "" } else { "move " };
     let (scope, input) = scope_marker(input);
-    match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
+    let view = match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
         if let Some(scope) = &scope {
             mark_scope(&mut nodes, scope)?;
         }
@@ -120,25 +118,36 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             }
             let mut gen = Gen::default();
             gen.doc_nodes(&nodes);
+            let root = scope.as_deref().map_or_else(TokenStream::new, |name| {
+                q("let key = ::corten::view::__private::with_root(key, __A0);", &[literal(name)])
+            });
+            let mut body = gen.finish();
+            if scope.is_some() {
+                // A document can run a let-else before writing its first tag.
+                // Require the part itself to finish, not just its caller.
+                let done = TokenTree::Ident(Ident::new("__corten_done", Span::mixed_site())).into();
+                body = q("::corten::view::__private::draw_rooted_part(|__A0| { __A1 __A0 })", &[done, body]);
+            }
+            let draw = render_closure(inside, Some("::corten::view::Part"), body);
             q(
-                &"::corten::view::DocHtml::new({
+                "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, {
-                    const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
-                    SHELL
-                }, __CAPTURE__|__OUT: &mut ::std::string::String, __PART: ::corten::view::Part| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
-                    __A0
-                })"
-                .replace("__CAPTURE__", capture),
-                &[gen.finish()],
+                    const SHELL: u64 = {
+                        let key = ::corten::view::__private::shell_id(file!(), line!(), column!());
+                        __A1
+                        key
+                    };
+                    struct __CortenDocument;
+                    ::corten::view::__private::with_expansion::<__CortenDocument>(SHELL)
+                }, __A0)",
+                &[draw, root],
             )
         }
-        // One component: the component itself, its props evaluated where the markup is, so a
-        // layout stays a document and borrows what the handler has (`req={&req}`). Its children
-        // own what they use, as a view does.
+        // Build the props here, not in a closure: they can borrow the handler's `req`.
+        // A struct literal also extends temporary borrows. Save the owner alongside the
+        // component, whose body may build more views when it eventually renders.
         Ok(nodes) if matches!(nodes.as_slice(), [Node::Component { .. }]) => {
             let [Node::Component { path, props, children }] = nodes.as_slice() else { unreachable!() };
             let gen = Gen::default();
@@ -147,9 +156,10 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 "{
                     #[allow(unused_imports)]
                     use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
-                    __A0
+                    __A1
+                    ::corten::view::__private::Built { props: __A0, owner: ::corten::script::__private::markup_scope() }
                 }",
-                &[built],
+                &[built, bind_scope()],
             )
         }
         // `let`s, then one component: a view that owns what the `let`s make (a title it formats,
@@ -161,16 +171,13 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let Node::Component { path, props, children } = component else { unreachable!() };
             let built = gen.component(path, props, children, false);
             gen.code(q("(&&&::corten::view::__private::OneOf(&__A0)).__one(__OUT, __PART)", &[built]));
+            let draw = render_closure(inside, Some("::std::option::Option<::corten::view::Part>"), gen.finish());
             q(
-                &"::corten::view::__private::One::new({
+                "::corten::view::__private::One::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __CAPTURE__|__OUT: &mut ::std::string::String, __PART: ::std::option::Option<::corten::view::Part>| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ViaDocument as _, ViaPatch as _, ViaView as _};
-                    __A0
-                })".replace("__CAPTURE__", capture),
-                &[gen.finish()],
+                }, __A0)",
+                &[draw],
             )
         }
         Ok(nodes) => {
@@ -205,20 +212,57 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 body.extend(q("::corten::view::__private::TextOrElementWithoutId", &[]));
                 body
             };
+            let draw = render_closure(inside, None, body);
             q(
-                &"::corten::view::Html::new({
+                "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __CAPTURE__|__OUT: &mut ::std::string::String| {
-                    #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _};
-                    __A0
-                })".replace("__CAPTURE__", capture),
-                &[body],
+                }, __A0)",
+                &[draw],
             )
         }
-        Err((span, message)) => compile_error(span, &message),
+        Err((span, message)) => return compile_error(span, &message),
+    };
+    if scope.is_some() {
+        q("::corten::view::__private::Marked(__A0)", &[view])
+    } else {
+        view
     }
+}
+
+// A handler prop can be a closure, or contain one. Bind its explicit `scope`
+// in the supplying markup, not when the receiver eventually calls it.
+fn bind_scope() -> TokenStream {
+    q(
+        "let __A0 = ::corten::script::__private::ScopeKw::<{ corten::__CORTEN_LOCAL_ROOT }>::capture();",
+        &[scope_var(Span::call_site())],
+    )
+}
+
+fn scope_var(at: Span) -> TokenStream {
+    TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
+}
+
+fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
+    let params = format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
+    let traits = match part {
+        None => ", ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _",
+        Some("::corten::view::Part") => "",
+        Some(_) => ", ViaDocument as _, ViaPatch as _, ViaView as _",
+    };
+    let body = q(
+        &format!(
+            "{{
+            #[allow(unused_imports)]
+            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
+            __A1
+            __A0
+        }}"
+        ),
+        &[body, bind_scope()],
+    );
+    let capture = if inside { "" } else { "move " };
+    q(&format!("{capture}|{params}| __A0"), &[body])
 }
 
 /// Project the test fixture into Rust. The browser-vector test also renders the exact expansion
@@ -373,7 +417,7 @@ fn mark_scope(nodes: &mut [Node], scope: &str) -> Result<(), Error> {
         }
         _ => err(
             Span::call_site(),
-            "a component with refs, or with a handler that takes scope, renders one root element, which holds its refs and is its scope: wrap its markup in one element",
+            "a component with root, refs or kept state renders one root element, which holds its refs and is its scope: wrap its markup in one element",
         ),
     }
 }
@@ -420,12 +464,18 @@ impl Kind {
     }
 }
 
-/// Where a parameter is shown: an element's whole text, or one attribute's whole value. `path` is
+enum Target {
+    Text,
+    Attribute(String),
+    Class(String),
+}
+
+/// Where a parameter is shown: an element's whole text, a whole attribute or one class. `path` is
 /// the way to the element from the root, one step to a first child or a next sibling at a time.
 struct Hole {
     param: usize,
     path: Vec<Step>,
-    attr: Option<String>,
+    target: Target,
     /// The element's tag: an `<input>`'s `value` and `checked` are what it shows now, which
     /// the user changes, so a view reads and writes them as properties.
     tag: String,
@@ -444,9 +494,10 @@ impl Hole {
     /// The `<input>` property this hole is, when a script should read what the user changed:
     /// `value` (text or a number) or `checked` (a bool).
     fn live(&self, kind: Kind) -> Option<&'static str> {
-        match (self.tag.as_str(), self.attr.as_deref(), kind) {
-            ("input", Some("value"), Kind::Number | Kind::Text) => Some("value"),
-            ("input", Some("checked"), Kind::Bool) => Some("checked"),
+        let Target::Attribute(attr) = &self.target else { return None };
+        match (self.tag.as_str(), attr.as_str(), kind) {
+            ("input", "value", Kind::Number | Kind::Text) => Some("value"),
+            ("input", "checked", Kind::Bool) => Some("checked"),
             _ => None,
         }
     }
@@ -456,11 +507,21 @@ impl Hole {
 /// `body` ends with: the JavaScript (`export class Row { .. }`) and its TypeScript declaration.
 ///
 /// A parameter is a property when every use of it in the markup is a hole: `{label}` as the only
-/// child of an element, or an attribute's whole value (`data-selected={selected}`), on elements
+/// child of an element, an attribute's whole value or one class (`selected.then_some(Selected)`), on elements
 /// whose place is fixed (no loop, condition, expression or component before them among their
 /// siblings). The property's getter reads its first hole and its setter writes all of them. A root
-/// with `key={id}` keys the view, for `rows()`.
-pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], span: Span) -> Result<View, Error> {
+/// with `key={id}` keys the view, for `rows()`. A property marked `#[local]` (`local`) lives on the
+/// row's element, not in its data: it keeps its getter and setter, but `fill` leaves it alone and
+/// the data type refuses it, so a new row shows what the template shows and a row already on the
+/// page keeps its own.
+pub fn view_of(
+    body: &Group,
+    class: &str,
+    params: &[(String, Vec<TokenTree>)],
+    local: &[(String, Span)],
+    css: Option<&Css>,
+    span: Span,
+) -> Result<View, Error> {
     let tokens: Vec<TokenTree> = body.stream().into_iter().collect();
     let n = tokens.len();
     let markup = match tokens.last() {
@@ -487,7 +548,7 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     };
     let names: Vec<&str> = params.iter().map(|(name, _)| name.as_str()).collect();
     let mut holes = Vec::new();
-    find_holes(root, &mut Vec::new(), &names, &mut holes);
+    find_holes(root, &mut Vec::new(), &names, css, &mut holes)?;
     let mut uses = vec![0; params.len()];
     count_uses(&nodes, &names, &mut uses);
     // The properties: parameters shown only in holes, of a type the page can hold.
@@ -495,21 +556,28 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     for (i, (_, ty)) in params.iter().enumerate() {
         let shown: Vec<&Hole> = holes.iter().filter(|h| h.param == i).collect();
         let Some(kind) = Kind::of(ty) else { continue };
-        let fits = shown.iter().all(|h| h.attr.is_some() || kind != Kind::Bool);
+        let fits = shown.iter().all(|h| match h.target {
+            Target::Text => kind != Kind::Bool,
+            Target::Class(_) => kind == Kind::Bool,
+            Target::Attribute(_) => true,
+        });
         if !shown.is_empty() && shown.len() == uses[i] && fits {
             props.push((i, kind));
         }
     }
-    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(params[i].0.as_str(), "el" | "constructor")) {
+    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(js_name(&params[i].0), "el" | "constructor")) {
         return err(
             span,
-            format!("a view's property cannot be named {}: its root element is el, and a class has a constructor", params[i].0),
+            format!(
+                "a view's property cannot be named {}: its root element is el, and a class has a constructor",
+                js_name(&params[i].0)
+            ),
         );
     }
     if props.is_empty() {
         return err(
             span,
-            "a view needs a hole a script can write: a parameter that is the whole text of an element (<a>{label}</a>) or an attribute's whole value (data-selected={selected})",
+            "a view needs a hole a script can write: a parameter that is the whole text of an element (<a>{label}</a>), an attribute's whole value (data-selected={selected}) or a class switch (class={selected.then_some(Selected)})",
         );
     }
     let Node::Element { attrs: root_attrs, .. } = root else { unreachable!() };
@@ -525,6 +593,22 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
         Some(Some(i)) => (Some(i), props.iter().any(|(p, _)| *p == i)),
         Some(None) => return err(span, "a view's key={..} is one of its parameters, alone (key={id})"),
     };
+    // `#[local]` parameters, by index: each must be a property, and not the key, which a new
+    // row's data gives it.
+    let mut on_element = vec![false; params.len()];
+    for (name, at) in local {
+        let Some(i) = params.iter().position(|(p, _)| p == name) else { unreachable!("a #[local] name is a parameter's") };
+        if !props.iter().any(|(p, _)| *p == i) {
+            return err(
+                *at,
+                format!("#[local] marks a property of the view, and {name} is none: a parameter that is the whole text of an element, an attribute's whole value or a class switch, shown nowhere else"),
+            );
+        }
+        if key == Some(i) {
+            return err(*at, format!("{name} is the view's key, which a new row's data gives it: it cannot be #[local]"));
+        }
+        on_element[i] = true;
+    }
 
     // A step from a `<form>` goes through Element's own getter: a control named
     // `firstElementChild` or `nextElementSibling` (inside the form or joined to it by `form=`) is
@@ -560,6 +644,13 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
             format!("{at}.{method}({args})")
         }
     };
+    let classes = |at: &str, tag: &str| {
+        if tag == "form" {
+            format!("Reflect.get(Element.prototype, \"classList\", {at})")
+        } else {
+            format!("{at}.classList")
+        }
+    };
     let mut js = format!("export class {class} {{\n  constructor(el) {{ this.el = el; }}\n");
     let Node::Element { name: root_tag, .. } = root else { unreachable!() };
     let root_el = crate::dom::element(root_tag);
@@ -571,22 +662,23 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     // row when making 10,000 rows.
     let mut fill = Vec::new();
     for &(i, kind) in &props {
-        let name = &params[i].0;
+        let name = js_name(&params[i].0);
         let shown: Vec<&Hole> = holes.iter().filter(|h| h.param == i).collect();
         let first = shown[0];
         let at = access("this.el", &first.path);
-        let get = match (first.live(kind), &first.attr, kind) {
+        let get = match (first.live(kind), &first.target, kind) {
             (Some(prop), _, Kind::Number) => format!("Number({at}.{prop})"),
             (Some(prop), ..) => format!("{at}.{prop}"),
-            (None, None, Kind::Number) => format!("Number({})", text_of(&at, &first.tag)),
-            (None, None, _) => text_of(&at, &first.tag),
-            (None, Some(attr), Kind::Number) => {
+            (None, Target::Text, Kind::Number) => format!("Number({})", text_of(&at, &first.tag)),
+            (None, Target::Text, _) => text_of(&at, &first.tag),
+            (None, Target::Class(token), _) => format!("{}.contains({token:?})", classes(&at, &first.tag)),
+            (None, Target::Attribute(attr), Kind::Number) => {
                 format!("Number({})", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
             }
-            (None, Some(attr), Kind::Text) => {
+            (None, Target::Attribute(attr), Kind::Text) => {
                 format!("{} ?? \"\"", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
             }
-            (None, Some(attr), Kind::Bool) => attr_call(&at, &first.tag, "hasAttribute", &format!("{attr:?}")),
+            (None, Target::Attribute(attr), Kind::Bool) => attr_call(&at, &first.tag, "hasAttribute", &format!("{attr:?}")),
         };
         // Writes every hole of the element `base` from `value`. `fill` (`many`) checks a
         // boolean attribute before toggling it: hasAttribute is about half the cost of a
@@ -596,45 +688,65 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
                 .iter()
                 .map(|h| {
                     let at = access(base, &h.path);
-                    match (h.live(kind), &h.attr, kind) {
+                    match (h.live(kind), &h.target, kind) {
                         // `value(..)` and `checked(..)` write the property (what is shown, even
                         // after the user typed) and the attribute (what a form reset goes back to).
                         (Some(prop), ..) => format!("{prop}({at}, {value});"),
-                        (None, None, _) => format!("text({at}, {value});"),
-                        (None, Some(attr), Kind::Bool) if many => format!(
+                        (None, Target::Text, _) => format!("text({at}, {value});"),
+                        // The server leaves out an empty class attribute, so clearing the last
+                        // class removes it too: the page matches a fresh render.
+                        (None, Target::Class(token), _) => format!(
+                            "{{ const e = {at}; const c = {}; if (!c.toggle({token:?}, {value}) && !c.length) {}; }}",
+                            classes("e", &h.tag),
+                            attr_call("e", &h.tag, "removeAttribute", "\"class\"")
+                        ),
+                        (None, Target::Attribute(attr), Kind::Bool) if many => format!(
                             "if ({} !== {value}) {};",
                             attr_call(&at, &h.tag, "hasAttribute", &format!("{attr:?}")),
                             attr_call(&at, &h.tag, "toggleAttribute", &format!("{attr:?}, {value}"))
                         ),
-                        (None, Some(attr), Kind::Bool) => {
+                        (None, Target::Attribute(attr), Kind::Bool) => {
                             format!("{};", attr_call(&at, &h.tag, "toggleAttribute", &format!("{attr:?}, {value}")))
                         }
-                        (None, Some(attr), _) => {
+                        (None, Target::Attribute(attr), _) => {
                             format!("{};", attr_call(&at, &h.tag, "setAttribute", &format!("{attr:?}, {value}")))
                         }
                     }
                 })
                 .collect()
         };
-        let (set, filled) = if kind == Kind::Number {
+        let set = if kind == Kind::Number { write("this.el", "String(v)", false) } else { write("this.el", "v", false) };
+        js.push_str(&format!("  get {name}() {{ return {get}; }}\n  set {name}(v) {{ {} }}\n", set.join(" ")));
+        // A `#[local]` property lives on the row's element: `fill` leaves it as the template or
+        // the kept row shows it. The data type names it as `never`, so data that carries it (a
+        // model array, a `.map()` result) is refused rather than its value silently dropped.
+        if on_element[i] {
+            ts.push_str(&format!(
+                "    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */\n    {name}: {};\n",
+                kind.ts()
+            ));
+            data.push(format!("{name}?: never"));
+            continue;
+        }
+        ts.push_str(&format!("    {name}: {};\n", kind.ts()));
+        if kind == Kind::Number {
             // A numbered local: a parameter may be named like anything in this function.
             let local = format!("v{i}");
-            let mut filled = vec![format!("const {local} = String(data.{name});")];
-            filled.extend(write("el", &local, true));
-            (write("this.el", "String(v)", false), filled)
+            fill.push(format!("const {local} = String(data.{name});"));
+            fill.extend(write("el", &local, true));
         } else {
-            (write("this.el", "v", false), write("el", &format!("data.{name}"), true))
-        };
-        fill.extend(filled);
-        js.push_str(&format!("  get {name}() {{ return {get}; }}\n  set {name}(v) {{ {} }}\n", set.join(" ")));
-        ts.push_str(&format!("    {name}: {};\n", kind.ts()));
+            fill.extend(write("el", &format!("data.{name}"), true));
+        }
         data.push(format!("{name}: {}", kind.ts()));
     }
     js.push_str(&format!("  static fill(el, data) {{ {} }}\n", fill.join(" ")));
     let data = format!("{{ {} }}", data.join("; "));
-    ts.push_str(&format!("    /** Writes every hole of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"));
+    let what = if on_element.contains(&true) { "every hole but the #[local] ones" } else { "every hole" };
+    ts.push_str(&format!(
+        "    /** Writes {what} of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"
+    ));
     if let Some(i) = key {
-        let key = &params[i].0;
+        let key = js_name(&params[i].0);
         // Through Element's own when the row is a form, whose controls' names shadow its members.
         js.push_str(&format!(
             "  static key(el) {{ return {} ?? \"\"; }}\n",
@@ -664,14 +776,36 @@ pub struct View {
     pub numbers: Vec<String>,
 }
 
+/// Only `class={flag.then_some(Name)}` or the same with one fixed outside name.
+/// A script cannot recover a parameter from an arbitrary class list.
+fn class_hole(expr: &TokenStream, names: &[&str], css: Option<&Css>) -> Result<Option<(usize, Target)>, Error> {
+    let Some(TokenTree::Group(g)) = expr.clone().into_iter().next() else { return Ok(None) };
+    let tokens: Vec<_> = g.stream().into_iter().collect();
+    let Some((flag, value)) = crate::style::class_switch(&tokens) else { return Ok(None) };
+    let Some(param) = names.iter().position(|name| flag.to_string() == *name) else { return Ok(None) };
+    Ok(Css::view_class(css, &value)?.map(|name| (param, Target::Class(name))))
+}
+
+/// A parameter's name in the page: `r#type` is the property `type` (any name is one in
+/// JavaScript), as a field's name is in JSON.
+fn js_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 /// The holes under `node` (an element at `path`): its attributes whose value is a parameter, its
 /// text when that is a parameter alone, and those of its child elements whose place is fixed.
-fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec<Hole>) {
-    let Node::Element { name, attrs, children } = node else { return };
+fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], css: Option<&Css>, holes: &mut Vec<Hole>) -> Result<(), Error> {
+    let Node::Element { name, attrs, children } = node else { return Ok(()) };
     for attr in attrs {
         if let Attr::Expr(attr, expr) = attr {
-            if let (false, Some(param)) = (attr == "class" || attr == "style", param_of(expr, names)) {
-                holes.push(Hole { param, path: path.clone(), attr: Some(attr.clone()), tag: name.clone() });
+            let hole = match attr.as_str() {
+                "class" => class_hole(expr, names, css)?,
+                "style" => None,
+                _ if attr.eq_ignore_ascii_case("class") => None,
+                _ => param_of(expr, names).map(|i| (i, Target::Attribute(attr.clone()))),
+            };
+            if let Some((param, target)) = hole {
+                holes.push(Hole { param, path: path.clone(), target, tag: name.clone() });
             }
         }
     }
@@ -679,7 +813,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
     if let ([Node::Expr(expr)], false) = (content.as_slice(), VOID.contains(&name.as_str()) || RAW_TEXT.contains(&name.as_str()))
     {
         if let Some(param) = param_of(expr, names) {
-            holes.push(Hole { param, path: path.clone(), attr: None, tag: name.clone() });
+            holes.push(Hole { param, path: path.clone(), target: Target::Text, tag: name.clone() });
         }
     }
     // The tags of the child elements before the one looked at: its path steps past each.
@@ -690,7 +824,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
                 let depth = path.len();
                 path.push(Step { next: false, from_form: name == "form" });
                 path.extend(before.iter().map(|&t| Step { next: true, from_form: t == "form" }));
-                find_holes(child, path, names, holes);
+                find_holes(child, path, names, css, holes)?;
                 path.truncate(depth);
                 before.push(tag);
             }
@@ -699,6 +833,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
             _ => break,
         }
     }
+    Ok(())
 }
 
 /// The parameter an expression is, when it is one alone (`label`, or `(label)` as an attribute
@@ -746,8 +881,8 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
                 count_uses(children, names, uses);
             }
             Node::Component { props, children, .. } => {
-                for (_, value) in props {
-                    count(value, names, uses);
+                for prop in props {
+                    count(&prop.value, names, uses);
                 }
                 if let Some(children) = children {
                     count_uses(children, names, uses);
@@ -767,6 +902,11 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
     }
 }
 
+struct Prop {
+    field: TokenStream,
+    value: TokenStream,
+}
+
 enum Node {
     Element {
         name: String,
@@ -775,7 +915,7 @@ enum Node {
     },
     Component {
         path: TokenStream,
-        props: Vec<(TokenStream, TokenStream)>,
+        props: Vec<Prop>,
         children: Option<Vec<Node>>,
     },
     Text(String),
@@ -1325,6 +1465,18 @@ fn foreign_breakout(parsing: Parsing, name: &str, attrs: &[Attr]) -> Option<Stri
     }
 }
 
+/// End of an attribute name starting at an identifier: `data-ref`, `on:document:keydown`, `xlink:href`.
+pub(super) fn attr_name_end(tokens: &[TokenTree], start: usize) -> usize {
+    let mut end = start + 1;
+    while let [TokenTree::Punct(p), TokenTree::Ident(_) | TokenTree::Literal(_), ..] = &tokens[end..] {
+        if !matches!(p.as_char(), '-' | ':') {
+            break;
+        }
+        end += 2;
+    }
+    end
+}
+
 struct Cursor {
     tokens: Vec<TokenTree>,
     i: usize,
@@ -1659,7 +1811,7 @@ impl Cursor {
                     let field = Ident::new(&format!("on_{event}"), event.span());
                     let expr =
                         keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
-                    props.push((stream([TokenTree::Ident(field)]), q("&(__A0)", &[expr])));
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value: q("&(__A0)", &[expr]) });
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1674,17 +1826,19 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push((stream([TokenTree::Ident(field)]), value));
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value });
                 }
                 Some(TokenTree::Ident(_)) => {
-                    let name = self.attr_name()?;
+                    let start = self.i;
+                    self.i = attr_name_end(&self.tokens, start);
+                    let name: String = self.tokens[start..self.i].iter().map(TokenTree::to_string).collect();
                     let lower = name.to_ascii_lowercase();
                     if lower == "data-key" {
                         return err(span, "data-key is printed by Corten: write key={item.id} to give a keyed ref its key");
                     }
                     // HTML attribute names are case-insensitive: `data-Vars` is `data-vars`.
-                    if lower == "data-nav" || lower == "data-nav-group" || lower == "data-nav-also" {
-                        return err(span, format!("{name} is printed by Corten: write <a {{..req.nav(&url::News)}}> (or req.nav_section, or a link of req.nav_of), which writes href, data-nav, data-nav-group, data-nav-also and aria-current from one mention of the route"));
+                    if matches!(lower.as_str(), "data-nav" | "data-nav-group" | "data-nav-also" | "data-nav-order") {
+                        return err(span, format!("{name} is printed by Corten: write <a {{..req.nav(&url::News)}}> (or req.nav_section, or a link of req.nav_of), which writes the link's href and current-page attributes from one mention of the route"));
                     }
                     if lower == "data-ref" || lower == "data-on" || lower == "data-scope" {
                         return err(span, "data-ref, data-on and data-scope are printed by Corten: write ref={rows} (with let (rows) = refs();) or on:click={js::show(rows)}");
@@ -1917,20 +2071,6 @@ impl Cursor {
         }
         self.next();
         Ok(())
-    }
-
-    /// `data-ref`, `aria-label`, `xlink:href`.
-    fn attr_name(&mut self) -> Result<String, Error> {
-        let mut name = self.next().map(|t| t.to_string()).unwrap_or_default();
-        while let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) = (self.peek(), self.peek2()) {
-            if p.as_char() != '-' && p.as_char() != ':' {
-                break;
-            }
-            name.push(p.as_char());
-            self.next();
-            name.push_str(&self.next().unwrap().to_string());
-        }
-        Ok(name)
     }
 
     /// An attribute or prop value: `"text"`, a literal, `{expression}` or a single identifier.
@@ -2640,15 +2780,9 @@ impl Gen {
     }
 
     /// `Path { prop: value, .., children }`: a component built from its tag.
-    fn component(
-        &self,
-        path: &TokenStream,
-        props: &[(TokenStream, TokenStream)],
-        children: &Option<Vec<Node>>,
-        moving: bool,
-    ) -> TokenStream {
+    fn component(&self, path: &TokenStream, props: &[Prop], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
         let mut fields = TokenStream::new();
-        for (field, value) in props {
+        for Prop { field, value } in props {
             // Only a view's own closure has something to borrow from: the props of the one
             // component a view is (`moving`) are evaluated where the view is written.
             let value = if moving { value.clone() } else { borrowing(value) };
@@ -2657,9 +2791,16 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
+            // Html::child already copies and restores the construction owner.
+            // Bind it here, not by borrowing a scope local from a lent Built
+            // or forcing the closure to move the other props.
+            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| {{ __A1 __A0 }}"), &[body, bind_scope()]);
             fields.extend(q(
-                &format!("children: ::corten::view::Html::child({capture}|__OUT: &mut ::std::string::String| __A0),"),
-                &[body],
+                "children: ::corten::view::Html::child({
+                    let __corten_draw = __A0;
+                    move |__OUT: &mut ::std::string::String| ::corten::view::__private::draw_child(__corten_draw, __OUT)
+                }),",
+                &[draw],
             ));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
@@ -3138,6 +3279,7 @@ fn check_raw_text(nodes: &[Node], inside: Option<&str>) -> Result<(), Error> {
 fn first_span(tokens: &TokenStream) -> Span {
     tokens.clone().into_iter().next().map_or(Span::call_site(), |t| t.span())
 }
+
 /// True when `<main>` is among `nodes` or inside one of their elements.
 fn holds_main(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
@@ -3318,17 +3460,6 @@ fn is_keyword_at(tokens: &[TokenTree], i: usize) -> bool {
     !(after_dot || used_otherwise)
 }
 
-/// True when a handler value (the `{..}` of an `on:`) passes the keyword `kw`, as `keywords`
-/// would replace it.
-pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(id) => id.to_string() == kw && is_keyword_at(&tokens, i),
-        TokenTree::Group(g) => passes_keyword(g.stream(), kw),
-        _ => false,
-    })
-}
-
 /// `event`, `target`, `signal` and `scope` in a handler call are the browser's: typed as the
 /// event `event_ty` and the element `target_ty`. A field (`x.event`), a path segment, a struct
 /// field name (`event: ..`), a call (`event()`) or a macro keeps its own meaning.
@@ -3346,7 +3477,10 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
-                    _ => q("::corten::script::__private::ScopeKw", &[]),
+                    _ => {
+                        out.extend(scope_var(id.span()));
+                        continue;
+                    }
                 };
                 // Errors about the keyword point at it.
                 out.extend(replaced.into_iter().map(|mut t| {

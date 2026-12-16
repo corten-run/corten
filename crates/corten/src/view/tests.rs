@@ -175,6 +175,19 @@ mod ui {
 }
 
 #[test]
+fn one_component_borrows_props_where_it_is_built() {
+    #[component]
+    fn Label<'a>(text: &'a str) -> impl Render {
+        html! { <i>{text}</i> }
+    }
+
+    let view = html! { <Label text={&String::from("New")} /> };
+    let props: &Label<'_> = &view.props;
+    assert_eq!(props.text, "New");
+    assert_eq!(view.to_html(), Label { text: "New" }.to_html());
+}
+
+#[test]
 fn components_take_props_children_and_paths() {
     let label = String::from("New");
     let view = html! {

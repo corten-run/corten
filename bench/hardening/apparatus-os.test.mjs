@@ -66,11 +66,11 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
   try {
     // No image pull or package install. The control Dockerfile has no RUN and
     // copies exactly one committed marker from the retained archive.
-    const base = JSON.parse(await docker(["image", "inspect", "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067"]))[0];
+    const base = JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0];
     const dockerfile = "bench/marketplace/corten/Dockerfile"; mkdirSync(join(repository, "bench/marketplace/corten"), { recursive: true });
     writeFileSync(join(repository, "marker.txt"), "committed apparatus build input\n");
     const server = 'require("node:http").createServer((q,s)=>s.end("apparatus only")).listen(8080,"0.0.0.0")';
-    writeFileSync(join(repository, dockerfile), `FROM node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067\nCOPY marker.txt /marker.txt\nCMD ${JSON.stringify(["node", "-e", server])}\n`);
+    writeFileSync(join(repository, dockerfile), `FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818\nCOPY marker.txt /marker.txt\nCMD ${JSON.stringify(["node", "-e", server])}\n`);
     git(["init", "--quiet"]); git(["add", "."]);
     git(["-c", "user.name=Apparatus Test", "-c", "user.email=apparatus@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "apparatus inputs"]);
     const commit = git(["rev-parse", "HEAD"]), files = committed(repository, commit);
@@ -80,7 +80,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
     summary.builds = { corten: build }; summary.ownedImages = [tag];
     assert.equal(build.command.inputSha256, digest(readFileSync(join(result, "corten-build-context.tar"))));
     assert.deepEqual(savedFiles(join(result, "corten-build-context")), before);
-    assert.equal(JSON.parse(await docker(["image", "inspect", "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067"]))[0].Id, base.Id, "shared base tag changed");
+    assert.equal(JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0].Id, base.Id, "shared base tag changed");
     writeFileSync(join(result, "build.json"), JSON.stringify(build));
     const labels = ["--label", "agent.owner=codex", "--label", `agent.task=${runId}`, "--label", `run.corten.hardening=${runId}`];
     networkReserved = true; summary.ownedNetworks = [`${runId}-net`];
@@ -93,7 +93,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
     const limit = summary.budget.resources.apparatus, name = `${runId}-ready`;
     await recorder.owned(name, ["create", "--network", `container:${targetId}`, "--cpus", String(limit.cpu), "--memory", String(limit.memory), "--memory-swap", String(limit.memory),
       "--pids-limit", "512", "--ulimit", "nofile=65536:65536", base.Id, "node", "--input-type=module", "-e", readyScript]);
-    await recorder.docker(["start", "-a", name], { timeout: 55000 }); await recorder.remove(name); recorder.seal();
+    await recorder.docker(["start", "-a", name], { timeout: 55000 }); await recorder.remove(name);
     summary.tools = { node: base }; summary.finishedAt = new Date().toISOString();
     const sealed = savedFiles(result), r = recorder.records[0]; verifyContainerLimit(r.created, limit);
     assert.equal(verifyOwnedReceipts(recorder.records, summary).get(summary.cells[0].key).length, 1);
@@ -105,7 +105,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
       "--pids-limit", "512", "--ulimit", "nofile=65536:65536", base.Id, "node", "-e",
       'process.stdout.write("observed failure stdout");process.stderr.write("observed failure stderr");process.exit(23)']);
     await assert.rejects(recorder.docker(["start", "-a", failedName]), (error) => error.code === 23);
-    await recorder.remove(failedName); recorder.seal();
+    await recorder.remove(failedName);
     const failed = JSON.parse(readFileSync(join(result, "owned-containers/00000001.json")));
     assert.equal(failed.start.exitCode, 23); assert.equal(failed.start.failed, true);
     assert.equal(failed.terminal.State.ExitCode, 23);

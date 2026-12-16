@@ -1,0 +1,179 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "fullstack-browser",
+    "commit": "12de6b2574ff49873b0ce25ebfdee0931e84972d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-13T05:03:05Z",
+    "exitCode": 1
+  },
+  "data": {
+    "complete": true,
+    "qualificationPassed": false,
+    "browserVersion": "159.0.8154.6",
+    "rows": [
+      {
+        "app": "corten",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "nextjs",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "nuxt",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "react-router",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "rails",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "laravel",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "sveltekit",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "astro",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "tanstack-start",
+        "captured": 24,
+        "unsupported": 0,
+        "failed": 0,
+        "other": 0,
+        "total": 24,
+        "passed": true,
+        "findings": []
+      },
+      {
+        "app": "leptos",
+        "captured": 12,
+        "unsupported": 0,
+        "failed": 12,
+        "other": 0,
+        "total": 24,
+        "passed": false,
+        "findings": [
+          {
+            "key": "fixture-en-US-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-fr-FR-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-fr-FR-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-de-DE-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-de-DE-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-en-US-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-fr-FR-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-fr-FR-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-de-DE-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-de-DE-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          }
+        ]
+      }
+    ]
+  }
+}

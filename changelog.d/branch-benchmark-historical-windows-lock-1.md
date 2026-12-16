@@ -1,1 +1,0 @@
-- Benchmark continuation can verify a retired attempt's unchanged monitor locks when a protected Windows process reused their PID after the host was destroyed. [Cloud benchmark guide](https://github.com/corten-run/corten/blob/main/bench/workloads/CLOUD.md#independent-group-continuation)

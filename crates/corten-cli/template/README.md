@@ -15,8 +15,8 @@ docker build -t {{name}} . && docker run -p 8080:8080 {{name}}
 In a workspace, commit its root lockfile.
 
 For a local build, the `compress` feature normally needs a C compiler for `zstd-sys`.
-Remove `features = ["compress"]` from the `corten` dependency in `Cargo.toml` to build
-without it and serve responses without Corten's compression.
+Change `"compress"` to `"compress-rust"` in the `corten` dependency in `Cargo.toml` to build
+without one: Brotli and gzip, no zstd, so browsers that offer zstd get more bytes.
 
 | Path | What |
 |---|---|

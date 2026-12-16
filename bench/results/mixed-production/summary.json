@@ -1,0 +1,424 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "mixed-production",
+    "commit": "12de6b2574ff49873b0ce25ebfdee0931e84972d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-13T05:04:19Z",
+    "exitCode": 0
+  },
+  "data": {
+    "functionalPassed": true,
+    "planned": 3,
+    "comparisonEligible": false,
+    "unpinned": false,
+    "rows": [
+      {
+        "app": "corten",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.968851422185287
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.9332705289950916
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.985714513964296
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3621316247596156
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.36076269992864
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3604265927319927
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "aspnet",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.085969406379588
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.102745642822011
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.034429206019489
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3659905745540086
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.365468263976537
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3629281921629852
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "spring",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.662283223163703
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.639870962657824
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.637397448052787
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3382779100463122
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3442828875591182
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.338785027001367
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "django",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.251164681354243
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.195989417553136
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.2416415079963725
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3443857688881007
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3451734221725704
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.343119384645452
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "express",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.094135011852684
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.04051363184234
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.06161477964992
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.356736824771016
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3596609305378684
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3594851893252138
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "fastapi",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 7.766983064248522
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.8614183510855
+              },
+              {
+                "outcome": "measured",
+                "rate": 7.748455134170025
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3381825475621008
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.355082572139178
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3553926397555935
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "topcoat",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.027499864934494
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.057433980871258
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.10309430244828
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3613200491785837
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3649878858867344
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3620517154438656
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "gin",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.11292277475315
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.09964540568269
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.13958760157552
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3625960029772668
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3626559862214427
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3636720913352791
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      },
+      {
+        "app": "drogon",
+        "passed": 53,
+        "total": 53,
+        "findings": {
+          "cancel": [],
+          "deadline": []
+        },
+        "timing": [
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 8.129448753325775
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.156369519233307
+              },
+              {
+                "outcome": "measured",
+                "rate": 8.115380835519563
+              }
+            ],
+            "calibration": "measured"
+          },
+          {
+            "windows": [
+              {
+                "outcome": "measured",
+                "rate": 1.3607087435780636
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.36139374418303
+              },
+              {
+                "outcome": "measured",
+                "rate": 1.3589301654951307
+              }
+            ],
+            "calibration": "measured"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -126,7 +126,7 @@ async function reinsertedField(browser, withoutWeakRef = false) {
     const back = await readRestored("Back");
     check(name, [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
     const patched = await driverStep("reinserted field: replace the edited form without another input event", page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const form = /** @type {HTMLFormElement} */ (document.querySelector("#alert-form"));
       /** @type {HTMLInputElement} */ (form.querySelector("input[name=above]")).value = "345.67";
       await patch(__html(form.outerHTML));

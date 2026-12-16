@@ -5,7 +5,7 @@ import { sourceSnapshot } from "./source-audit.mjs";
 import { sha256 } from "./capture.mjs";
 
 // Commit archives already use immutable commit metadata. Tree archives otherwise
-// use the wall clock, which cannot bind an independent prebuild audit to Docker.
+// use the wall clock, which cannot bind the tracked build inputs to Docker.
 export function nativeBuildArchiveArgs(commit, app, { output } = {}) {
   assert.match(commit, /^[a-f0-9]{40}$/);
   assert.match(app, /^[a-z][a-z0-9-]*$/);
@@ -41,6 +41,6 @@ export async function nativeBuildContext(io, folder, commit, app, expected) {
   await io.command("tar", ["-xf", archive, "-C", root], { timeout: 60000 });
   const snapshot = sourceSnapshot(root, expected.map((f) => f.path.slice(prefix.length)));
   assert.deepEqual(snapshot.sourceFiles.map((f) => ({ ...f, path: prefix + f.path })), expected,
-    "Docker archive differs from independently audited native inputs");
+    "Docker archive differs from tracked native build inputs");
   return { input, sha256: sha256(input), dockerfile: app === "corten" ? "bench/marketplace/corten/Dockerfile" : "Dockerfile" };
 }

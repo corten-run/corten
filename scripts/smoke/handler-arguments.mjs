@@ -1,4 +1,4 @@
-import { base, check } from "./helpers.mjs";
+import { base, check, withPage } from "./helpers.mjs";
 
 export async function handlerEncoding(page) {
   // `data-on` is single-quoted, so the JSON of a handler's arguments (here the feed's address and
@@ -14,13 +14,62 @@ export async function handlerEncoding(page) {
   }
 }
 
+export async function opaqueHandlerScope(browser) {
+  const page = await browser.newPage();
+  try {
+    const parents = page.locator('[data-scope="shared-refs-page"]');
+    const parent = parents.nth(1);
+    const child = parent.locator('[data-scope="part-boundary"]');
+    for (const kind of ["inline", "macro", "function", "closure", "opaque"]) {
+      await page.goto(`${base}/smoke/shared-refs`);
+      const button = child.getByRole("button", { name: `Check ${kind} handler scope` });
+      const binding = await button.getAttribute("data-on");
+      check(`${kind} markup encodes its parent scope`, binding === "click:shared_ref_scope.run($c/shared-refs-page)", binding ?? "");
+      await button.click();
+      await page.locator('[title="Shared handler ran"]').waitFor({ timeout: 5000 });
+      check(`a shared handler in ${kind} markup acts on its parent, not the nested scope`,
+        (await parent.getAttribute("title")) === "Shared handler ran" &&
+        (await child.getAttribute("title")) === null && (await parents.nth(0).getAttribute("title")) === null);
+    }
+    await page.keyboard.press("Escape");
+    check("a document key handler acts on its own root, not the surrounding component",
+      (await child.locator('[data-scope="document-key"][title="Shared handler ran"]').count()) === 1 &&
+      (await child.getAttribute("title")) === null);
+
+    const activate = async (stage, label) => {
+      const part = child.getByText(label, { exact: true });
+      await parent.evaluate((el) => el.removeAttribute("title"));
+      await part.click();
+      await parent.and(page.locator('[title="Owner handler ran"]')).waitFor({ timeout: 5000 });
+      check(`the part activates its owner after ${stage}`,
+        (await part.getAttribute("data-on")) === "click:shared_refs_page.mark($c/shared-refs-page)" &&
+        (await child.getAttribute("title")) === null && (await parents.first().getAttribute("title")) === null);
+    };
+    await child.getByRole("button", { name: "Check detached save" }).click();
+    await parent.and(page.locator('[title="Save handler ran"]')).waitFor({ timeout: 5000 });
+    check("a detached ref and scope both target the owner despite a child ref with the same name",
+      await child.getByRole("button", { name: "Owner save" }).isEnabled() &&
+      await child.getByRole("button", { name: "Child save" }).isDisabled());
+    await activate("initial load", "Original 2");
+    const shell = await page.locator("html").elementHandle();
+    const retained = await page.evaluate(() => "navigation" in window);
+    await page.getByRole("link", { name: "Navigate with part" }).click();
+    await parents.first().getByText("Replacement 1", { exact: true }).waitFor();
+    if (retained) check("the part was navigated to in the same shell", await shell.evaluate((el) => el.isConnected));
+    await activate("navigation", "Original 2");
+    await parent.getByRole("button", { name: "Replace part" }).click();
+    await activate("patch_or", "Replacement 2");
+  } finally {
+    await page.close();
+  }
+}
+
 export async function handlerArguments(browser) {
   // A handler is given its text and JSON arguments as the server had them, with an apostrophe
   // (`&#39;` in the single-quoted attribute), quotes, `&` and `<` in them, and so are the text and
   // the booleans elements give their refs (`ref={said.with(..)}`, `data-ref-value`, JSON read with
   // `JSON.parse`), in the page's order.
-  {
-    const quoted = await browser.newPage();
+  await withPage(browser, "Quoted arguments", async (quoted) => {
     await quoted.goto(`${base}/smoke/quoted`);
     const got = await quoted
       .waitForFunction(() => document.getElementById("quoted")?.textContent || null, undefined, { timeout: 5000 })
@@ -43,8 +92,27 @@ export async function handlerArguments(browser) {
         served.includes(`<li data-ref="held" data-ref-value='true'>`),
       `${got} ${/<li data-ref="said"[^>]*>/.exec(served)?.[0] ?? "no ref value"}`,
     );
-    await quoted.close();
-  }
+  });
+
+  // Two elements with one data-on text and a JSON array argument, [0]: the handler adds to the
+  // array it gets. The first is pressed twice, then the second once; sharing the array would
+  // show the first's two additions in the second.
+  await withPage(browser, "Pushed arguments", async (page) => {
+    await page.goto(`${base}/smoke/pushed`);
+    const first = page.locator('[data-push="first"]');
+    const second = page.locator('[data-push="second"]');
+    const sameText = (await first.getAttribute("data-on")) === (await second.getAttribute("data-on"));
+    for (const button of [first, first, second]) {
+      // A click before the module is in runs nothing, so press until the text changes, once.
+      const before = await button.textContent();
+      for (let tries = 0; tries < 20 && (await button.textContent()) === before; tries += 1) {
+        await button.click();
+        await page.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await button.elementHandle(), before }, { timeout: 250 }).catch(() => {});
+      }
+    }
+    const pushed = `${await first.textContent()} ${await second.textContent()}`;
+    check("two elements with the same data-on text and a JSON array argument each get their own array", sameText && pushed === "[0,1,2] [0,1]", `${pushed} (same text: ${sameText})`);
+  });
 
   {
     const scoped = await browser.newPage();

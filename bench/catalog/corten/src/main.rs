@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_json_does_not_reuse_upstream_connections() {
+    async fn native_json_reuses_a_warm_connection_but_not_an_expired_one() {
         const RECORD: &str =
             r#"{"id":"record_1","title":"One","subtitle":"","description":"","tags":[],"fields":[],"related":[]}"#;
         let upstream = ClosingUpstream::start(RECORD);
@@ -317,9 +317,18 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(app.get(&record).await.status(), StatusCode::OK);
         }
+        tokio::time::sleep(source::UPSTREAM_IDLE + std::time::Duration::from_millis(100)).await;
+        assert_eq!(app.get(&record).await.status(), StatusCode::OK);
         let seen = upstream.stop();
-        assert_eq!(connections(&seen, "GET /catalog/records/record_1 HTTP/1.1"), [0, 1], "{seen:?}");
-        assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 2, "{seen:?}");
+        let line = "GET /catalog/records/record_1 HTTP/1.1";
+        let answers: Vec<_> = seen
+            .iter()
+            .filter_map(|(_, c, event)| match event {
+                Seen::Answered(path) => Some((*c, path.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [(0, line), (0, line), (1, line)], "{seen:?}");
     }
 
     /// A page whose upstream connection sat idle past the fixture's keep-alive is answered from a

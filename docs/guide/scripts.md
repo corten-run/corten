@@ -167,7 +167,12 @@ such value, a `ToJson` struct holding the list and typed by its generated declar
 the page about its JSON's size; double-quoted, each `&quot;` added 88% to 300 products
 ([why `data-on` is single-quoted](../design.md#choice-data-on-single-quoted)). One listener per event type on the
 document runs the handlers, innermost element first, and `event.stopPropagation()` stops the
-walk as it would stop bubbling. Nothing runs per element until an event reaches it. Script
+walk as it would stop bubbling. Nothing runs per element until an event reaches it, and a
+`data-on` text is parsed once for all the elements that carry it (as a list's rows drawn from
+one template do), unless an argument is a JSON object or array, which each element keeps its own
+copy of. The runtime shares up to 256 different texts' parses, the first 256 it meets, for the
+page's life; a text that comes after those, as on a first screen with more texts than that, is
+parsed for each element that carries it, never more often. Script
 modules are compiled into the binary, served at versioned URLs, loaded as module scripts by the
 pages that render them and imported when markup that names them joins later. They are served
 without their comments, each line where it was, so DevTools and a stack trace show the line you
@@ -320,14 +325,16 @@ test when the same cases must agree with the server, as above. Import the source
 component script that calls it. This needs no Corten loader, fake `corten` package or DOM stubs.
 
 Test behavior that uses `corten`, `corten/views`, refs, events or `signal` in a browser on a page
-the app serves. The page's import map resolves the real runtime and its generated view classes;
+the app serves. Its scripts import the real runtime and its generated view classes by URL;
 opening a source file in Node does not. Mapping the names alone is not enough: the runtime
 starts listeners and scans the document as it loads, and views use the browser's DOM prototypes.
 Corten ships no Node loader or stub runtime. A fake `keep` or `rows` would not test the behavior
 the page runs.
 
 Use a browser runner such as Playwright, start the app as for a browser smoke test, and interact
-with its rendered controls. For example, against the seller-desk example:
+with its rendered controls. A page has no import map, so a probe that runs code in the page (a
+test's `page.evaluate`, the browser console) imports the runtime by its URL, the `src` of the
+page's `corten.js` module script. For example, against the seller-desk example:
 
 ```js
 import assert from "node:assert/strict";
@@ -342,8 +349,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
   await page.goto(process.argv[2]);
+  // The page has no import map, so code run in it imports the runtime by the URL of the page's
+  // own module script, never by the name `corten`.
   await page.evaluate(async () => {
-    const { ready } = await import("corten");
+    const runtime = document.querySelector('script[type="module"][src$="/corten.js"]').src;
+    const { ready } = await import(runtime);
     await ready;
   });
   await page.locator("tbody input[type=checkbox]").first().click();
@@ -377,8 +387,62 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 
 ## Components and their roots
 
-A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
-element. The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
+Declare a root with `#[component(root)]`. Give it one element in the final
+`html! { .. }`. A top-level `refs()` or a component script importing `keep`
+already declares one. You can combine `root` with `js`, `css` or `view`, but
+none of those options on its own, nor a handler, adds a root. A bare `return;`
+cannot skip a declared root. Put the condition inside the element, or decide
+at the call site whether to render the component.
+
+```rust,ignore
+#[component(js, root)]
+fn CartLine(show: bool) -> impl Render {
+    html! {
+        <article>
+            if show { <button on:click={js::remove(scope)}>"Remove"</button> }
+        </article>
+    }
+}
+```
+
+Both cart lines have the same root, even if only one has a button. To migrate,
+add `root` where you used to rely on a handler to mark its component. For a
+component script, declare it on the script owner. For a shared script, declare
+it on the component supplying `scope`, even when passing a handler as a prop.
+If a part needs both, use `#[component(js = CartLine, root)]`. If the owner
+only returns a child tag, move the script to the child or give the owner its
+own element. A child cannot stand in for the owner's root.
+
+The check is on the argument to the Rust function, not the spelling of the
+event or the call. A pointer that might call either script needs both roots.
+A nested component declares its own. Quoting a handler, for example in
+`stringify!`, declares nothing.
+
+Inside a component, leave the name `corten` available for the root check.
+Instead of `use ::corten;`, write `::corten::html!` directly or import under
+another name, as in `use ::corten as framework;`. Rename local types or modules
+named `corten`, even in nested blocks. Local variables and functions named
+`corten` are fine. The component cannot see a `use` generated by another
+macro or the names a glob imports. Don't let either rebind `corten`: doing so
+can bypass the root check.
+
+The check reads tokens, so it is conservative: it also refuses a `use` that
+names `corten` inside quoted tokens (`stringify!(use ::corten;)`) and one that
+imports only a function called `corten`. Rename those imports.
+
+A free helper returning `impl Render` can use a shared handler with `scope`.
+It keeps the root where the view was built, or uses the nearest root where
+it is rendered if built outside one. This can compile **with no eventual
+root at all**. Render the result inside the intended root. The check on a
+component script's owner still applies.
+
+A helper like `fn pass<A: Arg<el::HTMLElement>>(a: A) -> A { a }` keeps
+the check on `pass(scope)`. If you implement `Arg` yourself for `Element`,
+`HTMLElement` or `unknown`, a shared handler or an owner without a root
+needs proof that the value does not use `scope`: implement
+`corten::script::NonScope` for that type. JSON values already have it.
+
+The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component
@@ -390,6 +454,45 @@ an element early (a `<div>` in a `<p>`, nested anchors or list items) is refused
 can see its HTML context, so a ref cannot silently move out of that root. Nesting hidden by a
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
+
+A view from `html!` keeps the component scope in which it was built. That scope belongs to the view's
+shared handlers and to any markup it builds later, including in a loop or a branch.
+Rendering the view under another root does not change its owner. A view built outside
+any component scope has no owner. Its shared handlers use the nearest root, except that
+a handler passed as a prop can supply its own home: an unowned `scope` then uses the
+root where the handler call was bound.
+
+For example, if `Outside` builds `<Pane>{button()}</Pane>`, the button's shared handler
+gets `Outside`'s root, just as if you wrote the button inline. This holds even if
+`button()` returns a view that builds the button later. If the expression returns a
+view already built in `First`, that view's handlers and deferred markup belong to
+`First`. This includes a single tag such as `<Plain f={button} />` whose component has
+no root of its own. If you cache that view and render it under another root, the handler
+names `First` (`$c/first`), so the destination must still have a `First` ancestor.
+A scoped component such as `Pane` still builds its own markup in its own scope.
+The handler finds the nearest ancestor root of the owner's name, so nested copies of the
+same component resolve to the nearest copy. A component script with its own scope,
+including one called from a part, still uses its declared owner.
+
+`req.rendered(view)` renders the view **now**. The result is HTML, not a view that
+can choose an address again. The short address `$c` means the nearest root
+in the same output buffer. Rendering a button into a separate string while
+building `First` writes `$c/first`, as does rendering it under `Pane`. A
+replacement made with `patch_or` outside its owner also names that owner.
+A ref declaration and the ref and `closest()` arguments that use it also name
+their root across buffers. A detached `ref={save}` belonging to `First` writes
+`data-ref="first/save"`, even if another component has its own `save`.
+Keep the destination inside the named root. The compiler checks declarations,
+not where you later put the HTML.
+
+The [document key](requests-and-forms.md) includes the document's own declared
+root. When Corten can read the executable at startup, it uses the GNU build ID
+on Linux if available, otherwise a hash of the executable. A change to that identity
+invalidates the retained layout, including nested roots in Rust-only markup.
+Each [document expansion](views.md#the-document) identifies a separate layout.
+A navigation within one build
+does not inspect or render skipped components. Do not vary their roots by
+request under the same layout key; send the changing part with the page instead.
 
 ## Handlers as props
 
@@ -417,6 +520,17 @@ fn CartLine<'a>(item: &'a Item) -> impl Render {
 
 The handler keeps the parent's refs and scope wherever the child renders it:
 `data-on='click:cart_line.submit(@cart-line/form)'`. `None::<Handler>` leaves the `on:` out.
+If the prop takes a callback, as in `<Pane on:go={|| shared::run(scope)} />`,
+the explicit `scope` still names the caller's root, even when `Pane` calls the
+callback from inside its own root. The same holds for a `Bind` that defers the call.
+
+There is one exception to the rule that a view keeps the scope where it was built.
+If you write `html!` inside the closure you pass as a handler prop, a `scope` keyword
+in that nested markup still names the component that supplied the closure, not
+`Pane`. To target `Pane` when it calls the closure, put the markup in a helper
+function and call it from the closure. See
+[#3240 A nested html! inside a closure handler prop binds its scope keyword to the supplier](https://github.com/corten-run/corten/issues/3240).
+
 A handler passed as a prop is typed by the prop, not by the element the child puts it on: its
 `event` is an `Event` and its `target` an `HTMLElement`, whatever the `on:` name, so its JSDoc
 takes those (`@param {Event} event`) and narrows inside where it needs more
@@ -635,10 +749,10 @@ field), and a part calls its owner's handlers with `#[component(js = Owner)]`
 (`js = super::terms::TermsPage` from another module of the crate that can see it, named by its
 path as `css = Owner` is): `js` there is the owner's module, so the page still loads one script,
 the owner's, and the part adds none. A part's refs are its own, as any component's. The `scope`
-an owner's handler takes is the owner's root, so the owner needs one (a ref, a handler taking
-`scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
-whose handlers take `scope` or keep state renders inside its owner. An owner without a script
-does not compile (E0432, naming the owner's hidden handler module).
+an owner's handler takes is the owner's root, so declare one on the owner
+(`root`, refs or kept state). Render parts that use it or keep state inside
+that owner. Parentheses, aliases and wrappers don't change the destination.
+An owner without a script does not compile (E0432, naming the owner's hidden handler module).
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]
@@ -869,8 +983,7 @@ The handler hears every key, so it asks `shortcut(event)` whether the key is the
 of its listed scripts imports it (a component's or a `script!` module, not a static file's), and
 a page whose handlers are in that script fetches it with the script, on a full load and on a page
 the runtime swaps in (not a patch).
-Pages without shortcuts fetch nothing more; the import map names it on every page of such an app
-(about 60 B). It is `null` when the key belongs to something else:
+Pages without shortcuts fetch nothing more, and their markup does not name it. It is `null` when the key belongs to something else:
 
 1. a key a handler already took (`defaultPrevented`), an IME composing a character, or a
    character typed with AltGr;
@@ -1192,14 +1305,53 @@ component that takes such a ref as a prop names its type
 |---|---|
 | `{label}`, the only child of an element | `label`: reads and writes that element's text |
 | `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it) |
+| `class={selected.then_some(Selected)}` or `class={selected.then_some("danger")}` | `selected`: a boolean that reads and switches just that class |
 | `value={qty}` or `checked={on}` on an `<input>` | `qty`, `on`: what the input shows now (the user's edit), and its default |
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
-| a parameter used any other way (`"Label: "{label}`, inside a loop, in a `class`), or a `Ref` | nothing: a script could not write it alone |
+| a parameter used any other way (`"Label: "{label}`, inside a loop, in a computed class list or in `style`), or a `Ref` | nothing: a script could not write it alone |
+
+In the example above, `fill` writes `selected` like any other hole, so each row's data has to say
+whether it is selected (`{ id, label, selected: false }`). A property that is screen state rather
+than the row's data (which row is selected, which is open) can live on the row's element instead:
+mark it `#[local]`.
+
+```rust,ignore
+#[component(view)]
+pub fn Row<'a>(id: u32, label: &'a str, #[local] selected: bool, pick: Ref<el::HTMLAnchorElement>) -> impl Render {
+    // the same markup as above
+}
+```
+
+The server still renders it from the prop, and the view still reads and writes it
+(`row.selected = true`). `fill` does not write it, so a row's data is `{ id, label }`: `keyOf`,
+`push` and `replace` take that type, which declares `selected?: never`, so data that carries the
+field (written in the call, a model array or a `.map()` result) fails `tsc` rather than lose it
+without a word. A new row, which `push` or `replace` clones from the template, shows the template's
+value (`selected={false}` there). When `replace` keeps a row already on the page, that row holds on
+to its value, so a selection survives a refresh of the labels. The value lives on the element, so a row that
+`replace` leaves out and a later `push` or `replace` brings back is a new clone and shows the
+template's value again. Only a property can be `#[local]`, not the key, which a new row's data
+gives it; on a parameter that is no hole, on a component that is not a view, written twice or with
+arguments, it does not compile.
+
+When the stylesheet selects on `[data-selected]`, keep the example as written. For a class,
+replace `data-selected={selected}` with `class={selected.then_some(Selected)}` and declare
+`.selected` in the [component's stylesheet](styles.md) (`#[component(view, css)]`). For a fixed
+outside name, such as Bootstrap's `.danger`, use `class={selected.then_some("danger")}` instead.
+The literal names one class (ASCII letters, digits, hyphens and underscores), not a class of the
+component's sheet. The handler is the same: `row.selected = true` to select, `false` to clear.
+Reading the property checks membership, not whether the element has any classes. Setting it
+and filling a row leave unrelated classes alone; clearing the last class removes the `class`
+attribute, as the server leaves it out. `Selected` there is always the sheet's class, on the
+server as in the view, even where another item has that name. Only that whole `then_some`
+expression binds: a tuple of classes, `class={name}` or a name read at run time
+(`selected.then_some(name)`) renders on the server but gives no writable property.
 
 Holes are found when the crate compiles, on elements whose place is fixed (no loop, condition,
 expression or component before them), so the view walks straight to them. Numbers, text and
-`bool` parameters can be properties. A number property is a JavaScript number in the page, so
-debug builds stop a value past 2^53 (a 64-bit id), as they do for a handler's number argument:
+`bool` parameters can be properties, named as the parameter is (`r#type` is `type`). A number
+property is a JavaScript number in the page, so debug builds stop a value past 2^53 (a 64-bit
+id), as they do for a handler's number argument:
 make such a value a string. `corten::types` declares the classes in `corten/views` (the app's
 `types/app.d.ts`), and `rows()`, `view()` and `Holds` come with the crate (its `js/views.d.ts`, which
 `corten check` gives `tsc`), so `row.lable = "x"` or `row.label = 3` fails `tsc`. A view needs one root
@@ -1363,6 +1515,5 @@ Data the page needs when it loads is a handler argument, which costs no request;
 need, or that a choice the user makes picks, is a read; a change to what the server draws is a
 `data-patch` form. `corten/read` is a module of its own (767 bytes, 493 gzipped), served only to
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
-not download it and the runtime is unchanged; such an app's import map names it on every page (60
-bytes, under 10 compressed)
+not download it and the runtime is unchanged
 ([why a read and not a data block](../design.md#choice-screen-read)).

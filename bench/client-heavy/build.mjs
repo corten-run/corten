@@ -1,13 +1,11 @@
 import { createRequire } from "node:module";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { selectedApps } from "../workloads/registry.mjs";
 import { Evidence, sha256, json, clock } from "./evidence.mjs";
 import { collectCompiler, withCompilerTarget, solidCompiler, solidCompilerVersion, solidRuntimeFiles, solidRuntimePrefix, matchesSolidRuntime } from "./compiler.mjs";
 import { buildOptions as fixedBuildOptions, documentMarkup } from "./contract.mjs";
-export { vendorConfiguration } from "./build-replay.mjs";
-import { vendorConfiguration } from "./build-replay.mjs";
 import { evaluateLatestStable, latestStableSources, unsupportedSolidReason } from "../workloads/latest-stable.mjs";
 
 export const here = dirname(fileURLToPath(import.meta.url));
@@ -43,16 +41,17 @@ export function solidBuildPlugin(entry) {
   return { plugin, receipt: { version: solidCompilerVersion, target: compiler.target, files: compiler.files } };
 }
 // Cargo resolves config-file paths from two levels above that file. This file
-// lives at <out>/evidence/cargo-vendor.toml, so its base is <out>.
+// lives under the fresh target's .cargo directory, next to the vendored sources.
+export const vendorConfiguration = '[source.crates-io]\nreplace-with = "client-heavy-vendor"\n[source.client-heavy-vendor]\ndirectory = "vendor"\n';
 
 export async function buildApps(workload, directory, cargo = "cargo", evidence = new Evidence(root, dirname(resolve(directory))),
-  apps = Object.fromEntries(selectedApps("client-heavy").map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }]))) {
+  apps = Object.fromEntries(selectedApps("client-heavy").map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])), policy = readLatestStable()) {
   const out = resolve(directory);
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "workload.json"), json(workload));
   writeFileSync(join(out, "build.json"), json(apps));
-  const policy = readLatestStable();
-  const { build } = require("esbuild");
+  if (process.env.ESBUILD_BINARY_PATH) throw new Error("unbound-esbuild-binary");
+  const { build, version } = require("esbuild");
   for (const app of selectedApps("client-heavy")) {
     const candidate = policy.candidates.find((row) => row.app === app);
     if (candidate?.status === "unsupported") {
@@ -67,55 +66,52 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
       let entry = join(here, "apps", `${app}.${app === "react" || app === "solid" ? "jsx" : app === "remix" ? "tsx" : "js"}`);
       let screen = "", footer = "";
       const plugins = [];
-      let solid;
+      let solid, lockSha256;
+      const versions = {};
+      const installed = new Set();
+      for (const { path, package: name, version } of candidate.dependencies) {
+        const file = join(dirname(browserPackage), path, "package.json");
+        if (!existsSync(file)) continue; // Platform-specific optional packages.
+        const manifest = JSON.parse(readFileSync(file));
+        if (manifest.name !== name || manifest.version !== version) throw new Error("installed-package-differs-from-lock");
+        installed.add("bench/browser/" + path);
+        if (candidate.roots.includes(name) && path === "node_modules/" + name) versions[name] = version;
+      }
+      if (!candidate.roots.every((name) => Object.hasOwn(versions, name))) throw new Error("missing-locked-package");
+      if (version !== versions.esbuild) throw new Error("esbuild-version-differs-from-lock");
       if (app === "corten") {
         const input = [relative(root, join(out, "workload.json")).replaceAll("\\", "/"), relative(root, dir).replaceAll("\\", "/")];
-        let initialLock;
-        try { initialLock = { state: "present", file: await evidence.file(root, "bench/browser/gen/Cargo.lock") }; }
-        catch (error) {
-          initialLock = { state: error.code === "ENOENT" ? "absent" : "unavailable" };
-          if (initialLock.state === "unavailable") evidence.blockers.push("initial-cargo-lock-bytes-unavailable");
-        }
-        await evidence.save("evidence/cargo-lock-invocation.json", initialLock);
-        const vendor = relative(root, join(evidence.out, "evidence/cargo-vendor")).replaceAll("\\", "/");
-        const vendored = await evidence.tool(cargo, ["vendor", "--versioned-dirs", "--manifest-path", "bench/browser/gen/Cargo.toml", vendor], "cargo-vendor");
-        if (vendored.receipt.status !== 0) throw new Error("native-corten-vendor-failed");
-        const dependenciesBefore = await evidence.tree(join(root, vendor), "cargo-dependencies", "before");
-        const lockBefore = await evidence.file(root, "bench/browser/gen/Cargo.lock");
-        if (initialLock.state === "present" && initialLock.file.sha256 !== lockBefore.sha256) evidence.blockers.push("cargo-vendor-changed-existing-lockfile");
-        await evidence.save("evidence/cargo-lock-before.json", lockBefore);
-        const vendorConfig = join(evidence.out, "evidence/cargo-vendor.toml");
-        writeFileSync(vendorConfig, vendorConfiguration);
-        // A new, invocation-owned target prevents silently claiming a cache hit
-        // as a fresh build. The isolated campaign retains it through host proof.
         const target = resolve(evidence.out + ".compiler");
         if (dirname(target) !== dirname(evidence.out)) throw new Error("unsafe-compiler-target");
-        const targetArg = relative(root, target).replaceAll("\\", "/");
-        const args = ["run", "--locked", "--offline", "--release", "--verbose", "--message-format=json", "--target-dir", targetArg,
-          "--config", relative(root, vendorConfig).replaceAll("\\", "/"),
-          "--manifest-path", "bench/browser/gen/Cargo.toml", "--bin", "client", "--", ...input];
-        // A build launcher may wait in a machine queue. Do not kill just its shell and
-        // leave the actual build orphaned. Native browser journeys have their own bound.
-        const result = await withCompilerTarget(target, async () => {
-          const metadata = await evidence.tool(cargo, ["metadata", "--locked", "--offline", "--format-version", "1",
-            "--config", relative(root, vendorConfig).replaceAll("\\", "/"), "--manifest-path", "bench/browser/gen/Cargo.toml"], "cargo-metadata");
-          const built = await evidence.tool(cargo, args, "cargo-run");
-          await collectCompiler(evidence, target, metadata, built.stdout);
-          return built;
+        const manifest = "bench/browser/gen/Cargo.toml";
+        await withCompilerTarget(target, async () => {
+          const vendor = join(target, "vendor");
+          const vendored = await evidence.tool(cargo, ["vendor", "--versioned-dirs", "--manifest-path", manifest, vendor], "cargo-vendor");
+          if (vendored.receipt.status !== 0) throw new Error("native-corten-vendor-failed");
+          const lock = await evidence.file(root, "bench/browser/gen/Cargo.lock");
+          const vendorConfig = join(target, ".cargo", "config.toml");
+          mkdirSync(dirname(vendorConfig));
+          writeFileSync(vendorConfig, vendorConfiguration);
+          const flags = ["--locked", "--offline", "--config", vendorConfig, "--manifest-path", manifest];
+          const metadata = await evidence.tool(cargo, ["metadata", "--format-version", "1", ...flags], "cargo-metadata");
+          if (metadata.receipt.status !== 0) throw new Error("native-corten-metadata-failed");
+          const built = await evidence.tool(cargo, ["run", ...flags, "--release", "--message-format=json",
+            "--target-dir", join(target, "build"), "--bin", "client", "--", ...input], "cargo-run");
+          writeFileSync(join(dir, "build.log"), Buffer.concat([built.stdout, built.stderr]));
+          if (built.receipt.status !== 0) throw new Error("native-corten-build-failed");
+          await collectCompiler(join(target, "build"), metadata, built.stdout, root);
+          if (lock.sha256 !== (await evidence.file(root, "bench/browser/gen/Cargo.lock")).sha256)
+            throw new Error("cargo-lock-changed-during-build");
+          lockSha256 = lock.sha256;
         });
-        writeFileSync(join(dir, "build.log"), Buffer.concat([result.stdout, result.stderr]));
-        const dependenciesAfter = await evidence.tree(join(root, vendor), "cargo-dependencies", "after");
-        const lockAfter = await evidence.file(root, "bench/browser/gen/Cargo.lock");
-        await evidence.save("evidence/cargo-lock-after.json", lockAfter);
-        if (JSON.stringify(dependenciesBefore.entries) !== JSON.stringify(dependenciesAfter.entries) || lockBefore.sha256 !== lockAfter.sha256)
-          evidence.blockers.push("cargo-dependency-bytes-changed-during-build");
-        // Raw compiler-artifact messages retain Cargo's fresh/cache observations.
-        // They are inputs to independent review, never an authored approval flag.
-        if (result.receipt.failure || result.receipt.status !== 0) throw new Error("native-corten-build-failed");
         entry = join(root, "bench/browser/gen/src/bin/client.js");
         screen = readFileSync(join(dir, "screen.html"), "utf8");
         footer = readFileSync(join(dir, "client.footer.js"), "utf8");
         writeFileSync(join(dir, "runtime.js"), readFileSync(join(root, "crates/corten/js/dist/corten.js")));
+        // The page has no import map: the bundle imports the runtime and the views beside it.
+        plugins.push({ name: "corten-urls", setup(b) {
+          b.onResolve({ filter: /^corten(?:\/views)?$/ }, ({ path }) => ({ path: path === "corten" ? "./runtime.js" : "./views.js", external: true }));
+        } });
       }
       if (app === "solid") {
         if (!candidate?.latestStableEligible) throw new Error("solid-2-compiler-policy-not-satisfied");
@@ -132,25 +128,41 @@ export async function buildApps(workload, directory, cargo = "cargo", evidence =
         });
       } });
       const buildOptions = { ...fixedBuildOptions(app, root), entryPoints: [entry], plugins };
-      const optionsForReceipt = { ...buildOptions, plugins: plugins.map((p) => p.name) };
-      writeFileSync(join(dir, "build-options.json"), json(optionsForReceipt));
       const result = await build(buildOptions);
       const inputs = Object.keys(result.metafile.inputs).sort().map((path) => ({ path: relative(root, resolve(root, path)).replaceAll("\\", "/"), sha256: sha256(readFileSync(resolve(root, path))) }));
       if (solid && !matchesSolidRuntime(new Map(inputs.map((input) => [input.path, input]))))
         throw new Error("missing or modified Solid 2 runtime inputs; run npm --prefix bench/browser ci");
-      writeFileSync(join(dir, "metafile.json"), json(result.metafile));
+      const local = new Set([relative(root, entry).replaceAll("\\", "/"), "bench/client-heavy/apps/input.js"]);
+      if (app === "svelte" || app === "vue") local.add(`bench/client-heavy/apps/${app}.${app}`);
+      const bundled = new Set();
+      // Compiler modules do not appear in esbuild's browser metafile. Check the
+      // actual Node resolution too, including dependencies of compiler wrappers.
+      const compilers = new Set([require.cache[require.resolve("esbuild")]]);
+      if (app === "vue") compilers.add(require.cache[require.resolve("vue/compiler-sfc")]);
+      if (app === "svelte") compilers.add(require.cache[require.resolve("svelte/compiler")]);
+      if (solid) compilers.add(require.cache[require.resolve("@solidjs/compiler")]);
+      for (const mod of compilers) {
+        const path = relative(root, mod.filename).replaceAll("\\", "/");
+        if (!installed.has(path.match(/^(.+\/node_modules\/(?:@[^/]+\/)?[^/]+)\//)?.[1]))
+          throw new Error("unexpected-native-compiler-input");
+        for (const child of mod.children) compilers.add(child);
+      }
+      for (const { path } of inputs) {
+        if (local.delete(path)) continue;
+        const pkg = path.match(/^(.+\/node_modules\/(?:@[^/]+\/)?[^/]+)\//)?.[1];
+        if (!installed.has(pkg)) throw new Error("unexpected-native-framework-input");
+        bundled.add(pkg);
+      }
+      if (local.size || !candidate.roots.every((name) => name === "esbuild" || name === "@solidjs/compiler"
+        || bundled.has("bench/browser/node_modules/" + name))) throw new Error("missing-native-framework-input");
       const code = result.outputFiles[0].text + "\n" + footer;
       const bundle = app === "corten" ? "client.js" : "app.js";
       writeFileSync(join(dir, bundle), code);
       writeFileSync(join(dir, "index.html"), documentMarkup(app, workload, screen));
-      apps[app] = { outcome: "built", inputs, bundleSha256: sha256(code), bytes: Buffer.byteLength(code), artifacts: Object.fromEntries(["index.html", bundle, ...(app === "corten" ? ["runtime.js", "views.js"] : [])].map((name) => [name, sha256(readFileSync(join(dir, name)))])) };
-      const inputBytes = [];
-      for (const input of inputs) inputBytes.push({ path: input.path, ...await evidence.file(root, input.path) });
-      writeFileSync(join(dir, "build-receipt.json"), json({ schema: "client-heavy-build-receipt/v1", app, startedAt, endedAt: clock(),
-        esbuild: { version: require("esbuild").version, entry: await evidence.blob(readFileSync(require.resolve("esbuild"))) },
-        optionsSha256: sha256(json(optionsForReceipt)), metafileSha256: sha256(json(result.metafile)),
-        rawBundle: await evidence.blob(result.outputFiles[0].contents), footer: await evidence.blob(Buffer.from(footer)),
-        inputs: inputBytes, artifacts: apps[app].artifacts, ...(solid ? { solidCompiler: solid.receipt } : {}) }));
+      apps[app] = { outcome: "built", startedAt, endedAt: clock(), versions,
+        ...(solid ? { solidCompiler: solid.receipt } : {}), ...(lockSha256 ? { lockSha256 } : {}),
+        artifacts: Object.fromEntries(["index.html", bundle, ...(app === "corten" ? ["runtime.js", "views.js"] : [])]
+          .map((name) => [name, sha256(readFileSync(join(dir, name)))])) };
     } catch (error) {
       apps[app] = { outcome: "failed", reason: "native-build-failed", diagnosticSha256: sha256(String(error)) };
       writeFileSync(join(dir, "failure.log"), String(error));

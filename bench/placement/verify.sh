@@ -2,8 +2,8 @@
 # verify.sh <work dir> <out dir>: before anything is measured, every placement build.sh made
 # answers the workload's request as its side's unpadded binary does (the placement plan's first
 # point, CONTRIBUTING.md, Pull requests, item 2). run.sh runs it first.
-#   1. The base's unpadded binary is started twice and its answer's headers kept from each start
-#      (<out dir>/start-1.raw-headers, start-2.raw-headers), each answer taken by curl under
+#   1. The base's unpadded binary is started twice. Both starts must repeat the raw body
+#      (<out dir>/start-1.body, start-2.body), each answer taken by curl under
 #      answers.mjs, with the request turns.sh's comparison sends (Host and the plan's header lines,
 #      curl's own Accept and User-Agent left out), and of the plan's status, or it is no evidence
 #      and fails verify.sh: every header the
@@ -11,10 +11,12 @@
 #      differ between them (mask.mjs starts, on the headers answers.mjs wrote, by their SHA-256s).
 #      A value that is not shown to differ is not one the plan may mask.
 #      With a declarative request the same checks use a whole batch on one connection, and
-#      every reply position must provide the mask evidence; start-1/2.headers.json bind the order.
+#      every reply position must provide the mask evidence and repeat its raw body.
+#      start-1/2.headers.json bind the ordered headers and raw body digests.
 #   2. For each bin/<side>-p<pad>, it and bin/<side> are started and turns.sh, with no pair,
 #      compares their answers: status, every header but Date after the plan's mask, and the body
-#      as received, byte for byte; two answers of the unpadded binary must agree too, and a masked
+#      byte for byte after normalizing the checked shell key in both (answers.mjs, comparisonBytes).
+#      Two answers of the unpadded binary must agree too, and a masked
 #      header with a stated range must be within it in every answer. A placement is recorded as
 #      verified only from what answers.mjs verifies of what turns.sh left: its handoff line,
 #      printed after its servers' stop, the handoff.json of that SHA-256, the diff.txt and
@@ -35,11 +37,12 @@
 # Every server is started with an environment of PATH, HOME, PORT and BIN alone, kept in
 # <out dir>/server-env.txt. Writes <out dir>/<side>-p<pad>/ and
 # <out dir>/verdicts.txt, one line a binary: "<binary> as <side>: answers: same; ...".
+# run.sh also gives its run ID as the third argument, to seal the binary pair in each handoff.
 set -eu
-[ $# -eq 2 ] && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir>" >&2; exit 2; }
+{ [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ -f "$1/plan/resolved.sh" ] || { echo "usage: verify.sh <work dir> <out dir> [run id]" >&2; exit 2; }
 unset PADS_HEAD
 . "$1/plan/resolved.sh"
-out=$2; B=$WORK/bin; PL=$WORK/plan
+out=$2; run=${3-sealed-v2-$(cat /proc/sys/kernel/random/uuid)}; B=$WORK/bin; PL=$WORK/plan
 export KIT START REQ_PATH STATUS EVENTS CPU_SERVER CPU_LOAD WRK_T WRK_C TURN PORT_A PORT_B
 export HEADERS="$PL/headers.txt" SCRIPT="$PL/request.lua" MASK_JSON="$PL/mask.json" WARMUP=0 EXPECT=
 mkdir -p "$out"; : >"$out/verdicts.txt"
@@ -106,7 +109,7 @@ answers() {
 wire=
 if [ -f "$PL/plan.json" ] || [ -n "${PLACEMENT_PLAN:-}" ]; then
     export PLACEMENT_PLAN="$PL/plan.json"
-    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS") || exit 1
+    wire=$(answers wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$STATUS" "$REQ_PATH" "$HEADERS" "$MASK_JSON") || exit 1
 else
     cmp -s "$SCRIPT" "$KIT/get.lua" || { echo "verify: only the kit's default GET can run without a resolved plan" >&2; exit 1; }
 fi
@@ -129,9 +132,11 @@ for s in 1 2; do
     until curl --disable --noproxy '*' -s --max-time 1 -o /dev/null http://127.0.0.1:18083/ </dev/null 3>&-; do
         i=$((i + 1)); [ $i -lt 100 ] || { echo "verify: nothing answers on 18083" >&2; exit 1; }; sleep 0.1 3>&-
     done
-    # The SHA-256 of the headers it wrote, which the mask's check below reads them by.
+    # One seal per start, binding the headers and raw body at each position.
     if [ "$wire" = yes ]; then
         sha=$(exec 3>&-; answers start-wire verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
+    elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+        sha=$(exec 3>&-; answers start-get verify 18083 "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-$s") || exit 1
     else
         sha=$(exec 3>&-; answers start verify 18083 "$REQ_PATH" "$HEADERS" "$STATUS" "$out/start-$s") || exit 1
     fi
@@ -139,22 +144,26 @@ for s in 1 2; do
     halt || exit 1
 done
 if [ "$wire" = yes ]; then
-    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2")
+    said=$(answers starts-wire verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1" "$sha1" "$out/start-2" "$sha2" "$run")
+elif [ -n "${PLACEMENT_PLAN:-}" ]; then
+    said=$(answers starts-get verify "$PLACEMENT_PLAN" "$W" "$SCRIPT" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" "$run")
 else
-    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2")
+    said=$(answers starts verify "$MASK_JSON" "$out/start-1.raw-headers" "$sha1" "$out/start-2.raw-headers" "$sha2" "$STATUS")
 fi || { echo "VERIFY FAILED: the plan's mask" >&2; exit 1; }
 printf '%s\n' "$said" >"$out/starts.txt"
 printf '%s\n' "$said"
 verified=0
 one() { # <side> <pad>
     d=$out/$1-p$2
-    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" >"$d.log" 2>&1 \
+    before=$(sha256sum -- "$B/$1") && padded=$(sha256sum -- "$B/$1-p$2") || exit 1
+    slot="$run ${before%% *} $1-p$2 ${padded%% *}"
+    timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" "$d" "$W" 0 "$B/$1" "$B/$1-p$2" --verification "$slot" >"$d.log" 2>&1 \
         || { cat "$d.log" >&2; echo "VERIFY FAILED: $1-p$2 against $1" >&2; exit 1; }
     # Both the verdict and the bodies' evidence, as answers.mjs verifies them, or nothing is recorded.
-    if [ "$wire" = yes ]; then
-        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT")
+    if [ -n "${PLACEMENT_PLAN:-}" ]; then
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$PLACEMENT_PLAN" "$W" "$SCRIPT" --verification "$slot")
     else
-        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W")
+        line=$(answers verified "verify: $1-p$2" "$d/answers" "$d.log" "turns: $W" "$STATUS" "$MASK_JSON" --verification "$slot")
     fi || { echo "VERIFY FAILED: $1-p$2 against $1: what turns.sh left is not a verified placement" >&2; exit 1; }
     printf '%s as %s: %s\n' "$1-p$2" "$1" "$line" >>"$out/verdicts.txt"
     verified=$((verified + 1))

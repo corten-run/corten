@@ -34,6 +34,32 @@ import { patchOf, snapshotOf } from "./feed.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
 
+// One runtime a page. The first puts `{ exports }` under `Symbol.for("corten.runtime")` on
+// `globalThis`: its exports by name, frozen. Another loaded beside it (a script imported after a
+// deploy that changed the runtime names the new one's URL) adds no listener, policy or element, and
+// each of its exports hands the call to the first's of the same name. A runtime from before the
+// slot left none, only its `<corten-live>` definition: then, as when the first has no export of
+// that name (another build), a call throws, asking for a reload.
+/** @typedef {{ exports: Readonly<Record<string, unknown>> }} RuntimeSlot */
+const RUNNING = Symbol.for("corten.runtime");
+const SHARED = /** @type {Record<symbol, RuntimeSlot | undefined>} */ (/** @type {unknown} */ (globalThis));
+const FIRST = SHARED[RUNNING];
+const ALONE = !FIRST && !globalThis.customElements?.get("corten-live");
+/** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
+const OWN = {};
+if (ALONE) SHARED[RUNNING] = Object.freeze({ exports: OWN });
+else console.warn("corten: another runtime runs this page; this one starts nothing");
+
+/**
+ * The first runtime's export `name`, which this one's hands a call to.
+ * @param {string} name
+ */
+function first(name) {
+  const to = FIRST?.exports?.[name];
+  if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime; reload the page`);
+  return to;
+}
+
 // Trusted Types (the CSP's `require-trusted-types-for 'script'`, `trusted-types corten`): markup and
 // the worker's URL reach the DOM only through this policy, which only this module holds, so it
 // takes the server's answers to the runtime's own requests. It holds a script to the rule, not
@@ -46,6 +72,8 @@ import { getter } from "./dom.js";
  * @typedef {{ createPolicy(name: string, rules: { createHTML(text: string): string, createScriptURL(url: string): string }): TrustedPolicy }} TrustedTypes
  */
 const trusted = (() => {
+  // The runtime already running holds the policy; a second makes none, which the CSP would refuse.
+  if (!ALONE) return;
   try {
     return /** @type {{ trustedTypes?: TrustedTypes }} */ (globalThis).trustedTypes?.createPolicy("corten", {
       createHTML: (text) => text,
@@ -135,7 +163,7 @@ const untilRetry = (name) => Math.max(0, (failed.get(name)?.[1] ?? 0) - performa
 /** Modules the first page loads with its own module scripts, until they arrive. @type {Map<string, () => void>} */
 const arriving = new Map();
 let contentLoaded = false;
-document.addEventListener("DOMContentLoaded", () => {
+if (ALONE) document.addEventListener("DOMContentLoaded", () => {
   contentLoaded = true;
   // A module script that failed or never arrived: imported the usual way instead.
   for (const done of arriving.values()) done();
@@ -149,7 +177,7 @@ const moduleScript = (name) => /** @type {HTMLScriptElement | null} */ (document
 // name, URL and exports, so a module the page loads with a module script is found without waiting
 // on an import(). It is not an API: the runtime takes exports only from the module the page's own
 // script tag for that name loaded (its URL), once, and only while the page loads.
-document.addEventListener("corten:module", (event) => {
+if (ALONE) document.addEventListener("corten:module", (event) => {
   const { name, url, exports } = /** @type {CustomEvent<{ name: string, url: string, exports: Record<string, unknown> }>} */ (event).detail;
   if (contentLoaded || modules.has(name) || moduleScript(name)?.src !== url) return;
   modules.set(name, exports);
@@ -217,8 +245,10 @@ const elementOwn = Element.prototype;
 const parentElementOf = getter(Node.prototype, "parentElement");
 const childNodesOf = getter(Node.prototype, "childNodes");
 const nodeNameOf = getter(Node.prototype, "nodeName");
+const baseURIOf = getter(Node.prototype, "baseURI");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
+const namespaceOf = getter(elementOwn, "namespaceURI");
 const outerOf = getter(elementOwn, "outerHTML");
 /** @param {Element} el @param {string} name */
 const attrOf = (el, name) => elementOwn.getAttribute.call(el, name);
@@ -263,26 +293,62 @@ const scrollOf = (el, side) => Reflect.get(elementOwn, side, el);
  */
 const queryAll = (root, selector) => (root instanceof Element ? elementOwn.querySelectorAll.call(root, selector) : root.querySelectorAll(selector));
 
-/** Each element's parsed `data-on`, until the attribute changes. @type {WeakMap<Element, { source: string, list: Binding[] }>} */
+/**
+ * Each element's parsed `data-on`, until the attribute changes, for a text `shared` does not hold:
+ * one with a JSON object or array argument (the handler gets that value itself, so each element
+ * keeps its own), or one that came after `shared` filled.
+ * @type {WeakMap<Element, { source: string, list: Binding[] }>}
+ */
 const parsed = new WeakMap();
+
+/**
+ * The parse of each `data-on` text with no such argument, shared by every element that carries
+ * it: nothing in it reaches a handler that could change it, so rows cloned from one template hold
+ * no parse of their own. It is never emptied: once full, a new text is kept per element, as
+ * every text was before, so no text is parsed more often than that.
+ * @type {Map<string, Binding[]>}
+ */
+const shared = new Map();
+
+/**
+ * Texts `shared` holds, for the page's life. Each holds about 300 bytes (a one-handler text with
+ * two arguments, measured in Chrome), so a full map holds about 77 KB. The largest example app has
+ * 99 handler calls in its markup (deck-builder, with corten-ui's), which leaves each room for
+ * more than one set of arguments; texts that carry a row's own values fill the rest and then stay
+ * per element. The map fills first come, first served: a first screen with more than 256 different
+ * texts takes every place for the page's life, and later texts are kept per element, as on a page
+ * before this map, never parsed more often.
+ */
+const SHARED_TEXTS = 256;
+
+/** Whether an argument, or one in its group, is a JSON object or array. @param {Arg} arg @returns {boolean} */
+const ownValue = (arg) => (arg.kind === "v" ? typeof arg.value === "object" && arg.value !== null : arg.kind === "{" && arg.fields.some(([, part]) => ownValue(part)));
 
 /** @param {Element} el */
 function bindings(el) {
   const source = attrOf(el, "data-on") ?? "";
-  let entry = parsed.get(el);
-  if (!entry || entry.source !== source) {
-    entry = { source, list: parseOn(source) };
-    for (const b of entry.list) {
-      /** @type {string[]} */
-      const extra = [];
-      if (b.args.some(takes("f"))) extra.push(FORMAT);
-      if (b.args.some(takes("~"))) extra.push(FIELD);
-      if (extra.length) needs.set(b, [b.module, ...extra]);
-      if (b.type === PROGRESS) load(UPLOAD);
-    }
-    parsed.set(el, entry);
+  const common = shared.get(source);
+  if (common) {
+    // An entry of the element's from an earlier text it carried.
+    parsed.delete(el);
+    return common;
   }
-  return entry.list;
+  const entry = parsed.get(el);
+  if (entry?.source === source) return entry.list;
+  const list = parseOn(source);
+  for (const b of list) {
+    /** @type {string[]} */
+    const extra = [];
+    if (b.args.some(takes("f"))) extra.push(FORMAT);
+    if (b.args.some(takes("~"))) extra.push(FIELD);
+    if (extra.length) needs.set(b, [b.module, ...extra]);
+    if (b.type === PROGRESS) load(UPLOAD);
+  }
+  if (shared.size < SHARED_TEXTS && !list.some((b) => b.args.some(ownValue))) {
+    shared.set(source, list);
+    parsed.delete(el);
+  } else parsed.set(el, { source, list });
+  return list;
 }
 
 /**
@@ -403,6 +469,7 @@ let running = null;
  * @returns {T}
  */
 export function keep(init) {
+  if (!ALONE) return /** @type {typeof keep} */ (first("keep"))(init);
   if (!running) throw new Error("corten: keep() outside a handler");
   const root = scopeOf(running[0], running[1].home);
   if (states.has(root)) return /** @type {T} */ (states.get(root));
@@ -437,6 +504,7 @@ let replacements;
  * @internal
  */
 export function patchRoots() {
+  if (!ALONE) return /** @type {typeof patchRoots} */ (first("patchRoots"))();
   const roots = replacements ??= new Map();
   return [(el) => {
     for (; el; el = parentElementOf(el)) {
@@ -821,7 +889,7 @@ function observed(records) {
 }
 
 const observer = new MutationObserver(observed);
-observer.observe(document.documentElement, { childList: true, subtree: true });
+if (ALONE) observer.observe(document.documentElement, { childList: true, subtree: true });
 
 /**
  * @template Row
@@ -860,7 +928,10 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
  * @returns {void}
  */
 export function subscribe(url, handlers, { signal } = {}) {
+  if (!ALONE) return /** @type {typeof subscribe} */ (first("subscribe"))(url, handlers, { signal });
   if (signal?.aborted) return;
+  // A retained subscription must keep its feed when a same-document navigation changes the URL.
+  const base = baseURIOf(document);
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -869,6 +940,7 @@ export function subscribe(url, handlers, { signal } = {}) {
   let timer;
   let seq = 0;
   let failures = 0;
+  let quick = true;
   // Snapshots in a row whose own cursor the stream refused as it opened.
   let refused = 0;
   // Snapshots in a row whose stream then sent a patch that is not one.
@@ -884,22 +956,34 @@ export function subscribe(url, handlers, { signal } = {}) {
     { once: true },
   );
 
-  /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
-  function wait(next, times) {
+  /** @param {() => void} next @param {number} ms */
+  function later(next, ms) {
+    if (signal?.aborted) return;
     clearTimeout(timer);
-    timer = setTimeout(next, Math.min(30_000, 500 * 2 ** times));
+    timer = setTimeout(next, ms);
+  }
+
+  /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
+  function wait(next, times, jitter = 0) {
+    later(next, Math.min(30_000, 500 * 2 ** times + jitter));
   }
 
   /**
    * Runs `next` after a backoff that doubles every second failure in a row: 1, 1, 1, 2, 2, 4, 4 s
-   * and on to 30 s, for a failed snapshot and a stream answered with an HTTP error alike. After
-   * the browser's own retry at 1 s, the tries come about 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 s after a
-   * cut (modeled): sooner after a short outage than doubling from 1 s, 2 s later after some long
-   * ones.
+   * and on to 30 s, for a failed snapshot and a failed stream alike.
    * @param {() => void} next
    */
   function retry(next) {
-    wait(next, Math.max(1, (failures += 1) >> 1));
+    // A restart can drop everyone together. Spread retries only after the immediate one.
+    wait(next, Math.max(1, (failures += 1) >> 1), quick ? 0 : Math.random() * 250);
+  }
+
+  /** Keep credit for quiet live time when a new snapshot is needed. @param {number} age */
+  function rearm(age) {
+    if (age >= 1000) {
+      failures = 0;
+      quick = true;
+    }
   }
 
   /** @param {boolean} [shown] the status already says `syncing` */
@@ -909,13 +993,15 @@ export function subscribe(url, handlers, { signal } = {}) {
     request?.abort();
     if (signal?.aborted) return;
     if (!shown) status("syncing");
+    if (signal?.aborted) return;
     const current = (request = new AbortController());
     try {
-      const res = await fetch(url, { headers: { accept: "application/json" }, signal: current.signal });
+      const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
       if (!res.ok) throw new Error(`corten: feed ${url} answered ${res.status}`);
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
-      failures = 0;
+      // A resnapshot after a quick retry is not proof that its stream made progress.
+      if (quick) failures = 0;
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
@@ -929,30 +1015,41 @@ export function subscribe(url, handlers, { signal } = {}) {
 
   /** @param {string} liveUrl @param {boolean} [fresh] its cursor is the snapshot's just loaded */
   function listen(liveUrl, fresh = false) {
-    const es = new EventSource(liveUrl);
+    if (signal?.aborted) return;
+    const address = new URL(liveUrl, base);
+    const es = new EventSource(address.href);
     source = es;
-    let cursor = new URL(liveUrl, location.href).searchParams.get("since") ?? "";
-    let opened = 0;
-    let opens = 0;
+    let cursor = address.searchParams.get("since") ?? "";
+    /** @type {number | undefined} */
+    let opened;
     es.addEventListener("open", () => {
-      failures = 0;
       opened = performance.now();
-      opens += 1;
       status("live");
     });
-    // EventSource retries by itself and sends Last-Event-ID, so the server resumes after `seq`.
-    // It gives up for good on an HTTP error (a load balancer with no healthy server, say); then
-    // listen again from the last event, with backoff, so no snapshot is needed.
+    // Use the same retry policy for a dropped stream and an HTTP error. Close before EventSource
+    // can retry on its own, and resume at the last applied cursor without another snapshot.
     es.addEventListener("error", () => {
+      if (source !== es || signal?.aborted) return;
+      es.close();
+      source = null;
+      const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
+      // A patch or a second of quiet live time earns another quick retry. Repeated opens
+      // that end immediately without delivering anything must not keep retrying quickly.
+      if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {
+        quick = false;
+        failures = 0;
+        later(resume, 0);
+      } else retry(resume);
       status("reconnecting");
-      if (es.readyState === EventSource.CLOSED && source === es) retry(() => listen(`${url}/live?since=${encodeURIComponent(cursor)}`));
     });
     // A stream that answers the cursor the snapshot just gave with `sync` as it first opens
     // refuses it (the URL serves more than one feed, say): load the snapshot again after a
     // backoff that grows, not straight away in a loop. A `sync` later, or after a reconnect (a
     // reset), loads it at once. 900 ms leaves room for a task that delays the event.
     es.addEventListener("sync", () => {
-      if (!fresh || opens > 1 || performance.now() - opened > 900) {
+      const age = opened === undefined ? 0 : performance.now() - opened;
+      if (!fresh || age > 900) {
+        rearm(age);
         refused = 0;
         return void sync();
       }
@@ -964,19 +1061,20 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("patch", (event) => {
       const receivedAt = performance.now();
       const batch = patchOf(/** @type {MessageEvent<string>} */ (event).data);
-      // Not a patch (a server of another version, a route that sends other events): the write it
-      // carried is lost, so load the snapshot, after a backoff that grows while the patches after it
-      // are not either.
-      if (!batch) {
+      if (batch && batch.seq <= seq) return;
+      if (batch?.seq !== seq + 1) {
+        rearm(receivedAt - (opened ?? receivedAt));
+        if (batch) return void sync();
+        // Not a patch: back off before resnapshotting, even if the stream had stayed live.
         console.error(new Error(`corten: feed ${url} sent a bad patch`));
         es.close();
         source = null;
         status("syncing");
         return void wait(() => sync(true), (rejected += 1));
       }
-      if (batch.seq <= seq) return;
-      if (batch.seq !== seq + 1) return void sync();
       seq = batch.seq;
+      quick = true;
+      failures = 0;
       fresh = false;
       refused = 0;
       rejected = 0;
@@ -1067,8 +1165,10 @@ function modulesOf(node) {
  * text yourself and passing it to patch() does not. See docs/guide/scripts.md#reading-a-part-again.
  * @param {TrustedHTML} html
  * @param {AbortSignal} [signal] Nothing changes once it aborts.
+ * @returns {Promise<void>}
  */
 export function patch(html, signal) {
+  if (!ALONE) return /** @type {typeof patch} */ (first("patch"))(html, signal);
   // Not through the runtime's policy: under Trusted Types a script's string is refused here as
   // at any other sink, so markup still comes only from the server.
   return apply(html, signal, null, undefined, false);
@@ -1124,6 +1224,7 @@ async function apply(html, signal, sent, took, own, asked, within) {
         changedIn(target, ["a", id, Array.from(childNodesOf(el.content))]);
         elementOwn.append.call(target, el.content);
       } else {
+        navs ||= holdsNav(target);
         const parent = parentElementOf(target);
         if (parent) changedIn(parent, ["r", id, [el]]);
         replacements?.set(target, el);
@@ -1132,8 +1233,8 @@ async function apply(html, signal, sent, took, own, asked, within) {
       }
     }
     // The server marked a nav link in the patch against the request that made it (a form's action),
-    // not this page: mark it as a navigation would. Only then: a patch without one (a ticker's)
-    // only looks through what it put.
+    // not this page: mark it as a navigation would. A patch can also take away a winner without
+    // drawing any nav links. Only look across the page if the patch changed some.
     if (navs || put.some(holdsNav)) markCurrent();
     for (const el of put) setVars(el);
   } finally {
@@ -1680,14 +1781,75 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
+const NAV = "a[href][data-nav]";
+const ARIA_CURRENT = "aria-current";
+const PAGE_MARK = ' aria-current="page"';
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+
+/** An attribute on this node appears in root's outerHTML only if all its parents up to and
+ * including root serialize their children. Ancestors outside root do not matter.
+ * @param {Element} node @param {Element} root */
+function serializedIn(node, root) {
+  while (node !== root) {
+    node = /** @type {Element} */ (parentElementOf(node));
+    if (/^(template|area|base|basefont|bgsound|br|col|embed|frame|hr|img|input|keygen|link|meta|param|source|track|wbr)$/i.test(localNameOf(node))) return false;
+  }
+  return true;
+}
+
+/** @param {string | null} ns */
+const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
+/** @param {Element} link */
+const currentOf = (link) => elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+/** @param {Element} node */
+const managedNav = (node) => matchesOf(node, NAV) && navNamespace(namespaceOf(node));
+/** @param {Element} el */
+const markedNodes = (el) => [el, ...elementOwn.querySelectorAll.call(el, "[aria-current]")];
+
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
  * with DOMParser: a `<noscript>`'s content and a nonce are dropped, as one or the other hides them,
- * and `aria-current="page"`, which the runtime moves to the page's link after each navigation
+ * and an enrolled link's `aria-current="page"`, which the runtime moves after each navigation
  * (`markCurrent`).
  * @param {Element} el
  */
-const markupOf = (el) => comparable(outerOf(el));
+const markupOf = (el) => comparable(withoutNavMark(el));
+/** @type {Document | undefined} */
+let comparisonDocument;
+/**
+ * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
+ * the anchor's namespace, not to what its serialized label or another attribute happens to say.
+ * Match occurrences to real attributes in serialization order. When text or a hidden child
+ * prevents that proof, use an inert copy rather than removing and restoring attributes on the page.
+ * @param {Element} el
+ */
+function withoutNavMark(el) {
+  const html = outerOf(el);
+  if (html.indexOf(PAGE_MARK) < 0 || !html.includes(' data-nav="')) return html;
+  const pieces = html.split(PAGE_MARK);
+  // For one occurrence, try just one element. A value selector alone does not prove
+  // the namespace of the attribute, so check it even on that path.
+  const nodes = pieces.length === 2 ? [elementOwn.querySelector.call(el, '[aria-current="page"]') ?? el] : markedNodes(el);
+  // Each visible, unnamespaced page mark contributes one occurrence, in preorder.
+  // Only when that accounts for all of them do we know which substrings to keep.
+  let i = 0;
+  for (const node of nodes) {
+    if (currentOf(node) !== "page") continue;
+    if (++i >= pieces.length || !serializedIn(node, el)) return withoutAmbiguousNavMark(el);
+    if (!managedNav(node)) pieces[i] = PAGE_MARK + pieces[i];
+  }
+  return i === pieces.length - 1 ? pieces.join("") : withoutAmbiguousNavMark(el);
+}
+
+/** @param {Element} el */
+function withoutAmbiguousNavMark(el) {
+  // A form named "implementation" can shadow the live document's getter.
+  const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
+  for (const node of markedNodes(copy)) if (managedNav(node) && currentOf(node) === "page") elementOwn.removeAttributeNS.call(node, null, ARIA_CURRENT);
+  return outerOf(copy);
+}
 /**
  * Each pattern runs only on markup that holds its start: a load compares the head's tags, which
  * hold none, and a pattern's first use costs more than the rest of the load's comparison.
@@ -1696,7 +1858,6 @@ const markupOf = (el) => comparable(outerOf(el));
 const comparable = (html) => {
   if (/<noscript/i.test(html)) html = html.replace(/<noscript\b([^>]*)>[\s\S]*?<\/noscript>/gi, "<noscript$1></noscript>");
   if (html.includes(' nonce="')) html = html.replace(/ nonce="[^"]*"/g, "");
-  if (html.includes("<a")) html = html.replace(/<a\b[^>]*>/g, (tag) => (tag.includes(" data-nav") ? tag.replace(' aria-current="page"', "") : tag));
   return html;
 };
 
@@ -1785,12 +1946,14 @@ function drawnAs(was) {
   if (typeof was !== "string") return outerOf(was.copy);
   return was.startsWith("\0") ? null : was;
 }
-for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // As sent, made comparable only if a write's page is compared with it, so a load pays for the copy alone.
-  const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, outerOf(beside));
+if (ALONE) {
+  for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
+    // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
+    const parent = parentElementOf(el);
+    for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
+  }
+  for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 }
-for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
 /**
  * What a write's page can change only by loading in full, one entry each: the element path from
@@ -1857,8 +2020,8 @@ function layoutChanges(doc, notice, covers) {
       if (el === here) continue;
       if (!their || localNameOf(el) !== localNameOf(their)) return null;
       const was = drawn.get(el);
-      const as = was === undefined ? "" : drawnAs(was);
-      if (as === null || comparable(as) !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
+      const before = was === undefined ? "" : typeof was !== "string" ? markupOf(was.copy) : was.startsWith("\0") ? null : comparable(was);
+      if (before === null || before !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
     }
     here = up;
     there = upThere;
@@ -1962,7 +2125,7 @@ function drawLayout(old, fresh, before, said, inside = false) {
       return;
     }
     const fresh = /** @type {Element} */ (there);
-    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && comparable(outerOf(was)) === markupOf(fresh);
+    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && markupOf(was) === markupOf(fresh);
     if (!same || shows(fresh, said)) drawLayout(n, fresh, was instanceof Element ? was : null, said, true);
   });
 }
@@ -2064,7 +2227,7 @@ function announce(notice) {
 const scrolledIn = new Set();
 /** Of those, the ones scrolled sideways at some point, back to their start too: the rows. @type {Set<Element>} */
 const sideways = new Set();
-document.addEventListener(
+if (ALONE) document.addEventListener(
   "scroll",
   (event) => {
     const el = event.target;
@@ -2183,9 +2346,6 @@ function preload(content) {
   }
 }
 
-/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
-const NAV = "a[href][data-nav]";
-
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
@@ -2194,14 +2354,16 @@ const NAV = "a[href][data-nav]";
 const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
 
 /**
- * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page
- * (`data-nav="section"`: to this page or any page under it) and removes it from the rest, after a
- * navigation and after a patch that puts one on the page or removes one. A link whose `href` is
- * not a path on this site (`isPath`) is never current, and its URL is not parsed: one no browser
- * can parse (`//[`) does not stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
- * only the deepest that holds the page is current; a link holds it at its own URL or, in a group the
- * server named with a trailing `+`, at one of the paths in its `data-nav-also` (`NavTo::also`), all
- * of them compared by comparison key there (`alsoDepth`). The shell is not re-rendered by client
+ * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page (`data-nav="section"`: to this
+ * page or any page under it) and removes it from the rest, after a navigation and after a patch
+ * that puts one on the page or removes one. A link whose `href` is not a path on this site
+ * (`isPath`) is never current, and its URL is not parsed: one no browser can parse (`//[`) does not
+ * stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
+ * only the deepest entry that holds the page is current. On a tie, its own URL beats an alias,
+ * then `data-nav-order` breaks the tie, not DOM order. Copies of the same entry agree. If any
+ * deepest link has no order (markup from an older server), all deepest links stay current as
+ * before. A trailing `+` in the group enables comparison keys and `data-nav-also` (`alsoRank`).
+ * The shell is not re-rendered by client
  * navigation, so its menu would otherwise keep pointing at the first page. A link made current,
  * or current when first seen (the server's mark on a full load, or in a row a write's page or a
  * patch drew again), is brought into view in the row that scrolls it, so a long nav row does not
@@ -2213,44 +2375,60 @@ const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
  */
 function markCurrent(kept = []) {
   const here = location.pathname;
-  /** Each link, its group (itself when it has none) and how deep it is when it holds the page. @type {[Element, Element | string, number][]} */
+  /** Each link, group (itself when ungrouped), rank, and entry order. @type {[Element, Element | string, number, string | null][]} */
   const links = [];
-  /** The deepest link that holds the page in each group. @type {Map<Element | string, number>} */
-  const deepest = new Map();
+  /** Winning rank and order per group; null order means a tie is resolved by depth alone. @type {Map<Element | string, [number, string | null]>} */
+  const winners = new Map();
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
-    const ns = link.namespaceURI;
-    const html = ns === "http://www.w3.org/1999/xhtml";
-    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
+    const ns = namespaceOf(link);
+    if (!navNamespace(ns)) continue;
+    const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
-    let depth = -1;
+    let rank = -1;
     const href = /** @type {string} */ (link.getAttribute("href"));
     const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
     if (path) {
-      const base = path.replace(/\/+$/, "");
-      if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
-      else if (here === path || (link.getAttribute("data-nav") === "section" && here.startsWith(`${base}/`))) depth = base.length;
+      const section = link.getAttribute("data-nav") === "section";
+      if (named?.endsWith("+")) rank = alsoRank(link, path, (page ??= keyOf(here)), section);
+      else rank = 2 * navDepth(here, path, section) + 1;
     }
-    links.push([link, group, depth]);
-    deepest.set(group, Math.max(deepest.get(group) ?? -1, depth));
+    const order = rank < 0 || named === null ? null : link.getAttribute("data-nav-order");
+    links.push([link, group, rank, order]);
+    if (rank < 0) continue;
+    const best = winners.get(group);
+    const depth = navRankDepth(rank);
+    const bestDepth = best ? navRankDepth(best[0]) : -1;
+    if (!best || depth > bestDepth) {
+      winners.set(group, [rank, order]);
+    } else if (depth === bestDepth && best[1] !== null &&
+      // The server writes unsigned entry numbers as ASCII-ordered digits, shortest first.
+      (order === null || rank > best[0] || (rank === best[0] && (order.length < best[1].length || (order.length === best[1].length && order < best[1]))))) {
+      winners.set(group, [rank, order]);
+    }
   }
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
-  for (const [link, group, depth] of links) {
-    if (depth >= 0 && depth === deepest.get(group)) {
-      if (link.getAttribute("aria-current") !== "page") {
-        link.setAttribute("aria-current", "page");
+  for (const [link, group, rank, order] of links) {
+    const best = winners.get(group);
+    const current = currentOf(link);
+    if (rank >= 0 && best && (best[1] === null ? navRankDepth(rank) === navRankDepth(best[0]) : rank === best[0] && order === best[1])) {
+      if (current !== "page") {
+        elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
       } else if (!seenNav.has(link)) made.push([link, kept]);
-    } else if (link.hasAttribute("aria-current")) link.removeAttribute("aria-current");
+    } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.
   if (made.length) requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
 }
+
+/** @param {number} rank */
+const navRankDepth = (rank) => Math.floor(rank / 2);
 
 /**
  * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
@@ -2267,23 +2445,25 @@ function svgNavPath(link, href) {
 }
 
 /**
- * How deep `link`, in a group with other addresses, is when it holds the page at its own URL's
- * pathname `path` or at one of the paths of its `data-nav-also` (`NavTo::also`), by the same rule:
- * -1 when it holds it at none. The server wrote each of those paths as a comparison key and compared
- * them with the request path's key, so `path` and the page are made the same key (`page`, of
- * `location.pathname`) and compared as text, not parsed again.
+ * How deep an entry is, with own URL breaking a tie at that depth. The low bit of the rank
+ * distinguishes own URL from alias; negative means no match. Aliases are already comparison keys.
  * @param {Element} link
  * @param {string} path
  * @param {string} page
+ * @param {boolean} section
  */
-function alsoDepth(link, path, page) {
-  const section = link.getAttribute("data-nav") === "section";
-  let depth = -1;
-  for (const at of [keyOf(path), ...(link.getAttribute("data-nav-also")?.split(" ") ?? [])]) {
-    const base = at.replace(/\/+$/, "");
-    if (page === at || (section && page.startsWith(`${base}/`))) depth = Math.max(depth, base.length);
+function alsoRank(link, path, page, section) {
+  let rank = 2 * navDepth(page, keyOf(path), section) + 1;
+  for (const at of link.getAttribute("data-nav-also")?.split(" ") ?? []) {
+    rank = Math.max(rank, 2 * navDepth(page, at, section));
   }
-  return depth;
+  return rank;
+}
+
+/** @param {string} page @param {string} path @param {boolean} section */
+function navDepth(page, path, section) {
+  const base = path.replace(/\/+$/, "");
+  return page === path || (section && page.startsWith(`${base}/`)) ? base.length : -1;
 }
 
 /**
@@ -2452,13 +2632,15 @@ const afterReads = [];
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let hoverTimer;
-document.addEventListener("pointerover", (event) => {
-  clearTimeout(hoverTimer);
-  // A short dwell, so moving the pointer across a list does not fetch every link.
-  hoverTimer = setTimeout(() => prefetch(event.target), 65);
-});
-document.addEventListener("pointerout", () => clearTimeout(hoverTimer));
-document.addEventListener("touchstart", (event) => prefetch(event.target), { passive: true });
+if (ALONE) {
+  document.addEventListener("pointerover", (event) => {
+    clearTimeout(hoverTimer);
+    // A short dwell, so moving the pointer across a list does not fetch every link.
+    hoverTimer = setTimeout(() => prefetch(event.target), 65);
+  });
+  document.addEventListener("pointerout", () => clearTimeout(hoverTimer));
+  document.addEventListener("touchstart", (event) => prefetch(event.target), { passive: true });
+}
 
 /**
  * @param {URL} url
@@ -2778,7 +2960,7 @@ const askedAfter = new WeakMap();
  * a page taken over then would never load.
  */
 let loaded = document.readyState === "complete";
-if (!loaded) addEventListener("load", () => (loaded = true), { once: true });
+if (ALONE && !loaded) addEventListener("load", () => (loaded = true), { once: true });
 
 /**
  * How, where and in what encoding `form` goes when `submitter` sends it, read as the browser
@@ -2841,7 +3023,7 @@ function fragmentOf(fragment) {
 }
 
 // Only this module has these symbol keys; another script's info has none of them.
-navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
+if (ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
   // A script's history.pushState or replaceState (a tab that puts itself in the address) is the
   // page's own: nothing to fetch. Back and forward between pages this runtime swapped are
   // same-document traversals too, and do need the page.
@@ -3083,7 +3265,7 @@ let drawingPresses = null;
 // An entry the runtime did not go to (a link to a fragment, a script's `pushState` or
 // `replaceState`, as a sort in place does) shows the page that was there, at that address: a read
 // of it again is not a turn.
-navigation?.addEventListener("currententrychange", () => {
+if (ALONE) navigation?.addEventListener("currententrychange", () => {
   if (!navigation?.transition) (drawnFor = navigation?.currentEntry?.key ?? drawnFor), (shownAt = pageKey(new URL(location.href)));
 });
 
@@ -3113,7 +3295,7 @@ function markTyped(field) {
   typedFields.add(field);
 }
 
-if (navigation) for (const type of ["input", "change"])
+if (ALONE && navigation) for (const type of ["input", "change"])
   document.addEventListener(type, (event) => event.target instanceof Element && markTyped(event.target), { capture: true, passive: true });
 
 /**
@@ -3303,7 +3485,7 @@ function reload(notice = null) {
   }
   location.reload();
 }
-addEventListener("pagehide", () => (left += 1));
+if (ALONE) addEventListener("pagehide", () => (left += 1));
 
 /**
  * The pending submit of each `data-patch` form. The same submit again while it is pending (a
@@ -3338,10 +3520,12 @@ const sentEntries = (data) => {
 // On the window, so it runs after every other handler of the submit (an `on:submit` listens on
 // the document, and calls it itself when one stops the submit's propagation): one that cancels
 // it stops the form, as it would without the runtime.
-addEventListener("submit", patchSubmit);
-// An empty submit key is filled first of all, in the window's capture phase: every handler of the
-// submit, and whatever sends the form, sees the key.
-addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
+if (ALONE) {
+  addEventListener("submit", patchSubmit);
+  // An empty submit key is filled first of all, in the window's capture phase: every handler of the
+  // submit, and whatever sends the form, sees the key.
+  addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
+}
 
 /** Sends a `data-patch` form's submit as a patch, unless a handler cancelled it. @param {Event} event */
 function patchSubmit(event) {
@@ -3677,7 +3861,7 @@ function liveStatus(el, status) {
 }
 
 /** The fields `<corten-live>` declares, writable. @typedef {{ source: EventSource | null, applied: Promise<void> }} LiveFields */
-customElements.define(
+if (ALONE) customElements.define(
   "corten-live",
   class extends HTMLElement {
     /** @type {EventSource | null} */
@@ -3729,25 +3913,34 @@ customElements.define(
   },
 );
 
-markCurrent();
-// No names: nothing counts the first page's as changed (they went into a set nothing read), and a
-// page of rows has thousands.
-scan(document.documentElement, null);
-serve(document);
-readAgainLater();
-{
+if (ALONE) {
+  markCurrent();
+  // No names: nothing counts the first page's as changed (they went into a set nothing read), and a
+  // page of rows has thousands.
+  scan(document.documentElement, null);
+  serve(document);
+  readAgainLater();
   const main = document.querySelector("main");
   if (main) readPartsAgain(main);
+  // The server marks the part module's preload when the page draws a part waiting.
+  if (metas.querySelector("[data-corten-part]")) readParts();
 }
-// The server marks the part module's preload when the page draws a part waiting.
-if (metas.querySelector("[data-corten-part]")) readParts();
 
-/** Resolves once the script modules the first page's handlers use are imported. */
-export const ready = Promise.all(loading.values()).then(() => undefined);
+/**
+ * Resolves once the script modules the first page's handlers use are imported: in a runtime loaded
+ * beside another, the first's `ready`.
+ * @type {Promise<undefined>}
+ */
+export const ready = ALONE
+  ? Promise.all(loading.values()).then(() => undefined)
+  : new Promise((resolve) => resolve(/** @type {Promise<undefined>} */ (first("ready"))));
+if (ALONE) Object.freeze(Object.assign(OWN, { keep, patchRoots, subscribe, patch, ready }));
+// With nothing to hand to, it rejects, which only an `await` of it reports.
+else ready.catch(() => {});
 
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
-try {
+if (ALONE) try {
   const kept = sessionStorage.getItem(NOTICE);
   if (kept !== null) {
     sessionStorage.removeItem(NOTICE);
@@ -3763,7 +3956,7 @@ try {
 // reconnects to a server that started later, and the page reloads. Its other checks are a module
 // only a dev server serves (js/dev.js).
 const devStart = queryOne(metas, 'meta[name="corten-dev"]')?.getAttribute("content");
-if (devStart) {
+if (ALONE && devStart) {
   new EventSource("/corten/dev").addEventListener("message", (event) => {
     if (/** @type {MessageEvent<string>} */ (event).data !== devStart) reload();
   });
@@ -3775,12 +3968,12 @@ if (devStart) {
 
 // App::client_zone: the browser's time zone, kept in a cookie for the server's ClientZone. Written
 // on each full load, so a visitor who travels is followed from their next page.
-if (queryOne(metas, 'meta[name="corten-zone"]')) {
+if (ALONE && queryOne(metas, 'meta[name="corten-zone"]')) {
   document.cookie = `corten-zone=${Intl.DateTimeFormat().resolvedOptions().timeZone};path=/;max-age=31536000;samesite=lax`;
 }
 
 const worker = queryOne(metas, 'meta[name="corten-sw"]')?.getAttribute("content");
-if (worker && "serviceWorker" in navigator) {
+if (ALONE && worker && "serviceWorker" in navigator) {
   addEventListener("load", () => {
     navigator.serviceWorker.register(/** @type {string} */ (/** @type {unknown} */ (trusted ? trusted.createScriptURL(worker) : worker))).catch((error) => console.error("corten: service worker registration failed", error));
   });

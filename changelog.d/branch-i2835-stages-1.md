@@ -1,1 +1,0 @@
-- Text responses take less work to finish with compression enabled, and checking a write's `Origin` no longer needs a lowercase copy. The response headers and origin policy are unchanged. [#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)

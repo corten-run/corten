@@ -950,7 +950,10 @@ async fn a_handlers_arguments_are_read_in_order_and_the_first_refusal_answers() 
             reads.add("body");
             Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"text"))
         });
-        Request::new(Body::from_stream(body))
+        Request::builder()
+            .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+            .body(Body::from_stream(body))
+            .unwrap()
     };
     let answer = |response: crate::http::Response| async move {
         let (parts, body) = response.into_parts();
@@ -977,7 +980,11 @@ async fn a_handlers_arguments_are_read_in_order_and_the_first_refusal_answers() 
     let whole = |text: Result<String, crate::extract::BodyRejection>| async move {
         text.map_err(|refusal| refusal.status().as_u16().to_string()).unwrap_or_else(|code| code)
     };
-    let response = Handler::call(whole, Request::new(Body::from(vec![0xff])), reads.clone()).await;
+    let invalid = Request::builder()
+        .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+        .body(Body::from(vec![0xff]))
+        .unwrap();
+    let response = Handler::call(whole, invalid, reads.clone()).await;
     assert_eq!(answer(response).await, (StatusCode::OK, "400".to_string()), "the last argument's refusal, taken");
     let response = Handler::call(whole, request(&reads), reads.clone()).await;
     assert_eq!(answer(response).await, (StatusCode::OK, "text".to_string()));
@@ -1179,6 +1186,23 @@ async fn a_sign_in_page_that_needs_a_caller_is_an_error_not_a_loop() {
     let (status, res, body) = guarded(&router, "GET", "/sign-in", None, &[("accept", "text/html")]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "not a redirect the browser follows forever");
     assert!(!res.contains_key("location") && !body.contains("itself"), "the message stays in the log: {body}");
+}
+
+#[tokio::test]
+async fn a_connect_sign_in_refusal_always_uses_an_http_redirect() {
+    for (mode, destination) in [("action", "/sign-in"), ("nav", "https://login.example/sign-in"), ("page", "/sign-in#again")] {
+        let refused = crate::router::any(move || async move {
+            let mut res = StatusCode::UNAUTHORIZED.into_response();
+            res.extensions_mut().insert(crate::caller::SignIn(http::HeaderValue::from_static(destination)));
+            res
+        });
+        // Exercise error formatting in the router, without an upgrade or a network peer.
+        let router = App::new(Routes::from(Table::new().route("/private", refused))).router();
+        let (status, headers, _) = guarded(&router, "CONNECT", "/private", None, &[("corten", mode)]).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{mode}");
+        assert_eq!(headers["location"], destination);
+        assert!(!headers.contains_key("corten-location"));
+    }
 }
 
 /// A handler's own refusal is answered as an extractor's is (#890): a sign-in is a redirect for a

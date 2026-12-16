@@ -87,22 +87,23 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if prefetched && eq.as_char() == '=' => {
                             return err(
                                 key.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged or patches is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         [TokenTree::Ident(i)] | [TokenTree::Ident(i), TokenTree::Group(_)]
-                            if prefetched && ["no_store", "gives", "unstaged", "patches"].contains(&i.to_string().as_str()) =>
+                            if prefetched
+                                && ["no_store", "gives", "unstaged", "patches", "without"].contains(&i.to_string().as_str()) =>
                         {
                             return err(
                                 i.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged or patches is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         _ if prefetched => {}
                         [other, ..] => {
                             return err(
                                 other.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged or patches is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                     }
@@ -387,10 +388,11 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         }
     }
     query_reads(&query, &mut reads, &mut bounds)?;
-    let pairs = if !query.is_empty() {
-        q("let __pairs = ::corten::route::__private::sorted_pairs(__query);", &[])
+    let make = q("::core::result::Result::Ok(__A0 { __A1 })", &[TokenTree::Ident(twin.clone()).into(), reads]);
+    let read = if !query.is_empty() {
+        q("::corten::route::__private::with_sorted_pairs(__query, |__pairs| __A0)", &[make])
     } else {
-        q("let _ = __query;", &[])
+        q("let _ = __query; __A0", &[make])
     };
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
     let describe = describe_body(&typed, &in_path)?;
@@ -398,23 +400,21 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     let where_clause = with_bounds(&item.where_clause, bounds);
     out.extend(q(
         "#[automatically_derived]
-        impl __A5 ::corten::route::FromUrl for __A6 __A7 __A8 {
+        impl __A4 ::corten::route::FromUrl for __A5 __A6 __A7 {
             type Params = __A0;
             type Path = __A1;
             #[inline]
             fn __read(__path: Self::Path, __query: &str) -> ::core::result::Result<__A0, ::corten::form::FormError> {
                 let __A2 = __path;
                 __A3
-                ::core::result::Result::Ok(__A0 { __A4 })
             }
-            __A9
+            __A8
         }",
         &[
             TokenTree::Ident(twin).into(),
             path_type,
             path_pattern,
-            pairs,
-            reads,
+            read,
             generics,
             TokenTree::Ident(item.name.clone()).into(),
             item.type_generics.clone(),
@@ -437,13 +437,13 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
         if field.attrs.iter().any(is_route_query) {
             bounds.extend(q("__A0: ::corten::route::__private::ReadQuery<'__corten>,", std::slice::from_ref(ty)));
             reads.extend(q(
-                "__A0: <__A1 as ::corten::route::__private::ReadQuery<'__corten>>::read_query(&__pairs)?,",
+                "__A0: <__A1 as ::corten::route::__private::ReadQuery<'__corten>>::read_query(__pairs)?,",
                 &[ident, ty.clone()],
             ));
         } else if let Some((prefix, _)) = route_prefix(field)? {
             bounds.extend(q("__A0: ::corten::route::__private::Prefixed<T = __A1>,", &[later.clone(), ty.clone()]));
             reads.extend(q(
-                "__A0: <__A1 as ::corten::route::__private::Prefixed>::prefixed(&__pairs, __A2)?,",
+                "__A0: <__A1 as ::corten::route::__private::Prefixed>::prefixed(__pairs, __A2)?,",
                 &[ident, later, string(&prefix).into()],
             ));
         } else {
@@ -454,7 +454,7 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
                 Some(Some(path)) => q("::core::option::Option::Some(__A0 as fn() -> _)", &[path]),
             };
             reads.extend(q(
-                "__A0: <__A1 as ::corten::route::__private::Deserialized>::field(&__pairs, __A2, __A3)?,",
+                "__A0: <__A1 as ::corten::route::__private::Deserialized>::field(__pairs, __A2, __A3)?,",
                 &[ident, later, string(&field.key).into(), default],
             ));
         }

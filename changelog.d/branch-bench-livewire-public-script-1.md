@@ -1,1 +1,0 @@
-- Fullstack Browser's typed DOM observer accepts the locked Livewire script's exact public version query without retaining it or weakening the other URL and credential checks. [#2517 Fullstack Browser r163 refuses the public Livewire script version query](https://github.com/corten-run/corten/issues/2517)

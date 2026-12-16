@@ -1,5 +1,28 @@
 use super::*;
 
+fn assert_native_f32_max(min: f32, max: f32, point: &str, next: &str) {
+    use crate::form::{Bounds, Entry};
+
+    let bounds = Bounds::new(min, max).step(0.1);
+    assert_eq!(bounds.read(&Entry::typed(point)), Some(max));
+    assert_eq!(bounds.read(&Entry::typed(next)), None);
+    let entry = Entry::from(max);
+    let shown = bounds.input_value(&entry);
+    let input = html! { <input type="number" value={shown} {..bounds}> }.to_html();
+    assert!(input.contains(&format!(r#" max="{point}""#)), "{input}");
+    assert!(input.contains(&format!(r#" value="{point}""#)), "{input}");
+}
+
+#[test]
+fn native_f32_max_includes_the_positive_terminal_step() {
+    assert_native_f32_max(0.25, 1_000_000.44, "1000000.45", "1000000.55");
+}
+
+#[test]
+fn native_f32_max_includes_the_negative_terminal_step() {
+    assert_native_f32_max(-1_010_000.25, -1_000_000.56, "-1000000.55", "-1000000.45");
+}
+
 /// A page with a field's hint, drawn and named as `case` says, under `corten dev`.
 fn hinted(case: &'static str) -> Router {
     use crate::form::HintId;

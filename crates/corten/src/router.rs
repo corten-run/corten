@@ -43,10 +43,37 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
+type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
+
+    /// The stages can pass the already decoded Accept mode on a direct dispatch. A new or
+    /// rewritten request starts with `call`, never with another request's decision.
+    fn call_with_accept(&self, req: Request, _: Option<bool>) -> Answering {
+        self.call(req)
+    }
+
+    /// Select the compiled writer, or name the original handler for the ordinary stages.
+    /// The writer takes the coding the stages already negotiated. `names` is what the connection
+    /// found of the field names as it read the head ([`crate::h1::names`]), so the plan does not
+    /// read them again, or 0 for a request it did not read. `coded` says that negotiation found
+    /// a coding the stages would choose.
+    fn planned(&self, _: &Request, _names: u8, _coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+        Err(None)
+    }
+
+    /// Bind the concrete handler future to this scope's stages before type erasure.
+    fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
+        None
+    }
+
+    /// The same for a `POST` whose last argument is Corten's buffered JSON body.
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
+        None
+    }
 
     fn action_patches(&self) -> bool {
         false
@@ -66,6 +93,24 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
 /// The handler the router chose for a request, which the stages call last.
 pub(crate) type Route = Arc<dyn Endpoint>;
 
+/// The authority-form endpoint. Unlike a path handler it can receive the connection.
+pub(crate) struct TunnelHandler<H>(pub H);
+
+impl<H, F, R> Endpoint for TunnelHandler<H>
+where
+    H: Fn(Request) -> F + Send + Sync + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: IntoResponse,
+{
+    fn call(&self, mut req: Request) -> Answering {
+        if let Err(refusal) = crate::upgrade::admit_tunnel(&mut req) {
+            return Box::pin(std::future::ready(refusal.response()));
+        }
+        let answer = (self.0)(req);
+        Box::pin(async move { answer.await.into_response() })
+    }
+}
+
 /// A handler with the state it takes.
 struct Handled<H, T, S> {
     handler: H,
@@ -79,12 +124,71 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
+    // On a constant alone, so a handler startup never binds compiles neither planned future.
+    fn bind_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        if H::BINDS_READ {
+            self.bind_planned_read(plans)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        if H::BINDS_WRITE {
+            self.bind_planned_write(plans)
+        } else {
+            None
+        }
+    }
+
     fn action_patches(&self) -> bool {
         H::ACTION_PATCHES
     }
 
     fn discards_bare_request(&self) -> bool {
         H::DISCARDS_BARE_REQUEST
+    }
+}
+
+impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, T, S> {
+    /// [`Endpoint::bind_read`] for a handler with a fixed answer and URL readers.
+    fn bind_planned_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_answer(H::READ)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(ReadMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req, offer| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
+    }
+
+    /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
+    #[cfg(feature = "json")]
+    fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_write(H::WRITE)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
+        let refusing = plan.clone();
+        Some(Arc::new(WriteMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            refused: move |req, _| refusing.refuse(req),
+            // Admitted only without a coding to apply (`WriteMethod::planned`).
+            planned: move |req, _| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound
+                        .1
+                        .run(req, |req, fields, limit| bound.0.handler.clone().write(req, bound.0.state.clone(), fields, limit))
+                        .await
+                }) as Answering
+            },
+        }))
     }
 }
 
@@ -152,9 +256,14 @@ struct Giving {
 
 impl Endpoint for Giving {
     #[inline]
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(crate::layout::Gives(self.gives));
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -182,18 +291,28 @@ struct Keeping<const TELL: bool> {
 impl<const TELL: bool> Endpoint for Keeping<TELL> {
     #[inline]
     fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, req: Request, data: Option<bool>) -> Answering {
         // A route none of whose bodies is kept (each too small, most often) is its handler's, as
         // it was before the app kept bodies.
         if self.unkept.as_ref().is_some_and(|route| route.leaves()) {
             return self.inner.call(req);
         }
         // Any other request (a navigation, one with a cookie, a write) is the handler's as before.
-        let Some(asked) = crate::kept::Asked::of(&req, self.shape) else { return self.inner.call(req) };
+        let Some(asked) = crate::kept::Asked::of(&req, self.shape, data) else { return self.inner.call(req) };
         if let Some(kept) = asked.find() {
             if let Some(route) = &self.unkept {
                 route.found();
             }
             return Box::pin(std::future::ready(kept));
+        }
+        // The handler and layout can answer HEAD differently. A miss neither admits that
+        // answer for a GET nor leaves a full-store mark or a body-route miss.
+        if *req.method() == Method::HEAD {
+            return self.inner.call(req);
         }
         // In a full store a URL not asked for before is the handler's as any other request.
         let Some(missed) = asked.missed(&req, self.unkept.clone()) else { return self.inner.call(req) };
@@ -273,7 +392,7 @@ impl Endpoint for Telling {
         // change (an app that keeps none, a caller read for it, its URL changed), or one for the
         // request alone, not said.
         let asked = match (self.public, &signal) {
-            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape).map(|_| ()),
+            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape, None).map(|_| ()),
             _ => Ok(()),
         };
         let (public, told) = (self.public, self.told.clone());
@@ -373,9 +492,13 @@ struct Posts {
 
 #[cfg(debug_assertions)]
 impl Endpoint for Posts {
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(HasPosts);
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -589,6 +712,8 @@ pub(crate) struct MethodSet<S = ()> {
     actions: Vec<(&'static str, Slot<S>)>,
     /// One of its handlers answers with a page or a body the app keeps (`Public`, [`Keeping`]).
     keeps: bool,
+    /// The stages the route goes without (`without(..)`, [`crate::stage`]).
+    pub(crate) words: crate::stage::Words,
 }
 
 impl<S> Clone for MethodSet<S> {
@@ -599,6 +724,7 @@ impl<S> Clone for MethodSet<S> {
             allow: self.allow.clone(),
             actions: self.actions.clone(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 }
@@ -611,6 +737,7 @@ impl<S> Default for MethodSet<S> {
             allow: Allow::Methods(Vec::new()),
             actions: Vec::new(),
             keeps: false,
+            words: crate::stage::Words::NONE,
         }
     }
 }
@@ -642,6 +769,9 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
 
     /// The handlers of both, which have none for the same method.
     pub(crate) fn merge(mut self, other: MethodSet<S>) -> Self {
+        // A route's stages are its path's, so a path's handlers go without the same ones
+        // (`App::router` names a route that says `without(..)` and is routed again first).
+        assert!(self.words == other.words, "corten: a route's handlers go without different stages at one path");
         self.keeps |= other.keeps;
         for (at, (mine, theirs)) in self.slots.iter_mut().zip(other.slots).enumerate() {
             if theirs.is_some() {
@@ -679,6 +809,7 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             allow: self.allow,
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.bind(&state))).collect(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 
@@ -696,6 +827,7 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
             allow: self.allow,
             actions: self.actions.into_iter().map(|(name, slot)| (name, slot.gives(gives))).collect(),
             keeps: self.keeps,
+            words: self.words,
         }
     }
 }
@@ -768,7 +900,7 @@ enum Through {
     App,
     /// Its lane in their place: a route that says `unstaged`, which keeps the host check and
     /// the few headers every answer needs ([`crate::route::Lane`]).
-    Lane(Arc<crate::route::Lane>),
+    Lane(Arc<dyn Stages>),
 }
 
 impl<S> Default for Table<S> {
@@ -796,13 +928,7 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
     /// `methods` at `path`, written `written`, going through `lane` in place of the app's stages
     /// (a route that says `unstaged`): its handler's answer, its `404` for a segment without the
     /// text after a parameter, its `405` and the router's `501` at its path all meet it.
-    pub(crate) fn unstaged(
-        self,
-        path: &str,
-        written: &'static str,
-        methods: MethodSet<S>,
-        lane: Arc<crate::route::Lane>,
-    ) -> Self {
+    pub(crate) fn unstaged(self, path: &str, written: &'static str, methods: MethodSet<S>, lane: Arc<dyn Stages>) -> Self {
         self.place(path, methods, (written != path).then_some(written), Through::Lane(lane))
     }
 
@@ -832,6 +958,14 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
             self = self.place(&path, methods, written, through);
         }
         self
+    }
+
+    /// The paths of the routes that say `without(..)`, through the app's stages, with their words.
+    pub(crate) fn named(&self) -> impl Iterator<Item = (&str, crate::stage::Words)> {
+        self.routes
+            .iter()
+            .filter(|placed| matches!(placed.through, Through::App) && !placed.methods.words.is_empty())
+            .map(|placed| (&*placed.path, placed.methods.words))
     }
 
     /// Whether a route's answer is one the app keeps (`Public`: a page or a whole body): an app
@@ -901,9 +1035,11 @@ struct Dispatch {
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
     stages: Option<Arc<dyn Stages>>,
     not_found: Route,
+    connect: Option<(Route, Arc<dyn Stages>)>,
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
+    policies: crate::security::WirePolicies,
 }
 
 /// A path's handlers, ready to answer.
@@ -915,6 +1051,79 @@ struct Entry {
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
+}
+
+/// Only entries with a planned method select the stage slot that checks admission. The
+/// normal method selection still decides between explicit HEAD, GET, another method, or a refusal.
+fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> bool {
+    let mut any = false;
+    for route in slots[..=HEAD].iter_mut().flatten() {
+        if let Some(planned) = route.clone().bind_read(plans) {
+            *route = planned;
+            any = true;
+        }
+    }
+    #[cfg(feature = "json")]
+    if let Some(route) = &mut slots[POST] {
+        if let Some(planned) = route.clone().bind_write(plans) {
+            *route = planned;
+            any = true;
+        }
+    }
+    any
+}
+
+struct ReadMethod<F> {
+    plan: Arc<crate::app::PlannedRead>,
+    planned: F,
+    ordinary: Route,
+}
+
+impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    fn planned(&self, req: &Request, names: u8, _: bool) -> Result<&ReadWriter, Option<&Route>> {
+        if self.plan.accepts(req, names) {
+            Ok(&self.planned)
+        } else {
+            Err(Some(&self.ordinary))
+        }
+    }
+}
+
+/// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
+/// same-origin check refuses it with the stages' refusal, or it takes the stages with the
+/// ordinary handler.
+#[cfg(feature = "json")]
+struct WriteMethod<F, G> {
+    plan: Arc<crate::app::PlannedWrite>,
+    planned: F,
+    refused: G,
+    ordinary: Route,
+}
+
+#[cfg(feature = "json")]
+impl<F, G> Endpoint for WriteMethod<F, G>
+where
+    F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,
+    G: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,
+{
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    // A coding the stages would choose declines the write before its fields are read: the write
+    // plan never compresses. The connection's note of the names is a read's (`PlannedRead::names`),
+    // which declines a write's own framing and `Origin`, so the write reads its fields itself.
+    fn planned(&self, req: &Request, _: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+        match (!coded).then(|| self.plan.admits(req)).flatten() {
+            Some(true) => Ok(&self.planned),
+            Some(false) => Ok(&self.refused),
+            None => Err(Some(&self.ordinary)),
+        }
+    }
 }
 
 enum OtherMethods {
@@ -950,10 +1159,16 @@ impl OtherMethods {
 }
 
 impl Router {
-    /// `table`'s routes, each through the stages `at` gives for its path, or `stages` where it
-    /// gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
+    /// `table`'s routes, each through the stages `at` gives for its path and the stages it goes
+    /// without, or `stages` where it gives none (and an unknown URL too, a `404`), unless it has a lane of its own. A path the
     /// router cannot hold beside another (`/a/{x}` beside `/a/{y}`) stops the app, naming it.
-    pub(crate) fn new(table: Table, stages: Option<Arc<dyn Stages>>, at: impl Fn(&str) -> Option<Arc<dyn Stages>>) -> Self {
+    pub(crate) fn new(
+        table: Table,
+        connect: Option<(Route, Arc<dyn Stages>)>,
+        stages: Option<Arc<dyn Stages>>,
+        policies: crate::security::WirePolicies,
+        at: impl Fn(&str, crate::stage::Words) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
+    ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
         for Placed { path, methods, written, through } in table.routes {
@@ -967,9 +1182,11 @@ impl Router {
                     OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
                 }
             };
-            let around = match through {
-                Through::App => at(&path).or_else(|| stages.clone()),
-                Through::Lane(lane) => Some(lane as Arc<dyn Stages>),
+            let (around, plan) = match through {
+                Through::App => {
+                    at(&path, methods.words).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan))
+                }
+                Through::Lane(lane) => (Some(lane), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so
@@ -984,13 +1201,25 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            routes.push(Entry { path, slots, other, written, stages: around });
+            let stages = match (around, plan) {
+                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => Some(plan.stages),
+                (stages, _) => stages,
+            };
+            routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
-        let known = Known::of(routes.iter());
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known };
+        let mut known = Known::of(routes.iter());
+        if connect.is_some() {
+            known.slots |= 1 << CONNECT;
+        }
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
+    }
+
+    pub(crate) fn wire_policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+        let Inner::Routes(dispatch) = &self.inner else { unreachable!("layered routers never defer policy") };
+        dispatch.policies.get(index)
     }
 
     /// A logging app with tower layers carries its matched name out through those layers.
@@ -1038,7 +1267,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
@@ -1053,7 +1282,7 @@ impl Router {
 #[cfg(test)]
 impl From<Table> for Router {
     fn from(table: Table) -> Router {
-        Router::new(table, None, |_| None)
+        Router::new(table, None, None, Default::default(), |_, _| None)
     }
 }
 
@@ -1065,7 +1294,12 @@ impl Dispatch {
         let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
-                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
+                let head = match *req.method() {
+                    Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
+                    Method::HEAD => HeadRoute::OfGet,
+                    _ => HeadRoute::NotHead,
+                };
+                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
                 // A segment without the text the route writes after its parameter is not the
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
@@ -1095,8 +1329,20 @@ impl Dispatch {
     /// here, for the request that asks, so the router holds nothing more for it.
     #[cold]
     #[inline(never)]
-    fn unrouted(&self, req: Request, fix: Fix) -> RouterFuture {
+    fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
         let star;
+        let tunnel = match *req.method() {
+            Method::CONNECT
+                if req.version() == http::Version::HTTP_11 && req.uri().authority().is_some() && req.uri().scheme().is_none() =>
+            {
+                self.connect.as_ref()
+            }
+            _ => None,
+        };
+        if let Some((route, stages)) = tunnel {
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            return RouterFuture { answering: stages.clone().run(req, route), fix: Some(fix) };
+        }
         let route = if *req.method() == Method::OPTIONS && req.uri().path() == "*" {
             star = Arc::new(ServerWide(self.known.allow())) as Route;
             &star
@@ -1116,11 +1362,12 @@ impl Dispatch {
 /// `Transfer-Encoding` too.
 ///
 /// The length of any other answer is left to the server, which writes it from the body's exact
-/// size into the head it sends (hyper 1.12's HTTP/1 encoder, `content-length: 0` included where
-/// a status may have one). Setting the header here as well made the value in two allocations
-/// and put it in the map for the encoder to find again, 803 instructions a request on the lean
-/// catalog page (docs/design.md#choice-axum-router). So an answer taken from the router without
-/// Corten's server, by a test or an app's own loop, says its length in its body's `size_hint`,
+/// size into the head it sends (Corten's HTTP/1 encoder, `content-length: 0` included where a
+/// status may have one and nothing else frames the answer, as hyper 1.12's did). Setting the
+/// header here as well made the value in two allocations and put it in the map for the encoder
+/// to find again, 803 instructions a request on the lean catalog page
+/// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
+/// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
 struct Fix {
     method: Asked,
@@ -1153,14 +1400,12 @@ impl Fix {
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper refuses to send a head with either (hyper 1.12's HTTP/1 encoder), which would
-            // close the connection with no answer at all (#1915), so both go with the body. Its
-            // other headers are left as they are.
+            // Keep the private empty acceptance: the connection binds the callback to this answer.
             let headers = res.headers_mut();
-            let length = headers.remove(header::CONTENT_LENGTH).is_some();
-            let chunked = headers.remove(header::TRANSFER_ENCODING).is_some();
-            if length || chunked || res.body().size_hint().lower() != 0 {
-                res = res.map(|_| Body::empty());
+            headers.remove(header::CONTENT_LENGTH);
+            headers.remove(header::TRANSFER_ENCODING);
+            if res.body().tunnel_commit().is_none() {
+                *res.body_mut() = Body::empty();
             }
             return res;
         }
@@ -1178,7 +1423,7 @@ impl Fix {
                     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
                 }
             }
-            *res.body_mut() = Body::empty();
+            res.body_mut().empty_for_head();
         }
         res
     }
@@ -1193,10 +1438,11 @@ pub struct RouterFuture {
 impl Future for RouterFuture {
     type Output = Result<Response, Infallible>;
 
-    // Always, not left to the compiler: it has two callers, the future of hyper's connection and
-    // the one of Corten's own (`crate::h1`), and with two the compiler kept it a function of its
-    // own, which cost a request on hyper's connection 34 instructions it does not cost with one
+    // Always, not left to the compiler: when it had two callers, the future of hyper's connection
+    // and the one of Corten's own (`crate::h1`), the compiler kept it a function of its own, which
+    // cost a request on hyper's connection 34 instructions it did not cost inlined
     // (docs/design.md#choice-own-http1).
+    // Test builds still have both callers, through hyper's reference connection.
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
@@ -1333,10 +1579,17 @@ pub struct MatchedPath {
     path: PathAndQuery,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadRoute {
+    NotHead,
+    Explicit,
+    OfGet,
+}
+
 #[derive(Clone, Debug)]
 enum Ranges {
-    Few(u8, [(u32, u32); 4]),
-    Many(Box<[(u32, u32)]>),
+    Few(u8, HeadRoute, [(u32, u32); 4]),
+    Many(HeadRoute, Box<[(u32, u32)]>),
 }
 
 impl MatchedPath {
@@ -1350,8 +1603,24 @@ impl MatchedPath {
         &self.path
     }
 
+    /// Use the dispatch decision as well as the method after middleware. An explicit HEAD
+    /// or a rewritten HEAD must not read or replace the GET handler's answer.
+    pub(crate) fn keeps_method(&self, head: bool) -> bool {
+        let (Ranges::Few(_, dispatched, _) | Ranges::Many(dispatched, _)) = &self.params;
+        *dispatched == if head { HeadRoute::OfGet } else { HeadRoute::NotHead }
+    }
+
+    /// Borrow two matched parameters only when neither needs percent decoding.
     #[inline]
-    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>) -> Self {
+    pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
+        let &[(a, b), (c, d)] = self.ranges() else { return None };
+        let path = self.path.path();
+        let (first, second) = (&path[a as usize..b as usize], &path[c as usize..d as usize]);
+        (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
+    }
+
+    #[inline]
+    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>, head: HeadRoute) -> Self {
         let path = uri.path();
         let base = path.as_ptr() as usize;
         let at = |value: &str| {
@@ -1363,9 +1632,9 @@ impl MatchedPath {
             for (slot, (_, value)) in few.iter_mut().zip(params.iter()) {
                 *slot = at(value);
             }
-            Ranges::Few(params.len() as u8, few)
+            Ranges::Few(params.len() as u8, head, few)
         } else {
-            Ranges::Many(params.iter().map(|(_, value)| at(value)).collect())
+            Ranges::Many(head, params.iter().map(|(_, value)| at(value)).collect())
         };
         // A URI with no path (`*`, an authority) matches no route, so it never has parameters.
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
@@ -1374,8 +1643,8 @@ impl MatchedPath {
 
     fn ranges(&self) -> &[(u32, u32)] {
         match &self.params {
-            Ranges::Few(len, few) => &few[..*len as usize],
-            Ranges::Many(many) => many,
+            Ranges::Few(len, _, few) => &few[..*len as usize],
+            Ranges::Many(_, many) => many,
         }
     }
 
@@ -1504,6 +1773,30 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn planned_json_checks_the_method_even_after_the_get_slot_was_picked() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .build_router(true);
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
+        let get = entry.pick(&Method::GET, dispatch);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+    }
+
     #[test]
     fn staged_page_future_sizes() {
         // Heap payloads of the real stage and typed handler boxes, with no app middleware or
@@ -1566,21 +1859,25 @@ mod tests {
         // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
-        // reads no cache line it did not read.
+        // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,
+        // read by compression for an answer given its scope's lines in one pass) is a byte in the
+        // same word, for the same reason.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.99.1, in a debug and a release
-        // build: with the `types` feature, 336 bytes, as before the byte was kept, `own` at 328
-        // and the byte at 329; without it (an API's `Mount` keeps no OpenAPI document), 328
-        // bytes, `own` at 320 and the byte at 321.
+        // Measured in release on x86_64-unknown-linux-gnu with rustc 1.100.1: with all features,
+        // 256 bytes, `own` at 248, `beside_a_tag` at 249 and `beside_coding` at 250. With default
+        // features, 248 bytes, `own` at 240 and `beside_a_tag` at 241; without `compress` there
+        // is no `beside_coding`, and without `types` the API's `Mount` keeps no OpenAPI document.
+        // The scope holds no `http::HeaderMap` now (its lines are a boxed slice), so http 1.6's
+        // smaller map no longer changes its size.
         //
         // The layout is the compiler's, so the test can fail in two ways:
-        // - a scope grew, or the byte left `own`'s word, after a change to `Scope`: that makes
+        // - a scope grew, or either byte left `own`'s word, after a change to `Scope`: that makes
         //   the Choice's Revisit when true. Count `text-browser`, `page-browser` and the staged
         //   cases with `bench/request-cost` again and decide there whether a scope still keeps
-        //   the byte; a scope that only shrank needs the measurement lowered and nothing else;
+        //   the bytes; a scope that only shrank needs the measurement lowered and nothing else;
         // - another toolchain moved the layout with no such change. Measure both profiles again
         //   and move the measurement and the version above with it.
-        const MEASURED: usize = if cfg!(feature = "types") { 336 } else { 328 };
+        const MEASURED: usize = if cfg!(feature = "types") { 256 } else { 248 };
         let size = std::mem::size_of::<crate::app::Scope>();
         let (own, beside_a_tag) = crate::app::Scope::OWN_AND_BESIDE_A_TAG;
         eprintln!("scope: {size} bytes; own at {own}; beside_a_tag at {beside_a_tag}");
@@ -1593,5 +1890,15 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
+        #[cfg(feature = "compress-rust")]
+        {
+            let beside_coding = crate::app::Scope::BESIDE_CODING;
+            eprintln!("beside_coding at {beside_coding}");
+            assert_eq!(
+                own / 8,
+                beside_coding / 8,
+                "`beside_coding` at {beside_coding} is not in the word of `own` at {own}: see this test's comment"
+            );
+        }
     }
 }

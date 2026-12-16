@@ -77,21 +77,23 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Abort>) -> Abort {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("the signal never aborted").unwrap()
 }
 
-/// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close
-/// and aborts a quiet handler only after the send timeout, but a reset aborts it promptly.
+/// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close,
+/// and a reset aborts promptly. On Linux over TCP it tells a closed socket from a half-close by
+/// the reset its interim `100` draws, so a clean close aborts promptly too; elsewhere a quiet
+/// handler is aborted only after the send timeout (`docs/design.md#own-http1-fin-probe`).
 #[tokio::test]
 async fn a_client_that_closes_the_connection_aborts_the_request() {
     const SEND_TIMEOUT: Duration = Duration::from_millis(250);
     const ABORT_LIMIT: Duration = Duration::from_secs(2);
-    for (own, reset) in [(false, false), (true, false), (true, true)] {
+    for reset in [false, true] {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let started = Arc::new(Notify::new());
-        let app = App::new(url::router((tx, started.clone()))).deadline(Duration::from_secs(60)).own_http1(own);
-        let app = if own && !reset { app.send_timeout(SEND_TIMEOUT) } else { app };
+        let app = App::new(url::router((tx, started.clone()))).deadline(Duration::from_secs(60));
+        let app = if !reset { app.send_timeout(SEND_TIMEOUT) } else { app };
         let server = tokio::spawn(corten::serve_on(vec![listener], app));
-        if own {
+        {
             let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
             socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
             tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("the handler never started");
@@ -103,27 +105,18 @@ async fn a_client_that_closes_the_connection_aborts_the_request() {
             };
             let closed = Instant::now();
             drop(socket);
-            assert_eq!(next(&mut rx).await, Abort::Disconnected, "own_http1({own}), {close}");
+            assert_eq!(next(&mut rx).await, Abort::Disconnected, "{close}");
             let elapsed = closed.elapsed();
-            println!("own_http1({own}): HTTP/1.1 disconnect seen {elapsed:?} after {close}");
-            if !reset {
+            println!("HTTP/1.1 disconnect seen {elapsed:?} after {close}");
+            if !reset && cfg!(target_os = "linux") {
+                assert!(
+                    elapsed < SEND_TIMEOUT,
+                    "clean close aborted in {elapsed:?}, not before the {SEND_TIMEOUT:?} send timeout"
+                );
+            } else if !reset {
                 assert!(elapsed >= SEND_TIMEOUT, "clean close aborted in {elapsed:?}, before {SEND_TIMEOUT:?}");
             }
             assert!(elapsed < ABORT_LIMIT, "{close} took {elapsed:?} to abort, expected under {ABORT_LIMIT:?}");
-        } else {
-            let connected = Instant::now();
-            tokio::task::spawn_blocking(move || {
-                let mut socket = std::net::TcpStream::connect(addr).unwrap();
-                socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
-                std::thread::sleep(Duration::from_millis(100));
-            })
-            .await
-            .unwrap();
-            assert_eq!(next(&mut rx).await, Abort::Disconnected, "own_http1({own})");
-            println!(
-                "own_http1({own}): HTTP/1.1 disconnect seen {:?} after connecting (100 ms of that before closing)",
-                connected.elapsed()
-            );
         }
         server.abort();
     }

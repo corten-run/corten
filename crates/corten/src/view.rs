@@ -828,6 +828,20 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// A single tag is a view holding its props and construction scope. Borrow it as a view
+/// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
+/// `&view.props` when you explicitly want the fields rather than the view.
+///
+/// ```compile_fail,E0308
+/// # use corten::prelude::*;
+/// #[component]
+/// fn Plain() -> impl Render {
+///     html! { <i></i> }
+/// }
+/// let view = html! { <Plain /> };
+/// let props: &Plain = &view;
+/// ```
+///
 /// Every prop is written where the component is used, even an empty one (`head=""`, an
 /// `Option` as `None`), so the markup says what the component gets. A prop left out does not
 /// compile:
@@ -842,6 +856,10 @@ pub use corten_macros::html;
 ///
 /// let _ = html! { <Panel>"Sold out"</Panel> };
 /// ```
+///
+/// `#[component(root)]` marks one element as the component's boundary even without
+/// refs or kept state. Its final `html! { .. }` must draw one root element. A
+/// handler using `scope` requires a boundary but never adds one; see [`crate::script`].
 ///
 /// `#[component(css)]` gives the component the stylesheet named after it, next to it
 /// (`panel.css`), and `#[component(css = Panel)]` shares another component's; see
@@ -866,12 +884,29 @@ pub trait Render {
     }
 }
 
+/// The view and its owner travel together. Even an absent owner must replace the
+/// caller's while the view runs, including for factories that build another view.
+struct Deferred<F>(Cell<Option<(crate::script::__private::Owner, F)>>);
+
+impl<F> Deferred<F> {
+    #[inline]
+    fn new(render: F) -> Self {
+        Self(Cell::new(Some((crate::script::__private::markup_scope(), render))))
+    }
+
+    #[inline]
+    fn draw(&self, draw: impl FnOnce(F)) {
+        let (owner, render) = self.0.take().expect("a view from html! renders once; call the function that builds it again");
+        crate::script::__private::with_markup_scope(owner, || draw(render));
+    }
+}
+
 /// A view from `html!`: markup that renders when it is used, once. It owns what it captured
 /// (references are copied in), so markup can move and match those values freely, except a view
 /// lent to a prop or a call inside another (`action={&html! { .. }}`, `{f(&html! { .. })}`), which
 /// borrows from the view around it; build the view again to render it again.
 pub struct Html<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     /// The size this `html!` call last rendered to on its own, so the next string it renders into
     /// is allocated once at the right size.
     size: &'static AtomicUsize,
@@ -882,12 +917,12 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new(size: &'static AtomicUsize, render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size }
+        Html { render: Deferred::new(render), size }
     }
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size: &NO_SIZE }
+        Html { render: Deferred::new(render), size: &NO_SIZE }
     }
 }
 
@@ -895,12 +930,9 @@ impl<F> Html<F> {
 impl<F: FnOnce(&mut String) -> S, S> Render for Html<F> {
     #[inline]
     fn render(&self, out: &mut String) {
-        match self.render.take() {
-            Some(render) => {
-                render(out);
-            }
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
+        self.render.draw(|render| {
+            render(out);
+        });
     }
 
     fn to_html(&self) -> String {
@@ -1101,23 +1133,21 @@ impl<T: Document + ?Sized> Document for &T {
 
 /// A document view from `html!` (see [`Document`]).
 pub struct DocHtml<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     size: &'static AtomicUsize,
     shell: u64,
 }
 
 impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
-    /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
-    /// the call site is: which layout rendered the page.
+    /// Used by `html!`, which gives each document expansion its own size hint and layout key.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
-        DocHtml { render: Cell::new(Some(render)), size, shell }
+        DocHtml { render: Deferred::new(render), size, shell }
     }
 }
 
 thread_local! {
-    /// The `shell` of the last [`DocHtml`] rendered on this thread: the layout of the page being
-    /// rendered, part of its shell key, so a client navigation to a page in another layout loads
-    /// it in full.
+    /// The last [`DocHtml`] to finish drawing on this thread. The page reads its layout
+    /// key after rendering, when the enclosing document has finished last.
     pub(crate) static SHELL: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -1138,11 +1168,9 @@ impl<F: FnOnce(&mut String, Part)> Render for DocHtml<F> {
 impl<F: FnOnce(&mut String, Part)> Document for DocHtml<F> {
     #[inline]
     fn render_part(&self, out: &mut String, part: Part) {
+        self.render.draw(|render| render(out, part));
+        // A header may itself render another document's title.
         SHELL.set(self.shell);
-        match self.render.take() {
-            Some(render) => render(out, part),
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
     }
 }
 
@@ -1901,6 +1929,8 @@ impl Render for Rendered {
         }
         if self.drew_key {
             crate::form::DREW_KEY.set(true);
+            // Rendered elsewhere (another task or thread), placed in this answer here (#2205).
+            crate::signal::saw_key();
         }
         #[cfg(debug_assertions)]
         for hint in &self.hints {
@@ -2193,10 +2223,32 @@ impl Render for f32 {
     }
 }
 
+/// A stepped bound checks the digits of this exact Display spelling. Below 2^24,
+/// integers are exact and any tie between shortest decimals must be fractional.
+/// Widen only for the tie check: format the original binary32, not its f64 value.
+pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
+    // A nonzero binary fraction below 2^-14 needs at least 5^15 in its exact
+    // decimal coefficient, more than the ten digits a shortest midpoint can have.
+    if value.abs() < 1.0 / 16_384.0 {
+        return push_float(value, out);
+    }
+    if value.abs() < 16_777_216.0 {
+        let whole = value as i32;
+        if (whole as f32).to_bits() == value.to_bits() {
+            return whole.render(out);
+        }
+        // Binary32 needs at most nine shortest digits; their exact midpoint has at most ten.
+        if !may_tie(f64::from(value), 10u128.pow(10)) {
+            return push_float(value, out);
+        }
+    }
+    value.render(out);
+}
+
 impl Render for f64 {
     #[inline]
     fn render(&self, out: &mut String) {
-        if may_tie(*self) {
+        if may_tie(*self, 10u128.pow(19)) {
             let _ = fmt::Write::write_fmt(out, format_args!("{self}"));
         } else {
             push_float(*self, out)
@@ -2208,9 +2260,10 @@ impl Render for f64 {
 /// zmij keeps the even digit and `Display` rounds up (`312985.125f32` is `312985.12` to one and
 /// `312985.13` to the other), or be too large to check. A tie needs an exact decimal of at most
 /// 18 significant digits ending in 5 at least two places after the point: a short binary
-/// fraction (`x.25`, `n / 2048`). Prices and other decimals are never exact in binary, so they
+/// fraction (`x.25`, `n / 2048`). The binary32 caller supplies its smaller coefficient limit.
+/// Prices and other decimals are never exact in binary, so they
 /// stay on the fast path.
-fn may_tie(value: f64) -> bool {
+fn may_tie(value: f64, coefficient_limit: u128) -> bool {
     if !value.is_finite() || value == 0.0 {
         return false;
     }
@@ -2227,7 +2280,7 @@ fn may_tie(value: f64) -> bool {
     if exponent > -2 {
         return false;
     }
-    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < 10u128.pow(19)
+    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < coefficient_limit
 }
 
 /// Writes `value` as its `Display` does (unless `may_tie`): the shortest digits that read back
@@ -2235,7 +2288,7 @@ fn may_tie(value: f64) -> bool {
 /// The digits come from zmij (a dependency with none of its own), several times faster
 /// than `core::fmt`'s float path; zmij writes `1e+21` and `3.0` where `Display` writes
 /// `1000000000000000000000` and `3`, so the digits are laid out again here.
-fn push_float(value: f64, out: &mut String) {
+fn push_float(value: impl zmij::Float, out: &mut String) {
     let mut buffer = zmij::Buffer::new();
     let text = buffer.format(value);
     let Some((mantissa, exponent)) = text.split_once('e') else {
@@ -2607,8 +2660,55 @@ pub mod __private {
         true
     }
 
-    /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build
-    /// of the same source, so every instance of a deploy gives a layout the same key.
+    /// A rooted component's final macro must actually have consumed the marker,
+    /// even if called through an alias. An arbitrary macro returning Render cannot.
+    pub struct Marked<V>(pub V);
+
+    // The scoped closure must return this rather than (), so a bare return
+    // before the marked template cannot skip the root.
+    pub struct RootDrawn(());
+
+    #[inline]
+    pub fn draw_marked<V>(view: &Marked<V>, draw: impl FnOnce(&V)) -> RootDrawn {
+        draw(&view.0);
+        RootDrawn(())
+    }
+
+    // A document draws each requested part in a separate closure. Only its
+    // generated tail expression can hand the completion token back.
+    #[inline]
+    pub fn draw_rooted_part(draw: impl FnOnce(RootDrawn) -> RootDrawn) {
+        draw(RootDrawn(()));
+    }
+
+    pub const fn with_root(shell: u64, name: &str) -> u64 {
+        crate::fnv::extend(shell, name.as_bytes())
+    }
+
+    /// One macro invocation can emit several documents at the same file, line and column.
+    /// Each declares a distinct local type, independent of the enclosing function's generic
+    /// arguments (in particular the page's children). Its hash need only agree within a build.
+    #[inline]
+    pub fn with_expansion<T: 'static>(shell: u64) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        struct Shell(u64);
+        impl Hasher for Shell {
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 = crate::fnv::extend(self.0, bytes);
+            }
+
+            fn finish(&self) -> u64 {
+                self.0
+            }
+        }
+
+        let mut key = Shell(shell);
+        std::any::TypeId::of::<T>().hash(&mut key);
+        key.finish()
+    }
+
+    /// The document's source location, hashed at compile time (FNV-1a).
     pub const fn shell_id(file: &str, line: u32, column: u32) -> u64 {
         const PRIME: u64 = 0x0000_0100_0000_01b3;
         let bytes = file.as_bytes();
@@ -2744,12 +2844,60 @@ pub mod __private {
         view.render(out)
     }
 
+    /// Keep the scope guard in the caller. Inlining a whole child loop into it
+    /// made the request-cost table reload constants and spill pointers on every row.
+    #[inline(never)]
+    pub fn draw_child(render: impl FnOnce(&mut String), out: &mut String) {
+        render(out);
+    }
+
+    /// A single component's props are already built. Run its body with the same
+    /// construction scope as a component following a `let`, without deferring the props.
+    /// Do not dereference to `T`: coercing a borrowed view would discard its owner.
+    pub struct Built<T> {
+        pub props: T,
+        pub owner: crate::script::__private::Owner,
+    }
+
+    impl<T: Render> Render for Built<T> {
+        #[inline]
+        fn render(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render(out));
+        }
+
+        #[inline]
+        fn to_html(&self) -> String {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.to_html())
+        }
+    }
+
+    impl<T: super::Document> super::Document for Built<T> {
+        #[inline]
+        fn render_part(&self, out: &mut String, part: super::Part) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render_part(out, part));
+        }
+    }
+
+    impl<T: super::Patch> PatchSealed for Built<T> {
+        #[inline(always)]
+        fn __check_whole_patch(&self) {
+            self.props.__check_whole_patch();
+        }
+    }
+    impl<T: super::Patch> super::Patch for Built<T> {}
+
+    impl<T: crate::style::ClassList> crate::style::ClassList for Built<T> {
+        fn write_classes(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.write_classes(out));
+        }
+    }
+
     /// `html!` that is `let`s and then one component: built when it renders, as any view is, so
     /// its props may borrow what the `let`s made. The closure returns [`IsDoc`] when the
     /// component is a [`super::Document`] (a layout), so the view is one too, [`IsPatch`] when it
     /// is a [`super::Patch`], so the view is one too, and [`IsView`] otherwise.
     pub struct One<F> {
-        render: std::cell::Cell<Option<F>>,
+        render: super::Deferred<F>,
         size: &'static std::sync::atomic::AtomicUsize,
     }
 
@@ -2770,22 +2918,16 @@ pub mod __private {
         /// Used by `html!`, which gives every call site its own `size`.
         #[inline]
         pub fn new(size: &'static std::sync::atomic::AtomicUsize, render: F) -> Self {
-            One { render: std::cell::Cell::new(Some(render)), size }
-        }
-
-        #[inline]
-        fn take(&self) -> F {
-            match self.render.take() {
-                Some(render) => render,
-                None => panic!("a view from html! renders once; call the function that builds it again"),
-            }
+            One { render: super::Deferred::new(render), size }
         }
     }
 
     impl<F: FnOnce(&mut String, Option<super::Part>) -> K, K> Render for One<F> {
         #[inline]
         fn render(&self, out: &mut String) {
-            (self.take())(out, None);
+            self.render.draw(|render| {
+                render(out, None);
+            });
         }
 
         fn to_html(&self) -> String {
@@ -2800,7 +2942,9 @@ pub mod __private {
     impl<F: FnOnce(&mut String, Option<super::Part>) -> IsDoc> super::Document for One<F> {
         #[inline]
         fn render_part(&self, out: &mut String, part: super::Part) {
-            (self.take())(out, Some(part));
+            self.render.draw(|render| {
+                render(out, Some(part));
+            });
         }
     }
 

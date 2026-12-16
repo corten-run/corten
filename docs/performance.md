@@ -5,6 +5,10 @@
 Speed at the user's end is Corten's first value, so every claim about it has a measured number.
 This page gathers the comparisons; how each number is taken is in the benchmark READMEs it links.
 
+The [benchmark results](../bench/results/README.md) list published runs by workload, measured
+commit and date, with host sizes and pass/fail coverage in each report. Compare adapters within
+a run, not against the historical tables below.
+
 ## Reading the comparisons
 
 No single table establishes overall framework speed. The historical marketplace measures a
@@ -43,6 +47,9 @@ a single performance score.
 
 ## Nightly scope
 
+This section describes the historical nightly rounds. New runs use
+[the native group launcher](../bench/REMOTE.md).
+
 Starting at official r17, the [nightly procedure](../bench/marketplace/nightly.md) uses only
 marketplace v2, not a duplicate catalog run. Later official rounds use fresh `rN` identifiers
 with N >= 17; `wN` is for development. V2 has a new baseline: compare only compatible v2
@@ -56,39 +63,21 @@ requires every adapter in the reserved [framework group](../bench/marketplace/ni
 both sources and every conformance profile for each feature-qualified candidate. Popular and
 performance-oriented shortlists share one deduplicated production run; native capability
 probes exclude unsupported peers, with explicit reasons. Axum is not an automatic anchor.
-A round can be [split across droplets](../bench/marketplace/nightly.md#split-rounds) started
-together; the nightly default stays one host.
+Historical split rounds ran parts on multiple droplets started together. The
+current launcher uses one host per group.
 A group result does not rank unmeasured apps; only identical groups, admitted sets and
 otherwise compatible configurations can be compared. The scoped production checklist's
 ETag and downstream-readiness exceptions are disclosed in the group contract.
 
 Report these as short-window medians and ranges, with errors, utilization and headroom limits;
 they do not guarantee a finish by 7 am or establish small differences without repeatability.
-These results do not establish whether each adapter, the JIT runtimes in particular, had stopped
-changing by the end of the 10-second warmup, or whether any app's memory and tail latency hold
-over longer runs. The [convergence and soak passes](../bench/marketplace/README.md#convergence-and-soak-passes)
-take screening readings toward those questions outside the nightly; they do not establish
-either. A convergence pass gives a cell a screening reading of throughput, not a certificate
-of steady state: within a stated tolerance from a named window
-to the end (every window within 10% of the tail median, three-window medians within 5%, trend
-within 5%, the onset window's own throughput within 5%, and medians of the first 60 s and of the
-60 s before the tail no more than 5% above the tail median, comparisons between medians, not of
-each window), or not within it at the end. A cell that failed (a failed request, an app that
-stopped, restarted, was replaced or was OOM-killed, or an event stream that could not confirm the
-load) and a cell whose final 60-second median is zero get no reading. Oscillation or drift inside those bounds reads as within
-tolerance, a last-window shift under 10% can go undetected, the onset is resolved to one window, and
-readings at different window lengths are not comparable. k6's raw engine clock and the app
-container's before-and-after inspect are checked only while a pass runs; its saved summary records
-the outcome but cannot re-verify them. A soak reports memory at the start and end and p99 per
-interval as figures, with no criterion for whether they held; only its fixed rate is reported as
-held (sustained in every interval) or not. No report concludes from a pass that a
-timed warmup is long enough: the timed warmup is set only by a separate reviewed change from a
-saved pass that is like-for-like with the rounds it will time (the same commit, adapter images,
-fixture, upstream and k6 images, CPU settings, host CPU, kernel and online CPUs, startup timeout,
-memory limits, encoding, the warmup's 32 users and the same cold start). An adapter change or
-rebuild (a new commit or image of any measured adapter) needs a new pass, as does a runtime or
-framework version change. None has been saved yet, so these results make no claim either way
-about warmth.
+These historical rounds do not establish whether each adapter, the JIT runtimes in particular,
+had stopped changing by the end of the 10-second warmup, or whether any app's memory and tail
+latency hold over longer runs. The convergence and soak passes that took screening readings
+toward those questions have been retired. The four groups with timed load phases (Catalog,
+Localized Marketplace, JSON API and Mixed Production) default to a 30-second warmup ([#1851 Load phases run 15 s after a 10 s warmup, and nothing shows the JIT
+runtimes had reached steady state or that any app's memory holds over time](https://github.com/corten-run/corten/issues/1851));
+that is a longer warmup, not evidence that any runtime has reached steady state.
 Build times, instructions, bytes and interactive timing are not measured by this suite yet.
 The older measurements below remain historical evidence for their own workloads, not v2
 results. The nonlocalized [catalog](../bench/catalog/README.md) remains an optional, separate
@@ -524,8 +513,8 @@ The load asks as `curl` does (`Accept-Encoding: identity`, no `If-None-Match`), 
 compresses its page and Corten does not tag it (SvelteKit and Rails tag every page regardless).
 A browser's request costs Corten more than the page. Measured in process on the item page,
 hashing its `ETag` adds 27,700 user instructions to the 86,489 of the request the rounds send,
-compressing it with zstd a further 230,000, and brotli 1, for a client without zstd, about
-690,000 in place of zstd's
+compressing it with zstd a further 230,000, and brotli 1, which a client without zstd was then
+sent, about 690,000 in place of zstd's
 ([details](../bench/fullstack/README.md#what-a-browsers-request-costs-corten-callgrind-2026-11-06)).
 
 With the item API every request fetches and parses about 55 KB of JSON, which bounds every app.
@@ -540,7 +529,8 @@ page improvement is therefore not a like-for-like rendering speedup. JavaScript 
 13,187 to 14,392 gzip bytes (+9.1%); no other Corten regression crosses the thresholds.
 Requests a second compare only within a round, since droplets of one size differ; instruction
 counts compare across rounds. Pushing live updates
-is measured in [bench/live](../bench/live/README.md): at 10,000 open connections on one core, only
+was measured by the retired bench/live price stream ([its r3 table](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/README.md#L365),
+kept at the archive commit): at 10,000 open connections on one core, only
 Corten and Leptos delivered all 100,000 messages a second.
 
 ### Historical CPU and memory per request

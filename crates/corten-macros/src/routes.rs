@@ -43,6 +43,45 @@ struct Routed {
     patches: Option<Span>,
     /// `post(sku) = set_sku`: each action's name with the path of its handler, as written.
     actions: Vec<(Ident, TokenStream)>,
+    /// `without(deadline, compression)`: the stages it goes without.
+    without: Option<Without>,
+}
+
+/// The stages a route names in `without(..)`, the only four that have a word (docs/router-layers.md):
+/// each kept because a route that named it alone measured fewer cycles a request.
+#[derive(Clone)]
+struct Without {
+    /// Where `without` is written.
+    at: Span,
+    words: Vec<Ident>,
+}
+
+/// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
+fn unworded(word: &str, names: &str) -> String {
+    match word {
+        "host" | "same_origin" => format!("{word} is the floor's, which every route keeps: no word takes it away (without(..) names one of {names})"),
+        "middleware" | "security_headers" | "cache_rule" => format!(
+            "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
+        ),
+        _ => format!("{word} is not a stage a route can go without: one of {names}"),
+    }
+}
+
+/// The words, a bit each as `corten::stage::Words` reads them.
+const WORDS: &[(&str, u8)] = &[("deadline", 1), ("error_pages", 2), ("compression", 4), ("allowed_origins", 8)];
+
+impl Without {
+    fn has(&self, word: &str) -> bool {
+        self.words.iter().any(|w| w.to_string() == word)
+    }
+
+    fn word(&self, word: &str) -> Span {
+        self.words.iter().find(|w| w.to_string() == word).map_or(self.at, Ident::span)
+    }
+
+    fn bits(&self) -> u8 {
+        WORDS.iter().filter(|(word, _)| self.has(word)).map(|(_, bit)| bit).sum()
+    }
 }
 
 /// Which of a route's handlers answer as `NoStore` would make them: none, every one (`no_store`),
@@ -93,6 +132,8 @@ struct Serves {
     patches: Option<Span>,
     /// `post(sku) = set_sku`: the page's named posts, each sent to its address with `do=sku`.
     actions: Vec<(Ident, TokenStream)>,
+    /// `without(compression)`: the stages it goes without.
+    without: Option<Without>,
 }
 
 /// What `#[corten::routes(..)]` says: what the handlers share (`state = Db`), the area the
@@ -296,6 +337,30 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             format!("{} says unstaged, which reads no caller, and this module's caller = .. holds every route to taking one: put it in a routes module without caller", route.name),
         );
     }
+    // The words a route's scope has: an API's failure is the floor's JSON, which no word takes
+    // away, and only an API has allowed origins. Outside one, the app's error page answers a
+    // deadline (a document drawn for who is asking), so a route without the deadline goes without
+    // the error page too (docs/router-layers.md, guarantee 6).
+    let in_api = matches!(within, Some((Kind::Api, _)));
+    for route in &routed {
+        let Some(without) = &route.without else { continue };
+        let name = &route.name;
+        if in_api && without.has("error_pages") {
+            return err(
+                without.word("error_pages"),
+                format!("{name} is in an API, whose failure is the floor's JSON, which every route keeps: leave error_pages out"),
+            );
+        }
+        if !in_api && without.has("allowed_origins") {
+            return err(
+                without.word("allowed_origins"),
+                format!("allowed origins are an API's, and {name} is not in an API's module: leave allowed_origins out"),
+            );
+        }
+        if !in_api && without.has("deadline") && !without.has("error_pages") {
+            return err(without.word("deadline"), format!("outside an API, the app's error page answers a deadline, and {name} would have no deadline stage around it: say without(deadline, error_pages)"));
+        }
+    }
     // Each handler of a module with `caller = Viewer` takes `Caller<Viewer>`, checked at its name.
     let required = match &caller {
         Some(caller) => q("::corten::Caller<__A0>", std::slice::from_ref(caller)),
@@ -428,6 +493,25 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     &[call, TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into()],
                 );
             }
+            // `without(..)`: the `get` handler checked against the words, at its name as `patches` is:
+            // what it reads, that it reads no body, and what it answers.
+            if let (Some(without), "get") = (&route.without, method.to_string().as_str()) {
+                let flag = |word| TokenTree::Ident(Ident::new(if without.has(word) { "true" } else { "false" }, at));
+                let mut check = respan(
+                    q(
+                        "const _: () = ::corten::route::__private::without::<_, _, __A0, __A1, _, __A2, __A3>",
+                        &[state_ty.clone(), params.clone(), flag("deadline").into(), flag("error_pages").into()],
+                    ),
+                    at,
+                );
+                let mut argument = respan(q("&", &[]), at);
+                argument.extend(handler.clone());
+                let mut argument = Group::new(Delimiter::Parenthesis, argument);
+                argument.set_span(at);
+                check.extend([TokenTree::Group(argument)]);
+                check.extend(respan(q(";", &[]), at));
+                checks.extend(check);
+            }
             if route.patches.is_some() && method.to_string() == "get" {
                 let mut check = respan(
                     q("const _: () = ::corten::route::__private::patches::<_, _, __A0>", std::slice::from_ref(&state_ty)),
@@ -468,6 +552,11 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         // `data = SetListing`: likewise, the methods answer a screen of it, as its `get` does.
         if let Some(data) = &route.data {
             methods = q("::corten::Methods::__screen::<__A1>(__A0)", &[methods, data.clone()]);
+        }
+        // `without(..)`: the methods say which stages the route goes without, a bit each.
+        if let Some(without) = &route.without {
+            let bits = TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(without.bits()));
+            methods = q("::corten::Methods::__without(__A0, __A1)", &[methods, bits.into()]);
         }
         // An unstaged route is added apart from the others, in an area's or API's module too: the
         // app serves it outside the stages, its host check aside.
@@ -741,7 +830,7 @@ fn used_names(body: TokenStream) -> (Vec<Ident>, Vec<Ident>) {
                     .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ';'))
                     .map_or(tokens.len(), |at| i + at);
                 if !marked {
-                    use_tree(&tokens[i + 1..end], &mut names);
+                    crate::tokens::use_tree(&tokens[i + 1..end], None, &mut names);
                 }
                 i = end;
                 marked = false;
@@ -781,41 +870,6 @@ fn names_outside_routes(body: TokenStream) -> Vec<String> {
         }
     }
     out
-}
-
-/// The names one use tree brings in: its last segment, the name after `as`, or each of a
-/// `{..}` group's (`self` in one is the segment before it). A `*` brings in names it does not
-/// list, so none are counted.
-fn use_tree(tree: &[TokenTree], names: &mut Vec<Ident>) {
-    let mut last: Option<Ident> = None;
-    let mut i = 0;
-    while i < tree.len() {
-        match &tree[i] {
-            TokenTree::Ident(id) if id.to_string() == "as" => {
-                last = match tree.get(i + 1) {
-                    Some(TokenTree::Ident(alias)) if alias.to_string() != "_" => Some(alias.clone()),
-                    _ => None,
-                };
-                break;
-            }
-            TokenTree::Ident(id) => last = Some(id.clone()),
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                for part in inner.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
-                    if matches!(part, [TokenTree::Ident(s)] if s.to_string() == "self") {
-                        names.extend(last.clone());
-                    } else {
-                        use_tree(part, names);
-                    }
-                }
-                return;
-            }
-            TokenTree::Punct(p) if p.as_char() == '*' => return,
-            _ => {}
-        }
-        i += 1;
-    }
-    names.extend(last.filter(|id| !matches!(id.to_string().as_str(), "self" | "super" | "crate")));
 }
 
 /// `path` is `prefix` or under it, a segment at a time (`/admin` holds `/admin/users`, not
@@ -1020,6 +1074,22 @@ fn scan(
                             return err(at, format!("unstaged serves {name} with a handler that takes no Req, so it cannot answer a screen's data: say unstaged or data, not both"));
                         }
                     }
+                    if let Some(without) = &serves.without {
+                        if serves.unstaged.is_some() {
+                            return err(without.at, format!("unstaged serves {name} without every stage, so it names none: say unstaged or without(..), not both"));
+                        }
+                        if serves.handlers.is_empty() {
+                            return err(without.at, format!("without(..) says which stages {name}'s handlers go without, and it has none: #[route(\"{path}\", get = .., without(compression))]"));
+                        }
+                        // Until a body has its own rules on such a route, it answers reads only
+                        // (`get`, which `HEAD` takes too), as an unstaged route does.
+                        if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "get") {
+                            return err(method.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: give it get = .. alone, and serve {method} on a route that keeps them"));
+                        }
+                        if let Some((action, _)) = serves.actions.first() {
+                            return err(action.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: serve post({action}) on a route that keeps them"));
+                        }
+                    }
                     if serves.handlers.is_empty()
                         && prefix != Some(name.to_string().as_str())
                         && document != Some(name.to_string().as_str())
@@ -1075,6 +1145,7 @@ fn scan(
                             unstaged: None,
                             patches: None,
                             actions: Vec::new(),
+                            without: None,
                         });
                         start = None;
                         docs.clear();
@@ -1151,6 +1222,7 @@ fn scan(
                         unstaged: serves.unstaged,
                         patches: serves.patches,
                         actions: serves.actions,
+                        without: serves.without,
                     });
                 }
             }
@@ -1298,6 +1370,45 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 }
                 serves.unstaged = Some(key.span());
             }
+            // `without(compression)`: the stages the route goes without, by their words.
+            [TokenTree::Ident(key), TokenTree::Group(list)]
+                if key.to_string() == "without" && list.delimiter() == Delimiter::Parenthesis =>
+            {
+                if serves.without.is_some() {
+                    return err(key.span(), "without is named twice: name every stage the route goes without in one without(..)");
+                }
+                let names = WORDS.iter().map(|(word, _)| *word).collect::<Vec<_>>().join(", ");
+                let mut words: Vec<Ident> = Vec::new();
+                let items: Vec<TokenTree> = list.stream().into_iter().collect();
+                for item in items.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+                    match item {
+                        [] => {}
+                        [TokenTree::Ident(word)] => {
+                            let text = word.to_string();
+                            if !WORDS.iter().any(|(known, _)| *known == text) {
+                                return err(word.span(), unworded(&text, &names));
+                            }
+                            if words.iter().any(|w| w.to_string() == text) {
+                                return err(word.span(), format!("{text} is named twice in without(..)"));
+                            }
+                            words.push(word.clone());
+                        }
+                        [TokenTree::Ident(word), next, ..] => {
+                            return err(next.span(), format!("expected a comma between the stages: without({word}, ..)"));
+                        }
+                        [other, ..] => {
+                            return err(other.span(), format!("without(..) names the stages the route goes without, of {names}: #[route(\"{path}\", get = show, without(compression))]"));
+                        }
+                    }
+                }
+                if words.is_empty() {
+                    return err(list.span(), format!("without(..) names the stages the route goes without, of {names}; a route that names none keeps them all, so leave it out"));
+                }
+                serves.without = Some(Without { at: key.span(), words });
+            }
+            [TokenTree::Ident(key), ..] if key.to_string() == "without" => {
+                return err(key.span(), format!("without names the stages the route goes without in parentheses: #[route(\"{path}\", get = show, without(compression))]"));
+            }
             // `patches`: the route's `get` answers a patch whenever the runtime asks.
             [TokenTree::Ident(key), ..] if key.to_string() == "patches" => {
                 if part.len() > 1 {
@@ -1406,7 +1517,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             _ => {
                 return err(
                     part[0].span(),
-                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged or patches",
+                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged, patches or without(compression)",
                 )
             }
         }

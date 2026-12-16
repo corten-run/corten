@@ -6,7 +6,120 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+
+test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  for (const name of Object.keys(cases).filter((key) => key.startsWith("static-"))) {
+    const bytes = fixture(name);
+    const saved = recorded(name, bytes);
+    assert.equal(saved.why, null, name);
+    assert.equal(recorded(name, saved.bytes).why, null, name);
+    const wire = bytes.toString("latin1");
+    const changed = name === "static-match-unsatisfiable" ? wire.replace("*/3520", "*/3521") : wire.replace(FILE_TAG, '"-"');
+    assert.ok(recorded(name, Buffer.from(changed, "latin1")).why, name);
+    const addField = (field) => Buffer.from(wire.replace("\r\ndate:", () => `\r\n${field}\r\ndate:`), "latin1");
+    assert.match(recorded(name, addField("Accept-Ranges: bytes")).why, /unexpected Accept-Ranges/, name);
+    if (wire.startsWith("HTTP/1.1 206")) {
+      const end = wire.indexOf("\r\n\r\n") + 4;
+      const shifted = String(cases["static-get"].body).slice(68, 1092);
+      assert.equal(shifted.length, wire.length - end);
+      assert.match(recorded(name, Buffer.from(wire.slice(0, end) + shifted, "latin1")).why, /not the body/, name);
+      assert.match(recorded(name, Buffer.from(wire.replace("157-1180", "158-1181"), "latin1")).why, /wrong Content-Range/, name);
+    }
+    if (wire.startsWith("HTTP/1.1 304")) {
+      assert.ok(recorded(name, Buffer.concat([bytes, Buffer.from("x")])).why);
+      assert.ok(unexpected(name, Buffer.from(wire.replace("vary:", "content-length: 0\r\nvary:"))));
+      assert.match(recorded(name, addField("Connection: keep-alive, CLOSE")).why, /unexpected Connection: close/, name);
+      assert.match(recorded(name, addField("X-Probe: a\x00b")).why, /invalid response header byte/, name);
+    }
+  }
+});
+
+test("a static 304 requires one IMF-fixdate before masking and accepts the saved mask", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const name = "static-304-identity";
+  const wire = fixture(name).latin1Slice();
+  const withDate = (field) => Buffer.from(wire.replace("date: -\r\n", field), "latin1");
+  const live = withDate("Date:Sun, 06 Nov 1994 08:49:37 GMT\r\n");
+  assert.equal(unexpected(name, live), null);
+  const saved = recorded(name, live, undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.match(saved.bytes.latin1Slice(), /\r\nDate: -\r\n/);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  for (const date of ["", "date: \r\n", "date: -\r\ndate: -\r\n", "date: not-an-http-date\r\n",
+    "date: Sunday, 06-Nov-94 08:49:37 GMT\r\n", "date: Sun, 31 Nov 1994 08:49:37 GMT\r\n"]) {
+    assert.match(unexpected(name, withDate(date)), /Date/);
+    assert.match(recorded(name, withDate(date)).why, /Date/);
+  }
+  assert.match(unexpected(name, fixture(name)), /Date/);
+  assert.match(recorded(name, fixture(name), undefined, { live: true }).why, /Date/);
+});
+
+test("a static 206 retains Vary before masking", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const missingVary = Buffer.from(fixture("static-range").latin1Slice().replace("vary: accept-encoding\r\n", ""), "latin1");
+  assert.match(recorded("static-range", missingVary).why, /Vary/);
+});
+
+test("the static range occurs at exactly one offset in the fixture", () => {
+  const file = String(cases["static-get"].body);
+  const slice = String(cases["static-range"].body);
+  assert.equal(file.indexOf(slice), 157);
+  assert.equal(file.lastIndexOf(slice), 157);
+});
+
+test("response fields require one exact encoded cookie path or raw UTF-8 redirect target", () => {
+  for (const [name, status, field, value, body] of [
+    ["cookie-path", "200 OK", "Set-Cookie", "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure", "1"],
+    ["redirect-target", "301 Moved Permanently", "Location", "/caf\u00e9?city=Z\u00fcrich", ""],
+  ]) {
+    const start = `HTTP/1.1 ${status}\r\nContent-Length: ${body.length}\r\n`;
+    const line = `${field}: ${value}\r\n`;
+    const response = (/** @type {string} */ fields, /** @type {BufferEncoding} */ encoding = "utf8") =>
+      Buffer.from(start + fields + "\r\n" + body, encoding);
+    const right = response(line);
+    assert.equal(unexpected(name, right), null);
+    assert.deepEqual(recorded(name, right), { bytes: right, why: null });
+    assert.equal(unexpected(name, response(line.replace(": ", ":\r\n "))), "invalid response header field name");
+    const wrongBytes = name === "cookie-path"
+      ? [response(line.replace("%C3%A9", "\u00e9")), response(line.replace("%C3%A9", "%c3%a9")),
+        response(line.replace("%C3%A9", "%25C3%25A9"))]
+      : [response(line, "latin1"), response(line.replace("\u00e9", "%C3%A9")), response(line.replace("\u00e9", "\u00c3\u00a9"))];
+    for (const wrong of [response(""), response(line + line), ...wrongBytes]) {
+      assert.equal(unexpected(name, wrong), `wrong or duplicate ${field}`);
+      assert.equal(recorded(name, wrong).why, `wrong or duplicate ${field}`);
+    }
+    const reason = "not one whole Content-Length answer and no more";
+    for (const wrong of [response(line + `Content-Length: ${body.length}\r\n`),
+      response(line + "Transfer-Encoding: chunked\r\n")]) {
+      assert.equal(unexpected(name, wrong), reason);
+      assert.equal(recorded(name, wrong).why, reason);
+    }
+    const missing = Buffer.from(`HTTP/1.1 ${status}\r\n${line}\r\n${body}`);
+    assert.equal(unexpected(name, missing), reason);
+    assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
+  }
+});
+
+test("an hsts case requires the policy's one Strict-Transport-Security, and a case told none refuses one", () => {
+  for (const [name, body] of [["unstaged-hsts", "3"], ["pipeline-hsts", "ok"]]) {
+    const response = (/** @type {string} */ fields) => Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n${fields}\r\n${body}`);
+    const line = `Strict-Transport-Security: ${HSTS}\r\n`;
+    assert.equal(unexpected(name, response(line)), null, name);
+    assert.equal(unexpected(name, response(line.toLowerCase().replace(HSTS.toLowerCase(), HSTS))), null, name);
+    for (const wrong of [response(""), response(line + line), response(`Strict-Transport-Security: ${HSTS}; preload\r\n`),
+      response("Strict-Transport-Security: max-age=31536000\r\n"), response("Strict-Transport-Security: max-age=60; includeSubDomains\r\n")]) {
+      assert.equal(unexpected(name, wrong), "wrong or duplicate Strict-Transport-Security", name);
+    }
+    const none = { ...cases[name], hsts: null };
+    assert.equal(unexpected(name, response(""), none), null, name);
+    assert.equal(unexpected(name, response(line), none), "unexpected Strict-Transport-Security", name);
+  }
+  // The cases without hsts do not look at the line.
+  assert.equal(cases.unstaged.hsts, undefined);
+  assert.equal(cases.pipeline.hsts, undefined);
+});
 
 test("the placement kit can load the one hashed request module without its neighbors", async t => {
   const dir = mkdtempSync(join(tmpdir(), "placement-request-module-"));
@@ -22,7 +135,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -30,7 +143,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -44,6 +157,21 @@ for (const [field, why] of [["Connection: close", /unexpected Connection: close/
     assert.match(String(recorded("reset-own", bytes).why), why);
   });
 }
+
+test("only a single opening SSE chunk, without the final chunk, is an idle feed capture", () => {
+  const name = "idle-feed-own";
+  const live = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: Sun, 13 Dec 2026 16:20:50 GMT\r\n\r\nD\r\nretry: 1000\n\n\r\n";
+  const saved = recorded(name, Buffer.from(live), undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  assert.ok(recorded(name, saved.bytes, undefined, { live: true }).why);
+  for (const wrong of [live.slice(0, -1), live + "0\r\n\r\n", live + "3\r\n:\n\n\r\n", live.replace("1000", "1001"),
+    live.replace("200 OK", "204 No Content"), live.replace("event-stream", "plain"), live.replace("chunked", "gzip"),
+    ...["content-length: 13", "content-encoding: gzip", "connection: close", "transfer-encoding: chunked",
+      "content-type: text/event-stream", "bad field: x"].map(line => live.replace("date:", line + "\r\ndate:"))]) {
+    assert.ok(recorded(name, Buffer.from(wrong)).why);
+  }
+});
 
 test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
   const name = "half-close-reply-own";
@@ -128,7 +256,7 @@ test("prefill cases require HTML with the exact value and rendered bounds", () =
     ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
     ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
   ]) {
-    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="importmap">{"imports":{}}</script><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
+    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
     assert.equal(unexpected(name, answer(body, html)), null);
     assert.match(String(unexpected(name, answer(body.replace(`value="${value}"`, `value="${wrong}"`), html))), /not the body/);
     assert.match(String(unexpected(name, answer(body.replace(`step="${step}"`, 'step="any"'), html))), /not the body/);
@@ -195,10 +323,11 @@ test("OPTIONS * requires a whole bodyless 204 with exactly the probe's methods",
 
 test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success status", () => {
   for (const name of ["connect-tunnel", "connect-tunnel-own"]) {
-    assert.equal(unexpected(name, answer("Not implemented.", "", "501 Not Implemented")), null);
+    assert.equal(unexpected(name, answer("Not implemented.", "Connection: close\r\n", "501 Not Implemented")), null);
+    assert.match(String(unexpected(name, answer("Not implemented.", "", "501 Not Implemented"))), /Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", "Content-Length : 0\r\n", "501 Not Implemented"))), /invalid response header field name/);
     assert.match(String(unexpected(name, answer("Not implemented.", "", "400 Bad Request"))), /not a 501/);
-    assert.match(String(unexpected(name, answer("different", "", "501 Not Implemented"))), /not the body/);
+    assert.match(String(unexpected(name, answer("different", "Connection: close\r\n", "501 Not Implemented"))), /not the body/);
   }
 });
 
@@ -220,6 +349,17 @@ test("saved quiet-timeout captures keep the selected HTTP version and connection
   assert.match(String(recorded("quiet-timeout-own", old).why), /not a 503/);
   const wronglyClosed = Buffer.from(String(current).replace("HTTP/1.1", "HTTP/1.0"));
   assert.match(String(recorded("quiet-timeout-10-own", wronglyClosed).why), /unexpected Connection field/);
+});
+
+test("an HTTP/1.1 quiet timeout may follow one FIN probe; HTTP/1.0 and a second probe may not", () => {
+  const headers = "content-length: 0\r\ncache-control: private, no-store\r\n";
+  const current = Buffer.from(`HTTP/1.1 503 Service Unavailable\r\n${headers}connection: close\r\n\r\n`);
+  const probed = Buffer.concat([Buffer.from(CONTINUE), current]);
+  assert.equal(recorded("quiet-timeout-own", probed).why, null);
+  assert.equal(String(recorded("quiet-timeout-own", probed).bytes), CONTINUE + String(masked(current)));
+  assert.equal(recorded("quiet-timeout-own", Buffer.concat([Buffer.from(CONTINUE), probed])).why, "more than one 100 Continue before the 503");
+  const old = Buffer.from(`HTTP/1.0 503 Service Unavailable\r\n${headers}\r\n`);
+  assert.equal(recorded("quiet-timeout-10-own", Buffer.concat([Buffer.from(CONTINUE), old])).why, "a 100 Continue sent to an HTTP/1.0 request");
 });
 
 test("a capture expected to be silent is held to the expectation it is given, not the named case's", () => {
@@ -276,10 +416,10 @@ test("standalone head cases check exact status, body, framing and connection fie
     assert.match(String(wrong(sent.latin1Slice() + sent.latin1Slice())), /Content-Length/, name);
     assert.throws(() => countCases(name, 16), /one request per connection/, name);
   }
-  const fields = "Content-Type: text/plain; charset=utf-8\r\n";
+  const fields = "Content-Type: text/plain; charset=utf-8\r\nConnection: close\r\n";
   for (const name of ["connect-portless", "connect-portless-own"]) {
     assert.equal(unexpected(name, answer("Bad request.", fields, "400 Bad Request")), null);
-    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /unexpected Connection: close/);
+    assert.match(String(unexpected(name, answer("Bad request.", fields + "Connection: keep-alive, CLOSE\r\n", "400 Bad Request"))), /single Connection: close/);
     assert.match(String(unexpected(name, answer("Not implemented.", fields, "501 Not Implemented"))), /not a 400/);
     assert.match(String(unexpected(name, answer("Bad request.", fields + "Content-Length: 12\r\n", "400 Bad Request"))), /Content-Length/);
   }
@@ -317,10 +457,59 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-encoded": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4093)}%4a:8123\r\n\r\n`, "*"],
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
+    "unstaged-fields": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\r\n`],
+    "unstaged-hsts": ["api-hsts", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "pipeline-hsts": ["api-hsts", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
+    "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
+    "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
+    ...Object.fromEntries([
+      ["node", ""],
+      ["node-auth", "Authorization: Bearer probe\r\n"],
+      ["node-apikey", "X-Api-Key: probe\r\n"],
+    ].map(([client, more]) => [`json-read-${client}`, ["json-read",
+      `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n${more}\r\n`]])),
+    ...Object.fromEntries([
+      ["browser", "*/*", "gzip, deflate, br, zstd", "u=0", ""],
+      ["corten", "application/json", "gzip, deflate, br, zstd", "u=4", ""],
+      ["identity", "application/json", "identity", "u=4", ""],
+      ["browser-cookie", "*/*", "gzip, deflate, br, zstd", "u=0", "Cookie: probe=1\r\n"],
+    ].map(([client, accept, encoding, priority, more]) => [`json-read-${client}`, ["json-read", `GET /read/7 HTTP/1.1\r\n${host}` +
+      `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\nAccept: ${accept}\r\nAccept-Language: en-US\r\nAccept-Encoding: ${encoding}\r\n` +
+      `Referer: http://localhost:8123/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: ${priority}\r\n${more}\r\n`]])),
+    "json-read-api-key": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nX-Api-Key: probe\r\n\r\n`],
+    "json-read-wide": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\n` +
+      `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
+      `Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: "Chromium"\r\n` +
+      `Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: "Windows"\r\nX-Forwarded-For: 192.0.2.7\r\n\r\n`],
+    ...Object.fromEntries([
+      ["json-write", ""],
+      ["json-write-origin", "Origin: http://localhost:8123\r\n"],
+      ["json-write-cross-site", "Origin: https://elsewhere.test\r\n"],
+      ["json-write-cookie", "Cookie: probe=1\r\n"],
+      ["json-write-api-key", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", "X-Api-Key: probe\r\n"],
+      ["json-write-browser", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\n" +
+        "Accept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nReferer: http://localhost:8123/\r\n",
+      "Origin: http://localhost:8123\r\nConnection: keep-alive\r\nCookie: probe=1\r\nSec-Fetch-Dest: empty\r\n" +
+        "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=0\r\n"],
+    ].map(([name, field, after = ""]) => [name, ["json-read",
+      `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n${after}\r\n20`]])),
+    "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
+    "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
+    "static-get": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}\r\n`],
+    "static-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\n\r\n`],
+    "static-match-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-stale-range": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "stale"\r\n\r\n`],
+    "static-match-range-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=157-1180\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-match-unsatisfiable": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}Range: bytes=4096-\r\nIf-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-identity-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: "0f7aa279888e1555"\r\n\r\n`],
+    "static-304-zstd": ["static", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
+    "static-304-zstd-pass": ["static-pass", `GET /assets/000000000000/track.vtt HTTP/1.1\r\n${host}If-None-Match: W/"0f7aa279888e1555"\r\nAccept-Encoding: zstd\r\n\r\n`],
     "screen-json": ["screen", `GET /listing HTTP/1.1\r\n${host}Accept: application/json\r\n\r\n`],
     "post-chunked": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n` +
       "1\r\n1\r\n1\r\n2\r\n1\r\n3\r\n1\r\n4\r\n1\r\n5\r\n1\r\n6\r\n1\r\n7\r\n1\r\n8\r\n1\r\n9\r\n".repeat(2) + "0\r\n\r\n"],
@@ -328,8 +517,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
       Array.from("123456789123456789", (digit) => `1 \t;probe=sample\r\n${digit}\r\n`).join("") + "0 \t;probe=sample\r\n\r\n"],
     "get-10": ["api", `GET /baseline11?a=1&b=2 HTTP/1.0\r\n${host}Connection: keep-alive\r\n\r\n`],
     "options-star": ["api", `OPTIONS * HTTP/1.1\r\n${host}\r\n`],
-    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`],
-    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}\r\n`],
+    "connect-tunnel": ["api", `CONNECT localhost:8123 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
+    "connect-portless": ["api", `CONNECT localhost HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "empty-leading-lines": ["api", `${"\r\n".repeat(34)}GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Connection: close\r\n\r\n`, "close"],
     "long-method-head": ["short-head", "A".repeat(300), "close"],
     "short-method-head": ["short-head", `${"A".repeat(20)} /${"x".repeat(278)}`, "close"],
@@ -347,17 +536,25 @@ test("each case is its request, byte for byte, to its configuration", () => {
   const all = {
     ...expected,
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "json-compressed-own": ["planned-json", `GET /json/50?m=1 HTTP/1.1\r\n${host}Accept-Encoding: gzip, br\r\n\r\n`, "own"],
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
     "reset-own": [...expected.get, "reset", "own"],
     "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
+    "idle-feed-own": ["idle-feed", `GET /feed HTTP/1.1\r\n${host}\r\n`, "close", "own"],
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
+    "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "text-planned-cookie": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Cookie: probe=1\r\n\r\n`],
+    "words-deadline": ["words-api", `GET /wait?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "words-compression": ["words-api", `GET /coded?a=1&b=2 HTTP/1.1\r\n${host}Accept-Encoding: gzip, deflate, br, zstd\r\n\r\n`],
+    "words-origins": ["words-cors", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "words-error-pages": ["words-pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(
@@ -491,6 +688,28 @@ test("unencoded means no Content-Encoding field, and compressed means one zstd c
   }
 });
 
+test("the planned JSON case requires a framed gzip response and the exact decoded rows", () => {
+  const name = "json-compressed-own";
+  const body = String(cases[name]?.body);
+  const coding = "Content-Encoding: gzip\r\n";
+  const fields = `Content-Type: application/json\r\nVary: accept-encoding\r\n${coding}`;
+  const gzip = (/** @type {string} */ text) => zlib.gzipSync(Buffer.from(text)).latin1Slice();
+  const br = (/** @type {string} */ text) => zlib.brotliCompressSync(Buffer.from(text)).latin1Slice();
+  assert.equal(unexpected(name, answer(gzip(body), fields)), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
+  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not gzip/);
+  assert.match(String(unexpected(name, answer(gzip(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
+  assert.match(String(unexpected(name, answer(body, fields))), /not a gzip body/);
+  // gzip took the tie in #3226; Brotli is that change's earlier answer, not this case's.
+  const brotli = fields.replace(coding, "Content-Encoding: br\r\n");
+  assert.match(String(unexpected(name, answer(br(body), brotli))), /^Content-Encoding br, not gzip$/);
+  // A build that predates the change is held to Brotli, chosen from its commit (release-differences.mjs).
+  const before = { ...cases[name], encoding: /** @type {const} */ ("br") };
+  assert.equal(unexpected(name, answer(br(body), brotli), before), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields), before)), /^Content-Encoding gzip, not br$/);
+  assert.match(String(unexpected(name, answer(body, brotli), before)), /not a br body/);
+});
+
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {
   const row = (/** @type {number} */ n) => `<tr><td>${n}</td><td>A row of the page, about as long as a row of a listing is</td><td>${n * 7}</td></tr>`;
   const page = `<!DOCTYPE html><html lang="en"><head></head><body><main><h1>Items</h1><table>${row(118)}${row(119)}</table></main></body></html>`;
@@ -519,6 +738,7 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "unstaged-any-encoded": "3",
     "unstaged-any-short": "3",
     "unstaged-subdomain": "3",
+    "unstaged-fields": "3",
     "get-own": "3",
     "post-own": "23",
     "unstaged-own": "3",

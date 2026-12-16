@@ -354,6 +354,57 @@
   font-size: 0.9375rem;
 }
 
+/* Where Corten trails in the latest runs: two paragraphs, the second the last of the part. */
+.trails .lede {
+  font-size: 0.9375rem;
+}
+
+.trails .lede:last-child {
+  margin-bottom: 0;
+}
+
+/* The latest runs: a group a row, what it measures and when it ran under its name, Corten's
+   result in words beside it. Two columns, so a phone reads the result without scrolling. */
+.groups th:first-child {
+  width: 15rem;
+}
+
+.groups tbody th,
+.groups tbody td {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.groups tbody th a {
+  font-weight: 700;
+}
+
+.measured {
+  display: block;
+  margin-top: 0.2rem;
+  color: #57524a;
+  font-size: 0.8125rem;
+}
+
+.ran {
+  display: block;
+  margin-top: 0.2rem;
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 36rem) {
+  .groups th:first-child {
+    width: 7.5rem;
+  }
+
+  .groups tbody th,
+  .groups tbody td {
+    font-size: 0.8125rem;
+  }
+}
+
 @media (max-width: 62rem) {
   .panels {
     grid-template-columns: minmax(0, 1fr);

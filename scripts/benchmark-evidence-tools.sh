@@ -14,6 +14,16 @@ docker_bounded() {
   timeout -k 5s "$limit" docker "$@"
 }
 
+pull_playwright() {
+  local status
+  docker_bounded 150s pull --platform "$platform" "$1" || {
+    status=$?
+    # Decide by status: timeout returns 124 past the deadline; a pull exiting 124 itself counts the same.
+    [[ $status == 124 ]] || return "$status"
+    docker_bounded 150s pull --platform "$platform" "$1"
+  }
+}
+
 digest() {
   local sum
   sum=$(sha256sum -- "$1")
@@ -25,7 +35,8 @@ canonical_base() {
 }
 
 recipe_hashes() {
-  sha256sum -- "$recipe" scripts/benchmark-evidence-git.sh scripts/benchmark-evidence-tools.sh package-lock.json .dockerignore
+  sha256sum -- "$recipe" "$recipe.dockerignore" bench/fullstack/apps/aspnet-aot/apt-update.sh \
+    scripts/benchmark-evidence-git.sh scripts/benchmark-evidence-tools.sh package-lock.json
 }
 
 input_key() {
@@ -46,14 +57,14 @@ binding() {
 
 resolved_base() {
   local base
-  docker_bounded 150s pull --platform "$platform" "$tag" >&2 || return
+  pull_playwright "$tag" >&2 || return
   base=$(docker_bounded 10s image inspect --format '{{index .RepoDigests 0}}' "$tag") || return
   canonical_base "$base" || { echo 'Expected a pinned Playwright image from the tooling registry' >&2; return 1; }
   printf '%s\n' "$base"
 }
 
 build_reused() {
-  docker_bounded 150s pull --platform "$platform" "$2"
+  pull_playwright "$2"
   docker_bounded 3m build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$2" \
     --build-arg GIT_TOOLING=git-reused -f "$recipe" -t corten-evidence-tools "$1"
 }
@@ -116,7 +127,7 @@ case "${1:-}" in
     ;;
   cold)
     echo 'Building the test image from the signed Git source'
-    docker_bounded 150s pull --platform "$platform" "$tag"
+    pull_playwright "$tag"
     docker_bounded 34m build --platform "$platform" --build-arg PLAYWRIGHT_IMAGE="$tag" \
       -f "$recipe" -t corten-evidence-tools .
     ;;

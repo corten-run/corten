@@ -1,12 +1,364 @@
 use super::*;
 
+#[test]
+fn a_new_application_build_changes_the_shell_even_without_assets() {
+    use crate::page::Shared;
+
+    let key = |build| Shared::for_build(Some(crate::page::Build::Image(build))).key_base;
+    assert_eq!(key(17), key(17));
+    assert_ne!(key(17), key(18));
+}
+
+// Bytes that differ from word to word, so a moved stripe or lane boundary shows.
+fn executable_image(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i.wrapping_mul(31) ^ (i >> 7)) as u8).collect()
+}
+
+#[test]
+fn the_executable_hash_is_xxh64() {
+    use crate::page::hash_executable;
+
+    // Published XXH64 values for seed 0.
+    assert_eq!(hash_executable(&b""[..], 0), Some(0xEF46_DB37_51D8_E999));
+    assert_eq!(hash_executable(&b"abc"[..], 3), Some(0x44BC_2CF5_AD77_0999));
+    // Checked against the Python `xxhash` package. 100,003 bytes end 3 bytes past a stripe;
+    // two 64 KiB reads plus 31 bytes cross a read boundary and end in three 8-byte words, a
+    // 4-byte word and three single bytes, so every tail round is pinned.
+    let image = executable_image(100_003);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x01D9_89A7_B47A_7364));
+    let image = executable_image(2 * crate::page::EXECUTABLE_READ + 31);
+    assert_eq!(hash_executable(image.as_slice(), image.len() as u64), Some(0x97E4_DE06_7330_E8CC));
+}
+
+#[test]
+fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
+    use crate::page::{hash_executable, EXECUTABLE_READ};
+    use std::io::Read;
+
+    struct Short<'a>(&'a [u8]);
+    impl Read for Short<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(37);
+            self.0.read(&mut out[..n])
+        }
+    }
+
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    for len in [0, 1, 31, 32, 33, EXECUTABLE_READ - 1, EXECUTABLE_READ, EXECUTABLE_READ + 1, bytes.len()] {
+        let image = &bytes[..len];
+        let expected = hash_executable(image, len as u64).unwrap();
+        assert_eq!(hash_executable(Short(image), len as u64), Some(expected), "{len} bytes");
+    }
+}
+
+#[test]
+fn every_changed_executable_byte_changes_the_hash() {
+    use crate::page::{hash_executable, EXECUTABLE_READ};
+
+    // 37 = four 8-byte words, a 4-byte word and one byte after the last whole stripe.
+    let bytes = executable_image(2 * EXECUTABLE_READ + 37);
+    let hash = |bytes: &[u8]| hash_executable(bytes, bytes.len() as u64).unwrap();
+    let mut seen = std::collections::HashSet::from([hash(&bytes)]);
+    let tail = bytes.len() - 37;
+    for at in [0, 7, 8, 31, EXECUTABLE_READ - 1, EXECUTABLE_READ, bytes.len() / 2, tail, tail + 33, tail + 35, bytes.len() - 1] {
+        for bit in [0, 7] {
+            let mut flipped = bytes.clone();
+            flipped[at] ^= 1 << bit;
+            assert!(seen.insert(hash(&flipped)), "byte {at} bit {bit}");
+        }
+    }
+    for zeros in [1, 4, 8, 32, 64] {
+        let mut longer = bytes.clone();
+        longer.resize(bytes.len() + zeros, 0);
+        assert!(seen.insert(hash(&longer)), "{zeros} more zeros");
+    }
+    assert!(seen.insert(hash(&bytes[..bytes.len() - 1])), "one byte fewer");
+    assert!(seen.insert(hash(&[0; 33])) && seen.insert(hash(&[0; 32])), "zeros of another length");
+}
+
+#[test]
+fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
+    use crate::page::{hash_executable, Shared, EXECUTABLE_READ};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    struct Unreadable;
+    impl std::io::Read for Unreadable {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("cannot read the executable"))
+        }
+    }
+
+    // An unexpected EOF after a full chunk must not contribute a partial digest either.
+    let truncated = vec![42; EXECUTABLE_READ];
+    assert_eq!(hash_executable(truncated.as_slice(), truncated.len() as u64 + 1), None);
+    let unreadable = || hash_executable(Unreadable, 1).map(crate::page::Build::Image);
+    assert_eq!(unreadable(), None);
+    let first = Shared::for_build(unreadable());
+    let mut previous = DefaultHasher::new();
+    crate::runtime_version().hash(&mut previous);
+    first.scripts_dir.hash(&mut previous);
+    first.head_extra.hash(&mut previous);
+    assert_eq!(first.key_base, previous.finish());
+    assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
+    assert_ne!(first.key_base, Shared::for_build(Some(crate::page::Build::Image(0))).key_base);
+}
+
+#[cfg(target_os = "linux")]
+mod elf {
+    use crate::page::{hash_executable, linux_build, Build, Shared};
+    use std::io::Cursor;
+
+    fn note(owner: &[u8], kind: u32, desc: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for word in [owner.len() as u32, desc.len() as u32, kind] {
+            bytes.extend(word.to_le_bytes());
+        }
+        for field in [owner, desc] {
+            bytes.extend(field);
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+        }
+        bytes
+    }
+
+    // A PT_LOAD followed by a PT_NOTE, with no section table.
+    fn image(class: u8, notes: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 192];
+        bytes[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, 1, 1]);
+        bytes[20] = 1;
+        if class == 1 {
+            bytes[28] = 52;
+            bytes[40] = 52;
+            bytes[42] = 32;
+            bytes[44] = 2;
+            bytes[52] = 1;
+            bytes[84] = 4;
+            bytes[88] = 192;
+            bytes[100..104].copy_from_slice(&(notes.len() as u32).to_le_bytes());
+        } else {
+            bytes[32] = 64;
+            bytes[52] = 64;
+            bytes[54] = 56;
+            bytes[56] = 2;
+            bytes[64] = 1;
+            bytes[120] = 4;
+            bytes[128] = 192;
+            bytes[152..160].copy_from_slice(&(notes.len() as u64).to_le_bytes());
+        }
+        bytes.extend(notes);
+        bytes
+    }
+
+    fn build(bytes: &[u8]) -> Build {
+        linux_build(Cursor::new(bytes), bytes.len() as u64).unwrap()
+    }
+
+    fn hash(bytes: &[u8]) -> u64 {
+        hash_executable(bytes, bytes.len() as u64).unwrap()
+    }
+
+    #[test]
+    fn only_the_gnu_build_id_counts_when_present() {
+        let mut notes = note(b"AB\0", 3, b"abcde");
+        notes.extend(note(b"GNU\0", 1, b"abi"));
+        notes.extend(note(b"GNU\0", 3, b"first"));
+        for class in [1, 2] {
+            let mut bytes = image(class, &notes);
+            let first = build(&bytes);
+            assert_eq!(first, Build::GnuId(hash(b"first")));
+            bytes[180] = 1;
+            assert_eq!(build(&bytes), first);
+            assert_ne!(build(&image(class, &note(b"GNU\0", 3, b"other"))), first);
+        }
+        let key = |build| Shared::for_build(Some(build)).key_base;
+        assert_ne!(key(Build::GnuId(17)), key(Build::Image(17)));
+    }
+
+    #[test]
+    fn absent_or_malformed_notes_hash_the_whole_image_from_the_start() {
+        let id = note(b"GNU\0", 3, b"abc");
+        let fallback = |bytes: &[u8]| assert_eq!(build(bytes), Build::Image(hash(bytes)));
+        for class in [1, 2] {
+            for notes in [vec![], note(b"GNU!", 3, b"abc"), note(b"GNU\0", 1, b"abc"), note(b"GNU\0", 3, b"")] {
+                fallback(&image(class, &notes));
+            }
+            let valid = image(class, &id);
+            for end in 0..valid.len() {
+                fallback(&valid[..end]);
+            }
+            for end in 1..id.len() {
+                // A short segment, even if the missing bytes are in the file.
+                let mut bytes = image(class, &id[..end]);
+                bytes.extend(&id[end..]);
+                fallback(&bytes);
+            }
+            let mut no_note = valid.clone();
+            no_note[if class == 1 { 84 } else { 120 }] = 1;
+            fallback(&no_note);
+            for offset in [0, 4, 5, 6, 20, 192, 196] {
+                let mut bytes = valid.clone();
+                bytes[offset..offset + 4].fill(0xff);
+                fallback(&bytes);
+            }
+            fallback(&image(class, &[id.as_slice(), &[1]].concat()));
+            fallback(&image(class, &[id.as_slice(), &id].concat()));
+            assert_eq!(linux_build(Cursor::new(&valid[..100]), valid.len() as u64), None);
+        }
+        for (at, width) in [(32, 8), (52, 2), (54, 2), (56, 2), (128, 8), (152, 8)] {
+            let mut bytes = image(2, &id);
+            bytes[at..at + width].fill(0xff);
+            bytes[at] = 0xfc;
+            fallback(&bytes);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
+    let route = get(|req: Request| async move {
+        let signal = req.extensions().get::<crate::Signal>().unwrap();
+        let mut page = crate::page::RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+        assert_eq!(page.mode.0, crate::Mode::Document, "a page request, not a data client's");
+        assert_eq!(req.headers()["accept-language"], "fr");
+        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, signal).parts();
+        assert!(!parts.headers.contains_key("accept-language"));
+        "ok"
+    });
+    let router = App::new(Routes::from(Table::new().route("/", route))).router();
+    let res = router.oneshot(Request::get("/").header("accept-language", "fr").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+/// Every reader of the language at the error page still gets the request's: an error page of the
+/// app's that reads messages without `App::messages`, Corten's own with it, and a layout read
+/// started for Corten's own.
+#[tokio::test]
+async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
+    use crate::i18n::Messages as _;
+    use std::sync::{Arc, Mutex};
+    crate::i18n::messages! { struct ErrorMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    async fn in_lang(_: Failure, req: Req) -> HtmlResult {
+        let lang = req.t::<ErrorMsg>().locale();
+        req.test_page("Not found", html! { <p>"in "{lang}</p> })
+    }
+    /// What `Accept-Language` the read was started with.
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<Option<String>>>>);
+    impl crate::LayoutRead for Seen {
+        type Value = ();
+        fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+            let asked = parts.headers.get(http::header::ACCEPT_LANGUAGE).map(|v| v.to_str().unwrap().to_string());
+            self.0.lock().unwrap().push(asked);
+            Some(async {})
+        }
+        fn view(_: &()) -> impl Render + '_ {
+            ""
+        }
+    }
+    let nope = |router: crate::Router| async move {
+        let req = Request::get("/nope").header("accept", "text/html").header("accept-language", "fr-CA, en;q=0.5");
+        let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let (parts, body) = res.into_parts();
+        (parts.headers, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
+    };
+    let (plain, body) = nope(App::new(Routes::new()).router()).await;
+    assert!(body.contains(r#"<html lang="en">"#));
+    assert_eq!(plain[http::header::CACHE_CONTROL], "private, no-cache");
+    assert!(!plain.contains_key(http::header::CONTENT_LANGUAGE));
+    assert_eq!(plain[http::header::VARY], "corten, accept");
+    let (_, body) = nope(App::new(Routes::from(Table::new())).error_page(in_lang, ()).router()).await;
+    assert!(body.contains("<p>in fr</p>"), "the app's error page, without App::messages: {body}");
+    let (headers, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
+    assert!(body.contains(r#"<html lang="fr">"#), "Corten's, with locales: {body}");
+    assert_eq!(headers[http::header::CONTENT_LANGUAGE], "fr");
+    assert_eq!(headers[http::header::VARY], "corten, accept, accept-language");
+    let seen = Seen::default();
+    let (_, body) = nope(App::new(Routes::from(Table::new())).layout_read(seen.clone()).router()).await;
+    assert!(body.contains(r#"<html lang="en">"#), "{body}");
+    assert_eq!(*seen.0.lock().unwrap(), [Some("fr-CA, en;q=0.5".to_string())], "a layout read at Corten's");
+}
+
+/// Corten's own error page reads nothing of the language a request asked for in an app without
+/// messages or layout reads, which is why its request keeps no `Accept-Language` there
+/// (`Shared::error_page_language`): drawn with each of these lines and with none, its answer is
+/// the same, headers and body. Given the app's locales it reads the line, and the same comparison
+/// tells the answers apart, so a reader added to that page would fail this test.
+#[tokio::test]
+async fn corten_s_error_page_reads_no_language_without_messages_or_layout_reads() {
+    use crate::i18n::Messages as _;
+    use crate::page::{default_error_page, error_page_fn, Shared};
+    use std::sync::Arc;
+    crate::i18n::messages! { struct ErrorMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    let draw = |shared: &Arc<Shared>, asked: Option<&'static str>| {
+        let shared = shared.clone();
+        async move {
+            let (mut parts, ()) = Request::new(()).into_parts();
+            parts.uri = "/nope".parse().unwrap();
+            if let Some(asked) = asked {
+                parts.headers.insert(http::header::ACCEPT_LANGUAGE, http::HeaderValue::from_static(asked));
+            }
+            parts.extensions.insert(crate::Signal::for_app(shared.clone(), 0));
+            let res = (shared.error_page)(Failure::NotFound, parts).await;
+            let headers = res.headers().clone();
+            (headers, res.into_body().collect().await.unwrap().to_bytes())
+        }
+    };
+    let lines = ["fr", "fr-CA, en;q=0.5", "de", "*", "en"];
+    let shared = Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    assert!(shared.locales.is_none() && shared.layout_reads.is_empty());
+    let none = draw(&shared, None).await;
+    assert!(String::from_utf8_lossy(&none.1).contains("<h1>"), "the default error page");
+    for asked in lines {
+        assert_eq!(draw(&shared, Some(asked)).await, none, "{asked}");
+    }
+    let mut with_locales = Shared::new(error_page_fn(default_error_page, ()), None, String::new());
+    with_locales.locales = Some(ErrorMsg::LOCALES);
+    let with_locales = Arc::new(with_locales);
+    assert_ne!(draw(&with_locales, Some("fr")).await, draw(&with_locales, None).await, "a reader is seen");
+}
+
+#[test]
+fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+    use crate::security::NonceSlot;
+    let shared = std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
+    let nonce = NonceSlot::default();
+    let mut req = Request::head("/original?part=two").body(Body::empty()).unwrap();
+    let mut page = RequestPage::read(&req, Some(nonce.clone()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
+    *req.uri_mut() = "/changed".parse().unwrap();
+    *req.method_mut() = http::Method::GET;
+    req.extensions_mut().insert(NonceSlot::default());
+    drop(req);
+    let parts = asked.parts();
+    assert_eq!(parts.uri, "/original?part=two");
+    assert_eq!(parts.method, http::Method::HEAD);
+    assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
+}
+
+#[test]
+fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter() {
+    use crate::layout::StartHere;
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+
+    let app = || std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let mut req = Request::new(Body::empty());
+    req.extensions_mut().insert(StartHere::new(app(), None));
+    let receiving = app();
+    let signal = crate::Signal::for_app(receiving.clone(), crate::extract::BODY_LIMIT);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts();
+    assert!(parts.extensions.get::<StartHere>().is_none());
+}
+
 async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Failure) -> crate::response::Response {
     use crate::page::{Asked, RequestPage, Shared};
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
     let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
     let req = Request::new(Body::empty());
-    let mut page = RequestPage::read(req.headers(), true);
-    let asked = Asked::new(&req, &shared, &mut page, None, &signal);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
     crate::page::error_page(&shared, asked, failure).await
 }
 
@@ -45,7 +397,7 @@ async fn error_page_policy_uses_only_its_own_observation() {
         assert_eq!(res.headers()["x-robots-tag"], "noindex");
         assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), observed);
 
-        cache::settle(&mut res, Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }, "");
+        cache::settle(&mut res, Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }, "", true);
         assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
         for name in [header::ETAG.as_str(), "cdn-cache-control"] {
             assert_eq!(res.headers().contains_key(name), !observed, "{name}");
@@ -280,8 +632,8 @@ async fn a_page_varies_as_its_request_does_and_a_patch_as_every_patch_does() {
 }
 
 #[tokio::test]
-async fn a_bare_router_renders_the_page_s_document_without_a_policy() {
-    let (status, headers, body) = call(routes(), "GET", None).await;
+async fn the_app_renders_the_page_s_document_without_an_unused_nonce() {
+    let (status, headers, body) = call(app(routes(), None), "GET", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["vary"], "corten, accept");
     assert!(body.starts_with(r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">"#), "{body}");
@@ -289,7 +641,7 @@ async fn a_bare_router_renders_the_page_s_document_without_a_policy() {
     assert!(body.contains(&format!(r#"<script type="module" src="{}"></script>"#, runtime_path())));
     assert!(!body.contains("modulepreload"), "a page without handlers preloads no scripts");
     assert!(body.contains("<p>&lt;script&gt;</p>"), "page text is escaped");
-    assert!(!body.contains("nonce"), "no policy, no nonce");
+    assert!(!body.contains("nonce"), "the page did not ask for a nonce");
 }
 
 #[tokio::test]
@@ -425,6 +777,56 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
 }
 
 #[tokio::test]
+async fn page_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plain-x", false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .header("content-type", content_type)
+                    .body(Body::from("bad input"))
+                    .unwrap()
+            }),
+        );
+        let router = app(routes, None);
+        let (status, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            assert!(body.contains("<title>Something went wrong</title>"), "{body}");
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_page_keeps_the_resource_length_in_a_416_response() {
+    for status in [StatusCode::RANGE_NOT_SATISFIABLE, StatusCode::BAD_REQUEST] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "Text/Plain")
+                    .header("content-range", "bytes */1234")
+                    .body(Body::from("invalid range"))
+                    .unwrap()
+            }),
+        );
+        let (actual, headers, _) = call_with(app(routes, None), "GET", "/", None, Some("text/html")).await;
+        assert_eq!(actual, status);
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            headers.get("content-range").map(|v| v.to_str().unwrap()),
+            (status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */1234")
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_extractor_rejection_gets_the_error_page_in_a_browser_and_its_text_in_dev() {
     let routes = || Table::new().route("/n/{n}", get(|Num(n): Num<u32>| async move { n.to_string() }));
     let html = Some("text/html,application/xhtml+xml");
@@ -481,7 +883,8 @@ async fn dev_mode_shows_errors_and_reloads_pages_when_the_server_restarts() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-store");
-    assert!(script.contains(r#"import { ready } from "corten";"#), "{script}");
+    // It imports the page's runtime by its URL, as there is no import map to name it.
+    assert!(script.contains(&format!(r#"import {{ ready }} from "{}";"#, crate::runtime_path())), "{script}");
     // And the runtime's modules it imports, as written.
     for (path, export) in [("/corten/on.js", "export function parseOn("), ("/corten/field.js", "export function field(")] {
         let (status, headers, script) = call_with(router.clone(), "GET", path, None, None).await;
@@ -626,6 +1029,60 @@ async fn a_page_in_another_layout_has_another_shell_key() {
     let (_, nope, _) = call_with(bare.clone(), "GET", "/nope", Some("nav"), None).await;
     let (_, page, _) = call_with(bare, "GET", "/", Some("nav"), None).await;
     assert_ne!(nope["corten-shell"], page["corten-shell"], "the default error document is another layout");
+}
+
+#[tokio::test]
+async fn documents_from_one_macro_invocation_have_distinct_shell_keys() {
+    #[derive(crate::Route)]
+    #[route("/account")]
+    struct Account;
+
+    fn account_title() -> String {
+        let mut title = String::new();
+        account("").render_part(&mut title, crate::view::Part::Title);
+        title
+    }
+
+    macro_rules! layouts {
+        ($($name:ident($title:literal) => $heading:expr),*) => {$(
+            fn $name(children: impl Render) -> impl Document {
+                html! {
+                    <html>
+                        <head>
+                            <title>{$title}</title>
+                            <Corten />
+                        </head>
+                        <body>
+                            <header>{$heading}</header>
+                            <main>{children}</main>
+                        </body>
+                    </html>
+                }
+            }
+        )*};
+    }
+    layouts!(
+        shop("Shop") => html! { "Shop" <a href={&Account}>{account_title()}</a> },
+        account("Account") => "Account"
+    );
+    let routes = Table::new()
+        .route("/", get(|req: Req| async move { req.page::<ForOne>(shop("home")) }))
+        .route("/item", get(|req: Req| async move { req.page::<ForOne>(shop(html! { <p>"item"</p> })) }))
+        .route("/account", get(|req: Req| async move { req.page::<ForOne>(account("profile")) }));
+    let router = app(routes, None);
+    let (_, home, body) = call_with(router.clone(), "GET", "/", None, None).await;
+    assert!(body.contains(r#"<header>Shop<a href="/account">Account</a></header>"#), "{body}");
+    assert_eq!(meta_content(&body, "corten-shell"), home["corten-shell"]);
+    let (_, item, body) = call_with(router.clone(), "GET", "/item", Some("nav"), None).await;
+    assert!(body.contains("<p>item</p>") && !body.contains("<header>"));
+    assert_eq!(home["corten-shell"], item["corten-shell"], "the nested title must not replace Shop's key");
+    let (_, other, body) = call_with(router.clone(), "GET", "/account", None, None).await;
+    assert!(body.contains("<header>Account</header>"));
+    let (status, nav, body) = call_with(router, "GET", "/account", Some("nav"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("profile") && !body.contains("<header>"));
+    assert_eq!(other["corten-shell"], nav["corten-shell"]);
+    assert_ne!(home["corten-shell"], nav["corten-shell"], "the old header must not survive");
 }
 
 /// The shell key is written once and carried twice: a whole document's header and its head tag
@@ -844,6 +1301,34 @@ async fn error_pages_render_in_the_shell() {
     let (status, _, body) = call_with(app(failing(), Some("ada")), "GET", "/forbidden", None, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains(">home</a>") && body.contains("Not allowed"));
+}
+
+#[tokio::test]
+async fn connect_redirects_are_http_redirects_and_get_actions_still_instruct_the_runtime() {
+    use crate::router::any;
+
+    let routes = Table::new()
+        .route("/sign-in", any(|| async { crate::Refused::sign_in(&Done.at(MsgId)) }))
+        .route("/redirect", any(|req: Req| async move { req.redirect::<()>(&Done.at(MsgId)) }))
+        .route("/notice", any(|req: Req| async move { req.redirect_with_notice(&Done.at(MsgId), "Saved.") }))
+        .route("/moved", any(|req: Req| async move { req.moved::<()>(&Done.at(MsgId)) }));
+    let router = App::new(Routes::from(routes)).router();
+    for path in ["/sign-in", "/redirect", "/notice", "/moved"] {
+        for mode in [Some("action"), Some("nav"), Some("page"), None] {
+            let (status, headers, _) = call_with(router.clone(), "CONNECT", path, mode, Some("application/json")).await;
+            assert_eq!(
+                status,
+                if path == "/moved" { StatusCode::MOVED_PERMANENTLY } else { StatusCode::SEE_OTHER },
+                "{path} {mode:?}"
+            );
+            assert_eq!(headers[header::LOCATION], "/done#msg");
+            assert!(!headers.contains_key("corten-location"));
+        }
+        let (status, headers, _) = call_with(router.clone(), "GET", path, Some("action"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}");
+        assert_eq!(headers["corten-location"], "/done#msg");
+        assert!(!headers.contains_key(header::LOCATION));
+    }
 }
 
 /// A redirect's notice rides in a cookie for the page it goes to: that page reads it once (the
@@ -1085,13 +1570,15 @@ fn a_plain_origin_is_http_off_loopback() {
 
 #[tokio::test]
 async fn an_absolute_target_chooses_the_notice_cookie_by_its_own_host() {
-    use crate::extract::FromRequestParts;
-
+    let routes =
+        Table::new().route("/", crate::router::post(|req: Req| async move { req.redirect_with_notice(&Done, "Saved.") }));
+    let router = App::new(Routes::from(routes))
+        .policy(crate::security::Policy::new().host("desk.lan").allow_origin("http://desk.lan:3002"))
+        .router();
     for (origin, cookie) in [("http://desk.lan:3001", "corten-notice"), ("http://desk.lan:3002", "__Host-corten-notice")] {
         let request = Request::post("http://desk.lan:3001/").header(header::HOST, "desk.lan:3002").header(header::ORIGIN, origin);
-        let (mut parts, _) = request.body(Body::empty()).unwrap().into_parts();
-        let req = Req::from_request_parts(&mut parts, &()).await.unwrap();
-        let res = req.redirect_with_notice(&Done, "Saved.").unwrap().into_response();
+        let res = router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{origin}");
         assert_eq!(res.headers()[header::SET_COOKIE].to_str().unwrap().split_once('=').unwrap().0, cookie, "{origin}");
     }
 }

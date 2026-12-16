@@ -98,6 +98,23 @@ pub mod url {
     #[route("/integer-steps", get = crate::integer_steps::page, post = crate::integer_steps::submit)]
     pub struct IntegerSteps;
 
+    #[route("/number-grid/{min}/{max}/{step}", get = crate::integer_steps::grid, post = crate::integer_steps::submit_grid)]
+    pub struct NumberGrid<'a> {
+        pub min: &'a str,
+        pub max: &'a str,
+        pub step: &'a str,
+    }
+
+    #[route(
+        "/integer-grid/{min}/{max}/{step}",
+        get = crate::integer_steps::integer_grid, post = crate::integer_steps::submit_integer_grid
+    )]
+    pub struct IntegerGrid<'a> {
+        pub min: &'a str,
+        pub max: &'a str,
+        pub step: &'a str,
+    }
+
     #[route("/number-prefills", get = crate::number_prefills::page, post = crate::number_prefills::submit)]
     pub struct NumberPrefills;
 }
@@ -804,7 +821,7 @@ mod tests {
         let patch = rename(" ").mode(Mode::Action).await;
         let patch = patch.text();
         assert!(
-            patch.starts_with(r#"<dialog data-scope="rename-dialog" class="dialog__dialog dialog__md" id="rename" open aria-label="Rename the draft" data-on='connect:ui.dialog.modal($t,{signal:$s}) corten:error:ui.dialog.failed($e,$t,@said)'>"#),
+            patch.starts_with(r#"<dialog data-scope="rename-dialog" class="dialog__dialog dialog__md" id="rename" open aria-label="Rename the draft" data-on='connect:ui.dialog.modal($t,$s) corten:error:ui.dialog.failed($e,$t,@said)'>"#),
             "{patch}"
         );
         assert!(patch.contains("aria-invalid=\"true\"") && patch.contains("Give the draft a name."), "{patch}");
