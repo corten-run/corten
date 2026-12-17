@@ -252,11 +252,15 @@ fi
 
 if (( behind )); then
   if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
-    last_dispatch_succeeded=$(gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 1 \
-      --json status,conclusion --jq 'any(.[]; .status == "completed" and .conclusion == "success")')
-    if [[ $last_dispatch_succeeded == true ]]; then
+    # A dispatch that succeeded from a commit holding everything expected, while the site is still
+    # behind, would only be repeated: stop there. An older dispatch (one before the expected
+    # commit) does not stop a redeploy, so a later failed push run is still recovered.
+    last_dispatch_head=$(gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 1 \
+      --json status,conclusion,headSha --jq '.[] | select(.status == "completed" and .conclusion == "success") | .headSha')
+    if [[ $last_dispatch_head =~ ^[0-9a-f]{40}$ ]] \
+      && git merge-base --is-ancestor "$expected_commit" "$last_dispatch_head" 2>/dev/null; then
       redeploy_suppressed=1
-      echo "the most recent Site workflow_dispatch succeeded while the site is behind; a second dispatch is suppressed"
+      echo "the most recent Site workflow_dispatch succeeded from $last_dispatch_head, which holds the expected commit, and the site is still behind; a second dispatch is suppressed"
     fi
   fi
   if (( redeploy_suppressed )); then

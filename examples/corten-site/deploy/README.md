@@ -335,7 +335,7 @@ then does not know it: that one replacement moves the address first.
    own path filter and the newest GitHub release. When either is behind, it dispatches Site at
    most once per three hours, never dispatches from the completed Site workflow-dispatch run that
    triggered the check, and does not dispatch when the most recent Site workflow-dispatch run
-   succeeded but the site is still behind; those checks fail without a second dispatch so the
+   succeeded from a commit that already held what is expected but the site is still behind; those checks fail without a second dispatch so the
    condition remains visible.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
