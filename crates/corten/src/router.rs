@@ -197,6 +197,11 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
 
     /// This handler's planned write of `plan`, bound again as [`Self::read_method`] is.
     fn write_method(self: Arc<Self>, plan: Arc<crate::app::PlannedWrite>) -> Route {
+        // `WriteMethod` forwards `call` alone to this handler and keeps the trait's other answers
+        // (`Endpoint::call_with_accept`, `action_patches`, `discards_bare_request`): this
+        // handler's own for every handler the write plan binds, which answers an API's buffered
+        // JSON or text and neither patches nor discards a bare request.
+        debug_assert!(!H::ACTION_PATCHES && !H::DISCARDS_BARE_REQUEST);
         let bound = Arc::new((self.clone(), plan.clone()));
         let refusing = plan.clone();
         let again = self.clone();
@@ -1174,7 +1179,8 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
 
 /// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
 /// same-origin check refuses it with the stages' refusal, or it takes the stages with the
-/// ordinary handler.
+/// ordinary handler. Only `call` is forwarded to that handler; the trait's other answers are
+/// the defaults, which equal its own for every handler a write plan binds (`write_method`).
 struct WriteMethod<F, G> {
     plan: Arc<crate::app::PlannedWrite>,
     planned: F,
@@ -1208,7 +1214,12 @@ where
     // ordinary handler, before the stages read the coding offer for the plan.
     fn plans(&self, req: &Request) -> bool {
         let names = crate::h1::names();
-        names == 0 || crate::app::PlannedWrite::accepts_noted(req.headers(), names)
+        let admitted = names == 0 || crate::app::PlannedWrite::accepts_noted(req.headers(), names);
+        // The note's classes (`PlannedRead::names`) and the write's own list
+        // (`PlannedWrite::accepts_fields`) are kept by hand: every request a debug build serves
+        // checks that they agree.
+        debug_assert!(names == 0 || admitted == crate::app::PlannedWrite::accepts_fields(req.headers()), "{:?}", req.headers());
+        admitted
     }
 
     fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {

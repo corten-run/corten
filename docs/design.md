@@ -2807,8 +2807,8 @@ rules something out.
     (+0.292%), and system calls a request stayed at three on `get`, `post` and `get-10-own`.
     A `String` write the plan declined still paid for the planned stages' entry and that scan:
     counted locally at `c8d08930c1`, with trace fields after `Host` it rose 146 (+0.85%), with
-    curl's fields and a trailing `X-Api-Key` 193 (+1.10%) and with a coding offer 108 (+0.63%),
-    over the counted budget.
+    curl's fields and a trailing `X-Api-Key` 193 (+1.10%) and with a coding offer 108 (+0.63%;
+    the hosted count read 109), over the counted budget.
     Corten's connection now notes, as it reads the head, the names the write declines as well
     as the read (`PlannedRead::WRITE_DECLINES`) and an `Accept-Encoding` line other than
     `identity` (`PlannedRead::CODED`), and the route reads that note before the stages are asked
@@ -2819,8 +2819,11 @@ rules something out.
     `8be3479c8a`): `post-fields` +27 (+0.16%),
     `post-api-key` +27 (+0.15%), `post-coding` +30 (+0.18%), `post` -3,122, `json-write-api-key`
     -173, `json-write-browser` -89 and `body-reset-own` -35, with the `GET`s +4 to +14 as before
-    (`get-browser` +11, which now reads its offer's value as the head is read). It claims no
-    cycle, time or throughput change.
+    (`get-browser` +11, which now reads its offer's value as the head is read). The hosted count
+    at `64e5059019` found `json-read-identity` 62 dearer (17,050 to 17,112), and a local one
+    17,015 to 17,077: the head read its `Accept-Encoding: identity` with a case-blind match
+    alone. It now compares the exact bytes first, as `PlannedRead::accepts_values` does, and the
+    same local count read 17,017 (+2). It claims no cycle, time or throughput change.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no

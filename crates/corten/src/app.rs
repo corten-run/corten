@@ -4757,7 +4757,6 @@ impl PlannedWrite {
                 || names & !PlannedRead::CODED
                     == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
         );
-        debug_assert!(names == 0 || Self::accepts_noted(headers, names));
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
             && (names != 0 || Self::accepts_fields(headers))

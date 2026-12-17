@@ -1233,8 +1233,12 @@ async fn planned_text_write_pipeline_matches_the_layered_service() {
     };
     let request = [
         post("/api/text/7", "", b"20"),
+        // Declined from the connection's note between planned writes: a name off the list.
+        post("/api/text/7", "X-Api-Key: probe\r\n", b"20"),
         post("/api/text/7", "", b"11111111111111111111"),
         post("/api/bytes/7", "", b"20"),
+        // And a coding offer.
+        post("/api/bytes/7", "Accept-Encoding: gzip, deflate\r\n", b"20"),
         post("/api/text/x", "", b"20"),
         post("/api/text/7", "", b"21"),
         post("/api/text/7", "", b"2\xff"),
@@ -1250,9 +1254,9 @@ async fn planned_text_write_pipeline_matches_the_layered_service() {
         || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
     let expected = eager.closed(&request).await;
     assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
-    assert_eq!(statuses(&got), [200, 413, 200, 400, 200, 400, 200, 403, 404, 200], "{got:?}");
-    // Five answered by the plan with a 200, eight taken by it, one of them refused; the layer took
-    // the stages.
+    assert_eq!(statuses(&got), [200, 200, 413, 200, 200, 400, 200, 400, 200, 403, 404, 200], "{got:?}");
+    // Five answered by the plan with a 200, eight taken by it, one of them refused, and the two
+    // the note declined answered by the stages; the layer took the stages.
     assert_eq!(taken(), (5, 8, 1));
     native.stop().await;
     eager.stop().await;

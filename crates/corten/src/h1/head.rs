@@ -478,7 +478,9 @@ pub(crate) fn build(
             header::ACCEPT_ENCODING => {
                 names |= PlannedRead::names(&header::ACCEPT_ENCODING);
                 // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
-                if !value.as_bytes().eq_ignore_ascii_case(b"identity") {
+                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                let offer = value.as_bytes();
+                if offer != b"identity" && !offer.eq_ignore_ascii_case(b"identity") {
                     names |= PlannedRead::CODED;
                 }
             }
