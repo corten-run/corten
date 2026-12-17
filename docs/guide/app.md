@@ -3210,8 +3210,9 @@ Under the prefix:
    as far as both of the last two answers needed: one large answer leaves the next at no more than
    64 KiB, or than what the answer before it needed if that was more, and steady large answers
    start at their size from the third on. The cost is a small answer after two or more large ones,
-   which starts at their size once. It reads `#[serde(...)]` and writes the bytes `serde_json` would. A `#[serde(flatten)]` field whose type is a struct that
-   derives `ToJson` is written in place, its members laid out the same way; an attribute it cannot follow
+   which starts at their size once. It reads `#[serde(...)]` and writes the bytes `serde_json`
+   would. A `#[serde(flatten)]` field whose type is a struct that derives `ToJson` is written in
+   place, its members laid out the same way; an attribute it cannot follow
    (`flatten` of a map or an enum, `serialize_with`) does not compile. A field whose type has only
    `Serialize` (an id or a date from another crate) is written by `serde_json`, and so is a whole
    field around one (`Vec<theirs::Id>`, a map whose values are one) or a map whose key is not a

@@ -313,6 +313,7 @@ use std::{
 
 use crate::extract::{BodyRejection, FromRequest};
 use crate::handler::Request;
+use __private::SizeHint;
 use bytes::Bytes;
 use http::{header, HeaderValue, StatusCode};
 
@@ -386,49 +387,6 @@ pub(crate) fn wrote<T: ToJson + ?Sized>(len: usize) {
         size.set(size.get().after(len));
     }
 }
-
-/// What a type's JSON wrote before on one thread, which [`to_vec`] sizes the next vector from. Not
-/// a public API.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct Written {
-    /// The size to start at, as far as [`MOST_START`] and `both` allow.
-    size: usize,
-    /// What the last answer needed: its length and an eighth.
-    last: usize,
-    /// The smaller of what the last two answers needed.
-    both: usize,
-}
-
-impl Written {
-    /// Nothing written yet: the derive's start.
-    pub const NEW: Written = Written { size: 0, last: 0, both: 0 };
-
-    /// The capacity the next answer starts at: the size, but past [`MOST_START`] only as far as
-    /// both of the last two answers needed. One large answer after smaller ones leaves the next at
-    /// most at the ceiling, and steady large answers start at their own size.
-    fn start(self) -> usize {
-        self.size.min(self.both.max(MOST_START))
-    }
-
-    /// After an answer of `len` bytes. The size goes up at once to what it needed and an eighth
-    /// more, so a type whose values differ is sized for its larger ones. It comes down a
-    /// thirty-second of the way while it is within four times what was written, so a mix within
-    /// that does not shrink and grow again (HttpArena's `json-comp` answers, 4,190 to 8,397
-    /// bytes, differ by twice; its `json` answers, 2 to 24 KiB, by up to twelve times, and those
-    /// far apart are sized down at once), and at once past four times.
-    fn after(self, len: usize) -> Written {
-        let want = len.saturating_add(len / 8);
-        let size = if want >= self.size || self.size / 4 > len { want } else { self.size - (self.size - want) / 32 };
-        Written { size, last: want, both: want.min(self.last) }
-    }
-}
-
-/// The size a type's JSON is written at on one thread, which [`to_vec`] sizes the next vector
-/// from: one per type and thread, so threads that answer at once do not all write one place for
-/// every answer. Not a public API.
-#[doc(hidden)]
-pub type SizeHint = std::thread::LocalKey<std::cell::Cell<Written>>;
 
 /// A value that writes itself as JSON: what `#[derive(ToJson)]` implements, and what a [`Json`]
 /// response holds. A hand-written impl appends exactly one JSON value to `out`.
@@ -1395,6 +1353,50 @@ pub mod __private {
 
     use super::ToJson;
 
+    /// What a type's JSON wrote before on one thread, which [`to_vec`](super::to_vec) sizes the
+    /// next vector from.
+    #[doc(hidden)]
+    #[derive(Clone, Copy, Debug)]
+    pub struct Written {
+        /// The size to start at, as far as [`MOST_START`](super::MOST_START) and `both` allow.
+        pub(super) size: usize,
+        /// What the last answer needed: its length and an eighth.
+        pub(super) last: usize,
+        /// The smaller of what the last two answers needed.
+        pub(super) both: usize,
+    }
+
+    impl Written {
+        /// Nothing written yet: the derive's start.
+        pub const NEW: Written = Written { size: 0, last: 0, both: 0 };
+
+        /// The capacity the next answer starts at: the size, but past [`MOST_START`](super::MOST_START)
+        /// only as far as both of the last two answers needed. One large answer leaves the next at no
+        /// more than the ceiling or what the answer before it needed, whichever is more (112,500
+        /// after a 100 KB answer then a 10 MB one), and steady large answers start at their own size.
+        pub(super) fn start(self) -> usize {
+            self.size.min(self.both.max(super::MOST_START))
+        }
+
+        /// After an answer of `len` bytes. The size goes up at once to what it needed and an eighth
+        /// more, so a type whose values differ is sized for its larger ones. It comes down a
+        /// thirty-second of the way while it is within four times what was written, so a mix within
+        /// that does not shrink and grow again (HttpArena's `json-comp` answers, 4,190 to 8,397
+        /// bytes, differ by twice; its `json` answers, 2 to 24 KiB, by up to twelve times, and those
+        /// far apart are sized down at once), and at once past four times.
+        pub(super) fn after(self, len: usize) -> Written {
+            let want = len.saturating_add(len / 8);
+            let size = if want >= self.size || self.size / 4 > len { want } else { self.size - (self.size - want) / 32 };
+            Written { size, last: want, both: want.min(self.last) }
+        }
+    }
+
+    /// The size a type's JSON is written at on one thread, which [`to_vec`](super::to_vec) sizes
+    /// the next vector from: one per type and thread, so threads that answer at once do not all
+    /// write one place for every answer.
+    #[doc(hidden)]
+    pub type SizeHint = std::thread::LocalKey<std::cell::Cell<Written>>;
+
     /// A string value whose quotes the derive wrote around it.
     #[inline(always)]
     pub fn str_body(out: &mut Vec<u8>, s: &str) {
@@ -2188,8 +2190,9 @@ mod tests {
         assert_eq!(note_size(), 9_446);
     }
 
-    /// A large answer after small ones starts at the ceiling, and a second in a row at its own size,
-    /// so steady answers past 64 KiB start where they fit, as they did before the ceiling.
+    /// Steady answers past 64 KiB start where they fit, as they did before the ceiling, from the
+    /// third on: the first large answer after small ones starts at the small size and grows, the
+    /// second at the ceiling, and the third at its own size.
     #[test]
     fn steady_answers_past_the_ceiling_start_at_their_own_size() {
         for (len, start) in [(300_000, 337_500), (1 << 20, 1_179_648)] {
@@ -2248,6 +2251,7 @@ mod tests {
         to_vec(&note(10_000_000));
         assert_eq!(to_vec(&note(21)).capacity(), 112_500);
     }
+
     /// One thread's answers do not size another's, either way.
     #[test]
     fn a_size_is_each_threads_own() {

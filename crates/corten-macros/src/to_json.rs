@@ -128,9 +128,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 use ::corten::json::__private::{ViaSerialize as _, ViaToJson as _};
                 __A0
             }
-            fn __json_size() -> ::core::option::Option<&'static ::corten::json::SizeHint> {
+            fn __json_size() -> ::core::option::Option<&'static ::corten::json::__private::SizeHint> {
                 ::std::thread_local! {
-                    static SIZE: ::core::cell::Cell<::corten::json::Written> = const { ::core::cell::Cell::new(::corten::json::Written::NEW) };
+                    static SIZE: ::core::cell::Cell<::corten::json::__private::Written> = const { ::core::cell::Cell::new(::corten::json::__private::Written::NEW) };
                 }
                 ::core::option::Option::Some(&SIZE)
             }
