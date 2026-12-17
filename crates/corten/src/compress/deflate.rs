@@ -7,8 +7,9 @@
 //! make is decoded again by flate2:
 //!
 //! 1. Matches come from a hash table that keeps, in each bucket, the last two positions whose next
-//!    four bytes hash there. A body uses as many buckets as it has bytes, from 2^9 to 2^15, so a
-//!    short one touches a part of the table its size. The longest of the two is taken, and a match
+//!    four bytes hash there. A body uses its length in buckets, rounded up to a power of two from
+//!    2^9 to 2^15, so a short one touches a part of the table its size. The longest of the two is
+//!    taken, and a match
 //!    of 32 bytes without looking at the second; a match of 12 bytes or fewer is given up for a
 //!    longer one at the next byte (one step of lazy matching). The positions a match covers are
 //!    not put in the table, but for the next one and the one two bytes before its end. Matches are

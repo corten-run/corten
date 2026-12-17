@@ -12,8 +12,8 @@
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
-//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) was smaller than brotli 1 on 99 of
-//! 103 distinct bodies measured up to 16 KiB. On the bodies of 4 to 10 KB the codec alone took
+//! (`compress/deflate.rs`, safe Rust begun as a port of libdeflate's level 1) was smaller than
+//! brotli 1 on 99 of 103 distinct bodies measured up to 16 KiB, as first ported. On the bodies of 4 to 10 KB the codec alone took
 //! less CPU than brotli's stock writer (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a
 //! 9,804-byte item page, one thread's CPU time); the kept scratch below, which those bodies took
 //! before, was not timed there. Across placements on one host, JSON and text answers of 1.4 to
@@ -264,7 +264,7 @@ thread_local! {
 }
 
 /// gzip for a body compressed per request: Corten's own deflate at one fast level ([`deflate`],
-/// libdeflate's level 1 in safe Rust, the same bytes), one coder per thread that gzips, kept for
+/// safe Rust begun as a port of libdeflate's level 1), one coder per thread that gzips, kept for
 /// the thread's life. Its match table keeps nothing a later answer can reach ([`deflate`]).
 mod fast_gzip {
     use super::*;
