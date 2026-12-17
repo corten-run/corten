@@ -414,7 +414,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         "the browser does everything it can with the data it already has",
     ),
     (SURFACE, "The DOM", SCRIPTS_GUIDE, "the DOM's option objects"),
-    (SURFACE, "Performance timing", APP_GUIDE, "performance timing"),
+    (SURFACE, "Performance timing", APP_GUIDE, "Server-Timing"),
     (SEAM, "A form marked", REQUESTS_GUIDE, "`data-patch`"),
     (
         SEAM,
