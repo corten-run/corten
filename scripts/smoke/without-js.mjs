@@ -83,7 +83,7 @@ async function plainWatchlist(noJs, signsIn) {
     const target = new URL("/?picks=true", base).href;
     let step = "click the slow part's link";
     try {
-      await plain.locator("#picks a").click({ noWaitAfter: true, timeout: 10_000 });
+      await driverStep("plainWatchlist: plain: click", plain.locator("#picks a").click({ noWaitAfter: true, timeout: 10_000 }), 30_000);
       step = `wait for DOMContentLoaded at ${target}`;
       await plain.waitForURL(target, { waitUntil: "domcontentloaded", timeout: 10_000 });
     } catch (cause) {
@@ -109,9 +109,9 @@ async function firstAlert(context, name, js, signsIn) {
   await first.fill("#alert-form input[name=above]", "42");
   if (js) {
     await first.click("#alert-form button");
-    await first.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...", null, { timeout: 5000 }).catch(() => {});
+    await first.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...", null, { timeout: 5000 });
   } else {
-    await Promise.all([first.waitForURL(/\/alerts\?saved=\d+$/, { timeout: 5000 }).catch(() => {}), first.click("#alert-form button")]);
+    await Promise.all([first.waitForURL(/\/alerts\?saved=\d+$/, { timeout: 5000 }), first.click("#alert-form button")]);
   }
   const body = new URLSearchParams(sentOn[0]?.postData() ?? "");
   check(`${name} sent on by resend_to goes with the same fields`, sentOn.length === 1 && body.get("id") === "SOLR" && body.get("above") === "42", `${sentOn.length} sent: ${body}`);
@@ -126,10 +126,10 @@ async function firstAlert(context, name, js, signsIn) {
 async function watchFromAuckland(context) {
   const kiwi = await openPage(context, "watchlist client time zone");
   await kiwi.goto(base);
-  await kiwi.waitForFunction(() => document.cookie.includes("corten-zone="), null, { timeout: 4000 }).catch(() => {});
+  await kiwi.waitForFunction(() => document.cookie.includes("corten-zone="), null, { timeout: 4000 });
   await kiwi.selectOption("select[name=id]", "SOLR");
   await kiwi.click("#watch-form button");
-  await kiwi.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Sunreach Solar"), null, { timeout: 4000 }).catch(() => {});
+  await kiwi.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Sunreach Solar"), null, { timeout: 4000 });
   const zoned = (await kiwi.textContent("#watch-message")) ?? "";
   check("a post after the first page knows the visitor's time zone", zoned.includes("Alerts follow Pacific/Auckland time."), zoned);
 }

@@ -90,7 +90,7 @@ const check = (name, ok, detail = "") => {
  * @param {import("@playwright/test").Page} page @param {string} selector
  */
 const watchBusy = (page, selector) =>
-  page.evaluate((selector) => {
+  driverStep("watchBusy: install busy observer", page.evaluate((selector) => {
     const el = /** @type {Element} */ (document.querySelector(selector));
     /** @type {{ with: boolean, then: { path: string, stories: number } | null }} */
     const seen = { with: false, then: null };
@@ -103,16 +103,20 @@ const watchBusy = (page, selector) =>
       seen.then = { path: location.pathname, stories: document.querySelectorAll("#stories > li").length };
       observer.disconnect();
     }).observe(el, { attributes: true, attributeFilter: ["aria-busy"] });
-  }, selector);
+  }, selector));
 /**
  * Settles as `work` does, or rejects with `what` once `ms` have passed. `work` is left to end on
  * its own (closing its page ends it); a rejection it brings later is already handled here.
- * @template T @param {number} ms @param {string} what @param {Promise<T>} work @returns {Promise<T>}
+ * @template T @param {number} ms @param {string} what @param {Promise<T>} work @param {(error: Error) => void} [onTimeout] @returns {Promise<T>}
  */
-const within = (ms, what, work) => {
+const within = (ms, what, work, onTimeout) => {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
-  const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(what)), ms)));
+  const late = new Promise((_, reject) => (timer = setTimeout(() => {
+    const error = new Error(what);
+    onTimeout?.(error);
+    reject(error);
+  }, ms)));
   return /** @type {Promise<T>} */ (Promise.race([work, late])).finally(() => clearTimeout(timer));
 };
 
@@ -138,10 +142,12 @@ export function watchRoute(page, name, match, respond) {
   const active = new Set();
   /** @type {{ error: unknown } | undefined} */
   let failure;
+  const failed = Promise.withResolvers();
   /** @param {import("@playwright/test").Route} route */
   const handler = (route) => {
     const reply = Promise.resolve().then(() => respond(route)).catch(async (error) => {
       failure ??= { error };
+      failed.resolve(error);
       // The request may already be gone. A failed abort cannot replace the response error.
       await driverStep(`${name}: abort the failed response`, Promise.resolve().then(() => route.abort())).catch(() => {});
     }).finally(() => active.delete(reply));
@@ -149,6 +155,9 @@ export function watchRoute(page, name, match, respond) {
     return reply;
   };
   return {
+    // A failed reply can leave a navigation waiting even after an abort.
+    /** @template T @param {Promise<T>} work */
+    during: (work) => Promise.race([work, failed.promise.then((error) => { throw error; })]),
     install: () => driverStep(`${name}: install route`, page.route(match, handler)),
     remove: async () => {
       /** @type {unknown[]} */
@@ -176,36 +185,41 @@ export function watchRoute(page, name, match, respond) {
 /** Cleanup must not replace the error that caused it to run.
  * @template T @param {() => Promise<T>} run @param {() => Promise<void>} cleanup */
 export async function withCleanup(run, cleanup) {
-  let failed = false;
+  let failure;
   try {
     return await run();
   } catch (error) {
-    failed = true;
+    failure = { error };
     throw error;
   } finally {
     try {
       await cleanup();
     } catch (error) {
-      if (!failed) throw error;
-      console.error("smoke cleanup:", error);
+      if (!failure) throw error;
+      if (error !== failure.error) console.error("smoke cleanup:", error);
     }
   }
 }
 
 /** Hold observations until their required cleanup has settled. A recorded body failure and
  * the teardown error can both matter; report both and still stop on unconfirmed cleanup.
- * @param {(record: typeof check) => Promise<void>} run */
+ * @param {(record: typeof check, deferSkip: typeof skip) => Promise<void>} run */
 export async function reportChecksAfter(run) {
-  /** @type {Parameters<typeof check>[]} */
+  /** @type {Array<(failure?: string) => void>} */
   const recorded = [];
   try {
-    await run((...args) => { recorded.push(args); });
+    await run(
+      (name, ok, detail) => recorded.push((failure) => failure === undefined
+        ? check(name, ok, detail)
+        : check(name, false, `${detail ? `${detail}; ` : ""}${failure}`)),
+      (...args) => recorded.push((failure) => { if (failure === undefined) skip(...args); }),
+    );
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).split("\n")[0];
-    for (const [name, , detail] of recorded) check(name, false, `${detail ? `${detail}; ` : ""}${message}`);
+    for (const report of recorded) report(message);
     throw error;
   }
-  for (const args of recorded) check(...args);
+  for (const report of recorded) report();
 }
 
 /** @param {import("@playwright/test").BrowserContext} context @param {string} name @param {number} [ms] */
@@ -214,8 +228,83 @@ function closeContext(context, name, ms = 30_000) {
 }
 
 /** @param {import("@playwright/test").BrowserContext} context @param {string} name */
-export function openPage(context, name) {
-  return driverStep(`${name}: open page`, context.newPage(), 30_000);
+export async function openPage(context, name) {
+  return guardPage(await driverStep(`${name}: open page`, context.newPage(), 30_000), name, context);
+}
+
+// Keep the actual page (and thus request.frame().page() identity), as steady() does.
+// Route callbacks run independently of the action that needs their reply. Time only
+// driver work, never the intentional wait before a fixture releases a held request.
+const guarded = new WeakMap();
+const contextDrains = new WeakMap();
+
+/** @param {import("@playwright/test").Page} page @param {string} name */
+function guardPage(page, name, context) {
+  if (guarded.has(page)) return page;
+  const pending = new Set();
+  const replies = new Set();
+  let failure;
+  const fail = (error) => {
+    failure ??= error;
+    for (const reject of pending) reject(failure);
+  };
+  guarded.set(page, async () => {
+    await Promise.allSettled(replies);
+    if (failure) throw failure;
+  });
+  contextDrains.get(context)?.push(guarded.get(page));
+  const command = (method, args, work) => {
+    // A single steady navigation can include a retry and WebKit gate cleanup
+    // (90 s). The Chromium probe wraps two such calls in its own 160 s bound.
+    const pairedFrame = method === "waitForEvent" && args[0] === "framenavigated" && args[1]?.timeout === 0;
+    const ms = method === "goto" || method === "reload" || pairedFrame ? 95_000 : 30_000;
+    const { promise, reject } = Promise.withResolvers();
+    pending.add(reject);
+    const result = driverStep(`${name}: ${method}`, Promise.race([work, promise]), ms)
+      .finally(() => pending.delete(reject));
+    // A waiter can reject while its triggering action is still being awaited.
+    void result.catch(() => {});
+    return result;
+  };
+  for (const method of ["goto", "reload", "goBack", "goForward", "evaluate", "evaluateHandle", "$", "$$", "$eval", "$$eval",
+    "waitForFunction", "waitForSelector", "waitForURL", "waitForLoadState", "waitForNavigation", "waitForTimeout",
+    "waitForRequest", "waitForResponse", "waitForEvent", "click", "hover", "fill", "tap", "selectOption", "focus",
+    "inputValue", "textContent", "getAttribute", "setContent", "setInputFiles", "dispatchEvent", "check", "title"]) {
+    const call = page[method]?.bind(page);
+    if (call) page[method] = (...args) => failure ? Promise.reject(failure) : command(method, args, call(...args));
+  }
+
+  // Use the same wrapper for targeted unroute. A timed out reply still fails the
+  // case if its handler normally ignores errors for requests the page abandoned.
+  const handlers = new WeakMap();
+  const install = page.route?.bind(page);
+  const remove = page.unroute?.bind(page);
+  if (install) page.route = (match, handler, ...options) => {
+    if (!handlers.has(handler)) handlers.set(handler, async (route, request) => {
+      const label = typeof match === "string" ? match : "matched route";
+      const bound = (target, method) => {
+        const send = target[method]?.bind(target);
+        if (!send) return;
+        target[method] = (...args) => {
+          const ms = method === "fetch" ? args[0]?.timeout || 5000 : 5000;
+          const what = `${name}: ${method} ${label} timed out after ${ms} ms`;
+          const reply = within(ms, what, send(...args), fail).finally(() => replies.delete(reply));
+          replies.add(reply);
+          return reply;
+        };
+      };
+      for (const method of ["fulfill", "continue", "fallback", "abort", "fetch"]) bound(route, method);
+      try {
+        return await handler(route, request);
+      } catch (error) {
+        // The handler runs outside the awaiting case. Surface the error there.
+        fail(error);
+      }
+    });
+    return driverStep(`${name}: route`, install(match, handlers.get(handler), ...options));
+  };
+  if (remove) page.unroute = (match, handler) => driverStep(`${name}: unroute`, remove(match, handlers.get(handler) ?? handler));
+  return page;
 }
 
 /** The smoke's tracked context opener, before Trusted Types init.
@@ -258,10 +347,12 @@ export async function openOwnedContext(browser, name, { options, closeMs, step }
     });
     throw error;
   }
+  const drains = [];
+  contextDrains.set(context, drains);
   return {
     context,
     init: () => initSmokeContext(browser, context),
-    close: async () => closeContext(context, name, closeMs),
+    close: () => withCleanup(() => cleanUp(...drains), () => closeContext(context, name, closeMs)),
   };
 }
 
@@ -380,13 +471,17 @@ const cleanUp = async (...undo) => {
 };
 
 /** What `watchBusy` saw, once the mark has gone. @param {import("@playwright/test").Page} page */
-const busyEnded = (page) =>
-  page
-    .waitForFunction(() => /** @type {any} */ (window).__busy.then && /** @type {any} */ (window).__busy, undefined, { timeout: 5000 })
-    .then(
-      (handle) => handle.jsonValue(),
-      () => page.evaluate(() => /** @type {any} */ (window).__busy),
-    );
+const busyEnded = async (page) => {
+  // A settled Playwright wait can miss the busy mark. A stuck driver cannot
+  // establish anything about the mark, so don't catch the outer deadline.
+  const handle = await driverStep("busyEnded: wait for busy to end", page.waitForFunction(
+    () => /** @type {any} */ (window).__busy.then && /** @type {any} */ (window).__busy,
+    undefined, { timeout: 5000 },
+  ).catch(() => null), 6000);
+  return handle
+    ? driverStep("busyEnded: read busy handle", handle.jsonValue())
+    : driverStep("busyEnded: read busy fallback", page.evaluate(() => /** @type {any} */ (window).__busy));
+};
 
 /**
  * Requests the browser's pages have sent and not finished, with when each was sent: printed when
@@ -582,7 +677,7 @@ export async function runSmoke(run) {
   engine = "http";
   await httpChecks(base, check);
   for (engine of names) {
-    const browser = steady(await engines[engine].launch({ headless: true }), { gateInitialWebKitLoad: true });
+    const browser = steady(await driverStep(`launch ${engine}`, engines[engine].launch({ headless: true, timeout: 30_000 }), 35_000), { gateInitialWebKitLoad: true });
     await withSmokeBrowser(browser, run);
   }
   if (skipped.length) console.log(`\n${skipped.length} skipped`);

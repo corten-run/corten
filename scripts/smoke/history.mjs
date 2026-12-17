@@ -192,7 +192,7 @@ export async function history(swaps, browser, noSwaps, errors) {
       await typedPage.click('header nav a[href="/news"]');
       await typedPage.waitForFunction(() => document.title === "News | Watchlist");
       await typedPage.goBack();
-      await typedPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
+      await typedPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
       const back = {
         id: await typedPage.inputValue("#alert-form select"),
         above: await typedPage.inputValue("#alert-form input[name=above]"),
@@ -235,7 +235,7 @@ export async function history(swaps, browser, noSwaps, errors) {
       await p.click('header nav a[href="/news"]');
       await p.waitForFunction(() => document.title === "News | Watchlist");
       await p.goBack();
-      await p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
+      await p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
       return { id: await p.inputValue("#alert-form select"), above: await p.inputValue("#alert-form input[name=above]") };
     };
     // A field marked autocomplete="off" is drawn as the server draws it, as the browser does; the
@@ -327,7 +327,7 @@ export async function history(swaps, browser, noSwaps, errors) {
       await scriptPage.click('header nav a[href="/news"]');
       await scriptPage.waitForFunction(() => document.title === "News | Watchlist");
       await scriptPage.goBack();
-      await scriptPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
+      await scriptPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
       const scripted = { id: await scriptPage.inputValue("#alert-form select"), above: await scriptPage.inputValue("#alert-form input[name=above]") };
       check("back to a page puts back what the user chose and not a value a script set", scripted.id === "SOLR" && scripted.above === "", JSON.stringify(scripted));
     });
@@ -342,7 +342,7 @@ export async function history(swaps, browser, noSwaps, errors) {
       await toldPage.click('header nav a[href="/news"]');
       await toldPage.waitForFunction(() => document.title === "News | Watchlist");
       await toldPage.goBack();
-      await toldPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form") && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
+      await toldPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form") && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 });
       const told = await toldPage.inputValue("#alert-form input[name=above]");
       check("back to a page puts back a value a script set and dispatched input and change for", told === "7", told);
     });
@@ -354,12 +354,12 @@ export async function history(swaps, browser, noSwaps, errors) {
       const shadowErrors = [];
       shadowPage.on("pageerror", (e) => shadowErrors.push(e.message));
       await shadowPage.focus("#alert-form input[name=above]");
-      await shadowPage.keyboard.press("ControlOrMeta+a");
+      await driverStep("history: shadowPage: press", shadowPage.keyboard.press("ControlOrMeta+a"), 30_000);
       await shadowPage.keyboard.type("123.45");
       await shadowPage.click('header nav a[href="/news"]');
       const shadowLeft = await shadowPage.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("#alert-form"), null, { timeout: 5000 }).then(() => true, () => false);
       await shadowPage.goBack();
-      await shadowPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
+      await shadowPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
       const shadowAbove = await shadowPage.evaluate(() => /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form input[name=above]"))?.value);
       check("back to a page puts back what was typed in a form with a control named getAttribute", shadowLeft && shadowAbove === "123.45" && !shadowErrors.length, JSON.stringify({ shadowLeft, shadowAbove, shadowErrors }));
     });
@@ -391,7 +391,7 @@ export async function history(swaps, browser, noSwaps, errors) {
       await manyPage.click('header nav a[href="/news"]');
       await manyPage.waitForFunction(() => document.title === "News | Watchlist");
       await manyPage.goBack();
-      await manyPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#many-69"), null, { timeout: 5000 }).catch(() => {});
+      await manyPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#many-69"), null, { timeout: 5000 });
       const many = await manyPage.evaluate(() => {
         const ids = [...document.querySelectorAll('#alert-form [id^="many-"]')].filter((f) => /** @type {HTMLInputElement} */ (f).value !== `typed ${f.id}`).length;
         const named = [...document.querySelectorAll('#alert-form [name="many"]')].filter((f, i) => /** @type {HTMLInputElement} */ (f).value !== (i % 2 ? `typed ${i}` : "")).length;

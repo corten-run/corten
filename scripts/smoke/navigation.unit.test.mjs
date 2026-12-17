@@ -338,3 +338,46 @@ for (const [entry, name, fault] of [
     assert.equal(calls.filter((call) => call === "closed").length, opens - Number(fault === "close context"));
   });
 }
+
+for (const stall of ["fulfill matched route", "navigate to fragment"]) {
+  test("fragment targets: stalled " + stall, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const cleanup = [];
+    const never = new Promise(() => {});
+    let respond;
+    let reads = 0;
+    const page = {
+      async route(_, handler) { respond = handler; },
+      async unroute(_, handler) { assert.equal(handler, respond); cleanup.push("unroute"); },
+      async addInitScript() {},
+      async goto() {},
+      async evaluate() {
+        if (++reads < 3) return true;
+        if (stall === "fulfill matched route") void respond({
+          request: () => ({ headers: () => ({}), method: () => "GET" }),
+          fetch: async () => ({ headers: () => ({}), text: async () => "", status: () => 200 }),
+          fulfill: () => never,
+          async abort() { cleanup.push("abort"); },
+        });
+        return never;
+      },
+    };
+    const result = fragmentTargets({ newContext: async () => ({
+      newPage: async () => page, async close() { cleanup.push("close"); },
+    }) }).catch((error) => error);
+    await nextTurn();
+    t.mock.timers.tick(stall === "fulfill matched route" ? 5000 : 30_000);
+    const outcome = await Promise.race([result, nextTurn("pending")]);
+    assert.match(String(outcome), new RegExp("fragment targets: " + stall + ".*timed out"));
+    assert.deepEqual(cleanup, [...(stall === "fulfill matched route" ? ["abort"] : []), "unroute", "close"]);
+  });
+}
+
+test("the fragment focus gate clears its deadline on arrival", async (t) => {
+  const { fragmentReached } = await import("./navigation.mjs");
+  const start = t.mock.method(globalThis, "setTimeout");
+  const cancel = t.mock.method(globalThis, "clearTimeout");
+  assert.equal(await fragmentReached(Promise.resolve(true)), true);
+  assert.equal(start.mock.callCount(), 1);
+  assert.equal(cancel.mock.calls[0].arguments[0], start.mock.calls[0].result);
+});

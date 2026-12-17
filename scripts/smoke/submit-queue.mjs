@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { check, pollFor, skip } from "./helpers.mjs";
+import { withCleanup, withPage, check, pollFor, skip } from "./helpers.mjs";
 
 /** A waiting press belongs to the page where it was made, not whichever form has its id later. */
 export async function queuedPage(/** @type {import("@playwright/test").Browser} */ browser, report = check) {
@@ -34,7 +34,6 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
   for (const test of cases) {
     const { move, away } = test;
     const name = `a waiting submit stays on its page: ${move}`;
-    const p = await browser.newPage();
     /** @type {string[]} */
     const posts = [];
     /** @type {string[]} */
@@ -43,7 +42,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
     const hold = new Promise((resolve) => (answerFirst = () => resolve(undefined)));
     let releaseVisit = () => {};
     const holdVisit = new Promise((resolve) => (releaseVisit = () => resolve(undefined)));
-    try {
+    await withPage(browser, name, (p) => withCleanup(async () => {
       await p.route(`${origin}/**`, async (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -166,7 +165,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
         const expected = [true, 2, retained, "/dest", test.mixed === "outgoing" ? "/save-dest" : "/save-home", failed ? [409, "document"] : null];
         report(name, JSON.stringify(state) === JSON.stringify(expected) && visits.join(", ") === test.visits &&
           posts.join(", ") === (retained ? `${original}, ${retry}` : original), `state: ${JSON.stringify(state)}; visits: ${visits.join(", ")}; posts: ${posts.join(", ")}`);
-        continue;
+        return;
       }
       if (test.connect) {
         await p.evaluate(() => customElements.define("press-twice", class extends HTMLElement {
@@ -184,7 +183,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
         const presses = await p.evaluate(async () => { await window.releaseRetry(); return window.presses; });
         report(name, before === "POST /save-dest n=B1" && posts.join(", ") === `${before}, POST /save-dest n=B2` && presses === 2 && visits.join(", ") === test.visits,
           `before: ${before}; after retry: ${posts.join(", ")}; visits: ${visits.join(", ")}; presses: ${presses}`);
-        continue;
+        return;
       }
       await Promise.all([p.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/save-home", { timeout: 6000 }), click("#save button")]);
       if (test.layout) {
@@ -250,11 +249,10 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
           posts.join(", ") === (freshPress ? `${expected}, ${destination}` : expected),
         `before: ${before}; after retry: ${replayed}; final: ${posts.join(", ")}; visits: ${visits.join(", ") || "none"}; presses: ${state.presses}; replaced: ${state.replaced}`,
       );
-    } finally {
+    }, async () => {
       answerFirst();
       releaseVisit();
-      await p.close();
-    }
+    }));
   }
 }
 

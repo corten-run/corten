@@ -71,7 +71,7 @@ export function alertsReadFixture(/** @type {string} */ url) {
     const response = await route.fetch({
       url: fixture.href, headers: { ...request.headers(), "accept-encoding": "identity" }, timeout: 6000,
     });
-    await cleanUp(() => closing ? abort() : route.fulfill({ response }), () => response.dispose());
+    await cleanUp(() => closing ? abort() : route.fulfill({ response }), () => driverStep("alertsReadFixture: serve: dispose", response.dispose()));
   };
   const saving = (route) => {
     let aborting = false;
@@ -122,7 +122,7 @@ async function wholeAlertsAnswer(response) {
   const headers = response.headers();
   delete headers["content-encoding"];
   delete headers["content-length"];
-  return { status: response.status(), headers, body: asWhole(await response.text()) };
+  return { status: response.status(), headers, body: asWhole(await driverStep("wholeAlertsAnswer: response: text", response.text())) };
 }
 
 /** @param {string} body */
@@ -159,7 +159,7 @@ export async function wholeAlertsNavigation(page, url) {
         const answer = await wholeAlertsAnswer(response);
         if (closing) await route.abort();
         else await route.fulfill(answer);
-      }, () => response.dispose());
+      }, () => driverStep("wholeAlertsNavigation: serve: dispose", response.dispose()));
     })().catch(async (error) => {
       failures.push(error);
       await route.abort().catch(() => {});
@@ -352,7 +352,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   };
   const saved = () => page.textContent("#alert-status");
   const savedSoon = () =>
-    page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 }).catch(() => {});
+    page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saved.", null, { timeout: 6000 });
 
   {
     // The alerts page asks for its status line and list to be read again (ReadAgain::from in the
@@ -599,7 +599,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const onRequest = (/** @type {import("@playwright/test").Request} */ r) => void (recording && isRead(r) && polls.push(r));
       const onFailed = (/** @type {import("@playwright/test").Request} */ r) => void (r === heldRead && shut && !failedShut && (failedShut = mutating ? "after" : "before"));
       const onFinished = (/** @type {import("@playwright/test").Request} */ r) =>
-        void (expected && isRead(r) && bare(r.url()) === expected && answered.push(r.response().then((res) => res?.status() ?? 0, () => 0)));
+        void (expected && isRead(r) && bare(r.url()) === expected && answered.push(driverStep("pageRefresh: onFinished: response", r.response()).then((res) => res?.status() ?? 0, () => 0)));
       /** Where the case stopped, if it did. */
       let stopped = "";
       let waiting = "";
@@ -744,7 +744,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     const submit = async () => {
       await page.fill("input[name=above]", "150");
       await page.focus(save);
-      await page.keyboard.press("Enter");
+      await driverStep("pageRefresh: submit: press", page.keyboard.press("Enter"), 30_000);
       await page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...");
     };
     await page.goto(`${base}/alerts`);
@@ -752,7 +752,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     // and focus on it.
     const errorsAtRefusal = errors.length;
     await page.fill("input[name=above]", "1.234");
-    const belowFold = await page.locator(save).evaluate((button) => {
+    const belowFold = await driverStep("pageRefresh: belowFold: evaluate", page.locator(save).evaluate((button) => {
       const submit = /** @type {HTMLButtonElement} */ (button);
       const field = document.querySelector("input[name=above]");
       const spacer = document.createElement("div");
@@ -764,7 +764,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const below = !!field && field.getBoundingClientRect().top >= innerHeight;
       submit.click();
       return below;
-    });
+    }), 30_000);
     const refused = await withCleanup(
       async () => {
         const handle = await driverStep("refused patch field: observe the marked field, message, focus and scroll", page.waitForFunction(() => {
@@ -802,7 +802,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       /** @type {HTMLInputElement} */ (Element.prototype.querySelector.call(form, "input[name=above]")).value = "1.235";
       /** @type {HTMLElement} */ (Element.prototype.querySelector.call(form, "button")).focus();
     }, shadowing);
-    await page.keyboard.press("Enter");
+    await driverStep("pageRefresh: page: press", page.keyboard.press("Enter"), 30_000);
     const shadowRefused = await page
       .waitForFunction(
         () => {
@@ -838,7 +838,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const shown = await listed();
       check("a saved alert is listed once it lands", shown.filter((s) => s === "ACME above $150.00").length === 1, shown.join(", "));
       await page.click("#alert-list li:last-child button");
-      await page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...", null, { timeout: 5000 }).catch(() => {});
+      await page.waitForFunction(() => document.getElementById("alert-status")?.textContent === "Saving...", null, { timeout: 5000 });
       await savedSoon();
       const left = await listed();
       check("a removed alert leaves the list once the removal lands", left.length === shown.length - 1 && (await saved()) === "Saved.", `${shown.length} -> ${left.length}`);
@@ -880,7 +880,8 @@ export async function failedAlertsRead(page, errors, again, submit, saved) {
     route.request().headers()["corten"] === "action"
       ? deliverFixture(`${name}: fulfill the 502`, route, { status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" })
       : driverStep(`${name}: fall back for other requests`, route.fallback()));
-  await reportChecksAfter((record) => withCleanup(async () => {
+  let logged = [];
+  const observed = await withCleanup(async () => {
     await fixture.install();
     await page.goto(`${base}/alerts`);
     const readsBefore = again.length;
@@ -888,18 +889,20 @@ export async function failedAlertsRead(page, errors, again, submit, saved) {
     for (let i = 0; i < 40 && again.length === readsBefore; i++) await page.waitForTimeout(100);
     const failedAt = again.length;
     await page.waitForTimeout(2200);
-    // The browser itself reports the 502 as a failed resource; Corten adds nothing.
-    const logged = errors.slice(errorsBefore).filter((e) => !e.includes("502"));
-    record(
-      "a read the server fails stops the reads, without a console error",
-      failedAt === readsBefore + 1 && again.length === failedAt && (await saved()) === "Saving..." && logged.length === 0,
-      `${failedAt - readsBefore} then ${again.length - failedAt} reads, ${logged.join(" | ")}`,
-    );
+    const first = failedAt - readsBefore;
+    const later = again.length - failedAt;
+    return { first, later, text: first === 1 && later === 0 ? await saved() : null };
   }, async () => {
     try {
       await fixture.remove();
     } finally {
-      errors.splice(errorsBefore);
+      // Include errors delivered during removal, except the browser's own failed resource.
+      logged = errors.splice(errorsBefore).filter((e) => !e.includes("502"));
     }
-  }));
+  });
+  check(
+    "a read the server fails stops the reads, without a console error",
+    observed.first === 1 && observed.later === 0 && observed.text === "Saving..." && logged.length === 0,
+    `${observed.first} then ${observed.later} reads, ${logged.join(" | ")}`,
+  );
 }

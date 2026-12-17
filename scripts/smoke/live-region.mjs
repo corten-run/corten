@@ -1,9 +1,11 @@
+import { driverStep } from "./helpers.mjs";
+
 /** Check that a patch replaces a plain-text message inside its already exposed live region.
  * @param {import("@playwright/test").Page} page
  * @param {string} id
  */
 export async function liveRegion(page, id) {
-  const before = await page.evaluateHandle((id) => {
+  const before = await driverStep("liveRegion: before: evaluateHandle", page.evaluateHandle((id) => {
     const message = document.getElementById(id);
     if (!message) throw new Error(`Missing live message: ${id}`);
     const region = message.parentElement;
@@ -83,18 +85,18 @@ export async function liveRegion(page, id) {
       }
     };
     return { text, after };
-  }, id);
+  }, id), 30_000);
 
   /** @param {number} [timeout] For a spontaneous update, wait for a replacement with different text. */
   async function after(timeout) {
     try {
-      return await before.evaluate(({ after }, timeout) => after(timeout), timeout);
+      return await driverStep("after: before: evaluate", before.evaluate(({ after }, timeout) => after(timeout), timeout), 30_000);
     } finally {
-      await before.dispose();
+      await driverStep("after: before: dispose", before.dispose());
     }
   }
   return {
-    text: await before.evaluate(({ text }) => text),
+    text: await driverStep("liveRegion: before: evaluate", before.evaluate(({ text }) => text), 30_000),
     stayed: async () => (await after()) !== null,
     /** @param {number} timeout */
     changed: (timeout) => after(timeout),

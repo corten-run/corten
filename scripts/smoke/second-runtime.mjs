@@ -1,4 +1,4 @@
-import { base, check } from "./helpers.mjs";
+import { driverStep, withPage, base, check } from "./helpers.mjs";
 
 /** A served module's text with its imports of the runtime pointed at another URL of it, `?second`. @param {string} text */
 const throughSecond = (text) => text.replace(/(\/corten\/[^/"'`]+\/corten\.js)(["'`])/g, "$1?second$2");
@@ -16,7 +16,7 @@ async function routeThroughSecond(page, file) {
     (url) => url.pathname.endsWith(`/scripts/${file}`),
     async (route) => {
       const response = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-      const text = await response.text();
+      const text = await driverStep("routeThroughSecond: text: text", response.text());
       const body = throughSecond(text);
       seen.routed += 1;
       if (body !== text) seen.changed += 1;
@@ -40,22 +40,21 @@ async function routeThroughSecond(page, file) {
 export async function secondRuntime(browser, live) {
   // Loaded after the page: a link and a data-patch submit are each sent once, by the first.
   {
-    const twice = await browser.newPage();
     /** @type {string[]} */
     const errors = [];
     /** @type {string[]} */
     const warned = [];
-    // The runtime's own errors (a second policy of its name, a second element definition), not the network's.
-    twice.on("console", (m) => {
-      if (m.type() === "error" && /corten|polic/i.test(m.text())) errors.push(m.text().slice(0, 200));
-      if (m.type() === "warning" && m.text().startsWith("corten: another runtime")) warned.push(m.text());
-    });
-    twice.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
     let reads = 0;
     let submits = 0;
     let second = { error: "not run", slot: "", exported: "" };
     let arrived = "";
-    try {
+    await withPage(browser, "duplicate runtime", async (twice) => {
+      // The runtime's own errors (a second policy of its name, a second element definition), not the network's.
+      twice.on("console", (m) => {
+        if (m.type() === "error" && /corten|polic/i.test(m.text())) errors.push(m.text().slice(0, 200));
+        if (m.type() === "warning" && m.text().startsWith("corten: another runtime")) warned.push(m.text());
+      });
+      twice.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
       await twice.goto(base);
       second = await twice.evaluate(async () => {
         const runtime = /** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src;
@@ -90,7 +89,7 @@ export async function secondRuntime(browser, live) {
       });
       const answered = twice.waitForResponse((r) => new URL(r.url()).pathname === "/" && r.request().headers()["corten"] === "action", { timeout: 5000 }).catch(() => null);
       await twice.click("#read-twice button");
-      await answered;
+      if (!await answered) throw new Error("second runtime: no action response within 5 s");
       await twice.waitForTimeout(500);
       await twice.evaluate(() => {
         const link = document.createElement("a");
@@ -100,13 +99,11 @@ export async function secondRuntime(browser, live) {
         /** @type {HTMLElement} */ (document.querySelector("main")).prepend(link);
       });
       await twice.click("#to-alerts-twice");
-      await twice.waitForURL(`${base}/alerts`, { timeout: 5000 }).catch(() => {});
+      await twice.waitForURL(`${base}/alerts`, { timeout: 5000 });
       // Time for a second runtime's fetch of the same link to be sent, were there one.
       await twice.waitForTimeout(500);
       arrived = new URL(twice.url()).pathname;
-    } finally {
-      await twice.close();
-    }
+    });
     check(
       "a second runtime on the page adds no listener: it loads with one warning, a data-patch submit and a link are each sent once",
       second.error === "" && second.slot !== "" && second.slot === second.exported && submits === 1 && reads === 1 && arrived === "/alerts" && errors.length === 0 && warned.length === 1,
@@ -117,17 +114,14 @@ export async function secondRuntime(browser, live) {
   // A component script that imports the second runtime: its handler's keep() and subscribe() reach
   // the first, which runs the handler, so its feed goes live.
   {
-    const handed = await browser.newPage();
     let seen = { routed: 0, changed: 0, warned: 0 };
     let status = null;
-    try {
+    await withPage(browser, "second runtime feed", async (handed) => {
       seen = await routeThroughSecond(handed, "live_prices.js");
       await handed.goto(base);
-      await handed.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 }).catch(() => {});
+      await handed.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 });
       status = await handed.getAttribute(live, "data-status");
-    } finally {
-      await handed.close();
-    }
+    });
     check(
       "a handler whose script imports a second runtime keeps its state and subscribes through the first",
       seen.changed > 0 && seen.changed === seen.routed && seen.warned === 1 && status === "live",
@@ -137,9 +131,8 @@ export async function secondRuntime(browser, live) {
 
   // patchRoots() through the second runtime opts the first in, and its lookup sees the first's patch.
   {
-    const scoped = await browser.newPage();
     let roots = { replaced: "not run", routed: 0, changed: 0, warned: 0 };
-    try {
+    await withPage(browser, "second runtime patch", async (scoped) => {
       const seen = await routeThroughSecond(scoped, "scoped_page.js");
       await scoped.goto(`${base}/smoke/scoped`);
       await scoped.waitForFunction(() => document.querySelector("output")?.value === "CSS1Compat", undefined, { timeout: 15_000 });
@@ -155,9 +148,7 @@ export async function secondRuntime(browser, live) {
         return out.dataset.patchRoot ?? "unset";
       });
       roots = { replaced, ...seen };
-    } finally {
-      await scoped.close();
-    }
+    });
     check(
       "patchRoots() through a second runtime sees the first runtime's patch",
       roots.changed > 0 && roots.changed === roots.routed && roots.warned === 1 && roots.replaced === "second-patch-root",
@@ -168,13 +159,12 @@ export async function secondRuntime(browser, live) {
   // A first runtime from before the slot (none set, its <corten-live> defined): the second does
   // nothing, a link is still fetched once, and its calls ask for a reload.
   {
-    const old = await browser.newPage();
     /** @type {string[]} */
     const errors = [];
-    old.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
     let reads = 0;
     let said = { keep: "", ready: "" };
-    try {
+    await withPage(browser, "older runtime", async (old) => {
+      old.on("pageerror", (error) => errors.push(String(error).slice(0, 200)));
       await old.goto(base);
       said = await old.evaluate(async () => {
         const runtime = /** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src;
@@ -202,11 +192,9 @@ export async function secondRuntime(browser, live) {
         /** @type {HTMLElement} */ (document.querySelector("main")).prepend(link);
       });
       await old.click("#to-alerts-older");
-      await old.waitForURL(`${base}/alerts`, { timeout: 5000 }).catch(() => {});
+      await old.waitForURL(`${base}/alerts`, { timeout: 5000 });
       await old.waitForTimeout(500);
-    } finally {
-      await old.close();
-    }
+    });
     const reload = (/** @type {string} */ text) => text.includes("reload the page");
     check(
       "beside a runtime from before the slot, a second does nothing and its calls ask for a reload",

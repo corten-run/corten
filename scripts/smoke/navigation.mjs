@@ -1,4 +1,4 @@
-import { base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor, deliverFixture, driverStep, reportChecksAfter, watchRoute, cleanUp, withCleanup, withContext, openPage, withPage } from "./helpers.mjs";
+import { within, base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor, deliverFixture, driverStep, reportChecksAfter, watchRoute, cleanUp, withCleanup, withContext, openPage, withPage } from "./helpers.mjs";
 
 export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSwapped }, openFeeds, holdWatch, abandoned, openStreams, swaps) {
   const current = () => page.$$eval("a[data-nav][aria-current=page]", (links) => links.map((l) => l.getAttribute("href")).join());
@@ -159,7 +159,7 @@ export async function redirects(browser, bug, page, live, sectors, swaps, styleL
 
   await page.goBack();
   await page.waitForFunction(() => document.title === "Stocks | Watchlist");
-  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 });
   check("back navigation restores the watchlist and on:connect resubscribes", (await page.getAttribute(live, "data-status")) === "live");
   check("back out of the news empties the sector links", (await sectors()) === 0);
   if (swaps) {
@@ -169,7 +169,7 @@ export async function redirects(browser, bug, page, live, sectors, swaps, styleL
     check("coming back into the section does not link its stylesheet twice", (await styleLinks()) === 1 && (await noteBorder()) === "4px");
     await page.goBack();
     await page.waitForFunction(() => document.title === "Stocks | Watchlist");
-    await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
+    await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 });
   } else {
     for (const name of ["a section's stylesheet stays when the page leaves the section", "coming back into the section does not link its stylesheet twice"]) skip(name, noSwaps);
   }
@@ -221,8 +221,7 @@ export async function redirects(browser, bug, page, live, sectors, swaps, styleL
           /** @type {HTMLButtonElement} */ (document.querySelector("#briefing button")).click();
         });
         await writePage
-          .waitForFunction(() => document.querySelector("#briefing [role=status]")?.textContent === "You're on the list for the morning briefing." && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 })
-          .catch(() => {});
+          .waitForFunction(() => document.querySelector("#briefing [role=status]")?.textContent === "You're on the list for the morning briefing." && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 });
         const redrawn = await writePage.evaluate(() => (/** @type {any} */ (window)).__noLoad === 1 && !document.querySelector("#sector-nav")?.hasAttribute("data-first"));
         const writeKept = await retainedSectorLinks(writePage);
         record("a part a write's page drew anew is left in place by the next link that draws it the same", marked && redrawn && writeKept, `marked ${marked} redrawn ${redrawn} kept ${writeKept}`);
@@ -323,7 +322,7 @@ export async function guardedNavigation(page, browser, bug) {
       ]);
     }
     await page.click("#to-account");
-    await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 });
   } finally {
     page.off("request", countAccount);
   }
@@ -362,7 +361,7 @@ export async function guardedNavigation(page, browser, bug) {
         await placed.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-briefing" href="/to-briefing">Briefing</a>')));
         const placedBefore = await placed.evaluate(entriesWhileRecordingAddresses);
         await placed.click("#to-briefing");
-        await placed.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
+        await placed.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("[aria-busy]"), null, { timeout: 5000 });
         const [placedAddresses, placedEntries, hash, busy] = await placed.evaluate(() => [
           /** @type {any} */ (window).__addresses ?? [],
           /** @type {any} */ (window).navigation.entries().length,
@@ -391,7 +390,7 @@ export async function shellChanges(prices, page, formatLoaded, signsIn, swaps, n
   // The watchlist's live prices take the money format: reached from the news page, it loads the
   // module before its markup joins, and the script writes prices with it.
   const firstPrices = await prices();
-  await page.waitForFunction((first) => JSON.stringify(Array.from(document.querySelectorAll('[data-ref="price"]'), (c) => c.textContent)) !== first, JSON.stringify(firstPrices), { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction((first) => JSON.stringify(Array.from(document.querySelectorAll('[data-ref="price"]'), (c) => c.textContent)) !== first, JSON.stringify(firstPrices), { timeout: 5000 });
   const written = await prices();
   check(
     "a page reached from one without formats loads the module and its script writes with it",
@@ -403,11 +402,11 @@ export async function shellChanges(prices, page, formatLoaded, signsIn, swaps, n
   if (signsIn) {
     await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 2));
     await page.click("header form[data-patch] button");
-    await page.waitForFunction(() => document.querySelector("#viewer-badge")?.textContent?.trim() === "Ada", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#viewer-badge")?.textContent?.trim() === "Ada", null, { timeout: 5000 });
     check("signing in shows the viewer in the shell", ((await page.textContent("#viewer-badge")) ?? "").trim() === "Ada");
     check("a new shell context loads the whole document", await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined));
     await page.click('header a[href="/account"]');
-    await page.waitForFunction(() => document.title === "Account | Watchlist", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.title === "Account | Watchlist", null, { timeout: 5000 });
     check("a guarded page opens for someone signed in", ((await page.textContent("main")) ?? "").includes("Signed in as Ada."));
   } else {
     skip("signing in shows the viewer in the shell", "the browser does not send Secure cookies over http");
@@ -446,7 +445,7 @@ export async function shellChanges(prices, page, formatLoaded, signsIn, swaps, n
         /** @type {HTMLButtonElement} */ (document.querySelector("#briefing button")).click();
       });
       const came = await page_.then(() => true, () => false);
-      await page.waitForFunction(() => location.hash === "#briefing" && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
+      await page.waitForFunction(() => location.hash === "#briefing" && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 });
       await page.waitForTimeout(200);
       return {
         came,
@@ -605,7 +604,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             const headers = res.headers();
             delete headers["content-encoding"];
             delete headers["content-length"];
-            await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace(">Watchlist</span>", ">Watchlist, row</span>") });
+            await route.fulfill({ status: res.status(), headers, body: (await driverStep("currentLinks: res: text", res.text())).replace(">Watchlist</span>", ">Watchlist, row</span>") });
           },
         );
         const before = await redrawPage.evaluate(() => {
@@ -656,7 +655,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             // (through Element's own: the form's controls shadow setAttribute and removeAttribute).
             const drawn = drawnTimes++;
             const form = `<form id="smoke-layout-form" role="status" data-drawn="${drawn}"${drawn ? "" : " data-first"}>${controls}<span>Drawn ${drawn}</span></form>`;
-            await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace(/(<header\b[^>]*>)/, `$1${form}`) });
+            await route.fulfill({ status: res.status(), headers, body: (await driverStep("currentLinks: res: text", res.text())).replace(/(<header\b[^>]*>)/, `$1${form}`) });
           },
         );
         await layoutPage.goto(`${base}/news#briefing`);
@@ -704,7 +703,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             delete headers["content-encoding"];
             delete headers["content-length"];
             const n = liveDrawn++;
-            let body = (await res.text()).replace(/(<header\b[^>]*>)/, `$1<p id="live-region" role="status">${regionOf(n)}</p>`);
+            let body = (await driverStep("currentLinks: body: text", res.text())).replace(/(<header\b[^>]*>)/, `$1<p id="live-region" role="status">${regionOf(n)}</p>`);
             if (n >= 2) body = body.replace("</title>", '</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript>');
             await route.fulfill({ status: res.status(), headers, body });
           },
@@ -728,7 +727,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
         // A second write, whose page asks to be read again with the region calm; its read again keeps
         // <main> and draws the part waiting in the region.
         await thankLive();
-        await livePage.waitForFunction(() => document.getElementById("live-region")?.textContent === "Calm", null, { timeout: 5000 }).catch(() => {});
+        await livePage.waitForFunction(() => document.getElementById("live-region")?.textContent === "Calm", null, { timeout: 5000 });
         const marked = await livePage.evaluate(() => {
           const first = document.querySelector("main")?.firstElementChild;
           if (first) (/** @type {any} */ (first)).__same = 1;
@@ -799,7 +798,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
               `<p id="slow-region" role="status">Waiting ${n}${tagOf(n ? "region-new" : "region-old")}</p>`;
             // The page draws parts in its layout, so its head preloads the part module, marked, as the
             // server writes it for such a page.
-            const body = (await res.text())
+            const body = (await driverStep("currentLinks: body: text", res.text()))
               .replace(/(<header\b[^>]*>)/, `$1${box}`)
               .replace(/(<script type="module" src="([^"]*\/)corten\.js"><\/script>)/, '$1<link rel="modulepreload" href="$2part.js" data-corten-part>');
             await route.fulfill({ status: res.status(), headers, body });
@@ -821,17 +820,17 @@ export async function currentLinks(browser, swaps, noSwaps) {
           return patch(name === "kept-held" ? '<span id="kept-held">Held answer</span>' : '<p id="slow-region" role="status">Old answer</p>');
         });
         await keptPage.goto(`${base}/news#briefing`);
-        await keptPage.waitForSelector("#kept-failed[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-        await keptPage.waitForSelector("#turn-failed[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-        await keptPage.waitForSelector("#kept-refail[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+        await keptPage.waitForSelector("#kept-failed[data-corten-read-failed]", { state: "attached", timeout: 5000 });
+        await keptPage.waitForSelector("#turn-failed[data-corten-read-failed]", { state: "attached", timeout: 5000 });
+        await keptPage.waitForSelector("#kept-refail[data-corten-read-failed]", { state: "attached", timeout: 5000 });
         const heldFirst = () => keptReads["region-old"] === 0 || keptReads["kept-held"] === 0 || keptReads["turn-held"] === 0 || keptReads["moved-one"] === 0;
         for (let waited = 0; heldFirst() && waited < 5000; waited += 100) await keptPage.waitForTimeout(100);
         await keptPage.evaluate(() => {
           /** @type {HTMLInputElement} */ (document.querySelector("#briefing [name=email]")).value = "ada@example.com";
           /** @type {HTMLButtonElement} */ (document.querySelector("#briefing button")).click();
         });
-        await keptPage.waitForFunction(() => document.getElementById("slow-region")?.textContent === "New answer", null, { timeout: 5000 }).catch(() => {});
-        await keptPage.waitForFunction(() => document.getElementById("kept-moved")?.textContent === "Moved two answer", null, { timeout: 5000 }).catch(() => {});
+        await keptPage.waitForFunction(() => document.getElementById("slow-region")?.textContent === "New answer", null, { timeout: 5000 });
+        await keptPage.waitForFunction(() => document.getElementById("kept-moved")?.textContent === "Moved two answer", null, { timeout: 5000 });
         const turned = await keptPage.evaluate(() => document.querySelector("#kept-box p")?.textContent ?? "");
         // The parts whose attributes the write's page changed, before the held reads are let through.
         await keptPage.waitForTimeout(300);
@@ -914,7 +913,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             // Marked current as the server marks a req.nav link.
             const row = `<nav id="tab-row"><a href="/news" data-nav aria-current="page">News</a>${Array.from({ length: 8 }, (_, i) => `<a href="/tab-${i}" data-nav>Tab ${i}</a>`).join("")}</nav>`;
             // A full page has <main>; the runtime's navigation answer is what goes in it, its head tags first.
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${row}`) : body.replace("<div", `${row}<div`) });
           },
         );
@@ -967,7 +966,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             const headers = res.headers();
             delete headers["content-encoding"];
             delete headers["content-length"];
-            await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace(/(<form\b[^>]*data-keep-place[^>]*>)/, `$1${controls}`) });
+            await route.fulfill({ status: res.status(), headers, body: (await driverStep("currentLinks: res: text", res.text())).replace(/(<form\b[^>]*data-keep-place[^>]*>)/, `$1${controls}`) });
           },
         );
         await keptPage.goto(`${base}/news`);
@@ -988,7 +987,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
         });
         await settled();
         const before = await formTop();
-        await keptPage.keyboard.press("Space");
+        await driverStep("currentLinks: keptPage: press", keptPage.keyboard.press("Space"), 30_000);
         const swapped = await keptPage
           .waitForFunction(() => location.search === "?mine=on" && document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 })
           .then(() => true, () => false);
@@ -1030,7 +1029,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             const applied = new URL(route.request().url()).searchParams.has("mine");
             const copy = `<input type="${kind}" ${excluded === "disabled" ? "disabled" : ""} name="mine" value="on">`;
             const duplicate = applied && !inside ? `<form ${excluded === "disabled" ? "" : excluded}>${copy}<button>Export</button></form>` : "";
-            const body = (await res.text())
+            const body = (await driverStep("currentLinks: body: text", res.text()))
               .replace(/(<input\b[^>]*name="mine")/, '$1 value="on"')
               .replace(/(<form\b[^>]*data-keep-place[^>]*>)/, (_, form) => `${duplicate}${anchored ? form.replace("<form", '<form id="smoke-filter"') : form}${applied && inside ? copy : ""}`);
             await route.fulfill({ status: res.status(), headers, body });
@@ -1109,7 +1108,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
                   : becoming
                     ? '<form id="smoke-export"><input name="q" value="abcdef"></form>'
                     : "";
-            const body = (await res.text())
+            const body = (await driverStep("currentLinks: body: text", res.text()))
               .replace(/(<form\b[^>]*data-keep-place[^>]*>)/, (_, form) => `${other}${losing && applied ? form : form.replace("<form", '<form id="smoke-filter"')}${preceding}${moved ? "" : target}`)
               .replace(/(<form id="smoke-filter"[\s\S]*?<\/form>)/, (_, form) => `${form}${later}`);
             await route.fulfill({ status: res.status(), headers, body });
@@ -1159,7 +1158,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
           mine.open = true;
           /** @type {HTMLInputElement} */ (document.querySelector("main input[name=mine]")).focus();
         });
-        await groupPage.keyboard.press("Space");
+        await driverStep("currentLinks: groupPage: press", groupPage.keyboard.press("Space"), 30_000);
         const swapped = await groupPage
           .waitForFunction(() => location.search === "?sector=energy&mine=on" && document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 })
           .then(() => true, () => false);
@@ -1184,7 +1183,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             delete headers["content-encoding"];
             delete headers["content-length"];
             const chart = `<svg id="smoke-chart" width="40" height="40"><a id="smoke-point" href="#smoke-chart" tabindex="0"><circle cx="20" cy="20" r="10"></circle></a></svg>`;
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${chart}`) : body.replace("<div", `${chart}<div`) });
           },
         );
@@ -1226,7 +1225,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             // Marked current as the server marks a req.nav link.
             const row = `<nav id="tab-row"><a href="/news" data-nav aria-current="page">News</a>${Array.from({ length: 8 }, (_, i) => `<a href="/tab-${i}" data-nav>Tab ${i}</a>`).join("")}</nav>`;
             // A full page has <main>; the runtime's navigation answer is what goes in it, its head tags first.
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${row}`) : body.replace("<div", `${row}<div`) });
           },
         );
@@ -1278,7 +1277,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             delete headers["content-encoding"];
             delete headers["content-length"];
             const row = `<nav id="start-row">${Array.from({ length: 8 }, (_, i) => `<a href="/tab-${i}" data-nav>Tab ${i}</a>`).join("")}<a href="/news" data-nav aria-current="page">News</a></nav>`;
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${row}`) : body.replace("<div", `${row}<div`) });
           },
         );
@@ -1320,7 +1319,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             delete headers["content-encoding"];
             delete headers["content-length"];
             const row = `<nav id="new-row">${Array.from({ length: 8 }, (_, i) => `<a href="/tab-${i}" data-nav>Tab ${i}</a>`).join("")}<a href="/news" data-nav aria-current="page">News</a></nav>`;
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${row}`) : body.replace("<div", `${row}<div`) });
           },
         );
@@ -1375,7 +1374,7 @@ export async function currentLinks(browser, swaps, noSwaps) {
             const box = (/** @type {string} */ id) => `<div id="${id}" class="nbx"><nav>${tabs}${news}</nav><div class="tall"></div></div>`;
             const inner = mine ? `<nav id="inner">${tabs}${news}</nav>` : "";
             const boxes = `${box("both")}${box("both2")}<div id="wrap"><div class="wide"></div>${inner}</div>`;
-            const body = await res.text();
+            const body = await driverStep("currentLinks: body: text", res.text());
             await route.fulfill({ status: res.status(), headers, body: /<main\b/.test(body) ? body.replace(/(<main\b[^>]*>)/, `$1${boxes}`) : body.replace("<div", `${boxes}<div`) });
           },
         );
@@ -1418,6 +1417,11 @@ export async function currentLinks(browser, swaps, noSwaps) {
       }, rowViewport);
     } else for (const name of bothNames) skip(name, noSwaps);
   }
+}
+
+/** @param {Promise<boolean>} reached */
+export function fragmentReached(reached) {
+  return within(5000, "fragment focus: wait for held route", reached).catch(() => false);
 }
 
 export async function fragmentTargets(browser) {
@@ -1472,9 +1476,9 @@ export async function fragmentTargets(browser) {
       async (route) => {
         // A page, whole or a navigation's; not a form's or a part's answer on the same path.
         const asked = route.request().headers().corten;
-        if (route.request().method() !== "GET" || (asked && asked !== "nav")) return route.fallback();
+        if (route.request().method() !== "GET" || (asked && asked !== "nav")) return driverStep(`${name}: pass other requests through`, route.fallback());
         // Fetched uncompressed: Playwright does not decode zstd, which Firefox asks for.
-        const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+        const res = await driverStep(`${name}: fetch fragment`, route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } }));
         const headers = res.headers();
         delete headers["content-encoding"];
         delete headers["content-length"];
@@ -1482,14 +1486,14 @@ export async function fragmentTargets(browser) {
         // answer, which ends with what <main> holds and has no <main> tag. The id after <main> is in
         // the whole page only.
         const anchors = `<p><a name="smoke-named">Named</a></p><p id="smoke-caf\u00e9">Decoded</p><p id="caf\u00e9%xx">Malformed</p><p id="bad\ufffd">Not UTF-8</p>${spellings}${focusing}`;
-        const text = await res.text();
+        const text = await driverStep(`${name}: read fragment`, res.text());
         const body = text.includes("</main>") ? text.replace("</main>", `${anchors}</main><p id="smoke-outside">Outside</p>${apart}<button id="smoke-outside-button">Outside</button>`) : text + anchors;
         if (asked && new URL(route.request().url()).searchParams.has("hold")) {
           const { reach, released } = held;
           reach();
           await released;
         }
-        await route.fulfill({ status: res.status(), headers, body }).catch(() => {});
+        await driverStep(`${name}: fulfill fragment`, route.fulfill({ status: res.status(), headers, body }).catch(() => {}));
       },
     );
     return withCleanup(async () => {
@@ -1559,7 +1563,13 @@ export async function fragmentTargets(browser) {
           return { ...w.__at(place, other), error };
         };
       }));
-      return run(page, held);
+      // Bound each command, not the whole callback: a failed reply must not let
+      // a later command start on a page that cleanup is closing.
+      return run({
+        goto: (url) => driverStep(`${name}: load fragment page`, fixture.during(page.goto(url)), 30_000),
+        evaluate: (fn, arg) => driverStep(`${name}: navigate to fragment or read its state`, fixture.during(page.evaluate(fn, arg)), 30_000),
+        keyboard: page.keyboard,
+      }, held);
     }, () => {
       held.release();
       return fixture.remove();
@@ -1861,7 +1871,7 @@ export async function fragmentTargets(browser) {
       },
       /** @type {const} */ ([fragment, client]),
     );
-    await page.keyboard.press("Tab");
+    await driverStep("fragmentTargets: tabbed: press", page.keyboard.press("Tab"), 30_000);
     const tab = await page.evaluate(() => /** @type {any} */ (window).__focus());
     return { ...was, tab };
   });
@@ -1890,7 +1900,7 @@ export async function fragmentTargets(browser) {
     );
     // Observe a rejection even if reading focus fails before the gate opens.
     void going.catch(() => {});
-    const asked = await Promise.race([held.reached, new Promise((late) => setTimeout(() => late(false), 5000))]);
+    const asked = await fragmentReached(held.reached);
     const during = await page.evaluate(() => {
       /** @type {HTMLElement} */ (document.querySelectorAll("header a[href]")[1]).focus();
       return /** @type {any} */ (window).__focus();
@@ -1950,9 +1960,9 @@ export async function earlyNavigation(browser) {
         });
       }));
       await early.goto(base, { waitUntil: "commit" });
-      await early.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 }).catch(() => {});
+      await early.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 });
       release(undefined);
-      await early.waitForFunction(() => /** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType("navigation")[0])?.loadEventEnd > 0, null, { timeout: 5000 }).catch(() => {});
+      await early.waitForFunction(() => /** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType("navigation")[0])?.loadEventEnd > 0, null, { timeout: 5000 });
       const loaded = await early.evaluate(() => {
         const entry = /** @type {PerformanceNavigationTiming} */ (performance.getEntriesByType("navigation")[0]);
         return { path: new URL(entry.name).pathname, load: entry.loadEventEnd > 0, title: document.title };

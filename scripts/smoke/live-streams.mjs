@@ -1,10 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { engine, check } from "./helpers.mjs";
+import { driverStep, withPage, engine, check } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function liveRegionControls(browser, report = check) {
-  const page = await browser.newPage();
-  try {
+  await withPage(browser, "live region controls", async (page) => {
     for (const [name, ancestor, region, afterRole, expected, afterText = "After"] of [
       ["an already rendered status accepts a replacement message", "", 'role="status"', "status", true],
       ["a role added with the message does not count as a live region", "", "", "status", false],
@@ -19,7 +18,7 @@ export async function liveRegionControls(browser, report = check) {
     ]) {
       await page.setContent(`<div ${ancestor}><div ${region}><p id="message">Before</p></div></div>`);
       const { text, stayed } = await liveRegion(page, "message");
-      await page.locator("#message").evaluate((message, { afterRole, afterText }) => {
+      await driverStep("liveRegionControls: page: evaluate", page.locator("#message").evaluate((message, { afterRole, afterText }) => {
         const region = message.parentElement;
         for (const element of [region, region.parentElement]) {
           for (const attribute of ["hidden", "aria-hidden", "inert"]) element.removeAttribute(attribute);
@@ -28,16 +27,16 @@ export async function liveRegionControls(browser, report = check) {
         const replacement = message.cloneNode();
         replacement.textContent = afterText;
         message.replaceWith(replacement);
-      }, { afterRole, afterText });
+      }, { afterRole, afterText }), 30_000);
       report(name, (await stayed()) === expected && text === "Before");
     }
 
     for (const inside of [false, true]) {
       const status = '<div role="status"><p id="message">Before</p></div>';
       await page.setContent(inside ? `<dialog>${status}</dialog>` : `${status}<dialog></dialog>`);
-      await page.locator("dialog").evaluate((dialog) => dialog.showModal());
+      await driverStep("liveRegionControls: page: evaluate", page.locator("dialog").evaluate((dialog) => dialog.showModal()), 30_000);
       const { stayed } = await liveRegion(page, "message");
-      if (!inside) await page.locator("dialog").evaluate((dialog) => dialog.close());
+      if (!inside) await driverStep("liveRegionControls: page: evaluate", page.locator("dialog").evaluate((dialog) => dialog.close()), 30_000);
       await replaceMessage(page, "message", "After");
       report(inside ? "a live region inside the modal is exposed" : "a live region behind the modal is not exposed",
         (await stayed()) === inside);
@@ -49,14 +48,14 @@ export async function liveRegionControls(browser, report = check) {
     ]) {
       await page.setContent(markup.replace("STATUS", '<div role="status"><p id="message">Before</p></div>'));
       const { stayed } = await liveRegion(page, "message");
-      await page.locator("#message").evaluate((message) => {
+      await driverStep("liveRegionControls: page: evaluate", page.locator("#message").evaluate((message) => {
         const details = document.querySelector("details");
         if (details) details.open = true;
         else document.querySelector("[style]").removeAttribute("style");
         const replacement = message.cloneNode();
         replacement.textContent = "After";
         message.replaceWith(replacement);
-      });
+      }), 30_000);
       report(name, !(await stayed()));
     }
 
@@ -67,7 +66,7 @@ export async function liveRegionControls(browser, report = check) {
     ]) {
       await page.setContent(markup.replace("STATUS", '<div role="status"><p id="message">Before</p></div>'));
       const { stayed } = await liveRegion(page, "message");
-      await page.locator("#message").evaluate((message, revealFirst) => {
+      await driverStep("liveRegionControls: page: evaluate", page.locator("#message").evaluate((message, revealFirst) => {
         const dialog = document.querySelector("dialog");
         const details = document.querySelector("details");
         if (dialog) dialog.showModal();
@@ -78,7 +77,7 @@ export async function liveRegionControls(browser, report = check) {
         message.replaceWith(replacement);
         if (!revealFirst) dialog?.close();
         if (details) details.open = true;
-      }, expected);
+      }, expected), 30_000);
       report(name, (await stayed()) === expected);
     }
 
@@ -146,12 +145,12 @@ export async function liveRegionControls(browser, report = check) {
     page.locator = (selector, options) => {
       const locator = locate(selector, options);
       locator.evaluateHandle = async (capture, arg) => {
-        const stale = await locator.elementHandle();
+        const stale = await driverStep("liveRegionControls: stale: elementHandle", locator.elementHandle(), 30_000);
         try {
           await duringCapture();
-          return await stale.evaluateHandle(capture, arg);
+          return await driverStep("liveRegionControls: stale: evaluateHandle", stale.evaluateHandle(capture, arg), 30_000);
         } finally {
-          await stale.dispose();
+          await driverStep("liveRegionControls: stale: dispose", stale.dispose());
         }
       };
       return locator;
@@ -208,9 +207,7 @@ export async function liveRegionControls(browser, report = check) {
       report(removeFirst ? "data-remove before a message patch leaves it exposed" : "data-remove after a message patch does not retroactively expose it",
         applied && observed === removeFirst);
     }
-  } finally {
-    await page.close();
-  }
+  });
 }
 
 function replaceMessage(page, id, text) {
@@ -317,7 +314,7 @@ export async function streamRecovery(page) {
     record();
     new MutationObserver(record).observe(el, { attributes: true, attributeFilter: ["status"] });
   });
-  await page.waitForFunction(() => document.querySelector("#flaky-live")?.getAttribute("status") === "closed", null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector("#flaky-live")?.getAttribute("status") === "closed", null, { timeout: 5000 });
   const liveStates = await page.evaluate(() => (/** @type {any} */ (window)).__liveStates.join(" "));
   const staleSince = await page.getAttribute("#flaky-live", "stale-since");
   check(
@@ -336,7 +333,7 @@ export async function streamRecovery(page) {
   const resumes = [];
   await page.route("**/live/resume*", async (route) => {
     const req = route.request();
-    resumes.push({ since: new URL(req.url()).searchParams.get("since"), last: (await req.allHeaders())["last-event-id"] ?? null });
+    resumes.push({ since: new URL(req.url()).searchParams.get("since"), last: (await driverStep("streamRecovery: req: allHeaders", req.allHeaders()))["last-event-id"] ?? null });
     // The first answer ends without `end`, as a server that shuts down does: the browser reconnects.
     const body =
       resumes.length === 1
@@ -347,7 +344,7 @@ export async function streamRecovery(page) {
   await page.evaluate(() =>
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="resume-live" src="/live/resume" since="c7"><p id="resume">At 7</p></corten-live>')),
   );
-  await page.waitForFunction(() => document.querySelector("#resume")?.textContent === "At 9", null, { timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector("#resume")?.textContent === "At 9", null, { timeout: 8000 });
   // Chromium adds Last-Event-ID below what Playwright's routing sees (a real server gets it, the
   // same as from the other two), so there the check is that the stream reconnected and went on.
   const headerSeen = engine !== "chromium";

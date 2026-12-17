@@ -1,7 +1,7 @@
 // Browser smoke test of every runtime behavior, against the watchlist example, in Chromium, Firefox
 // and WebKit (Playwright's builds: `npx playwright install chromium firefox webkit`).
 // Usage: node scripts/smoke.mjs [http://localhost:18480] [chromium|firefox|webkit ...]
-import { runSmoke } from "./smoke/helpers.mjs";
+import { runSmoke, withCleanup } from "./smoke/helpers.mjs";
 import { namedFormNavigation, generatedFormViews, formFailures, submitKeys, formSubmission } from "./smoke/forms.mjs";
 import { patchParsing, patchFixtures } from "./smoke/patch-parsing.mjs";
 import { openWatchlist } from "./smoke/fixtures.mjs";
@@ -36,7 +36,11 @@ await runSmoke(async (browser) => {
   await namedFormNavigation(browser);
   await generatedFormViews(browser);
   await patchParsing(browser);
-  const { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests } = await openWatchlist(browser);
+  const fixture = await openWatchlist(browser);
+  await withCleanup(() => sharedCases(browser, fixture), fixture.close);
+});
+
+async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests }) {
   await handlerEncoding(page);
   await patchFixtures(page, browser);
   await handlerArguments(browser);
@@ -88,4 +92,4 @@ await runSmoke(async (browser) => {
   await withoutJs(browser, signsIn);
   await earlyNavigation(browser);
   await formSubmission(browser);
-});
+}

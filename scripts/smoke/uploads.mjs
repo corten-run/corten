@@ -1,4 +1,4 @@
-import { base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
+import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function patchUploads(errors, page, part) {
@@ -18,7 +18,7 @@ export async function patchUploads(errors, page, part) {
     await page.setInputFiles("#upload [name=photo]", { name: "card.png", mimeType: "image/png", buffer: Buffer.from("png") });
     const chosenFiles = () => page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => f.name).join());
     await page.click("#upload button");
-    await page.waitForSelector("#upload-part.refused", { timeout: 4000 }).catch(() => {});
+    await page.waitForSelector("#upload-part.refused", { timeout: 4000 });
     const refusedFiles = await chosenFiles();
     const markedInvalid = await page.getAttribute("#upload [name=photo]", "aria-invalid");
     await page.evaluate(async (html) => {
@@ -28,7 +28,7 @@ export async function patchUploads(errors, page, part) {
     const liveFiles = await chosenFiles();
     uploadStatus = 200;
     await page.click("#upload button");
-    await page.waitForSelector("#upload-part.taken", { timeout: 4000 }).catch(() => {});
+    await page.waitForSelector("#upload-part.taken", { timeout: 4000 });
     const takenFiles = await chosenFiles();
     // A file is told by its name, size and time: another file of the same name chosen while the
     // answer is on its way stays, where the same file chosen again goes with the answer.
@@ -51,7 +51,7 @@ export async function patchUploads(errors, page, part) {
       } finally {
         answer(undefined);
       }
-      await page.waitForSelector(`#upload-part.${marker}`, { timeout: 4000 }).catch(() => {});
+      await page.waitForSelector(`#upload-part.${marker}`, { timeout: 4000 });
       return page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => `${f.name} ${f.size}`).join());
     };
     const otherKept = await pickedWhileOut("another png", "taken-other");
@@ -108,10 +108,19 @@ export async function uploadReplies(page, errors, png) {
       w.__xhrStatus = [];
       // Kept for the tab too, since a redirect may load the page in full.
       sessionStorage.removeItem("smoke-upload-error");
+      // The aborted POST is judged on the first form error within the original eight seconds.
+      if (formOnly) {
+        const deadline = setTimeout(() => {
+          w.__uploadError = "none";
+          w.__uploadWatch.abort();
+        }, 8000);
+        w.__uploadWatch.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
+      }
       const target = formOnly ? document.querySelector("main form[enctype]") : document;
       target?.addEventListener(
         "corten:error",
         (e) => {
+          if (formOnly) w.__uploadWatch.abort();
           w.__uploadError = /** @type {CustomEvent} */ (e).detail.status;
           sessionStorage.setItem("smoke-upload-error", String(w.__uploadError));
         },
@@ -169,7 +178,7 @@ export async function uploadReplies(page, errors, png) {
     await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
     await page.click("main form[enctype] button");
   };
-  await withCleanup(async () => {
+  await reportChecksAfter((check, skip) => withCleanup(async () => {
     await watchUpload(true);
     const failed = await withReply("aborted upload", (route) => driverStep("aborted upload: abort request", route.abort()), async () => {
       await pressUpload();
@@ -243,7 +252,7 @@ export async function uploadReplies(page, errors, png) {
     if (w.__xhrWatched) XMLHttpRequest.prototype.send = w.__xhrSend;
     w.__xhrWatched = false;
     sessionStorage.removeItem("smoke-upload-error");
-  })));
+  }))));
 }
 
 export async function abandonedUploads(page, png) {
@@ -278,7 +287,7 @@ export async function abandonedUploads(page, png) {
         .catch(() => false);
       const beforeLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
       await leave.click('header a[href="/"]');
-      await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 }).catch(() => {});
+      await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 });
       // The held upload then answers, sending the page elsewhere: an upload still listened to would
       // take the page there.
       for (const route of heldUploads) {
@@ -338,7 +347,7 @@ export async function abandonedUploads(page, png) {
       await race.click("#smoke-upload-race button");
       await race.waitForTimeout(200);
       await race.click('header a[href="/news"]');
-      await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 }).catch(() => {});
+      await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 });
       const moduleHeld = heldModules.length;
       // Answered from a request of the test's own, so the held request ends here whatever the page did.
       for (const route of heldModules) {
@@ -359,7 +368,7 @@ export async function abandonedUploads(page, png) {
 export async function uploads(page, live, errors, signsIn) {
   // A multipart form is sent as FormData. /watch reads a URL-encoded form, so `Form` rejects it with
   // plain text, which a browser never sees: it gets the app's error page.
-  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 });
   /** @type {import("@playwright/test").Request[]} */
   const posts = [];
   const watch = new URL("/watch", base).href;
@@ -400,10 +409,10 @@ export async function uploads(page, live, errors, signsIn) {
   // http, so it signs in through the API and is given the session's token in a cookie it does.
   const errorsBefore = errors.length;
   if (!signsIn) {
-    const signedIn = await page.request.post(`${base}/sign-in`, { headers: { origin: base }, maxRedirects: 0 });
+    const signedIn = await driverStep("uploads: signedIn: post", page.request.post(`${base}/sign-in`, { headers: { origin: base }, maxRedirects: 0 }), 30_000);
     const token = /^session=([0-9a-f]{32});/.exec(signedIn.headers()["set-cookie"] ?? "")?.[1] ?? "";
     check("WebKit signs in through the route", token.length === 32, String(signedIn.status()));
-    await page.context().addCookies([{ name: "session", value: token, url: base }]);
+    await driverStep("uploads: page: addCookies", page.context().addCookies([{ name: "session", value: token, url: base }]));
   }
   await page.goto(`${base}/account`);
   /** Uploads one file with the account page's form and gives the status line's text. @param {{ name: string, mimeType: string, buffer: Buffer }} file */
@@ -414,7 +423,7 @@ export async function uploads(page, live, errors, signsIn) {
     });
     await page.setInputFiles("main input[type=file]", [file]);
     await page.click("main form[enctype] button");
-    await page.waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 });
     return (await page.textContent("#avatar-result")) ?? "";
   };
   // A 1x1 PNG, then a line that looks like a multipart boundary, which a picture may hold.
@@ -433,7 +442,7 @@ export async function uploads(page, live, errors, signsIn) {
       null,
       { timeout: 5000 },
     )
-    .then((handle) => handle.jsonValue())
+    .then((handle) => driverStep("uploads: pictureUrl: jsonValue", handle.jsonValue()))
     .catch(() => null);
   check("an uploaded picture is read as it arrives and shown in the header and on the page", uploaded === "Saved card.png as your picture." && /^\/pictures\/[0-9a-f]{32}$/.test(pictureUrl ?? ""), `${uploaded}, ${pictureUrl}`);
   const served = await fetch(new URL(pictureUrl ?? "/pictures/none", base));
@@ -498,11 +507,11 @@ export async function uploads(page, live, errors, signsIn) {
   });
   // Chromium sends it slowly (2 MB/s up), so the bar is seen part way; the other engines have no
   // throttle a script can set, and send it at localhost's speed.
-  const throttle = engine === "chromium" ? await page.context().newCDPSession(page) : null;
-  await throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 2 << 20 });
+  const throttle = engine === "chromium" ? await driverStep("uploads: throttle: newCDPSession", page.context().newCDPSession(page), 30_000) : null;
+  await driverStep("uploads: throttle: send", throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 2 << 20 }), 30_000);
   const progressRequest = page.waitForRequest((req) => req.method() === "POST" && (req.headers()["content-type"] ?? "").startsWith("multipart/form-data"), { timeout: 10000 });
   const progressed = await upload({ name: "slow.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(600 << 10, 7) });
-  const progressHeaders = await progressRequest.then((req) => req.allHeaders()).catch(() => /** @type {Record<string, string>} */ ({}));
+  const progressHeaders = await progressRequest.then((req) => driverStep("uploads: progressHeaders: allHeaders", req.allHeaders())).catch(() => /** @type {Record<string, string>} */ ({}));
   // Sent by XMLHttpRequest, it says what a fetch submit says: a form submit, from a runtime that
   // draws a write's own page whole.
   check(
@@ -510,8 +519,8 @@ export async function uploads(page, live, errors, signsIn) {
     progressHeaders.corten === "action" && progressHeaders.prefer === "corten-draws=whole",
     JSON.stringify({ corten: progressHeaders.corten ?? null, prefer: progressHeaders.prefer ?? null }),
   );
-  await throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await throttle?.detach();
+  await driverStep("uploads: throttle: send", throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }), 30_000);
+  await driverStep("uploads: throttle: detach", throttle?.detach(), 30_000);
   /** @type {{ loaded: number, total: number, computable: boolean, busy: string | null, shown: boolean }[]} */
   const events = await page.evaluate(() => /** @type {any} */ (window).__progress);
   /** @type {(string | null)[]} */
@@ -553,7 +562,7 @@ export async function uploads(page, live, errors, signsIn) {
   if (engine === "webkit") skip("an upload's answer after a followed redirect has the redirect's URL, as fetch's does", "Playwright cannot fulfill a redirect in WebKit");
   else {
     const answered = await withContext(browser, "upload redirect", async (redirectContext) => {
-      await redirectContext.addCookies(await page.context().cookies());
+      await driverStep("uploads: answered: addCookies", redirectContext.addCookies(await driverStep("uploads: answered: cookies", page.context().cookies())));
       const redirected = await openPage(redirectContext, "upload redirect");
       await driverStep("upload redirect: install route", redirected.route(atAccount, uploadPosts((route) => route.fulfill({ status: 303, headers: { location: "/news" } }))));
       await redirected.goto(`${base}/account`);
@@ -581,7 +590,7 @@ export async function uploads(page, live, errors, signsIn) {
   // from before. Called as the runtime before `headers` was passed calls it (five arguments), the
   // module sends the action header alone, so the server answers with <main>, which that runtime draws.
   const { olderServed, olderAnswer, olderModuleHeaders } = await withContext(browser, "upload across a deploy", async (deployContext) => {
-    await deployContext.addCookies(await page.context().cookies());
+    await driverStep("uploads: deployContext: addCookies", deployContext.addCookies(await driverStep("uploads: page: cookies", page.context().cookies())));
     const olderCaller = await openPage(deployContext, "upload across a deploy: older caller");
     /** @type {Record<string, string> | null} */
     let olderSent = null;
@@ -657,9 +666,9 @@ export async function uploads(page, live, errors, signsIn) {
     await olderModule.click("main form[enctype] button");
     const olderAnswer = await olderModule
       .waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 })
-      .then((handle) => handle.jsonValue())
+      .then((handle) => driverStep("uploads: olderAnswer: jsonValue", handle.jsonValue()))
       .catch(() => "");
-    const olderModuleHeaders = await olderRequest.then((req) => req.allHeaders()).catch(() => /** @type {Record<string, string>} */ ({}));
+    const olderModuleHeaders = await olderRequest.then((req) => driverStep("uploads: olderModuleHeaders: allHeaders", req.allHeaders())).catch(() => /** @type {Record<string, string>} */ ({}));
     return { olderServed, olderAnswer, olderModuleHeaders };
   });
   check(
@@ -695,12 +704,12 @@ export async function uploads(page, live, errors, signsIn) {
   await page.goto(`${base}/account`);
   {
     const nameForm = page.locator("main form:has(input[name=name])");
-    await nameForm.locator("input[name=name]").fill("Grace");
+    await driverStep("uploads: nameForm: fill", nameForm.locator("input[name=name]").fill("Grace"), 30_000);
     const { stayed: nameRegionStayed } = await liveRegion(page, "name-result");
-    const [sent] = await Promise.all([page.waitForRequest((r) => r.method() === "POST"), nameForm.locator("button").click()]);
-    await page.waitForFunction(() => document.querySelector("#name-result")?.textContent === "Your pages now say Grace.", null, { timeout: 5000 }).catch(() => {});
+    const [sent] = await Promise.all([page.waitForRequest((r) => r.method() === "POST"), driverStep("uploads: nameForm: click", nameForm.locator("button").click(), 30_000)]);
+    await page.waitForFunction(() => document.querySelector("#name-result")?.textContent === "Your pages now say Grace.", null, { timeout: 5000 });
     check("saving the name keeps the live region and replaces its message", await nameRegionStayed());
-    const type = (await sent.headerValue("content-type")) ?? "";
+    const type = (await driverStep("uploads: type: headerValue", sent.headerValue("content-type"))) ?? "";
     const badge = (await page.textContent("#viewer-badge")) ?? "";
     check(
       "a data-patch post of the page's own goes to its address with do=name, urlencoded, and patches the page where it is",
@@ -720,9 +729,9 @@ export async function uploads(page, live, errors, signsIn) {
     await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
     const { stayed: pictureRegionStayed } = await liveRegion(page, "avatar-result");
     const [upload] = await Promise.all([page.waitForRequest((r) => r.method() === "POST"), page.click("main form[enctype] button")]);
-    await page.waitForFunction(() => document.querySelector("#avatar-result")?.textContent === "Saved card.png as your picture.", null, { timeout: 8000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#avatar-result")?.textContent === "Saved card.png as your picture.", null, { timeout: 8000 });
     check("saving the picture keeps the live region and replaces its message", await pictureRegionStayed());
-    const uploadType = (await upload.headerValue("content-type")) ?? "";
+    const uploadType = (await driverStep("uploads: uploadType: headerValue", upload.headerValue("content-type"))) ?? "";
     check(
       "the same page's multipart post goes to do=picture, and its handler reads the body",
       new URL(upload.url()).search === "?do=picture" && uploadType.startsWith("multipart/form-data") && (await page.textContent("#avatar-result")) === "Saved card.png as your picture.",
@@ -730,7 +739,7 @@ export async function uploads(page, live, errors, signsIn) {
     );
   }
   await withContext(browser, "native account form", async (noScript) => {
-    await noScript.addCookies(await page.context().cookies());
+    await driverStep("uploads: noScript: addCookies", noScript.addCookies(await driverStep("uploads: page: cookies", page.context().cookies())));
     const plainAccount = await openPage(noScript, "native account form");
     await plainAccount.goto(`${base}/account`);
     /** Return the POST response from this main-frame navigation, not an unrelated POST seen while it loads.
@@ -782,7 +791,7 @@ export async function uploads(page, live, errors, signsIn) {
     // From the page drawn at do=name, the picture's form still posts to its own address.
     await plainAccount.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
     const uploadedPlain = await post("main form[enctype] button", "picture");
-    const plainType = (await uploadedPlain.request().headerValue("content-type")) ?? "";
+    const plainType = (await driverStep("uploads: plainType: headerValue", uploadedPlain.request().headerValue("content-type"))) ?? "";
     check(
       "without JavaScript the picture's multipart post goes to do=picture, from the page drawn at do=name",
       new URL(uploadedPlain.url()).search === "?do=picture" && plainType.startsWith("multipart/form-data") && uploadedPlain.status() === 200 && (await plainAccount.textContent("#avatar-result")) === "Saved card.png as your picture.",
@@ -790,7 +799,7 @@ export async function uploads(page, live, errors, signsIn) {
     );
   }, { javaScriptEnabled: false });
   errors.splice(failedOnPurpose, errors.length, ...errors.slice(failedOnPurpose).filter((e) => !/ERR_FAILED|ERR_ABORTED|NS_BINDING_ABORTED|cancelled/i.test(e)));
-  if (!signsIn) await page.context().clearCookies({ name: "session" });
+  if (!signsIn) await driverStep("uploads: page: clearCookies", page.context().clearCookies({ name: "session" }));
 
   // The posts answered 415, and the uploads 422 and 413 (the form over its limit), on purpose; the
   // browser logs those as failed resources.

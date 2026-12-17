@@ -1,5 +1,5 @@
 import http from "node:http";
-import { base, shadowing, engine, skip, check, steps, pollFor, cleanUp } from "./helpers.mjs";
+import { withPage, base, shadowing, engine, skip, check, steps, pollFor, cleanUp } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /**
@@ -10,31 +10,31 @@ import { liveRegion } from "./live-region.mjs";
 export async function namedFormNavigation(browser) {
   for (const names of [["parentElement"], ["parentNode"], shadowing]) {
     const label = names.length === 1 ? `a control named ${names[0]}` : "controls named after DOM members";
-    const page = await browser.newPage();
-    let timer;
-    try {
-      await page.goto(base);
-      const patched = await Promise.race([
-        page.evaluate(async (names) => {
-          const { patch, ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
-          await ready;
-          const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
-          document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
-          await patch(__html('<p id="named-output">After</p>'));
-          await patch(__html(`<form id="named-form">${controls}<p id="named-output">Replaced</p></form>`));
-          await patch(__html('<template id="named-form" data-append><span id="named-appended">Appended</span></template>'));
-          await new Promise((done) => setTimeout(done, 0));
-          return document.getElementById("named-output")?.textContent === "Replaced" && document.getElementById("named-appended")?.textContent === "Appended";
-        }, names),
-        new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("tab did not answer within 6 s")), 6000))),
-      ]);
-      check(`patching a form with ${label} applies and leaves the tab responsive`, patched === true);
-    } catch (error) {
-      check(`patching a form with ${label} applies and leaves the tab responsive`, false, String(error));
-    } finally {
-      clearTimeout(timer);
-      await page.context().close();
-    }
+    await withPage(browser, `named form navigation: ${label}`, async (page) => {
+      let timer;
+      try {
+        await page.goto(base);
+        const patched = await Promise.race([
+          page.evaluate(async (names) => {
+            const { patch, ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
+            await ready;
+            const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
+            document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
+            await patch(__html('<p id="named-output">After</p>'));
+            await patch(__html(`<form id="named-form">${controls}<p id="named-output">Replaced</p></form>`));
+            await patch(__html('<template id="named-form" data-append><span id="named-appended">Appended</span></template>'));
+            await new Promise((done) => setTimeout(done, 0));
+            return document.getElementById("named-output")?.textContent === "Replaced" && document.getElementById("named-appended")?.textContent === "Appended";
+          }, names),
+          new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("tab did not answer within 6 s")), 6000))),
+        ]);
+        check(`patching a form with ${label} applies and leaves the tab responsive`, patched === true);
+      } catch (error) {
+        check(`patching a form with ${label} applies and leaves the tab responsive`, false, String(error));
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 }
 
@@ -47,8 +47,7 @@ export async function namedFormNavigation(browser) {
  * @param {import("@playwright/test").Browser} browser
  */
 export async function generatedFormViews(browser) {
-  const page = await browser.newPage();
-  try {
+  await withPage(browser, "generated form views", async (page) => {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
       const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
@@ -165,9 +164,7 @@ export async function generatedFormViews(browser) {
     check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
     check("a #[local] property keeps a retained row's value through a refill and a reorder, takes the template's on a new row or one brought back after a replace dropped it, and fill leaves it alone", seen.picks === "true", seen.picks);
     check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
-  } finally {
-    await page.context().close();
-  }
+  });
 }
 
 export async function formFailures(page, failWatch, openFeeds) {
@@ -811,11 +808,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
     /** @type {string | null} */
     let readPlain = null;
     if (!stopped) {
-      const plainContext = await browser.newContext();
-      // Closed however the case ends, a page that could not be opened included, which takes its
-      // routes with it.
-      try {
-        const plainPage = await plainContext.newPage();
+      await withPage(browser, "plain submit key", async (plainPage) => {
         plainPage.on("console", (m) => {
           const text = m.type() === "error" ? m.text() : "";
           if (text && !bug(text) && !cut.test(text)) errors.push(`plain post: ${text}`);
@@ -833,9 +826,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
         // The post's page, within 5 s of the press.
         if (!(await pollFor(5000, async () => plainSent.length > 0 && new URL(plainPage.url()).pathname === "/count-row"))) stopped = "the plain copy's post did not land within 5 s";
         else readPlain = await plainPage.evaluate(() => sessionStorage.getItem("read-key")).catch(() => null);
-      } finally {
-        await plainContext.close();
-      }
+      });
     }
     const [plainKey = "(none)"] = plainSent;
     const [a1, a2, b, ...more] = sent.map((s) => s.split(" ")[1]);
@@ -910,7 +901,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   // control named getAttribute shadows.
   const { stayed: watchRegionStayed } = await liveRegion(page, "watch-message");
   await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector("#shadowed button")).click());
-  await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Globex"), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Globex"), null, { timeout: 4000 });
   check("a watch answer keeps the live region even when it replaces the form", await watchRegionStayed());
   page.off("request", onShadowed);
   check(
@@ -961,7 +952,11 @@ export async function formSubmission(browser) {
   // A navigating form goes the way its submit button says, as without the runtime (#190):
   // Chromium's NavigateEvent.formData follows the form's own method, not the button's.
   // Not in WebKit with the Navigation API: Playwright loses its page there (see the probe above).
-  const forms = await browser.newPage();
+  return withPage(browser, "form submission", submissionCases);
+}
+
+/** @param {import("@playwright/test").Page} forms */
+async function submissionCases(forms) {
   await forms.goto(`${base}/news`);
   if (engine !== "webkit" && (await forms.evaluate(() => "navigation" in window))) {
     /** @type {string[]} */
@@ -983,8 +978,7 @@ export async function formSubmission(browser) {
     // The address changes as the navigation is taken over, before the page is fetched: wait for
     // the new page itself.
     await forms
-      .waitForFunction(() => document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 })
-      .catch(() => {});
+      .waitForFunction(() => document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 });
     const swapped = await forms.evaluate(() => (/** @type {any} */ (window)).__forms === 1);
     check("a GET button in a POST form is a GET, swapped in place", sent.join() === "GET /news?mine=on" && swapped, `${sent.join()} kept=${swapped}`);
     sent.length = 0;
@@ -1133,5 +1127,4 @@ export async function formSubmission(browser) {
     );
     check("a POST form sent without a button posts its fields", unsent === "POST /watch id=ACME", unsent);
   }
-  await forms.close();
 }

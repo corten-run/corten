@@ -31,7 +31,7 @@ export async function modules(browser, live, page) {
       dropped.on("console", (m) => m.type() === "error" && seen.push(`${Date.now() - started} ms: ${m.text().slice(0, 200)}`));
       await dropped.goto(base);
       // The script tag fails, then the runtime's import; it is tried again 0.5 s after the import fails.
-      await dropped.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 }).catch(() => {});
+      await dropped.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 });
       status = await dropped.getAttribute(live, "data-status");
     });
     const imported = status === "live" && tries > 2;
@@ -55,7 +55,7 @@ export async function modules(browser, live, page) {
         if (m.type() === "error" && /^corten: script module .*\/corten-format\.js did not load/.test(m.text())) failedAt ??= performance.now();
       });
       await refused.goto(base);
-      await refused.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 }).catch(() => {});
+      await refused.waitForSelector(`${live}[data-status="live"]`, { timeout: 15_000 });
       status = await refused.getAttribute(live, "data-status");
     });
     const gap = failedAt !== undefined && retriedAt !== undefined ? retriedAt - failedAt : -1;
@@ -99,7 +99,7 @@ export async function modules(browser, live, page) {
       await linked.selectOption('#ship-form select[name="service"]', "air");
       filled = await linked
         .waitForFunction(() => document.querySelector("#ship-form output")?.textContent || null, undefined, { timeout: 5000 })
-        .then((h) => h.jsonValue().then(String), () => "");
+        .then((h) => driverStep("modules: h: jsonValue", h.jsonValue()).then(String), () => "");
       stayed = await linked.evaluate(() => !!/** @type {any} */ (window).__fieldsDocument);
     }, () => release(undefined));
     check("a link to a page whose handlers take a field loads the field module, and the first change runs its handler", waited && stayed && filled.startsWith("select,"), `waited: ${waited}, same document: ${stayed}, ${filled}`);
@@ -169,7 +169,7 @@ export async function modules(browser, live, page) {
 
   const prices = () => page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.textContent));
   const before = await prices();
-  await page.waitForFunction((b) => JSON.stringify([...document.querySelectorAll('[data-ref="price"]')].map((c) => c.textContent)) !== b, JSON.stringify(before), { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction((b) => JSON.stringify([...document.querySelectorAll('[data-ref="price"]')].map((c) => c.textContent)) !== b, JSON.stringify(before), { timeout: 4000 });
   check("live patches update prices", JSON.stringify(await prices()) !== JSON.stringify(before), `${before.join(", ")} -> ${(await prices()).join(", ")}`);
   return { prices };
 }

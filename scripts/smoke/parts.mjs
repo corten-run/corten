@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { base, engine, skip, check, steps, within, driverStep, openOwnedContext, reportChecksAfter, withCleanup, withPage } from "./helpers.mjs";
+import { base, engine, skip, check, steps, within, driverStep, openPage, openOwnedContext, reportChecksAfter, withCleanup, withPage } from "./helpers.mjs";
 
 /** @param {unknown} error */
 const firstLine = (error) => (error instanceof Error ? error.message : String(error)).split("\n")[0];
@@ -22,7 +22,7 @@ export async function failedPartLink(browser) {
     const opened = await openOwnedContext(browser, "failed-part", { step: setup.step, closeMs: 5000 });
     owned = opened;
     await setup.step(opened.init);
-    const follow = await setup.step(() => opened.context.newPage());
+    const follow = await setup.step(() => openPage(opened.context, "failed-part"));
     page = follow;
     // Neither the initial read nor any unexpected read at the destination can supply the picks.
     await setup.step(() => follow.route((url) => url.href === home || url.href === target, (route) =>
@@ -133,7 +133,7 @@ export async function heldSlowPart(page, swaps, noSwaps, record) {
     const headers = response.headers();
     delete headers["content-encoding"];
     delete headers["content-length"];
-    const html = await response.text();
+    const html = await driverStep("heldSlowPart: html: text", response.text());
     await route.fulfill({
       response, headers,
       body: html.replace('data-corten-read-now data-from="/"', `data-corten-read-now data-from="${draw.url}"`),
@@ -200,8 +200,8 @@ export async function heldSlowPart(page, swaps, noSwaps, record) {
 export async function partReads(page, browser, swaps, noSwaps) {
   // A slow part (the picks): drawn waiting, and read from the page's own route as a patch once the
   // page is on the screen (`ReadAgain::now`, answered by `req.patch_or_with`, #1400).
-  await page.waitForSelector("ul#picks", { state: "attached", timeout: 4000 }).catch(() => {});
-  check("a slow part the page waits for is read from its route and drawn", (await page.$$("ul#picks li")).length === 2 && (await page.$("#picks[aria-busy]")) === null);
+  await page.waitForSelector("ul#picks", { state: "attached", timeout: 4000 });
+  check("a slow part the page waits for is read from its route and drawn", (await driverStep("partReads: count the picks", page.$$("ul#picks li"))).length === 2 && (await page.$("#picks[aria-busy]")) === null);
   // The reads are a module of their own (part.js, beside the runtime): a page without a slow part
   // never fetches it, and one with it fetches it once, preloaded with the runtime, which imports
   // it from there (#1400).
@@ -214,7 +214,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
     await lean.waitForTimeout(300);
     const onNews = fetched.length;
     await lean.goto(`${base}/`);
-    await lean.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 }).catch(() => {});
+    await lean.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 });
     check(
       "a page without a slow part loads no part module, and one with it loads it once, with the runtime",
       onNews === 0 && fetched.length === 1 && (await lean.$$("ul#picks li")).length === 2 && (await lean.$('head link[rel="modulepreload"][href$="/part.js"]')) !== null,
@@ -247,8 +247,8 @@ export async function partReads(page, browser, swaps, noSwaps) {
       reads: partReads,
       failed: await unread.getAttribute("#picks", "data-corten-read-failed"),
       busy: await unread.getAttribute("#picks", "aria-busy"),
-      link: await unread.isVisible("#picks a"),
-      line: await unread.isVisible("#picks span"),
+      link: await driverStep("partReads: without: isVisible", unread.isVisible("#picks a")),
+      line: await driverStep("partReads: without: isVisible", unread.isVisible("#picks span")),
     };
     check(
       "a slow part whose read module does not load shows its link, as without JavaScript",
@@ -268,7 +268,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
       const headers = res.headers();
       delete headers["content-encoding"];
       delete headers["content-length"];
-      const body = (await res.text()).replace("</title>", '</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript>');
+      const body = (await driverStep("partReads: body: text", res.text())).replace("</title>", '</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript>');
       await route.fulfill({ status: res.status(), headers, body }).catch(() => {});
     }));
     // The page's read again: a navigation's fetch of it, or a reload where there is no Navigation
@@ -310,7 +310,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
       delete headers["content-encoding"];
       delete headers["content-length"];
       wholeAnswers++;
-      const body = (await res.text()).replace(
+      const body = (await driverStep("partReads: body: text", res.text())).replace(
         "</title>",
         `</title><noscript data-corten-read-again="1" data-corten-head><meta http-equiv="refresh" content="1"></noscript><!--read ${wholeAnswers}-->`,
       );
@@ -342,10 +342,10 @@ export async function partReads(page, browser, swaps, noSwaps) {
       await route.continue().catch(() => {});
     }));
     await away.goto(`${base}/`);
-    await away.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 }).catch(() => {});
+    await away.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 });
     if (swaps) {
       await away.click('header nav a[href="/news"]');
-      await away.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 }).catch(() => {});
+      await away.waitForFunction(() => document.title === "News | Watchlist", null, { timeout: 5000 });
       releaseAway();
       await away.waitForTimeout(500);
       check(
@@ -356,12 +356,12 @@ export async function partReads(page, browser, swaps, noSwaps) {
     } else skip("a client navigation away while a part is read leaves nothing marked failed or busy for it", noSwaps);
     hold = true;
     await away.goto(`${base}/`);
-    await away.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 }).catch(() => {});
+    await away.waitForSelector('#picks[aria-busy="true"]', { state: "attached", timeout: 5000 });
     await away.goto("about:blank");
     hold = false;
     releaseAway();
     await away.goBack();
-    await away.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 }).catch(() => {});
+    await away.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 });
     check(
       "a page left whole while its part was read has the part when it is back, not marked failed",
       (await away.$$("ul#picks li")).length === 2 && (await away.$("[data-corten-read-failed]")) === null,
@@ -413,7 +413,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
     for (const release of hiddenHeld.splice(0)) release();
     shown = true;
     await hidden.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
-    await hidden.waitForFunction(() => document.getElementById("hidden-a")?.textContent === "Read when shown", null, { timeout: 5000 }).catch(() => {});
+    await hidden.waitForFunction(() => document.getElementById("hidden-a")?.textContent === "Read when shown", null, { timeout: 5000 });
     await hidden.waitForTimeout(300);
     const after = await hidden.evaluate(() =>
       ["hidden-a", "hidden-b"].map((id) => {
@@ -454,7 +454,7 @@ export async function partReads(page, browser, swaps, noSwaps) {
     await ahead.waitForTimeout(1500);
     const beforeShown = { reads: aheadReads, busy: await ahead.getAttribute("#picks", "aria-busy"), drawn: (await ahead.$$("ul#picks li")).length };
     await ahead.evaluate(() => /** @type {any} */ (window).__activate());
-    await ahead.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 }).catch(() => {});
+    await ahead.waitForSelector("ul#picks li", { state: "attached", timeout: 5000 });
     const afterShown = { reads: aheadReads, drawn: (await ahead.$$("ul#picks li")).length };
     check(
       "a prerendered page reads its slow part once it is shown, not before",
@@ -472,13 +472,13 @@ export async function partReads(page, browser, swaps, noSwaps) {
       delete headers["content-encoding"];
       delete headers["content-length"];
       const part = '<aside id="layout-part" data-corten-page><p id="layout-a">Waiting<template data-corten-read-now data-from="/smoke/layout-part"></template></p></aside>';
-      await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace("<main", `${part}<main`) }).catch(() => {});
+      await route.fulfill({ status: res.status(), headers, body: (await driverStep("partReads: res: text", res.text())).replace("<main", `${part}<main`) }).catch(() => {});
     }));
     await driverStep("layout part: install route **/smoke/layout-part", laid.route("**/smoke/layout-part", (route) =>
       route.fulfill({ status: 200, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body: '<p id="layout-a">Layout part drawn</p>' }),
     ));
     await laid.goto(`${base}/`);
-    await laid.waitForFunction(() => document.getElementById("layout-a")?.textContent === "Layout part drawn", null, { timeout: 5000 }).catch(() => {});
+    await laid.waitForFunction(() => document.getElementById("layout-a")?.textContent === "Layout part drawn", null, { timeout: 5000 });
     check("a waiting part in a layout element that is the page's is read and drawn", (await laid.textContent("#layout-a")) === "Layout part drawn", `${await laid.textContent("#layout-a")}`);
     await driverStep("layout part: remove routes", laid.unrouteAll({ behavior: "ignoreErrors" }));
   });
@@ -501,7 +501,7 @@ export async function partsInPatches(page, openStreams, browser) {
   await page.evaluate(() =>
     document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="once-live" src="/live/once"><p id="once">Waiting</p></corten-live>')),
   );
-  await page.waitForFunction(() => document.querySelector("#once")?.textContent === "Ready", null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => document.querySelector("#once")?.textContent === "Ready", null, { timeout: 5000 });
   await page.waitForTimeout(4500);
   check(
     "a <corten-live> stream that ends is applied once and not reopened",
@@ -544,7 +544,7 @@ export async function partsInPatches(page, openStreams, browser) {
     await page.evaluate(() =>
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="fragment-live" src="/live/fragment-part"><p id="fragment-a">Idle</p></corten-live>')),
     );
-    await page.waitForFunction(() => document.querySelector("#fragment-a")?.textContent === "Fragment part 2", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#fragment-a")?.textContent === "Fragment part 2", null, { timeout: 5000 });
     releaseFirst();
     await page.waitForTimeout(500);
     const fragment = await page.evaluate(() => {
@@ -577,7 +577,7 @@ export async function partsInPatches(page, openStreams, browser) {
       `<div id="${box}"><p id="${part}">Waiting<template data-corten-read-now data-from="/smoke/duo"></template></p></div>`;
     await corten.patch(__html(waiting("duo-1", "duo-a") + waiting("duo-2", "duo-b")));
   });
-  await page.waitForFunction(() => document.getElementById("duo-b")?.textContent === "B", null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => document.getElementById("duo-b")?.textContent === "B", null, { timeout: 5000 });
   check(
     "two parts a patch draws waiting for one address are read once, at once, and drawn",
     (await page.textContent("#duo-a")) === "A" && (await page.textContent("#duo-b")) === "B" && duoReads === 1 && (await page.$("#duo-1 [aria-busy], #duo-2 [aria-busy]")) === null,
@@ -607,9 +607,9 @@ export async function partsInPatches(page, openStreams, browser) {
       `<div id="${box}"><p id="${part}">Waiting<template data-corten-read-now data-from="/smoke/duo-held"></template></p></div>`;
     await corten.patch(__html(waiting("duo-3", "duo-c") + waiting("duo-4", "duo-d")));
   });
-  await Promise.race([duoSent, page.waitForTimeout(5000)]);
+  await driverStep("parts: wait for duoSent", duoSent);
   await page.evaluate(() => document.getElementById("duo-3")?.remove());
-  await page.waitForSelector("#duo-d[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+  await page.waitForSelector("#duo-d[data-corten-read-failed]", { state: "attached", timeout: 5000 });
   check(
     "a part whose shared read lost its other part is marked failed at once, not left busy",
     (await page.textContent("#duo-d")) === "Waiting" && (await page.$("#duo-d[data-corten-read-failed]:not([aria-busy])")) !== null,
@@ -642,7 +642,7 @@ export async function partsInPatches(page, openStreams, browser) {
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     await corten.patch(__html('<div id="late-1"><p id="late-a">Waiting<template data-corten-read-now data-from="/smoke/late-part"></template></p></div>'));
   });
-  await Promise.race([sheetSent, page.waitForTimeout(5000)]);
+  await driverStep("parts: wait for sheetSent", sheetSent);
   await page.evaluate(() => {
     const fresh = document.createElement("p");
     fresh.id = "late-a";
@@ -711,7 +711,7 @@ export async function partsInPatches(page, openStreams, browser) {
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
       await corten.patch(__html('<div id="shared-1"><p id="shared-a">Waiting<template data-corten-read-now data-from="/smoke/shared-part"></template></p></div>'));
     });
-    await Promise.race([partSent, page.waitForTimeout(5000)]);
+    await driverStep("parts: wait for partSent", partSent);
     // The newer patch first, waiting for the stylesheet; then the part's answer, waiting for it too.
     await page.evaluate(async () => {
       const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
@@ -719,10 +719,10 @@ export async function partsInPatches(page, openStreams, browser) {
         __html('<link rel="stylesheet" data-corten-style href="/smoke/shared-sheet.css"><p id="shared-a">Newer answer</p>'),
       );
     });
-    await Promise.race([sharedSent, page.waitForTimeout(5000)]);
+    await driverStep("parts: wait for sharedSent", sharedSent);
     const answered = page.waitForResponse((r) => r.url().endsWith("/smoke/shared-part"), { timeout: 5000 }).catch(() => null);
     releasePart();
-    await answered;
+    if (!await answered) throw new Error("parts: missing answered response within 5 s");
     await page.waitForTimeout(300);
     const before = await page.evaluate(() => document.getElementById("shared-a")?.textContent);
     releaseShared();
@@ -799,19 +799,19 @@ export async function partsInPatches(page, openStreams, browser) {
         ),
       );
     });
-    await Promise.race([partSent, page.waitForTimeout(5000)]);
+    await driverStep("parts: wait for partSent", partSent);
     // The part's answer first, waiting for the stylesheet; then the form's, waiting for it too.
     const partAnswered = page.waitForResponse((r) => r.url().endsWith("/smoke/together-a"), { timeout: 5000 }).catch(() => null);
     releasePart();
-    await partAnswered;
-    await Promise.race([sheetSent, page.waitForTimeout(5000)]);
+    if (!await partAnswered) throw new Error("parts: missing partAnswered response within 5 s");
+    await driverStep("parts: wait for sheetSent", sheetSent);
     const formAnswered = page.waitForResponse((r) => r.url().endsWith("/smoke/together-form"), { timeout: 5000 }).catch(() => null);
     await page.dispatchEvent("#together-form button", "click");
-    await formAnswered;
+    if (!await formAnswered) throw new Error("parts: missing formAnswered response within 5 s");
     await page.waitForTimeout(300);
     const before = await page.evaluate(() => [document.getElementById("together-a")?.textContent, document.getElementById("together-out")?.textContent]);
     releaseSheet();
-    await page.waitForFunction(() => document.getElementById("together-b")?.textContent === "B drawn", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById("together-b")?.textContent === "B drawn", null, { timeout: 5000 });
     await page.waitForTimeout(300);
     const together = {
       before,
@@ -917,17 +917,17 @@ export async function partsInPatches(page, openStreams, browser) {
       },
       { at, id, poll: newer === "poll" },
     );
-    await Promise.race([partSent, page.waitForTimeout(5000)]);
+    await driverStep("parts: wait for partSent", partSent);
     const partAnswered = page.waitForResponse((r) => r.url().endsWith(`${at}-a`), { timeout: 5000 }).catch(() => null);
     releasePart();
-    await partAnswered;
-    await Promise.race([sheetSent, page.waitForTimeout(5000)]);
+    if (!await partAnswered) throw new Error("parts: missing partAnswered response within 5 s");
+    await driverStep("parts: wait for sheetSent", sheetSent);
     const newerAnswered = page.waitForResponse((r) => r.url().endsWith(`${at}-${newer}`), { timeout: 5000 }).catch(() => null);
     if (newer === "form") await page.dispatchEvent(`#${id}-form button`, "click");
-    await newerAnswered;
+    if (!await newerAnswered) throw new Error("parts: missing newerAnswered response within 5 s");
     await page.waitForTimeout(300);
     releaseSheet();
-    await page.waitForFunction((drawnIn) => document.getElementById(drawnIn)?.textContent === "Shared drawn", drawnIn, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction((drawnIn) => document.getElementById(drawnIn)?.textContent === "Shared drawn", drawnIn, { timeout: 5000 });
     await page.waitForTimeout(300);
     const state = await page.evaluate(
       ({ id, drawnIn }) => ({
@@ -1017,7 +1017,7 @@ export async function partsInPatches(page, openStreams, browser) {
       },
       { id, on },
     );
-    await Promise.race([partSent, page.waitForTimeout(5000)]);
+    await driverStep("parts: wait for partSent", partSent);
     if (on === "focus") {
       await page.focus(`#${id}-field`);
       // Armed once the field has focus: the focus the answer's drawing moves to its own field.
@@ -1033,8 +1033,8 @@ export async function partsInPatches(page, openStreams, browser) {
     }
     const partAnswered = page.waitForResponse((r) => r.url().endsWith(`/smoke/${id}-a`), { timeout: 5000 }).catch(() => null);
     releasePart();
-    await partAnswered;
-    await page.waitForFunction((id) => document.getElementById(`${id}-bp`)?.textContent === "B drawn", id, { timeout: 5000 }).catch(() => {});
+    if (!await partAnswered) throw new Error("parts: missing partAnswered response within 5 s");
+    await page.waitForFunction((id) => document.getElementById(`${id}-bp`)?.textContent === "B drawn", id, { timeout: 5000 });
     await page.waitForTimeout(200);
     const state = await page.evaluate(
       (id) => ({
@@ -1108,7 +1108,7 @@ export async function partsInPatches(page, openStreams, browser) {
           __html('<div id="sheet-cb-1"><section id="sheet-cb-a">A waiting<template data-corten-read-now data-from="/smoke/sheet-cb-a"></template></section><div id="sheet-cb-b"></div></div>'),
         );
       });
-      await page.waitForFunction(() => document.getElementById("sheet-cb-bp")?.textContent === "B drawn", null, { timeout: 5000 }).catch(() => {});
+      await page.waitForFunction(() => document.getElementById("sheet-cb-bp")?.textContent === "B drawn", null, { timeout: 5000 });
       await page.waitForTimeout(300);
       const state = await page.evaluate(() => ({
         patched: !!(/** @type {any} */ (window).__sheetPatched),
@@ -1170,18 +1170,18 @@ export async function partsInPatches(page, openStreams, browser) {
   {
     const name = "the markup a patch parsed is not kept once it is cancelled, aborted or finds no target";
     if (engine === "chromium") {
-      const cdp = await page.context().newCDPSession(page);
+      const cdp = await driverStep("partsInPatches: cdp: newCDPSession", page.context().newCDPSession(page), 30_000);
       /** Fragments still alive whose first element carries `data-release`, after a collection. @param {string} which */
       const alive = async (which) => {
-        await cdp.send("HeapProfiler.collectGarbage");
-        const proto = await cdp.send("Runtime.evaluate", { expression: "DocumentFragment.prototype" });
-        const found = await cdp.send("Runtime.queryObjects", { prototypeObjectId: /** @type {string} */ (proto.result.objectId) });
-        const counted = await cdp.send("Runtime.callFunctionOn", {
+        await driverStep("partsInPatches: alive: send", cdp.send("HeapProfiler.collectGarbage"), 30_000);
+        const proto = await driverStep("partsInPatches: proto: send", cdp.send("Runtime.evaluate", { expression: "DocumentFragment.prototype" }), 30_000);
+        const found = await driverStep("partsInPatches: found: send", cdp.send("Runtime.queryObjects", { prototypeObjectId: /** @type {string} */ (proto.result.objectId) }), 30_000);
+        const counted = await driverStep("partsInPatches: counted: send", cdp.send("Runtime.callFunctionOn", {
           objectId: /** @type {string} */ (found.objects.objectId),
           functionDeclaration: `function () { return this.filter((f) => f.firstElementChild?.getAttribute("data-release") === ${JSON.stringify(which)}).length; }`,
           returnByValue: true,
-        });
-        await cdp.send("Runtime.releaseObject", { objectId: /** @type {string} */ (found.objects.objectId) });
+        }), 30_000);
+        await driverStep("partsInPatches: alive: send", cdp.send("Runtime.releaseObject", { objectId: /** @type {string} */ (found.objects.objectId) }), 30_000);
         return /** @type {number} */ (counted.result.value);
       };
       /** @type {(value?: unknown) => void} */
@@ -1204,7 +1204,7 @@ export async function partsInPatches(page, openStreams, browser) {
         const corten = /** @type {{ patch: (html: unknown) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html('<div id="release-1"><section id="release-a">Waiting<template data-corten-read-now data-from="/smoke/release-part"></template></section></div>'));
       });
-      await answered;
+      if (!await answered) throw new Error("parts: missing answered response within 5 s");
       await page.waitForTimeout(200);
       // The part leaves while its answer waits for the stylesheet; then the stylesheet loads.
       await page.evaluate(() => document.getElementById("release-a")?.remove());
@@ -1229,7 +1229,7 @@ export async function partsInPatches(page, openStreams, browser) {
       });
       await driverStep("part smoke: remove route **/smoke/release.css", page.unroute("**/smoke/release.css"));
       await driverStep("part smoke: remove route **/smoke/release-part", page.unroute("**/smoke/release-part"));
-      await cdp.detach();
+      await driverStep("partsInPatches: cdp: detach", cdp.detach(), 30_000);
     } else skip(name, "the heap is counted through Chromium's DevTools protocol");
   }
 
@@ -1255,7 +1255,7 @@ export async function partsInPatches(page, openStreams, browser) {
         const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
         await corten.patch(__html(`<div id="cold-1"><p id="cold-a">Waiting${tag}</template></p></div>`));
       }, tag);
-      await cold.waitForFunction(() => document.getElementById("cold-a")?.textContent === "Cold drawn", null, { timeout: 5000 }).catch(() => {});
+      await cold.waitForFunction(() => document.getElementById("cold-a")?.textContent === "Cold drawn", null, { timeout: 5000 });
       const coldText = await cold.textContent("#cold-a");
       check(
         `a script's patch that draws a page's first waiting part, its tag written ${spelling}, loads the part module, which reads it`,
@@ -1276,7 +1276,7 @@ export async function partsInPatches(page, openStreams, browser) {
     const corten = /** @type {{ patch: (html: string) => Promise<void> }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     await corten.patch(__html('<template id="appended-1" data-append><p id="appended-a">Waiting<template data-corten-read-now data-from="/smoke/appended"></template></p></template>'));
   });
-  await page.waitForFunction(() => document.getElementById("appended-a")?.textContent === "Appended", null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => document.getElementById("appended-a")?.textContent === "Appended", null, { timeout: 5000 });
   check(
     "a waiting part a patch appends is read and drawn",
     (await page.textContent("#appended-a")) === "Appended" && appendedReads === 1 && (await page.$("#appended-1 [aria-busy], #appended-1 [data-corten-read-failed]")) === null,
@@ -1323,7 +1323,7 @@ export async function partsInPatches(page, openStreams, browser) {
         ),
       );
     }, shadows);
-    await Promise.all(names.map((name) => Promise.race([sent[name], page.waitForTimeout(5000)])));
+    await Promise.all(names.map((name) => driverStep(`sibling parts: wait for ${name}`, sent[name])));
     const during = await page.evaluate(() =>
       Object.fromEntries(["cell-slow", "cell-fast", "row-slow", "row-live", "form-slow"].map((id) => [id, Element.prototype.getAttribute.call(document.getElementById(id), "aria-busy")])),
     );
@@ -1342,8 +1342,7 @@ export async function partsInPatches(page, openStreams, browser) {
         () => ["cell-slow", "row-slow", "form-slow"].every((id) => document.getElementById(id)?.textContent?.includes("drawn")),
         null,
         { timeout: 5000 },
-      )
-      .catch(() => {});
+      );
     check(
       "a patch of a cell or a live row beside a part while it is read does not stop its read, and a form that is the part is drawn",
       (await page.textContent("#cell-slow")) === "Slow drawn" &&
@@ -1381,7 +1380,7 @@ export async function partsInPatches(page, openStreams, browser) {
         __html('<div id="chain-1"><p id="chain-a">A waiting<template data-corten-read-now data-from="/smoke/chain-a"></template></p><p id="chain-b">B</p><p id="chain-e">Every</p></div><template data-corten-read-again="1" data-from="/smoke/chain-every"></template>'),
       );
     });
-    await page.waitForFunction(() => document.getElementById("chain-e")?.textContent === "Poll part drawn", null, { timeout: 6000 }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById("chain-e")?.textContent === "Poll part drawn", null, { timeout: 6000 });
     await page.waitForTimeout(500);
     const chained = await page.evaluate(() =>
       Object.fromEntries(["chain-a", "chain-b", "chain-e"].map((id) => [id, [document.getElementById(id)?.textContent, document.getElementById(id)?.getAttribute("data-corten-read-failed") ?? null]])),
@@ -1423,7 +1422,7 @@ export async function partsInPatches(page, openStreams, browser) {
         __html('<div id="chain-append-1"><p id="chain-append-a">A waiting<template data-corten-read-now data-from="/smoke/chain-append-a"></template></p><ul id="chain-append-list"></ul></div>'),
       );
     });
-    await page.waitForSelector("#chain-append-b[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+    await page.waitForSelector("#chain-append-b[data-corten-read-failed]", { state: "attached", timeout: 5000 });
     await page.waitForTimeout(300);
     const appended = await page.evaluate(() => [document.getElementById("chain-append-a")?.textContent, document.getElementById("chain-append-b")?.textContent, document.getElementById("chain-append-b")?.getAttribute("data-corten-read-failed") ?? null]);
     check(
@@ -1467,8 +1466,8 @@ export async function partsInPatches(page, openStreams, browser) {
           ),
         );
       });
-      await broken.waitForSelector("#broken-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
-      await broken.waitForSelector("#signed-a[data-corten-read-failed]", { state: "attached", timeout: 5000 }).catch(() => {});
+      await broken.waitForSelector("#broken-a[data-corten-read-failed]", { state: "attached", timeout: 5000 });
+      await broken.waitForSelector("#signed-a[data-corten-read-failed]", { state: "attached", timeout: 5000 });
       await broken.waitForTimeout(500);
       check(
         "a part whose read gets an error page is marked failed, not left busy",

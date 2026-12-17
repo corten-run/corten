@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { failedAlertsRead } from "./page-refresh.mjs";
 
-for (const fault of ["registration stalls", "navigation fails", "reply stalls", "unroute stalls", "none"]) {
+for (const fault of ["registration stalls", "navigation fails", "reply stalls", "unroute stalls", "late console error", "none"]) {
   test("the failed Alerts read releases its own fixture: " + fault, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const refused = new Error("Alerts navigation refused");
@@ -25,6 +25,7 @@ for (const fault of ["registration stalls", "navigation fails", "reply stalls", 
         assert.notEqual(handler, other);
         assert.equal(routes.delete(handler), true);
         calls.push("unroute");
+        if (fault === "late console error") errors.push("unrelated exception");
         if (fault === "unroute stalls") await new Promise(() => {});
       },
       async goto() { if (fault === "navigation fails") throw refused; },
@@ -56,7 +57,8 @@ for (const fault of ["registration stalls", "navigation fails", "reply stalls", 
     }
     assert.deepEqual([...routes], [other]);
     assert.deepEqual(calls, fault === "reply stalls" ? ["502", "abort", "unroute"]
-      : fault === "none" || fault === "unroute stalls" ? ["502", "unroute"] : ["unroute"]);
+      : fault === "none" || fault === "late console error" || fault === "unroute stalls" ? ["502", "unroute"] : ["unroute"]);
+    if (fault === "late console error") assert.match(output[0], /^FAIL .*unrelated exception/);
     assert.deepEqual(errors, ["from another case"]);
     assert.equal(output.some((line) => line.startsWith("ok")), fault === "none");
   });

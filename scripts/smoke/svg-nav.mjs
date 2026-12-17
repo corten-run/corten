@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { check, skip } from "./helpers.mjs";
+import { driverStep, withPage, check, skip } from "./helpers.mjs";
 
 /** @param {import("@playwright/test").Browser} browser @param {typeof check} [report] @param {Buffer} [bundle] */
 export async function svgNavigation(browser, report = check, bundle) {
@@ -30,9 +30,8 @@ export async function svgNavigation(browser, report = check, bundle) {
   const modes = [];
   /** @type {string[]} */
   const errors = [];
-  const page = await browser.newPage();
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
+  await withPage(browser, "SVG navigation", async (page) => {
+    page.on("pageerror", (error) => errors.push(error.message));
     await page.route("**/*", (route) => {
       const request = route.request();
       const { origin: from, pathname: path } = new URL(request.url());
@@ -146,8 +145,8 @@ export async function svgNavigation(browser, report = check, bundle) {
     // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
     const loaded = await state();
     report("an omitted marked link balances the serialized comment, not an attribute",
-      loaded.hiddenComment === mark(true) && await page.locator("#void-child").evaluate((input) =>
-        input.querySelector("a[aria-current=page]") !== null && !input.outerHTML.includes("aria-current")));
+      loaded.hiddenComment === mark(true) && await driverStep("svgNavigation: page: evaluate", page.locator("#void-child").evaluate((input) =>
+        input.querySelector("a[aria-current=page]") !== null && !input.outerHTML.includes("aria-current")), 30_000));
     const shadowed = await page.evaluate(() => document.implementation instanceof HTMLFormElement);
     report("a form named implementation does not stop the first snapshot",
       shadowed && loaded.marks === "page - - page page page" && !errors.length,
@@ -160,8 +159,8 @@ export async function svgNavigation(browser, report = check, bundle) {
       for (const name of swapNames) skip(`SVG nav after ${name}`, "no Navigation API");
       for (const kind of ["HTML", "SVG"]) skip(`navigation ranks an adopted ${kind} anchor`, "no Navigation API");
     } else {
-      await page.locator("#retained input").fill("retained-edit");
-      await page.locator("#owned-region input").fill("owned-edit");
+      await driverStep("svgNavigation: page: fill", page.locator("#retained input").fill("retained-edit"), 30_000);
+      await driverStep("svgNavigation: page: fill", page.locator("#owned-region input").fill("owned-edit"), 30_000);
       const remember = () => page.evaluate(() => {
         /** @type {any} */ (window).__ordered = document.getElementById("ordered");
         /** @type {any} */ (window).__retained = document.getElementById("retained");
@@ -181,38 +180,38 @@ export async function svgNavigation(browser, report = check, bundle) {
           seen.commentMarked === (name === "whole write"), JSON.stringify(seen));
       };
       await remember();
-      const math = await page.locator("#math-region").elementHandle();
-      await page.locator("#go").click();
+      const math = await driverStep("svgNavigation: math: elementHandle", page.locator("#math-region").elementHandle(), 30_000);
+      await driverStep("svgNavigation: page: click", page.locator("#go").click(), 30_000);
       await drawn("/items/current");
       report("a foreign anchor reporting HTML cannot hide an app mark change",
-        !!math && await math.evaluate((old) => old !== document.getElementById("math-region") && !document.querySelector("#owned-math")?.hasAttribute("aria-current")));
+        !!math && await driverStep("svgNavigation: math: evaluate", math.evaluate((old) => old !== document.getElementById("math-region") && !document.querySelector("#owned-math")?.hasAttribute("aria-current")), 30_000));
       report("an HTML anchor reporting MathML retains its region and is reranked",
-        (await state()).orderedKept && await page.locator("#ordered a").first().getAttribute("aria-current") === null);
+        (await state()).orderedKept && await driverStep("svgNavigation: page: getAttribute", page.locator("#ordered a").first().getAttribute("aria-current"), 30_000) === null);
       await after("navigation", "nav", "- page page - page -");
       await remember();
-      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await driverStep("svgNavigation: page: click", page.getByRole("button", { name: "Save", exact: true }).click(), 30_000);
       await drawn("Written");
       await after("whole write", "nav,action", "- page page - page page");
-      await page.locator("#patch-panel input").fill("patch-edit");
-      await page.getByRole("button", { name: "Patch" }).click();
-      await page.locator("#patch-current").waitFor({ state: "attached" });
-      const patch = await page.locator("#patch-panel").evaluate((panel) => ({
+      await driverStep("svgNavigation: page: fill", page.locator("#patch-panel input").fill("patch-edit"), 30_000);
+      await driverStep("svgNavigation: page: click", page.getByRole("button", { name: "Patch" }).click(), 30_000);
+      await driverStep("svgNavigation: page: waitFor", page.locator("#patch-current").waitFor({ state: "attached" }), 30_000);
+      const patch = await driverStep("svgNavigation: patch: evaluate", page.locator("#patch-panel").evaluate((panel) => ({
         marks: Array.from(panel.querySelectorAll("a"), (a) => a.getAttribute("aria-current") ?? "-").join(" "),
         draft: panel.querySelector("input")?.value,
-      }));
+      })), 30_000);
       report("SVG nav after patch", modes.join() === "nav,action,action" && patch.marks === "page - page" && patch.draft === "patch-edit" && !errors.length,
         JSON.stringify({ patch, modes, errors }));
       await remember();
-      await page.locator("#alias").click();
+      await driverStep("svgNavigation: page: click", page.locator("#alias").click(), 30_000);
       await drawn("/older/current");
       await after("other nav address", "nav,action,action,nav", "- page page - page -");
 
       // Start at a fresh marked page so this control fails independently of the fragment swap.
       await page.goto(`${origin}/home`);
-      await page.locator("#retained input").fill("retained-edit");
-      await page.locator("#owned-region input").fill("owned-edit");
+      await driverStep("svgNavigation: page: fill", page.locator("#retained input").fill("retained-edit"), 30_000);
+      await driverStep("svgNavigation: page: fill", page.locator("#owned-region input").fill("owned-edit"), 30_000);
       await remember();
-      await page.getByRole("button", { name: "Save without marks", exact: true }).click();
+      await driverStep("svgNavigation: page: click", page.getByRole("button", { name: "Save without marks", exact: true }).click(), 30_000);
       await drawn("Written");
       const unmarked = await state();
       report("a whole-page write removes app-owned nav marks", unmarked.ownedMarks === "- - - -" &&
@@ -231,28 +230,28 @@ export async function svgNavigation(browser, report = check, bundle) {
           document.body.prepend(document.adoptNode(anchor));
           return anchor.ownerDocument === document && !(anchor instanceof (kind === "HTML" ? HTMLAnchorElement : SVGAElement));
         }, kind);
-        await page.getByRole("link", { name: "Next" }).click();
+        await driverStep("svgNavigation: page: click", page.getByRole("link", { name: "Next" }).click(), 30_000);
         await drawn("After adoption");
-        const current = await page.locator("#adopted").getAttribute("aria-current");
+        const current = await driverStep("svgNavigation: current: getAttribute", page.locator("#adopted").getAttribute("aria-current"), 30_000);
         report(`navigation ranks an adopted ${kind} anchor`, adopted && current === "page" && !errors.length, JSON.stringify({ adopted, current, errors }));
       }
     }
 
     await page.goto(`${origin}/ties`);
-    const winners = await page.locator("main [aria-current=page]").evaluateAll((links) => links.map((link) => link.id));
+    const winners = await driverStep("svgNavigation: winners: evaluateAll", page.locator("main [aria-current=page]").evaluateAll((links) => links.map((link) => link.id)));
     report("HTML and SVG copies agree on one winning entry ahead of an alias and a later entry",
       winners.join() === "svg-winner,html-copy" && !errors.length, JSON.stringify({ winners, errors }));
     for (const [i, test] of baseCases.entries()) {
       errors.length = 0;
-      await page.setExtraHTTPHeaders({ "x-base-case": String(i) });
+      await driverStep("svgNavigation: page: setExtraHTTPHeaders", page.setExtraHTTPHeaders({ "x-base-case": String(i) }));
       await page.goto(`${origin}/url`);
-      const seen = await page.locator("#base-link").evaluate((link) => ({
+      const seen = await driverStep("svgNavigation: seen: evaluate", page.locator("#base-link").evaluate((link) => ({
         uri: link.baseURI,
         current: link.getAttribute("aria-current") ?? "-",
         legacy: document.getElementById("legacy")?.getAttribute("aria-current"),
         math: document.getElementById("math")?.getAttribute("aria-current"),
         invalid: document.querySelectorAll(".invalid[aria-current]").length,
-      }));
+      })), 30_000);
       // With malformed <base> Firefox uses the document URL; Chromium and WebKit report about:blank.
       const baseOK = test.current === "fallback"
         ? (seen.uri === test.uri && seen.current === "page") || (seen.uri === "about:blank" && seen.current === "-")
@@ -287,7 +286,5 @@ export async function svgNavigation(browser, report = check, bundle) {
         JSON.stringify(other[`${kind}-mark`].afterRanking) === '["step",null]' &&
         !errors.length, JSON.stringify({ withMark, withoutMark, other: other[`${kind}-mark`], errors }));
     }
-  } finally {
-    await page.context().close();
-  }
+  });
 }

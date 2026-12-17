@@ -1,4 +1,4 @@
-import { base, skip, check, steps, cleanUp, driverStep, openOwnedContext, reportChecksAfter, withCleanup, within } from "./helpers.mjs";
+import { base, skip, check, steps, cleanUp, driverStep, openPage as openCasePage, openOwnedContext, reportChecksAfter, withCleanup, within } from "./helpers.mjs";
 
 /** A section stylesheet the abandoned navigation links, held until the case ends. */
 const HELD_SHEET = "/smoke/write-failure-held.css";
@@ -37,7 +37,7 @@ async function withWriteFailurePage(browser, name, release, observe) {
   return reportChecksAfter((record) => withCleanup(async () => {
     await setup("install Trusted Types init script", init);
     const run = steps(20_000, "the case did not finish within 20 s");
-    await observe(context, run, async () => (page = await run.step(() => context.newPage())), record);
+    await observe(context, run, async () => (page = await run.step(() => openCasePage(context, name))), record);
   }, () => withCleanup(
     () => cleanUp(...release, () => page && driverStep(`${name}: remove routes`, page.unrouteAll({ behavior: "ignoreErrors" }))),
     close,
@@ -238,7 +238,7 @@ export async function writeFailures(browser) {
               const answer = await route.fetch({ headers: plainly(route) });
               const form = 'id="watch-form" method="post" action="/watch" data-patch';
               const changed = { action: 'id="watch-form" method="post" action="/watch?elsewhere" data-patch', method: 'id="watch-form" method="get" action="/watch" data-patch', patch: 'id="watch-form" method="post" action="/watch"' };
-              const body = (await answer.text()).replace(form, changed[differs]);
+              const body = (await driverStep("writeFailures: body: text", answer.text())).replace(form, changed[differs]);
               const headers = Object.fromEntries(Object.entries(answer.headers()).filter(([key]) => !["content-length", "content-encoding"].includes(key)));
               await route.fulfill({ status: answer.status(), headers, body }).catch(() => {});
             },
@@ -256,7 +256,7 @@ export async function writeFailures(browser) {
               async (route) => {
                 if (route.request().headers().corten !== "nav") return route.continue().catch(() => {});
                 const answer = await route.fetch({ headers: plainly(route) });
-                const body = `<link rel="stylesheet" data-corten-style href="${HELD_SHEET}">${await answer.text()}`;
+                const body = `<link rel="stylesheet" data-corten-style href="${HELD_SHEET}">${await driverStep("writeFailures: body: text", answer.text())}`;
                 const headers = Object.fromEntries(Object.entries(answer.headers()).filter(([key]) => !["content-length", "content-encoding"].includes(key)));
                 await route.fulfill({ status: answer.status(), headers, body }).catch(() => {});
               },
@@ -289,9 +289,9 @@ export async function writeFailures(browser) {
             posts += 1;
             if (whole && posts === 1) return route.fulfill({ status: 200, headers: { "corten-location": "/" }, body: "" }).catch(() => {});
             if (own && posts === 1) {
-              const answer = await context.request.get(`${base}/`, { headers: { corten: "page", "accept-encoding": "identity" } });
+              const answer = await driverStep("writeFailures: answer: get", context.request.get(`${base}/`, { headers: { corten: "page", "accept-encoding": "identity" } }), 30_000);
               const headers = Object.fromEntries(Object.entries(answer.headers()).filter(([key]) => !["content-length", "content-encoding"].includes(key)));
-              return route.fulfill({ status: answer.status(), headers, body: await answer.text() }).catch(() => {});
+              return route.fulfill({ status: answer.status(), headers, body: await driverStep("writeFailures: answer: text", answer.text()) }).catch(() => {});
             }
             if (posts > (first ? 2 : 1)) {
               laterHeard();
@@ -536,7 +536,7 @@ async function readAgainAfterReplace(browser) {
               await readLetGo;
             }
             const answer = await route.fetch({ headers: plainly(route) });
-            let body = (await answer.text()).replace(`<form method="post" action="${path}"`, `<form id="again-form" method="post" action="${path}"`);
+            let body = (await driverStep("readAgainAfterReplace: body: text", answer.text())).replace(`<form method="post" action="${path}"`, `<form id="again-form" method="post" action="${path}"`);
             if (held) body += '<p id="again-drawn">Read again.</p>';
             const headers = Object.fromEntries(Object.entries(answer.headers()).filter(([key]) => !["content-length", "content-encoding"].includes(key)));
             await route.fulfill({ status: answer.status(), headers, body }).catch(() => {});

@@ -46,7 +46,7 @@ export async function pageWrites(page, browser) {
   // (#1034). The stand-in answers as the server does: `corten-location` to the runtime's
   // fetches, a 303 to any other.
   const wholePlaceName = "a page fetched whole after a write that sends the browser to a place lands on the place";
-  if (!(await page.evaluate(() => "navigation" in window))) skip(wholePlaceName, "without the Navigation API a write's page is a full load");
+  if (!(await driverStep("pageWrites: read Navigation API support", page.evaluate(() => "navigation" in window)))) skip(wholePlaceName, "without the Navigation API a write's page is a full load");
   else {
     await withPage(browser, "whole-place write", async (whole) => {
       /** @type {string[]} */
@@ -72,7 +72,7 @@ export async function pageWrites(page, browser) {
           ?.insertAdjacentHTML("afterbegin", __html('<form id="whole-write" method="post" action="/whole-write" data-patch><button id="whole-go">Save</button></form>')),
       );
       await whole.click("#whole-go");
-      await whole.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
+      await whole.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("[aria-busy]"), null, { timeout: 5000 });
       const landed = await whole.evaluate(() => ({ path: location.pathname, hash: location.hash }));
       check(wholePlaceName, landed.path === "/news" && landed.hash === "#briefing" && asked.join() === "page", JSON.stringify({ landed, asked }));
     });
@@ -133,7 +133,7 @@ export async function pageWrites(page, browser) {
         if (write) seen.answered = { ...headers };
         delete headers["content-encoding"];
         delete headers["content-length"];
-        const text = await res.text();
+        const text = await driverStep("pageWrites: text: text", res.text());
         // A navigation's <main> has no layout to change; only the failed-write cases mark its draw.
         const body = mode === "nav" ? (seen.fragment ? await seen.fragment(text, req, res) : text)
           : write || seen.written ? edit(text, writes, write ? headers : undefined) : before(text);
@@ -618,7 +618,7 @@ export async function pageWrites(page, browser) {
       if (overlap) {
         await own.waitForFunction(() => typeof (/** @type {any} */ (window)).__releaseBody === "function");
         seen.status = 0;
-        await own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click());
+        await driverStep("pageWrites: own: evaluate", own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click()), 30_000);
         drewOver = await brandBecomes(own, "Watchlist, written");
         await own.evaluate(() => (/** @type {any} */ (window)).__releaseBody());
       }
@@ -715,7 +715,7 @@ export async function pageWrites(page, browser) {
       const drew = (await brandBecomes(own, "Watchlist, written")) && (await writtenIn(own));
       const waiting = await asset;
       seen.fail = true;
-      await own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click());
+      await driverStep("pageWrites: own: evaluate", own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click()), 30_000);
       const failed = await own
         .waitForFunction(() => !!document.querySelector("header[data-failed]") && !document.querySelector("[aria-busy]"), null, { timeout: 5000 })
         .then(() => true, () => false);
@@ -724,7 +724,7 @@ export async function pageWrites(page, browser) {
       const next = own.waitForResponse((res) => new URL(res.url()).pathname === "/smoke/written/again" && res.request().method() === "GET", { timeout: 5000 }).catch(() => null);
       release();
       const response = await next;
-      await response?.finished();
+      if (response) await driverStep("held poll: finish the response", response.finished());
       const retry = response?.request().headers().corten;
       const kept = await own.evaluate(() => !!document.querySelector("header[data-failed]") && document.querySelector("header span")?.textContent === "Watchlist, written");
       check(waitingPollName, drew && waiting && failed && retry === "nav" && kept, JSON.stringify({ drew, waiting, failed, retry, kept, asked: seen.asked }));
@@ -855,10 +855,10 @@ export async function pageWrites(page, browser) {
     seen.draws = false;
     seen.status = 422;
     const reloaded = own.waitForEvent("framenavigated", { predicate: (frame) => frame === own.mainFrame(), timeout: 5000 }).then(() => true, () => false);
-    await own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click());
+    await driverStep("pageWrites: own: evaluate", own.locator("main form button").evaluate((button) => /** @type {HTMLButtonElement} */ (button).click()), 30_000);
     const loaded = await reloaded;
     const shown = await shownOf(own);
-    const refused = await own.locator("main").textContent();
+    const refused = await driverStep("pageWrites: refused: textContent", own.locator("main").textContent(), 30_000);
     check(
       "a legacy action answer with a different shell key reloads without drawing or resending the refusal",
       loaded && "corten-page" in seen.answered && !shown.same && shown.path === "/smoke/written" && seen.writes === 1 &&

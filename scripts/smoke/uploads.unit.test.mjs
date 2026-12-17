@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -69,7 +70,7 @@ for (const fault of ["replacement fails", "route removal stalls", "none"]) {
   });
 }
 
-for (const fault of ["observer install stalls", "abort press fails", "redirect setup fails", "status unroute stalls", "status reply stalls", "none"]) {
+for (const fault of ["503 then 0", "restore stalls", "observer install stalls", "abort press fails", "redirect setup fails", "status unroute stalls", "status reply stalls", "none"]) {
   test("account upload replies clean up their own routes: " + fault, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const output = [];
@@ -83,6 +84,8 @@ for (const fault of ["observer install stalls", "abort press fails", "redirect s
     let restored = 0;
     let matcher;
     let status;
+    const form = new EventTarget();
+    const window = {};
     const page = {
       async route(match, respond) {
         assert.equal(match(new URL("/account?do=picture", base)), true);
@@ -99,13 +102,22 @@ for (const fault of ["observer install stalls", "abort press fails", "redirect s
       },
       async evaluate(fn) {
         const source = fn.toString();
+        if (fault === "503 then 0" && source.includes("w.__xhrStatus = []") && !loads) {
+          runInNewContext(`(${source})(true)`, {
+            window, document: { querySelector: () => form }, XMLHttpRequest: class {},
+            sessionStorage: { removeItem() {}, setItem() {} }, AbortController, setTimeout, clearTimeout,
+          });
+        }
         if (source.includes("w.__xhrStatus = []") && fault === "observer install stalls") await new Promise(() => {});
         if (source.includes('setAttribute("data-smoke-old"') && fault === "redirect setup fails") throw refused;
         if (source.includes("loaded: w.__xhrStatus?.join()")) return { error: null, loaded: "204", busy: null, path: "/account" };
         if (source.includes("loaded: w.__xhrStatus.join()")) {
-          return { error: status === 0 || status === 600 ? 0 : status === 304 ? 304 : null, busy: null, loaded: String(status), files: 0 };
+          return { error: status === 0 && fault === "503 then 0" ? window.__uploadError : status === 0 || status === 600 ? 0 : status === 304 ? 304 : null, busy: null, loaded: String(status), files: 0 };
         }
-        if (source.includes("XMLHttpRequest.prototype.send = w.__xhrSend")) restored++;
+        if (source.includes("XMLHttpRequest.prototype.send = w.__xhrSend")) {
+          restored++;
+          if (fault === "restore stalls") await new Promise(() => {});
+        }
       },
       async setInputFiles() {
         if (fault === "abort press fails" && loads === 1) throw refused;
@@ -114,7 +126,11 @@ for (const fault of ["observer install stalls", "abort press fails", "redirect s
         const respond = [...routes].at(-1);
         await respond({
           request: () => ({ method: () => "POST" }),
-          async abort() { status = 0; sent.push("abort"); },
+          async abort() {
+            status = 0;
+            sent.push("abort");
+            for (const code of [503, 0]) form.dispatchEvent(new CustomEvent("corten:error", { detail: { status: code } }));
+          },
           async fulfill(answer) {
             status = answer.status;
             sent.push(answer.headers?.["corten-location"] ?? status);
@@ -126,22 +142,27 @@ for (const fault of ["observer install stalls", "abort press fails", "redirect s
       async waitForFunction() {},
     };
     const result = uploadReplies(page, [], Buffer.from("png")).then(() => "resolved", (error) => error);
-    if (fault === "observer install stalls" || fault === "status unroute stalls" || fault === "status reply stalls") {
+    if (fault.endsWith("stalls")) {
       await nextTurn();
-      assert.equal(output.filter((line) => line.startsWith("ok")).length, fault === "observer install stalls" ? 0 : 2);
+      assert.equal(output.filter((line) => line.startsWith("ok")).length, 0);
       t.mock.timers.tick(5000);
       const outcome = await Promise.race([result, nextTurn("pending")]);
       const step = fault === "status unroute stalls" ? "remove route" : "fulfill";
       assert.equal(outcome?.message, fault === "observer install stalls"
         ? "account upload replies: install page observers timed out after 5000 ms"
+        : fault === "restore stalls" ? "account upload replies: restore page observers timed out after 5000 ms"
         : `upload error 204: ${step} timed out after 5000 ms`);
     } else {
-      assert.equal(await result, fault === "none" ? "resolved" : refused);
+      assert.equal(await result, fault === "none" || fault === "503 then 0" ? "resolved" : refused);
+      if (fault === "503 then 0") assert.match(output[0], /^FAIL .*network fails.*\(503\)/);
     }
+    if (fault.endsWith("stalls")) assert.ok(!output.some((line) => line.startsWith("ok")));
     assert.deepEqual([...routes], [other]);
     assert.equal(loads, removed);
     assert.equal(restored, 1);
     assert.deepEqual(sent, {
+      "503 then 0": ["abort", "/account", 204, 205, 304, 600],
+      "restore stalls": ["abort", "/account", 204, 205, 304, 600],
       "observer install stalls": [],
       "abort press fails": [],
       "redirect setup fails": ["abort"],

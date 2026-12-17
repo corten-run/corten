@@ -2,7 +2,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { errors as playwrightErrors } from "@playwright/test";
-import { base, engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
+import { withPage, base, engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
 
 /** @param {string} name @param {Promise<unknown>} wait @param {number} timeout */
 export const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
@@ -52,8 +52,7 @@ export function stopRetryFetch() {
 
 /** @param {import("@playwright/test").Browser} browser */
 export async function idleFeedDisconnect(browser) {
-  const page = await driverStep("idle feed: open an isolated page", browser.newPage());
-  await withCleanup(async () => {
+  await withPage(browser, "idle feed", async (page) => {
     await driverStep("idle feed: visit the Watchlist fixture", page.goto(base + "/smoke/quoted"));
     const result = await driverStep("idle feed: open and close a native EventSource", page.evaluate(async () => {
       const path = "/smoke/feed/idle";
@@ -84,7 +83,7 @@ export async function idleFeedDisconnect(browser) {
     }), 14_000);
     check("closing an idle EventSource promptly releases the server's reader",
       result.before === 0 && result.open === 1 && result.after === 0, JSON.stringify(result));
-  }, () => driverStep("idle feed: close the isolated page", page.close()));
+  });
 }
 
 export function feedRecovery(page, errors, located) {

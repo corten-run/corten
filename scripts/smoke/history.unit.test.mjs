@@ -80,6 +80,7 @@ for (const mode of ["stalled route", "stalled removal", "failed navigation", "mi
 
 for (const [name, fault] of [
   ["history typed fields", "close context"],
+  ["history autocomplete off", "Alerts not ready"],
   ["history autocomplete off", "install route"],
   ["history autocomplete off", "remove route"],
   ["history file field", "install init script"],
@@ -109,8 +110,10 @@ for (const [name, fault] of [
               async unroute(...args) { assert.deepEqual(args, installed); await act("remove route"); },
               async addInitScript() { await act("install init script"); },
               on() {}, async goto() {}, async click() {}, async requestGC() {}, async check() {},
-              async waitForFunction() {}, async waitForSelector() {}, async goBack() {}, async goForward() {},
-              async inputValue() {}, async selectOption() {}, async fill() {}, async evaluate() { return {}; },
+              async waitForFunction(fn) {
+                if (fault === "Alerts not ready" && opened === 3 && fn.toString().includes("#alert-form")) throw new Error(fault);
+              }, async waitForSelector() {}, async goBack() {}, async goForward() {},
+              async inputValue() { if (opened === 3) calls.push("read fields"); }, async selectOption() {}, async fill() {}, async evaluate() { return {}; },
             };
           },
         };
@@ -122,7 +125,10 @@ for (const [name, fault] of [
     const ms = fault === "close context" ? 30_000 : 5000;
     t.mock.timers.tick(ms);
     const outcome = await Promise.race([result, nextTurn("pending")]);
-    assert.equal(outcome?.message, name + ": " + fault + " timed out after " + ms + " ms");
+    if (fault === "Alerts not ready") {
+      assert.equal(outcome?.message, fault);
+      assert.ok(!calls.includes("read fields"));
+    } else assert.equal(outcome?.message, name + ": " + fault + " timed out after " + ms + " ms");
     assert.equal(closed, opened - Number(fault === "close context"));
     assert.equal(calls.at(-1), "close context");
     if (fault !== "close context") assert.equal(calls.at(-2), "remove route");
