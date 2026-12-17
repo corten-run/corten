@@ -413,7 +413,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         README,
         "the browser does everything it can with the data it already has",
     ),
-    (SURFACE, "The DOM", VIEWS_GUIDE, "the DOM"),
+    (SURFACE, "The DOM", SCRIPTS_GUIDE, "the DOM's option objects"),
     (SURFACE, "Performance timing", APP_GUIDE, "performance timing"),
     (SEAM, "A form marked", REQUESTS_GUIDE, "`data-patch`"),
     (
