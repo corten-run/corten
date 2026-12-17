@@ -30,7 +30,7 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 39] = [
+const HELD: [(&str, &str, &str, &str); 42] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -81,6 +81,7 @@ const HELD: [(&str, &str, &str, &str); 39] = [
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (AFTER, "needs Node.js; corten check needs TypeScript 6.0 or later", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
     (
         AFTER,
         "serves http://localhost:3000 and reloads on save",
@@ -88,7 +89,7 @@ const HELD: [(&str, &str, &str, &str); 39] = [
         "corten dev        # http://localhost:3000, rebuilds on save, open pages reload",
     ),
     (AFTER, "HTTP/2 or HTTP/3", README, "serves browsers HTTP/2 or HTTP/3"),
-    (AFTER, "The API will change before 1.0.", README, "The API will change before 1.0"),
+    (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
     (
         AFTER,
         "64 users, from memory and over HTTP",
@@ -96,6 +97,7 @@ const HELD: [(&str, &str, &str, &str); 39] = [
         "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP",
     ),
     (AFTER, "27,327 against Corten's 20,705", README, "second than Corten (27,327 against 20,705)"),
+    (AFTER, "in the earlier round r16", README, "round r16 (2026-11-06 to 2026-11-07"),
     (
         AFTER,
         "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
@@ -175,11 +177,12 @@ const HELD: [(&str, &str, &str, &str); 39] = [
     (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
+    (CERT, "updating every 10th row", PERFORMANCE, "Update every 10th of 1,000"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
 /// and why its number is structural, generated, or an example rather than a factual sentence.
-const ALLOWED: [(&str, &str, &str); 21] = [
+const ALLOWED: [(&str, &str, &str); 27] = [
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
     ("steel.rs", "{count} {}", "the CPU value is formatted from live limits"),
@@ -201,6 +204,12 @@ const ALLOWED: [(&str, &str, &str); 21] = [
     ("steel.rs", "0", "the meter's HTML lower bound"),
     ("steel.rs", "100", "the meter's HTML upper bound"),
     ("steel.rs", "80", "the meter's high-water presentation bound"),
+    ("cert.rs", "{},{:03}", "the certificate groups a computed integer for display"),
+    ("cert.rs", "170", "certificate image metadata"),
+    ("cert.rs", "40", "certificate image metadata"),
+    ("cert.rs", "0", "certificate table tabindex metadata"),
+    ("cert.rs", "On the server, round r16", "certificate table heading, not a claim about a measured value"),
+    ("cert.rs", "CPU for 300 a second", "certificate report column heading"),
 ];
 
 fn flat_contains(text: &str, fragment: &str) -> bool {
