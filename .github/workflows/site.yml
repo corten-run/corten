@@ -1,8 +1,9 @@
 # Ships the site and its six live examples to the machine that serves them
-# (examples/corten-site/deploy/README.md): tests the site, builds every binary in one release,
+# (examples/corten-site/deploy/README.md): tests the site, builds every binary of one release,
 # copies them over SSH, points `current` at it and restarts the services, then asks the site for
-# its page, its commit and its live stream. A site that does not answer as this commit is put back
-# on the release before. Does nothing until the repository variable SITE_HOST names a machine.
+# its page, its commit and its live stream, and each example the machine serves whether it is
+# ready. A release where any of them does not answer so is put back on the release before. Does
+# nothing until the repository variable SITE_HOST names a machine.
 name: Site
 
 on:
@@ -25,7 +26,9 @@ on:
       - "!examples/corten-site/deploy/infra/**"
       - "!examples/corten-site/deploy/provision.sh"
       - "!examples/corten-site/deploy/nginx.conf"
-      - "!examples/corten-site/deploy/corten-site.service"
+      - "!examples/corten-site/deploy/corten-*.service"
+      - "!examples/corten-site/deploy/corten-*.timer"
+      - "!examples/corten-site/deploy/corten-examples.slice"
       - "!examples/corten-site/deploy/README.md"
       - crates/**
       - Cargo.toml
@@ -89,11 +92,14 @@ jobs:
       # CI tests a pull request before it merges; this tests the commit that is about to be served.
       - name: The site's tests
         run: cargo test --locked -p corten-site
-      - name: Build the site and examples in one release
+      # Built on its own, so the served site has the features of Corten its tests were run with:
+      # built with the examples, cargo would build it with the features any of them turn on.
+      - name: Build the site
+        run: CORTEN_SITE_HEAT="${GITHUB_SHA::7}" cargo build --release --locked -p corten-site
+      - name: Build the examples
         run: >-
-          CORTEN_SITE_HEAT="${GITHUB_SHA::7}" cargo build --release --locked
-          -p corten-site -p watchlist -p card-market -p seller-desk -p deck-builder -p ui-gallery
-          -p auction-room
+          cargo build --release --locked -p watchlist -p card-market -p seller-desk -p deck-builder
+          -p ui-gallery -p auction-room
       - name: The deploy key, and the machine's own host key
         env:
           SITE_SSH_KEY: ${{ secrets.SITE_SSH_KEY }}
@@ -136,18 +142,21 @@ jobs:
           page() { got=$(curl -fsS --max-time 5 "$site/") && printf '%s' "$got" | grep -q "built from $1"; }
           json() { got=$(curl -fsS --max-time 5 -H 'accept: application/json' "$site/") && printf '%s' "$got" | grep -q "\"heat\":\"$1\""; }
           stream() { curl -sS -N --max-time 5 "$site/live/works" 2>/dev/null | grep -q '^event: patch'; }
-          if machine serve "$release"; then
+          # Each example the machine serves (it has an environment file there) says it is ready, at
+          # its own name through nginx. Every one was restarted from this release by `serve`.
+          ready() { for name in $examples; do curl -fsS --max-time 5 -o /dev/null "https://$name/health/ready" || return 1; done; }
+          if machine serve "$release" && examples=$(machine examples); then
             for try in $(seq 1 20); do
-              if page "$commit" && json "$commit" && stream; then
+              if page "$commit" && json "$commit" && stream && ready; then
                 echo "$site/ is serving $commit"
                 machine prune || echo "the older releases were not removed; the next deploy tries again"
                 exit 0
               fi
               sleep 1
             done
-            echo "the site did not come up as $commit"
+            echo "the site did not come up as $commit with each example it serves ready ($(printf '%s ' $examples))"
           else
-            echo "the machine did not take $release"
+            echo "the machine did not take $release, or did not say which examples it serves"
           fi
           if [ -z "$before" ]; then
             echo "there is no release before this one to put back"

@@ -1,7 +1,0 @@
-[Unit]
-Description=Nightly reset of the seller-desk example
-
-[Timer]
-OnCalendar=*-*-* 04:00:00
-Persistent=true
-Unit=corten-example-nightly@seller-desk.service

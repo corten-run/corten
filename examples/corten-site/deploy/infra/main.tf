@@ -7,30 +7,32 @@ locals {
   record  = var.domain == local.zone ? "@" : trimsuffix(var.domain, ".${local.zone}")
   machine = coalesce(var.machine, "a DigitalOcean droplet, ${var.size} in ${var.region}")
 
-  # What the machine is handed as it starts (cloud-init). Files go over as base64, so nothing
-  # in them is read as YAML.
+  # What the machine is handed as it starts (cloud-init). Files go over gzipped and in base64,
+  # so nothing in them is read as YAML, and the whole stays well under the 64 KiB DigitalOcean
+  # takes as user data.
   files = {
-    "/root/deploy/provision.sh"                      = file("${path.module}/../provision.sh")
-    "/root/deploy/nginx.conf"                        = file("${path.module}/../nginx.conf")
-    "/root/deploy/corten-site.service"               = file("${path.module}/../corten-site.service")
-    "/root/deploy/corten-watchlist.service"          = file("${path.module}/../corten-watchlist.service")
-    "/root/deploy/corten-card-market.service"        = file("${path.module}/../corten-card-market.service")
-    "/root/deploy/corten-seller-desk.service"        = file("${path.module}/../corten-seller-desk.service")
-    "/root/deploy/corten-deck-builder.service"       = file("${path.module}/../corten-deck-builder.service")
-    "/root/deploy/corten-ui-gallery.service"         = file("${path.module}/../corten-ui-gallery.service")
-    "/root/deploy/corten-auction-room.service"       = file("${path.module}/../corten-auction-room.service")
-    "/root/deploy/corten-example-nightly@.service"   = file("${path.module}/../corten-example-nightly@.service")
-    "/root/deploy/corten-watchlist-nightly.timer"    = file("${path.module}/../corten-watchlist-nightly.timer")
-    "/root/deploy/corten-card-market-nightly.timer"  = file("${path.module}/../corten-card-market-nightly.timer")
-    "/root/deploy/corten-seller-desk-nightly.timer"  = file("${path.module}/../corten-seller-desk-nightly.timer")
-    "/root/deploy/corten-deck-builder-nightly.timer" = file("${path.module}/../corten-deck-builder-nightly.timer")
-    "/root/deploy/corten-ui-gallery-nightly.timer"   = file("${path.module}/../corten-ui-gallery-nightly.timer")
-    "/root/deploy/corten-auction-room-nightly.timer" = file("${path.module}/../corten-auction-room-nightly.timer")
-    "/root/deploy/boot.sh"                           = file("${path.module}/boot.sh")
-    "/root/deploy/handover.sh"                       = file("${path.module}/handover.sh")
-    "/root/deploy/deploy.pub"                        = "${trimspace(var.deploy_key)}\n"
-    "/root/deploy/handover.pub"                      = "${trimspace(var.handover_key)}\n"
-    "/etc/systemd/system/corten-site-boot.service"   = file("${path.module}/corten-site-boot.service")
+    "/root/deploy/provision.sh"                    = file("${path.module}/../provision.sh")
+    "/root/deploy/nginx.conf"                      = file("${path.module}/../nginx.conf")
+    "/root/deploy/corten-site.service"             = file("${path.module}/../corten-site.service")
+    "/root/deploy/corten-examples.slice"           = file("${path.module}/../corten-examples.slice")
+    "/root/deploy/corten-example-reset@.service"   = file("${path.module}/../corten-example-reset@.service")
+    "/root/deploy/corten-watchlist.service"        = file("${path.module}/../corten-watchlist.service")
+    "/root/deploy/corten-watchlist-reset.timer"    = file("${path.module}/../corten-watchlist-reset.timer")
+    "/root/deploy/corten-card-market.service"      = file("${path.module}/../corten-card-market.service")
+    "/root/deploy/corten-card-market-reset.timer"  = file("${path.module}/../corten-card-market-reset.timer")
+    "/root/deploy/corten-seller-desk.service"      = file("${path.module}/../corten-seller-desk.service")
+    "/root/deploy/corten-seller-desk-reset.timer"  = file("${path.module}/../corten-seller-desk-reset.timer")
+    "/root/deploy/corten-deck-builder.service"     = file("${path.module}/../corten-deck-builder.service")
+    "/root/deploy/corten-deck-builder-reset.timer" = file("${path.module}/../corten-deck-builder-reset.timer")
+    "/root/deploy/corten-ui-gallery.service"       = file("${path.module}/../corten-ui-gallery.service")
+    "/root/deploy/corten-ui-gallery-reset.timer"   = file("${path.module}/../corten-ui-gallery-reset.timer")
+    "/root/deploy/corten-auction-room.service"     = file("${path.module}/../corten-auction-room.service")
+    "/root/deploy/corten-auction-room-reset.timer" = file("${path.module}/../corten-auction-room-reset.timer")
+    "/root/deploy/boot.sh"                         = file("${path.module}/boot.sh")
+    "/root/deploy/handover.sh"                     = file("${path.module}/handover.sh")
+    "/root/deploy/deploy.pub"                      = "${trimspace(var.deploy_key)}\n"
+    "/root/deploy/handover.pub"                    = "${trimspace(var.handover_key)}\n"
+    "/etc/systemd/system/corten-site-boot.service" = file("${path.module}/corten-site-boot.service")
     # Read by boot.sh as shell. Each value is checked to hold no quote (variables.tf), the size
     # and region in the third among them.
     "/root/deploy/site.conf" = join("", [
@@ -54,8 +56,8 @@ locals {
     write_files = [
       for path, content in local.files : {
         path        = path
-        encoding    = "b64"
-        content     = base64encode(content)
+        encoding    = "gz+b64"
+        content     = base64gzip(content)
         permissions = startswith(path, "/etc/systemd/") ? "0644" : "0600"
       }
     ]
@@ -64,6 +66,7 @@ locals {
       ["systemctl", "enable", "--now", "--no-block", "corten-site-boot.service"],
     ]
   }
+  user_data = "#cloud-config\n${yamlencode(local.cloud_config)}"
 }
 
 resource "digitalocean_tag" "site" {
@@ -110,7 +113,7 @@ resource "digitalocean_droplet" "site" {
   region    = var.region
   ssh_keys  = var.admin_keys
   tags      = [digitalocean_tag.site.id]
-  user_data = "#cloud-config\n${yamlencode(local.cloud_config)}"
+  user_data = local.user_data
 
   # The new machine is made, and serves, before the address moves to it (`served` above), and
   # the old one goes after that: a machine that cannot be made, or does not come to serve,
@@ -118,6 +121,12 @@ resource "digitalocean_droplet" "site" {
   # moves first and the site is away until that machine has a certificate and a release.
   lifecycle {
     create_before_destroy = true
+
+    # DigitalOcean refuses user data over 64 KiB as the machine is made; this refuses it at plan.
+    precondition {
+      condition     = length(local.user_data) <= 65536
+      error_message = "The files handed to the machine come to more than the 64 KiB DigitalOcean takes as user data."
+    }
   }
 }
 

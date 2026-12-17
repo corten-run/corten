@@ -16,8 +16,9 @@ its data in a database.
 
 [Live auction-room](https://auction-room.corten.run/)
 
-The live demo's writes are public and reset nightly. It has no `HOUSE_KEY`, so visitors cannot
-sign in as the house; lots close by their own timer.
+The live demo's bids are public and it starts again every hour on the hour, its lots open again
+and closing 4 to 30 minutes later, so between those closes and the next hour there is nothing to
+bid on. It has no `HOUSE_KEY`, so visitors cannot sign in as the house.
 
 ## Run it
 

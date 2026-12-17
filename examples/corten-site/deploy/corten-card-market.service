@@ -1,11 +1,18 @@
+# The card-market example as a service, beside the site and below it (deploy/README.md, "The live
+# examples"). provision.sh installs this as /etc/systemd/system/corten-card-market.service and
+# enables it when its name is among the examples.
 [Unit]
 Description=Corten card-market example
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
+# A release from before the examples has no binary for it: the service is then not started,
+# rather than restarted every second, and the next deploy starts it.
+ConditionFileIsExecutable=/opt/corten-site/current/card-market
 
 [Service]
 ExecStart=/opt/corten-site/current/card-market
+# HOST, PORT, HOSTS and PROXIES (provision.sh).
 EnvironmentFile=/etc/corten-card-market.env
 StateDirectory=corten-card-market
 WorkingDirectory=/var/lib/corten-card-market
@@ -13,6 +20,14 @@ Restart=always
 RestartSec=1
 TimeoutStopSec=20
 LimitNOFILE=4096
+# The six share one slice, whose limits are what they may take from the site together; each
+# is held to a part of that, and the kernel ends an example before the site when memory runs
+# out.
+Slice=corten-examples.slice
+MemoryMax=128M
+CPUQuota=20%
+OOMScoreAdjust=500
+
 DynamicUser=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -34,8 +49,6 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 CapabilityBoundingSet=
-MemoryMax=128M
-CPUQuota=20%
 
 [Install]
 WantedBy=multi-user.target

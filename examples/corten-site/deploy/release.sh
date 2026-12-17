@@ -2,10 +2,16 @@
 # Runs on the machine as `deploy`. The workflow sends it over SSH on every deploy
 # (.github/workflows/site.yml), so the machine always runs the copy of the commit it is given:
 #   sh -s install <release directory> <name:sha256> ...
-#                                                put every uploaded binary in place, if it is whole
-#   sh -s serve <release directory>              point `current` at a release and restart its services
-#   sh -s prune                                  remove all but the newest three releases, never the one served,
-#                                                and what a deploy that stopped at its upload left
+#       put the uploaded binaries in place, if each is whole: the site's alone, or the site's and
+#       the six examples'
+#   sh -s serve <release directory>
+#       point `current` at a release and restart the site, and each example this machine serves
+#       that the release has
+#   sh -s examples
+#       the names of the examples this machine serves, one a line
+#   sh -s prune
+#       remove all but the newest three releases, never the one served, and what a deploy that
+#       stopped at its upload left
 set -eu
 root=/opt/corten-site
 
@@ -14,6 +20,8 @@ install)
     release=${2:?a release directory}
     shift 2
     [ "$#" = 1 ] || [ "$#" = 7 ] || { echo "one or seven name:sha256 binaries are required" >&2; exit 2; }
+    # Each is checked before any is put in place, so a release is whole or holds no binary
+    # (and prune removes it).
     names=''
     for expected in "$@"; do
         name=${expected%%:*}
@@ -28,11 +36,16 @@ install)
         upload="$release/$name.new"
         [ -f "$upload" ] || { echo "nothing was uploaded for $name" >&2; exit 1; }
         if [ "$(sha256sum "$upload" | cut -d' ' -f1)" != "$sum" ]; then
+            rm -f "$upload"
             echo "the upload to $release is not the $name binary that was built" >&2
             exit 1
         fi
         names="$names $name"
     done
+    case " $names " in
+    *" corten-site "*) ;;
+    *) echo "the site's binary is not among them" >&2; exit 2 ;;
+    esac
     for name in $names; do
         chmod 755 "$release/$name.new"
         mv "$release/$name.new" "$release/$name"
@@ -41,21 +54,24 @@ install)
 serve)
     release=${2:?a release directory}
     [ -x "$release/corten-site" ] || { echo "no corten-site binary in $release" >&2; exit 1; }
-    for name in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-        if [ -e "/etc/corten-$name.env" ] && [ ! -x "$release/$name" ]; then
-            echo "no $name binary in $release" >&2
-            exit 1
-        fi
-    done
     # The newest release is the one served last, whatever commit it holds.
     touch "$release"
     ln -sfn "$release" "$root/next"
     mv -T "$root/next" "$root/current"
     sudo /usr/bin/systemctl restart corten-site.service
+    # An example this machine serves has an environment file (provision.sh). A release from
+    # before the examples has no binary for one, and is put back all the same: the example is
+    # left running as it is, its unit does not start it again from that release (its
+    # condition), and the deploy after restarts it.
     for name in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-        if [ -e "/etc/corten-$name.env" ]; then
-            sudo "/usr/bin/systemctl" restart "corten-$name.service"
+        if [ -e "/etc/corten-$name.env" ] && [ -x "$release/$name" ]; then
+            sudo /usr/bin/systemctl restart "corten-$name.service"
         fi
+    done
+    ;;
+examples)
+    for name in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+        [ ! -e "/etc/corten-$name.env" ] || sed -n 's/^HOSTS=//p' "/etc/corten-$name.env"
     done
     ;;
 prune)
@@ -72,7 +88,7 @@ prune)
     done
     ;;
 *)
-    echo "usage: install <release directory> <sha256> | serve <release directory> | prune" >&2
+    echo "usage: install <release directory> <name:sha256> ... | serve <release directory> | examples | prune" >&2
     exit 2
     ;;
 esac

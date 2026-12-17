@@ -11,7 +11,7 @@ set -eu
 
 [ -e /.dockerenv ] || { echo "run this in a container: it makes a user and writes under /etc, /home and /opt" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
-sed -n '/^id deploy /,/^# The deploy restarts the service/p' "$here/provision.sh" > /tmp/lines
+sed -n '/^id deploy /,/^# The deploy restarts the services/p' "$here/provision.sh" > /tmp/lines
 echo "ssh-ed25519 AAAA a deploy key" > /tmp/deploy.pub
 provision() { key=/tmp/deploy.pub sh -eu /tmp/lines; }
 
@@ -41,7 +41,7 @@ stops_for() {
 # The rest of the script, without its comments: a line there that named one of that user's
 # directories would be root's, and is not run here.
 elsewhere() {
-    sed '/^id deploy /,/^# The deploy restarts the service/d' "$here/provision.sh" |
+    sed '/^id deploy /,/^# The deploy restarts the services/d' "$here/provision.sh" |
         grep -v '^ *#' | grep -q '/home/deploy\|/opt/corten-site'
 }
 
@@ -51,7 +51,15 @@ for service in watchlist card-market seller-desk deck-builder ui-gallery auction
     is "provision installs the $service service" grep -q "corten-$service.service" "$here/provision.sh"
     is "the $service service file is present" test -s "$here/corten-$service.service"
 done
-is "the nightly instance service is present" test -s "$here/corten-example-nightly@.service"
+is "the reset instance service is present" test -s "$here/corten-example-reset@.service"
+is "the examples' slice is present" test -s "$here/corten-examples.slice"
+for service in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    is "  the $service service runs in it" grep -qx "Slice=corten-examples.slice" "$here/corten-$service.service"
+    is "  and is not started from a release without its binary" grep -qx "ConditionFileIsExecutable=/opt/corten-site/current/$service" "$here/corten-$service.service"
+    is "  its reset timer is one that enabling starts" grep -qx "WantedBy=timers.target" "$here/corten-$service-reset.timer"
+    is "  and restarts it" grep -qx "Unit=corten-example-reset@$service.service" "$here/corten-$service-reset.timer"
+done
+is "the auction room is reset every hour, as its lots close within half an hour" grep -qx "OnCalendar=hourly" "$here/corten-auction-room-reset.timer"
 rejects_example() {
     sh "$here/provision.sh" site.test someone@site.test /tmp/deploy.pub "" "" "watchlist.other.test" 2> /tmp/said && return 1
     grep -q "give each name" /tmp/said
@@ -91,5 +99,46 @@ echo > /tmp/empty
 is "  for one that holds an empty line" stops_for /tmp/empty
 is "  and for a directory" stops_for /tmp
 
+# The examples' lines, from the slice they run in to the site's environment file, with a
+# systemctl that says what it was asked.
+sed -n '/^install -m 644 ".here\/corten-examples.slice"/,/^cat > \/etc\/corten-site.env/p' "$here/provision.sh" |
+    sed '$d' > /tmp/examples
+mkdir -p /tmp/bin /etc/systemd/system
+cat > /tmp/bin/systemctl <<'EOF'
+#!/bin/sh
+echo "$*" >> /tmp/systemctl
+EOF
+chmod 755 /tmp/bin/systemctl
+# set_up <the example names given>
+set_up() { rm -f /tmp/systemctl; PATH=/tmp/bin:$PATH here=$here domain=site.test examples=$1 sh -eu /tmp/examples; }
+asked() { grep -qx "$1" /tmp/systemctl; }
+env_is() { [ "$(cat "/etc/corten-$1.env")" = "$(printf '%s\n' HOST=127.0.0.1 "PORT=$2" "HOSTS=$1.site.test" PROXIES=127.0.0.1 $3)" ]; }
+# The release served has the watchlist's binary and no other example's.
+mkdir -p /tmp/served
+printf '#!/bin/sh\n' > /tmp/served/watchlist
+chmod 755 /tmp/served/watchlist
+ln -sfn /tmp/served /opt/corten-site/current
+
+is "the examples' lines are found in provision.sh" grep -q corten-examples.slice /tmp/examples
+is "  and end before the site's environment file" fails grep -q corten-site.env /tmp/examples
+is "two examples are set up" set_up 'watchlist.site.test card-market.site.test'
+is "  the units are installed" test -s /etc/systemd/system/corten-examples.slice
+is "    each example's" test -s /etc/systemd/system/corten-auction-room-reset.timer
+is "  the watchlist reads its port and its name" env_is watchlist 3101
+is "  the card market those, and that it is served over HTTPS" env_is card-market 3102 HTTPS=1
+is "  an example not given has no environment file" fails test -e /etc/corten-seller-desk.env
+is "  each given is enabled" asked 'enable corten-card-market.service'
+is "    with its reset timer started" asked 'enable --now corten-card-market-reset.timer'
+is "  the one whose binary is served is started" asked 'restart corten-watchlist.service'
+is "  and the other is not, until a release has its binary" fails asked 'restart corten-card-market.service'
+is "  one not given is stopped, with its timer" asked 'disable --now corten-seller-desk.service corten-seller-desk-reset.timer'
+is "one example removed" set_up 'card-market.site.test'
+is "  is stopped, with its timer" asked 'disable --now corten-watchlist.service corten-watchlist-reset.timer'
+is "  and its environment file removed" fails test -e /etc/corten-watchlist.env
+is "  the other stays" env_is card-market 3102 HTTPS=1
+is "none given" set_up ''
+is "  leaves no environment file" fails test -e /etc/corten-card-market.env
+rm /opt/corten-site/current
+
 [ "$failed" = 0 ] || exit 1
-echo "provision.sh writes in the deploy user's directories as that user"
+echo "provision.sh writes in the deploy user's directories as that user, and sets up the examples given"

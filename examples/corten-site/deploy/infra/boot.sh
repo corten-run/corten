@@ -1,10 +1,10 @@
 #!/bin/sh
 # What a machine made by main.tf runs as it first starts (corten-site-boot.service): it sets
-# itself up with ../provision.sh, and then takes on the names that redirect to the site's. A
-# machine that replaces another is handed that one's certificate and the release it serves
-# (handover.sh), and serves with them before the address moves to it. One that is handed
-# nothing waits until the site's name reaches it and asks for a certificate of its own; a
-# name may not reach it for a while, its DNS still on its way.
+# itself up with ../provision.sh, and then takes on the names that redirect to the site's and
+# the live examples' names. A machine that replaces another is handed that one's certificate
+# and the release it serves (handover.sh), and serves with them before the address moves to it.
+# One that is handed nothing waits until the site's name reaches it and asks for a certificate
+# of its own; a name may not reach it for a while, its DNS still on its way.
 set -eu
 
 # Written by main.tf: the five it sets.
@@ -93,33 +93,35 @@ held() {
     openssl x509 -in "/etc/letsencrypt/live/$domain/fullchain.pem" -noout -ext subjectAltName |
         tr ',' '\n' | sed -n 's/^ *DNS://p' | grep -vxF "$domain" || true
 }
-held_redirects() {
-    for name in $(held); do
-        case $name in
-        watchlist.* | card-market.* | seller-desk.* | deck-builder.* | ui-gallery.* | auction-room.*) ;;
-        *) printf '%s ' "$name" ;;
-        esac
+# Of those, the examples' (deploy/README.md, "The live examples") and the others, which
+# redirect. A machine that is handed a certificate sets up all of them, as the machine before
+# it did, whatever names it is given: with any fewer or more, provision.sh would ask Let's
+# Encrypt for a certificate, which it cannot have before the address is here. The names given
+# are taken on further down, once it is.
+is_example() {
+    for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+        [ "$1" != "$binary.$domain" ] || return 0
     done
+    return 1
 }
 held_examples() {
     for name in $(held); do
-        case $name in
-        watchlist.* | card-market.* | seller-desk.* | deck-builder.* | ui-gallery.* | auction-room.*)
-            case " $examples " in *" $name "*) printf '%s ' "$name" ;; esac
-            ;;
-        esac
+        if is_example "$name"; then printf '%s ' "$name"; fi
     done
 }
-restart_examples() {
-    for name in $examples; do
-        case $name in
-        watchlist.*) systemctl restart corten-watchlist.service ;;
-        card-market.*) systemctl restart corten-card-market.service ;;
-        seller-desk.*) systemctl restart corten-seller-desk.service ;;
-        deck-builder.*) systemctl restart corten-deck-builder.service ;;
-        ui-gallery.*) systemctl restart corten-ui-gallery.service ;;
-        auction-room.*) systemctl restart corten-auction-room.service ;;
-        esac
+held_redirects() {
+    for name in $(held); do
+        if ! is_example "$name"; then printf '%s ' "$name"; fi
+    done
+}
+# Each example provision.sh set up (it wrote its environment file) whose binary is in the
+# release served. One whose binary is not, a release from before the examples, is started by
+# the next deploy.
+start_examples() {
+    for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+        if [ -e "/etc/corten-$binary.env" ] && [ -x "/opt/corten-site/current/$binary" ]; then
+            systemctl restart "corten-$binary.service"
+        fi
     done
 }
 take_over() {
@@ -135,23 +137,7 @@ take_over() {
     for release in "$handed"/*/; do
         release=${release%/}
         name=${release##*/}
-        [ ! -L "$release" ] || continue
-        complete=yes
-        binaries='corten-site'
-        for example in $examples; do
-            case $example in
-            watchlist.*) binaries="$binaries watchlist" ;;
-            card-market.*) binaries="$binaries card-market" ;;
-            seller-desk.*) binaries="$binaries seller-desk" ;;
-            deck-builder.*) binaries="$binaries deck-builder" ;;
-            ui-gallery.*) binaries="$binaries ui-gallery" ;;
-            auction-room.*) binaries="$binaries auction-room" ;;
-            esac
-        done
-        for binary in $binaries; do
-            [ -x "$release/$binary" ] || complete=no
-        done
-        [ "$complete" = yes ] || continue
+        [ ! -L "$release" ] && [ -x "$release/corten-site" ] || continue
         # A release's name was a deploy's to choose on the machine before this one, which
         # sends none that a command would take for an option, nor `etc`, where certbot's
         # directory lay (handover.sh). Refused here too.
@@ -167,7 +153,7 @@ take_over() {
         runuser -u deploy -- ln -sfn "/opt/corten-site/releases/$name" /opt/corten-site/next
         runuser -u deploy -- mv -T /opt/corten-site/next /opt/corten-site/current
         systemctl restart corten-site.service
-        restart_examples
+        start_examples
         placed=yes
     done
     # handover.sh takes nothing without a release in it; were one not put in place all the
@@ -204,15 +190,17 @@ fi
 # only where the names have changed, and so waits until it is here.
 wait_for "$domain"
 
-# Then the names that redirect, once each reaches this machine: one certificate that holds
-# them and the site's name takes the place of the site's (provision.sh). The word is still
+# Then the names that redirect and the examples', once each reaches this machine: one
+# certificate that holds them and the site's name takes the place of the site's (provision.sh),
+# which also starts the examples given and stops any that are not. The word is still
 # served meanwhile: the site's configuration answers that path on port 80 for any name. After
 # a handover this is where the names become the ones given, should they differ from the ones
 # the old machine's certificate holds. Where they are the same the machine is set up already,
 # and is left as it is: a second run would start the firewall again under a machine that
 # serves.
 listed() { tr ' ' '\n' | grep . | sort -u; }
-if [ -e /var/lib/corten-site-boot.handed ] && [ "$(echo "$redirects $examples" | listed)" = "$(held | listed)" ]; then
+given_are_held() { [ "$(echo "$redirects $examples" | listed)" = "$(held | listed)" ]; }
+if [ -e /var/lib/corten-site-boot.handed ] && given_are_held; then
     echo "the names given are the ones the certificate holds: nothing more to set up"
 else
     for name in $redirects $examples; do

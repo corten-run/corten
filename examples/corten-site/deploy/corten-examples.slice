@@ -1,0 +1,14 @@
+# The six live examples together (corten-<example>.service), so that what they take from the
+# machine is capped below what the site and nginx need. provision.sh installs this as
+# /etc/systemd/system/corten-examples.slice; deploy/README.md ("The live examples") has the sums.
+[Unit]
+Description=Corten's live examples, held below the site
+
+[Slice]
+# All six held about 55 MiB idle and 70 MiB after 100 requests each: this is five times that,
+# and leaves the 1 GB machine's rest to the site, nginx and the system.
+MemoryMax=384M
+# Half the machine's one vCPU at most, and a fifth of the weight of the system slice the site
+# and nginx run in when both want the CPU.
+CPUQuota=50%
+CPUWeight=20

@@ -104,54 +104,49 @@ install -d -o deploy -g deploy /opt/corten-site
 # since the service's own user reads releases through it.
 runuser -u deploy -- mkdir -p -m 755 /opt/corten-site/releases
 
-# The deploy restarts the service and nothing else.
+# The deploy restarts the services, the site's and the examples', and nothing else.
 cat > /etc/sudoers.d/corten-site <<'EOF'
 deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart corten-site.service, /usr/bin/systemctl restart corten-watchlist.service, /usr/bin/systemctl restart corten-card-market.service, /usr/bin/systemctl restart corten-seller-desk.service, /usr/bin/systemctl restart corten-deck-builder.service, /usr/bin/systemctl restart corten-ui-gallery.service, /usr/bin/systemctl restart corten-auction-room.service
 EOF
 chmod 440 /etc/sudoers.d/corten-site
 visudo -cf /etc/sudoers.d/corten-site
 
-# The examples are separate services, each with its own loopback port and state directory. Their
-# static files and fixtures are embedded by Corten at build time; only the binaries belong in a
-# release. An absent example list is deliberate: forks with only SITE_DOMAIN still get the site.
-for service in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-    install -m 644 "$here/corten-$service.service" "/etc/systemd/system/corten-$service.service"
-done
-install -m 644 "$here/corten-example-nightly@.service" /etc/systemd/system/corten-example-nightly@.service
-for timer in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-    install -m 644 "$here/corten-$timer-nightly.timer" "/etc/systemd/system/corten-$timer-nightly.timer"
+# The examples (README.md, "The live examples"): each a service of its own on a loopback port of
+# its own, the six in one slice held below the site, and each restarted by a timer, which drops
+# what visitors wrote. One not among the names given is stopped and its environment file
+# removed, so a run without its name takes it off the machine. One that is given is started
+# here when the release served has its binary, and otherwise by the next deploy (release.sh).
+# Their static files and fixtures are in their binaries, so a release holds nothing else of
+# theirs.
+install -m 644 "$here/corten-examples.slice" /etc/systemd/system/corten-examples.slice
+install -m 644 "$here/corten-example-reset@.service" /etc/systemd/system/corten-example-reset@.service
+for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    install -m 644 "$here/corten-$binary.service" "/etc/systemd/system/corten-$binary.service"
+    install -m 644 "$here/corten-$binary-reset.timer" "/etc/systemd/system/corten-$binary-reset.timer"
 done
 systemctl daemon-reload
-example_setup() {
-    name=$1
-    case $name in
-    watchlist.*) binary=watchlist; port=3101 ;;
-    card-market.*) binary=card-market; port=3102 ;;
-    seller-desk.*) binary=seller-desk; port=3103 ;;
-    deck-builder.*) binary=deck-builder; port=3104 ;;
-    ui-gallery.*) binary=ui-gallery; port=3105 ;;
-    auction-room.*) binary=auction-room; port=3106 ;;
-    *) echo "unknown example name: $name" >&2; exit 1 ;;
-    esac
-    cat > "/etc/corten-$binary.env" <<EOF
-HOST=127.0.0.1
-PORT=$port
-HOSTS=$name
-PROXIES=127.0.0.1
-PUBLIC_ORIGIN=https://$name
-HTTPS=1
-EOF
-    systemctl enable "corten-$binary.service"
-    systemctl enable "corten-$binary-nightly.timer"
-}
-for name in $examples; do
-    example_setup "$name"
-done
+port=3100
 for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    port=$((port + 1))
     case " $examples " in
-    *" $binary."*) ;;
+    *" $binary.$domain "*)
+        # What the example reads: card-market alone reads HTTPS, and sends
+        # Strict-Transport-Security for it.
+        {
+            echo HOST=127.0.0.1
+            echo "PORT=$port"
+            echo "HOSTS=$binary.$domain"
+            echo PROXIES=127.0.0.1
+            [ "$binary" != card-market ] || echo HTTPS=1
+        } > "/etc/corten-$binary.env"
+        systemctl enable "corten-$binary.service"
+        systemctl enable --now "corten-$binary-reset.timer"
+        if [ -x "/opt/corten-site/current/$binary" ]; then
+            systemctl restart "corten-$binary.service"
+        fi
+        ;;
     *)
-        systemctl disable --now "corten-$binary.service" "corten-$binary-nightly.timer" 2>/dev/null || true
+        systemctl disable --now "corten-$binary.service" "corten-$binary-reset.timer"
         rm -f "/etc/corten-$binary.env"
         ;;
     esac
@@ -170,9 +165,15 @@ systemctl daemon-reload
 systemctl enable corten-site.service
 
 # Every open page holds a live stream, which is two connections to nginx: the reader's and the
-# one to the app. Ubuntu's 768 a worker would stop at about 380 readers.
-sed -i 's/worker_connections [0-9]*;/worker_connections 8192;/' /etc/nginx/nginx.conf
-grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf || sed -i '1i worker_rlimit_nofile 16384;' /etc/nginx/nginx.conf
+# one to the app. Ubuntu's 768 a worker would stop at about 380 readers. The site holds 4,096
+# connections and the examples together 1,024 requests (nginx.conf): 10,240 with a reader's
+# connection for each, on the one worker of a machine with one CPU.
+sed -i 's/worker_connections [0-9]*;/worker_connections 10240;/' /etc/nginx/nginx.conf
+if grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf; then
+    sed -i 's/^worker_rlimit_nofile [0-9]*;/worker_rlimit_nofile 20480;/' /etc/nginx/nginx.conf
+else
+    sed -i '1i worker_rlimit_nofile 20480;' /etc/nginx/nginx.conf
+fi
 
 ufw allow OpenSSH
 ufw allow 80/tcp
@@ -217,10 +218,10 @@ fi
 
 # The certificate first, answered by nginx as it is installed, then the site's own configuration,
 # which names it. certbot's timer renews it; nginx takes the new one on reload. One certificate
-# holds the site's name and each name that redirects to it, and no other: a name it kept after
-# its record was gone would fail every renewal, the site's with it. So it is asked for again
-# only when the names it holds are not the ones given, and is then replaced by one that holds
-# those.
+# holds the site's name, each name that redirects to it and each example's, and no other: a name
+# it kept after its record was gone would fail every renewal, the site's with it. So it is asked
+# for again only when the names it holds are not the ones given, and is then replaced by one
+# that holds those.
 certificate=/etc/letsencrypt/live/$domain/fullchain.pem
 held() {
     openssl x509 -in "$certificate" -noout -ext subjectAltName | tr ',' '\n' | sed -n 's/^ *DNS://p' | sort -u
@@ -239,22 +240,21 @@ if [ ! -e "$certificate" ] || [ "$(held)" != "$(given)" ]; then
     certbot certonly --webroot -w /var/www/html --cert-name "$domain" "$@" --renew-with-new-domains \
         -m "$email" --agree-tos --non-interactive --deploy-hook 'systemctl reload nginx'
 fi
-# `_`, which is no host's name, stands where there are none, so the server that redirects is
-# there and no visitor reaches it.
+# `_`, which is no host's name, stands where there are no names that redirect, so the server
+# that redirects is there and no visitor reaches it; `_examples`, another, where there are no
+# examples, so the two are not one name twice on a port. Each example name is sent on to its
+# own port, as above.
 backends=
-for name in $examples; do
-    case $name in
-    watchlist.*) backends="$backends $name 127.0.0.1:3101;" ;;
-    card-market.*) backends="$backends $name 127.0.0.1:3102;" ;;
-    seller-desk.*) backends="$backends $name 127.0.0.1:3103;" ;;
-    deck-builder.*) backends="$backends $name 127.0.0.1:3104;" ;;
-    ui-gallery.*) backends="$backends $name 127.0.0.1:3105;" ;;
-    auction-room.*) backends="$backends $name 127.0.0.1:3106;" ;;
+port=3100
+for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    port=$((port + 1))
+    case " $examples " in
+    *" $binary.$domain "*) backends="$backends $binary.$domain 127.0.0.1:$port;" ;;
     esac
 done
 sed -e "s/SITE_DOMAIN/$domain/g" \
     -e "s/SITE_REDIRECTS/${redirects:-_}/g" \
-    -e "s/SITE_EXAMPLES/${examples:-_}/g" \
+    -e "s/SITE_EXAMPLES/${examples:-_examples}/g" \
     -e "s/SITE_EXAMPLE_BACKENDS/$backends/g" "$here/nginx.conf" > /etc/nginx/sites-available/corten-site
 ln -sf /etc/nginx/sites-available/corten-site /etc/nginx/sites-enabled/corten-site
 rm -f /etc/nginx/sites-enabled/default

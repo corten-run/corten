@@ -127,7 +127,7 @@ drops() {
 fresh() {
     rm -rf "$t/old" "$t/new"
     install -d -m 777 "$t/old" "$t/new"
-    printf 'a certificate and all seven release binaries\nthe end\n' > "$t/old/gives"
+    printf 'a certificate and a release\nthe end\n' > "$t/old/gives"
     echo 0 > "$t/old/give-ends"
     touch "$t/old/serves" "$t/new/serves-once-taken"
     lets_in old "$t/key.pub"
