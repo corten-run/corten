@@ -80,7 +80,9 @@ mapfile -d '' pathspecs < <(
 )
 (( ${#pathspecs[@]} > 0 )) || fail "site.yml has no push path filter to derive site inputs from."
 
-expected_commit=$(git log -1 --format=%H origin/main -- "${pathspecs[@]}")
+# First parent: a merged pull request is deployed as its merge commit (the push Site ran for),
+# not as the branch commit that changed the files.
+expected_commit=$(git log -1 --first-parent --format=%H origin/main -- "${pathspecs[@]}")
 [[ $expected_commit =~ ^[0-9a-f]{40}$ ]] || fail "could not find the newest main commit touching site inputs."
 expected_heat=${expected_commit:0:7}
 
