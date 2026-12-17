@@ -424,7 +424,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (SEAM, "HTML forms", README, "forms work without JavaScript"),
     (SEAM, "fetch", REQUESTS_GUIDE, "fetch"),
-    (SEAM, "303 See Other", REQUESTS_GUIDE, "A test that runs the request in process sees the"),
+    (SEAM, "303 See Other", APP_GUIDE, "A test that runs the request in process sees the"),
     (SEAM, "DOM events", ARCHITECTURE, "Typed events"),
     (
         SEAM,
