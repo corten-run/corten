@@ -1,10 +1,10 @@
-# Restarts the watchlist example every night, which drops what visitors wrote to it. provision.sh
-# installs and enables this with the service.
+# Restarts the watchlist example every night at 04:00 UTC, which drops what visitors wrote to it.
+# provision.sh installs and enables this with the service.
 [Unit]
 Description=Nightly reset of the watchlist example
 
 [Timer]
-OnCalendar=*-*-* 04:00:00
+OnCalendar=*-*-* 04:00:00 UTC
 Persistent=true
 Unit=corten-example-reset@watchlist.service
 

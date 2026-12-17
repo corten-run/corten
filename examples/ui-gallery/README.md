@@ -15,7 +15,7 @@ component in use.
 
 [Live ui-gallery](https://ui-gallery.corten.run/)
 
-The live demo's writes are public and its in-memory state resets nightly.
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
 
 ## Run it
 

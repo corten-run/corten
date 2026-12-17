@@ -5,8 +5,9 @@
 Description=Corten's live examples, held below the site
 
 [Slice]
-# All six held about 55 MiB idle and 70 MiB after 100 requests each: this is five times that,
-# and leaves the 1 GB machine's rest to the site, nginx and the system.
+# All six held about 55 MiB idle and 70 MiB after 100 requests each, and nginx's counts keep
+# what their open answers hold to about 256 MiB more at worst (nginx.conf; deploy/README.md has
+# the sums). This leaves the 1 GB machine's rest to the site, nginx and the system.
 MemoryMax=384M
 # Half the machine's one vCPU at most, and a fifth of the weight of the system slice the site
 # and nginx run in when both want the CPU.

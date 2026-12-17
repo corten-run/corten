@@ -78,7 +78,6 @@ printf '%s %s\n' "$domain" "$host" | gh secret set SITE_KNOWN_HOSTS --env site
 
 printf '%s' "$email" | gh secret set SITE_EMAIL --env site-machine
 gh variable set SITE_DOMAIN --body "$domain"
-gh variable set SITE_EXAMPLES --body "[\"watchlist.$domain\",\"card-market.$domain\",\"seller-desk.$domain\",\"deck-builder.$domain\",\"ui-gallery.$domain\",\"auction-room.$domain\"]"
 gh variable set SITE_STATE_BUCKET --body "$bucket"
 gh variable set SITE_STATE_ENDPOINT --body "$endpoint"
 if [ "$mail" = refuse-mail ]; then refuses=true; else refuses=false; fi

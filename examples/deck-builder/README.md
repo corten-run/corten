@@ -8,7 +8,7 @@ saves it as the user works.
 
 [Live deck-builder](https://deck-builder.corten.run/)
 
-The live demo's writes are public and its in-memory state resets nightly.
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
 
 | In the browser | How |
 |---|---|

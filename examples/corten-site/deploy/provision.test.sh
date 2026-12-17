@@ -60,6 +60,9 @@ for service in watchlist card-market seller-desk deck-builder ui-gallery auction
     is "  and restarts it" grep -qx "Unit=corten-example-reset@$service.service" "$here/corten-$service-reset.timer"
 done
 is "the auction room is reset every hour, as its lots close within half an hour" grep -qx "OnCalendar=hourly" "$here/corten-auction-room-reset.timer"
+for service in watchlist card-market seller-desk deck-builder ui-gallery; do
+    is "the $service is reset at 04:00 UTC, whatever the machine's time zone" grep -qxF "OnCalendar=*-*-* 04:00:00 UTC" "$here/corten-$service-reset.timer"
+done
 rejects_example() {
     sh "$here/provision.sh" site.test someone@site.test /tmp/deploy.pub "" "" "watchlist.other.test" 2> /tmp/said && return 1
     grep -q "give each name" /tmp/said
@@ -99,7 +102,7 @@ echo > /tmp/empty
 is "  for one that holds an empty line" stops_for /tmp/empty
 is "  and for a directory" stops_for /tmp
 
-# The examples' lines, from the slice they run in to the site's environment file, with a
+# The examples' first lines, from the slice they run in to the site's environment file, with a
 # systemctl that says what it was asked.
 sed -n '/^install -m 644 ".here\/corten-examples.slice"/,/^cat > \/etc\/corten-site.env/p' "$here/provision.sh" |
     sed '$d' > /tmp/examples
@@ -116,9 +119,62 @@ env_is() { [ "$(cat "/etc/corten-$1.env")" = "$(printf '%s\n' HOST=127.0.0.1 "PO
 
 is "the examples' lines are found in provision.sh" grep -q corten-examples.slice /tmp/examples
 is "  and end before the site's environment file" fails grep -q corten-site.env /tmp/examples
-is "two examples are set up" set_up 'watchlist.site.test card-market.site.test'
+is "two examples given" set_up 'watchlist.site.test card-market.site.test'
 is "  the units are installed" test -s /etc/systemd/system/corten-examples.slice
 is "    each example's" test -s /etc/systemd/system/corten-auction-room-reset.timer
+is "  no example given has an environment file yet, before nginx sends its name on" fails test -e /etc/corten-watchlist.env
+is "  nor is started" fails asked 'restart corten-watchlist.service'
+is "  one not given is stopped, with its timer" asked 'disable --now corten-seller-desk.service corten-seller-desk-reset.timer'
+is "  and has no environment file" fails test -e /etc/corten-seller-desk.env
+echo HOSTS=watchlist.site.test > /etc/corten-watchlist.env
+echo HOSTS=card-market.site.test > /etc/corten-card-market.env
+is "one example removed of two served" set_up 'card-market.site.test'
+is "  is stopped, with its timer" asked 'disable --now corten-watchlist.service corten-watchlist-reset.timer'
+is "  and its environment file removed" fails test -e /etc/corten-watchlist.env
+is "  the other keeps its own" test -e /etc/corten-card-market.env
+is "none given" set_up ''
+is "  leaves no environment file" fails test -e /etc/corten-card-market.env
+
+# The rest of the script, from the certificate to the end, with stand-ins for certbot and nginx
+# that say what they were asked in the same list as systemctl. An example given is set up only
+# after nginx is reloaded with its name under a certificate that holds it: until then a deploy,
+# which asks each example with an environment file whether it is ready (release.sh `examples`),
+# would reach its name at the site's server and certificate, and be put back.
+sed -n '/^certificate=/,/^echo "Ready/p' "$here/provision.sh" > /tmp/end
+cat > /tmp/bin/certbot <<'EOF'
+#!/bin/sh
+echo "certbot $*" >> /tmp/systemctl
+[ ! -e /tmp/refused ]
+EOF
+cat > /tmp/bin/nginx <<'EOF'
+#!/bin/sh
+echo "nginx $*" >> /tmp/systemctl
+EOF
+chmod 755 /tmp/bin/certbot /tmp/bin/nginx
+mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
+# finish <the example names given>
+finish() {
+    rm -f /tmp/systemctl
+    PATH=/tmp/bin:$PATH here=$here domain=site.test email=someone@site.test redirects='' examples=$1 sh -eu /tmp/end
+}
+# first <the start of what was asked> <the start of what was asked after it>
+first() {
+    one=$(grep -n "^$1" /tmp/systemctl | head -n 1 | cut -d: -f1)
+    two=$(grep -n "^$2" /tmp/systemctl | head -n 1 | cut -d: -f1)
+    [ -n "$one" ] && [ -n "$two" ] && [ "$one" -lt "$two" ]
+}
+
+is "the lines from the certificate to the end are found in provision.sh" grep -q 'certbot certonly' /tmp/end
+is "  and set the examples up" grep -q 'HOSTS=' /tmp/end
+echo HOSTS=card-market.site.test > /etc/corten-card-market.env
+touch /tmp/refused
+is "a run whose certificate is refused, adding an example to one served, fails" fails finish 'card-market.site.test watchlist.site.test'
+is "  certbot was asked for the names" grep -q '^certbot certonly' /tmp/systemctl
+is "  the example added has no environment file, so no deploy asks for it" fails test -e /etc/corten-watchlist.env
+is "  and is not started" fails asked 'restart corten-watchlist.service'
+is "  the one served keeps its own" test -e /etc/corten-card-market.env
+rm -f /tmp/refused
+is "the same run with the certificate given ends well" finish 'card-market.site.test watchlist.site.test'
 is "  the watchlist reads its port and its name" env_is watchlist 3101
 is "  the card market those, and that it is served over HTTPS" env_is card-market 3102 HTTPS=1
 is "  an example not given has no environment file" fails test -e /etc/corten-seller-desk.env
@@ -126,13 +182,10 @@ is "  each given is enabled" asked 'enable corten-card-market.service'
 is "    with its reset timer started" asked 'enable --now corten-card-market-reset.timer'
 is "  and started, which its unit skips where the release has no binary for it" asked 'restart corten-watchlist.service'
 is "    the other too" asked 'restart corten-card-market.service'
-is "  one not given is stopped, with its timer" asked 'disable --now corten-seller-desk.service corten-seller-desk-reset.timer'
-is "one example removed" set_up 'card-market.site.test'
-is "  is stopped, with its timer" asked 'disable --now corten-watchlist.service corten-watchlist-reset.timer'
-is "  and its environment file removed" fails test -e /etc/corten-watchlist.env
-is "  the other stays" env_is card-market 3102 HTTPS=1
-is "none given" set_up ''
-is "  leaves no environment file" fails test -e /etc/corten-card-market.env
+is "  the certificate is asked for first, with its name" first 'certbot certonly .* -d watchlist.site.test ' 'restart corten-watchlist.service'
+is "  then nginx reloaded with its name" first 'reload nginx' 'restart corten-watchlist.service'
+is "    and enabled after that" first 'reload nginx' 'enable corten-watchlist.service'
+is "  and nginx was given its route" grep -qF 'watchlist.site.test 127.0.0.1:3101;' /etc/nginx/sites-available/corten-site
 
 [ "$failed" = 0 ] || exit 1
-echo "provision.sh writes in the deploy user's directories as that user, and sets up the examples given"
+echo "provision.sh writes in the deploy user's directories as that user, and sets up the examples given once nginx serves their names"

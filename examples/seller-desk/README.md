@@ -16,7 +16,7 @@ scroll.
 
 [Live seller-desk](https://seller-desk.corten.run/)
 
-The live demo's writes are public and its in-memory state resets nightly.
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
 
 This repository formats wider than rustfmt's defaults, so [`src/ui.rs`](src/ui.rs) differs from
 what `corten ui` writes: a comment says why, a `#[rustfmt::skip]` on each module keeps the copies as the

@@ -113,10 +113,12 @@ visudo -cf /etc/sudoers.d/corten-site
 
 # The examples (README.md, "The live examples"): each a service of its own on a loopback port of
 # its own, the six in one slice held below the site, and each restarted by a timer, which drops
-# what visitors wrote. One not among the names given is stopped and its environment file
-# removed, so a run without its name takes it off the machine. One that is given is started
-# here, which its unit's condition skips where the release served has no binary for it: the
-# next deploy starts it then (release.sh).
+# what visitors wrote. Their units are installed here, and one not among the names given is
+# stopped and its environment file removed, so a run without its name takes it off the machine.
+# One that is given is set up at the end, once nginx sends its name on to it under a certificate
+# that holds the name: a deploy asks each example with an environment file whether it is ready,
+# at its own name (release.sh `examples`), and until then that name would be answered by the
+# site's server with a certificate that does not hold it.
 # Their static files and fixtures are in their binaries, so a release holds nothing else of
 # theirs.
 install -m 644 "$here/corten-examples.slice" /etc/systemd/system/corten-examples.slice
@@ -126,24 +128,9 @@ for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-
     install -m 644 "$here/corten-$binary-reset.timer" "/etc/systemd/system/corten-$binary-reset.timer"
 done
 systemctl daemon-reload
-port=3100
 for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-    port=$((port + 1))
     case " $examples " in
-    *" $binary.$domain "*)
-        # What the example reads: card-market alone reads HTTPS, and sends
-        # Strict-Transport-Security for it.
-        {
-            echo HOST=127.0.0.1
-            echo "PORT=$port"
-            echo "HOSTS=$binary.$domain"
-            echo PROXIES=127.0.0.1
-            [ "$binary" != card-market ] || echo HTTPS=1
-        } > "/etc/corten-$binary.env"
-        systemctl enable "corten-$binary.service"
-        systemctl enable --now "corten-$binary-reset.timer"
-        systemctl restart "corten-$binary.service"
-        ;;
+    *" $binary.$domain "*) ;;
     *)
         systemctl disable --now "corten-$binary.service" "corten-$binary-reset.timer"
         rm -f "/etc/corten-$binary.env"
@@ -165,8 +152,8 @@ systemctl enable corten-site.service
 
 # Every open page holds a live stream, which is two connections to nginx: the reader's and the
 # one to the app. Ubuntu's 768 a worker would stop at about 380 readers. The site holds 4,096
-# connections and the examples together 1,024 requests (nginx.conf): 10,240 with a reader's
-# connection for each, on the one worker of a machine with one CPU.
+# connections and the examples together 512 requests (nginx.conf): 9,216 with a reader's
+# connection for each, under 10,240 on the one worker of a machine with one CPU.
 sed -i 's/worker_connections [0-9]*;/worker_connections 10240;/' /etc/nginx/nginx.conf
 if grep -q '^worker_rlimit_nofile' /etc/nginx/nginx.conf; then
     sed -i 's/^worker_rlimit_nofile [0-9]*;/worker_rlimit_nofile 20480;/' /etc/nginx/nginx.conf
@@ -261,5 +248,31 @@ nginx -t
 # Started here too: on a run that finds its certificate in place nothing above has started it.
 systemctl enable --now nginx
 systemctl reload nginx
+
+# Each example given, now that nginx sends its name on to it under a certificate that holds the
+# name: what it reads, its unit and its reset timer enabled, and the example started, which its
+# unit's condition skips where the release served has no binary for it (the next deploy starts
+# it then, release.sh). A run that stops before here, its certificate refused, writes no
+# environment file for an example it was adding, so no deploy asks for that one, and an example
+# set up before keeps its own. card-market alone reads HTTPS, and sends
+# Strict-Transport-Security for it.
+port=3100
+for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    port=$((port + 1))
+    case " $examples " in
+    *" $binary.$domain "*)
+        {
+            echo HOST=127.0.0.1
+            echo "PORT=$port"
+            echo "HOSTS=$binary.$domain"
+            echo PROXIES=127.0.0.1
+            [ "$binary" != card-market ] || echo HTTPS=1
+        } > "/etc/corten-$binary.env"
+        systemctl enable "corten-$binary.service"
+        systemctl enable --now "corten-$binary-reset.timer"
+        systemctl restart "corten-$binary.service"
+        ;;
+    esac
+done
 
 echo "Ready. The first deploy starts the service: run the Site workflow, or push to main."

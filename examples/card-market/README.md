@@ -9,7 +9,7 @@ Read it after [watchlist](../watchlist) when you are taking an app to production
 
 [Live card-market](https://card-market.corten.run/)
 
-The live demo's writes are public and its in-memory state resets nightly.
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
 
 ## Run it
 

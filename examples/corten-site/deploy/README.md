@@ -38,23 +38,45 @@ uses `http2 on;` in the Site configuration rather than the older `listen ... htt
 Six of the examples can be served beside the site, each at a name of its own:
 `watchlist.<domain>`, `card-market.<domain>`, `seller-desk.<domain>`, `deck-builder.<domain>`,
 `ui-gallery.<domain>` and `auction-room.<domain>`. `SITE_EXAMPLES`, a JSON list of some or all of
-those names, says which; without it the machine serves the site alone. `bootstrap.sh` sets all
-six. Each name given gets a record at the site's address where the zone is kept here (with
-`SITE_DNS_ELSEWHERE`, an A record of yours, made before the variable is set), a place on the site's
-certificate, and an nginx route to its example. Changing the list makes a new machine, which
-takes the names on as it takes on the names that redirect ([below](#from-infra-on-digitalocean)).
+those names, says which; without it the machine serves the site alone. Nothing sets it for you,
+`bootstrap.sh` included, so a fork serves the examples only where it asks to. Each name given
+gets a record at the site's address where the zone is kept here (with `SITE_DNS_ELSEWHERE`, an A
+record of yours, made before the variable is set), a place on the site's certificate, and an
+nginx route to its example. Changing the list makes a new machine, which takes the names on as it
+takes on the names that redirect ([below](#from-infra-on-digitalocean)).
 
-Set `SITE_EXAMPLES` only once a release with the examples' binaries is served: the Site workflow
-ships them with every deploy, and a machine handed a release from before them serves the site and
-leaves each example stopped until a deploy brings its binary. After that, the Site workflow asks
-each example the machine serves whether it is ready (`/health/ready` at its own name) and puts
-the whole release back if one is not.
+To turn them on, once a release with the examples' binaries is served (the Site workflow ships
+them with every deploy): with the zone elsewhere, make an A record for each name at the site's
+address; then set the variable, for all six with
+
+```sh
+gh variable set SITE_EXAMPLES --body '["watchlist.example.com","card-market.example.com","seller-desk.example.com","deck-builder.example.com","ui-gallery.example.com","auction-room.example.com"]'
+```
+
+and run the Site machine workflow, whose apply replaces the machine. Until then the names do not
+answer. The six examples' READMEs link to corten.run's names for them, which are turned on this
+way right after the change that added the examples merges; until that is done those links lead
+nowhere.
+
+`provision.sh` writes an example's environment file, enables it and starts it only after nginx
+has been reloaded with its name under a certificate that holds it. A deploy asks each example
+that has that file whether it is ready (`/health/ready` at its own name) and puts the whole
+release back if one is not, so an example whose name the certificate does not hold yet, being
+asked for or refused, is not asked after and holds back no deploy. Until then its name is
+answered by the site's server and certificate. A machine handed a release from before the
+examples serves the site and leaves each example stopped until a deploy brings its binary.
+
+A release put back that has no binary for an example, one from before the examples, leaves that
+example running the newer binary it was started from. It serves until it is restarted, by its
+reset timer, a crash or the machine starting, and is then not started again (its unit's
+`ConditionFileIsExecutable`) until a deploy brings its binary back: its name answers 502
+meanwhile, and the next deploy of a release with the binaries starts it.
 
 Each example is a systemd service (`corten-<example>.service`) as a user that owns nothing, on a
 loopback port of its own (3101 to 3106, in the order above), reading `HOST`, `PORT`, `HOSTS` and
 `PROXIES` from `/etc/corten-<example>.env`, and `HTTPS` for the card market, which sends
 Strict-Transport-Security when it is set. A timer restarts each (`corten-<example>-reset.timer`),
-which drops what visitors wrote to it: at 04:00 for five of them, and every hour for the auction
+which drops what visitors wrote to it: at 04:00 UTC for five of them, and every hour for the auction
 room, whose lots close within 4 to 30 minutes of a start and open again with the next. The auction
 room keeps its bids in SQLite in its state directory and removes them as it starts, and has no
 `HOUSE_KEY`, so no visitor can sign in as the house. What one visitor writes to an example, the
@@ -67,21 +89,34 @@ else of theirs.
 They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-intel`):
 
 1. Memory. The six run in one slice, `corten-examples.slice`, held to 384 MiB together and each to
-   128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, measured on a Linux
-   build host as they were added (not on the droplet), so the slice is about five times what they
-   use. That leaves 640 MiB for the site, nginx and the system, where the site holds at most about
-   115 MiB with streams asked for as zstd and 237 MiB as gzip ([What it holds](#what-it-holds)).
-   An example over its own limit or the slice's is ended there and started again; where the
-   machine runs out, the kernel ends an example before the site (`OOMScoreAdjust=500`).
+   128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an
+   example, measured on a Linux build host as they were added (not on the droplet). What else an
+   example holds is mostly for answers it is still sending: one it streams compressed holds a
+   coder of up to 480 KiB (zstd; gzip 360 KiB), about 500 KiB with the stream, and one sent as it
+   is about 14 KiB (the site's streams, [What it holds](#what-it-holds)). nginx asks an example
+   for every stream and WebSocket uncompressed (`nginx.conf`; the auction room's `/me/notices`
+   asked for without its page's header, and its streamed CSV of a lot's bids, are the answers
+   that can still be streamed compressed), and holds an example to 128 requests in flight and the
+   six to 512 (3. below). So were every one of those a compressed answer still being sent, an
+   example would hold about 12 + 128 × 0.5 = 76 MiB of its 128 MiB, and the six about
+   70 + 512 × 0.5 = 326 MiB of their 384 MiB (estimated from those parts, not measured whole);
+   with streams uncompressed, as browsers ask for them, about 12 + 128 × 0.014 = 14 MiB and
+   70 + 512 × 0.014 = 77 MiB. That leaves 640 MiB for the site, nginx and the system, where the
+   site holds at most about 115 MiB with streams asked for as zstd and 237 MiB as gzip
+   ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended there
+   and started again; where the machine runs out, the kernel ends an example before the site
+   (`OOMScoreAdjust=500`).
 2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth, and when
    the site and the examples both want it, the slice has a fifth of the weight of the system slice
    the site and nginx run in (`CPUWeight=20` against 100).
-3. Connections. nginx counts the examples' requests apart from the site's: 1,024 in flight for
-   the six together and 256 for any one, streams and WebSockets among them, beside the limits on
-   one reader that the site has too; a request over them is answered 429. nginx's one worker
-   holds 10,240 connections (`provision.sh`): two for each request it sends on, the reader's and
-   the one to the app, for the site's 3,584 streams and some 500 other requests (4,096, which is
-   what the 8,192 before the examples allowed), and for the examples' 1,024.
+3. Connections. nginx counts the examples' requests apart from the site's: 512 in flight for the
+   six together and 128 for any one, streams and WebSockets among them, and of those 32 streams
+   and WebSockets for one reader across the six, beside the limits on one reader that the site
+   has too (an example's stream is among a reader's 100 answers); a request over them is answered
+   429. nginx's one worker holds 10,240 connections (`provision.sh`): two for each request it
+   sends on, the reader's and the one to the app, for the site's 3,584 streams and some 500 other
+   requests (4,096, which is what the 8,192 before the examples allowed), and for the examples'
+   512, 9,216 in all.
 
 ## Once
 
@@ -289,11 +324,12 @@ the list has changed, for one. A machine that is handed nothing serves the
 site under its own name first, with a certificate for that name alone, and then waits for
 each of the other names to reach it and asks for one certificate that holds them all: two
 certificates for such a machine, and a name that is late, or that Let's Encrypt refuses, holds
-back only itself. The machine says which name it waits for, or why a certificate was refused
-(`journalctl -u corten-site-boot`), and tries a refused one again each quarter of an hour.
-Taking the names on runs `provision.sh` a second time, which writes the deploy key's file,
-the deploy's `sudo` rule and the services' environment files again, and starts the examples
-given and stops any that are not: a deploy that reaches the
+back the names taken on with it, but not the site, an example served already, or a deploy
+([The live examples](#the-live-examples)). The machine says which name it waits for, or why a
+certificate was refused (`journalctl -u corten-site-boot`), and tries a refused one again each
+quarter of an hour. Taking the names on runs `provision.sh` a second time, which writes the
+deploy key's file, the deploy's `sudo` rule and the services' environment files again, stops
+the examples not given and, once nginx serves their names, starts the ones given: a deploy that reaches the
 machine in the instant of one of those writes can fail, and is run again. That has not been
 seen. Where the names are there already, the second run is over well before the Site run the
 workflow starts has built its release; a Site run the merge started itself can have built
