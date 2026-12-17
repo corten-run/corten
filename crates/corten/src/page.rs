@@ -3564,7 +3564,7 @@ impl Req {
         let mut title = String::new();
         doc.render_part(&mut title, Part::Title);
         // `{"title":...,"data":...}`, as serde_json writes the pair.
-        let mut body = Vec::with_capacity(T::__json_size().map_or(128, |s| s.load(std::sync::atomic::Ordering::Relaxed) + 64));
+        let mut body = Vec::with_capacity(T::__json_size().map_or(128, |s| s.get() + 64));
         body.extend_from_slice(br#"{"title":"#);
         crate::html::unescape(&title).as_ref().write_json(&mut body);
         body.extend_from_slice(br#","data":"#);

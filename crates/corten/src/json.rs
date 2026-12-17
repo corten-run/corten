@@ -308,10 +308,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     rc::Rc,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
 
 use crate::extract::{BodyRejection, FromRequest};
@@ -363,16 +360,26 @@ impl<T: ToJson> IntoResponse for Json<T> {
     }
 }
 
-/// `value`'s JSON, in a vector sized from what its type wrote last time.
+/// `value`'s JSON, in a vector sized from what its type wrote before on this thread.
 pub fn to_vec<T: ToJson + ?Sized>(value: &T) -> Vec<u8> {
     let size = T::__json_size();
-    let mut out = Vec::with_capacity(size.map_or(128, |s| s.load(Ordering::Relaxed).max(128)));
+    let last = size.map_or(0, |s| s.get());
+    let mut out = Vec::with_capacity(last.max(128));
     value.write_json(&mut out);
     if let Some(size) = size {
-        size.store(out.len() + out.len() / 8, Ordering::Relaxed);
+        // Up at once to what this value needed, and down a little at a time: a type whose values
+        // differ in size is sized for its larger ones, not grown again after each smaller one.
+        let want = out.len() + out.len() / 8;
+        size.set(if want >= last { want } else { last - (last - want) / 32 });
     }
     out
 }
+
+/// The size a type's JSON is written at on one thread, which [`to_vec`] sizes the next vector
+/// from: one per type and thread, so threads that answer at once do not all write one place for
+/// every answer. Not a public API.
+#[doc(hidden)]
+pub type SizeHint = std::thread::LocalKey<std::cell::Cell<usize>>;
 
 /// A value that writes itself as JSON: what `#[derive(ToJson)]` implements, and what a [`Json`]
 /// response holds. A hand-written impl appends exactly one JSON value to `out`.
@@ -389,9 +396,10 @@ pub trait ToJson {
         String::from_utf8(to_vec(self)).expect("ToJson writes UTF-8")
     }
 
-    /// The size this type wrote last, for the derive (one per type). Not a public API.
+    /// The size this type's JSON is written at on this thread, for the derive (one per type).
+    /// Not a public API.
     #[doc(hidden)]
-    fn __json_size() -> Option<&'static AtomicUsize> {
+    fn __json_size() -> Option<&'static SizeHint> {
         None
     }
 
@@ -855,7 +863,7 @@ impl<T: ToJson + ToOwned + ?Sized> ToJson for Cow<'_, T> {
         (**self).write_json(out)
     }
 
-    fn __json_size() -> Option<&'static AtomicUsize> {
+    fn __json_size() -> Option<&'static SizeHint> {
         T::__json_size()
     }
 
@@ -1012,7 +1020,7 @@ macro_rules! forward {
                 (**self).write_json(out)
             }
 
-            fn __json_size() -> Option<&'static AtomicUsize> {
+            fn __json_size() -> Option<&'static SizeHint> {
                 T::__json_size()
             }
 
@@ -2084,7 +2092,7 @@ mod tests {
     fn a_derived_type_sizes_its_next_vector_from_its_last() {
         let first = to_vec(&Id(12_345));
         assert_eq!(first, b"12345");
-        let hint = Id::__json_size().unwrap().load(Ordering::Relaxed);
+        let hint = Id::__json_size().unwrap().get();
         assert_eq!(hint, 5);
         assert_eq!(<Arc<Id>>::__json_size().map(|s| s as *const _), Id::__json_size().map(|s| s as *const _));
     }
