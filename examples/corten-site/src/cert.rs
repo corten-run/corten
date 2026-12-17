@@ -382,7 +382,7 @@ const LEPTOS_SCRIPT: Ahead = (SCRIPT.0, "Leptos 0.8", "7.0 KB + 305 KB WASM");
 
 /// Every certificate value that is written into the page, kept together so a prose check can
 /// distinguish measured data from a number typed into a sentence.
-#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn number_data() -> Vec<&'static str> {
     let mut data = Vec::new();
     for group in &GROUPS {
