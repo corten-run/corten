@@ -61,7 +61,7 @@ test("an example's roots need no forbid", () => {
   assert.deepEqual(problems({ "examples/watchlist/src/main.rs": DENIES, "examples/card-market/build.rs": DENIES }), []);
 });
 
-test("roots come from Cargo: a src/bin binary, a [lib] path, a quoted build path and a cdylib are each checked", () => {
+test("roots come from Cargo's targets: a src/bin binary, a cdylib library at another path and a custom-build target at another path are each checked", () => {
   const more = edited((packages) =>
     packages.map((p) =>
       p.name !== "corten-ui"
