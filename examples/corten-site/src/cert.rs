@@ -97,7 +97,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,563 requests a second against axum + Maud's 50,494 and marketplace-v2 45,707 against ntex's 36,501; over an HTTP upstream, catalog-v1 19,837 against axum + Maud's 17,512 and marketplace-v2 13,385 against axum + Maud's 10,558. FastAPI recorded one failed request in catalog-v1 over HTTP and two in marketplace-v2 over HTTP across the loads.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,563 requests a second against ntex's 52,305 and marketplace-v2 45,707 against ntex's 36,501; over an HTTP upstream, catalog-v1 19,837 against axum + Maud's 17,512 and marketplace-v2 13,385 against axum + Maud's 10,558. FastAPI recorded one failed request in catalog-v1 over HTTP and two in marketplace-v2 over HTTP across the loads.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -1061,7 +1061,7 @@ mod tests {
         // JSON API: first in both payloads from memory and over the upstream, and who is next.
         let json = Workload::JsonApi.report();
         let cases = [
-            ("catalog-v1", "fixture", "axum-maud"),
+            ("catalog-v1", "fixture", "ntex"),
             ("marketplace-v2", "fixture", "ntex"),
             ("catalog-v1", "api", "axum-maud"),
             ("marketplace-v2", "api", "axum-maud"),
