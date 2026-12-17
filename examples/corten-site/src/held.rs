@@ -108,6 +108,12 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (
         AFTER,
+        "or cargo binstall corten-cli, for the prebuilt binary",
+        GETTING_STARTED,
+        "or cargo binstall corten-cli, for the prebuilt binary",
+    ),
+    (
+        AFTER,
         "You need Rust 1.89 or later, a C compiler for the starter's response compression (",
         GETTING_STARTED,
         "Use Rust 1.89 or later",
@@ -118,7 +124,13 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         README,
         "Corten is 0.5: usable and tested, on Rust 1.89 or later",
     ),
-    (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (AFTER, "and Node.js and TypeScript 6.0 or later for", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (
+        AFTER,
+        "), and Node.js and TypeScript 6.0 or later for",
+        README,
+        "**Node.js and TypeScript 6.0 or later** for `corten check`",
+    ),
     (
         AFTER,
         "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
@@ -273,7 +285,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         AFTER,
         "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
         README,
-        "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
+        "error, not a startup panic or a per-request check",
     ),
     (
         AFTER,
@@ -380,10 +392,10 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (SURFACE, "The DOM", VIEWS_GUIDE, "the DOM"),
     (SURFACE, "Performance timing", APP_GUIDE, "performance timing"),
-    (SEAM, "A form marked ", REQUESTS_GUIDE, "`data-patch`"),
+    (SEAM, "A form marked", REQUESTS_GUIDE, "`data-patch`"),
     (
         SEAM,
-        " gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.",
+        "gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.",
         REQUESTS_GUIDE,
         "a form marked `data-patch`",
     ),
@@ -393,7 +405,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (SEAM, "DOM events", ARCHITECTURE, "Typed events"),
     (
         SEAM,
-        " gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.",
+        "gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.",
         REQUESTS_GUIDE,
         "a form marked `data-patch`",
     ),
@@ -424,9 +436,9 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (
         STEEL,
-        "That is the whole site: server, runtime, scripts, styles and images, compiled into one program. A Corten app has no JavaScript build step, and ",
+        "That is the whole site: server, runtime, scripts, styles and images, compiled into one program. A Corten app has no JavaScript build step, and",
         README,
-        "One binary. No JavaScript build step or bundler in the app",
+        "No JavaScript build step or bundler in the app",
     ),
     (
         WORLD,
@@ -464,7 +476,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         README,
         "Corten is a Rust web framework for apps where speed at the user's end matters",
     ),
-    (LAYOUT, "The Corten mark: three stacked plates, rust over charcoal.", BRAND, "mark is three stacked layers"),
+    (LAYOUT, "The Corten mark: three stacked plates, rust over charcoal.", BRAND, "The mark is three stacked layers"),
     (
         WORLD,
         "Corten is a Rust web framework for apps where speed at the user's end matters. The server renders finished HTML, plain JavaScript does what the browser can do alone, and the names the two share are checked when the crate compiles. No WASM, no hydration, no bundler.",
