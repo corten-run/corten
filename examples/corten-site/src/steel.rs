@@ -41,7 +41,7 @@ pub fn Steel<'a>(here: Here<'a>, pulse: &'a Pulse, binary_bytes: u64, machine: &
             <div class={Slab {}}>
                 <h3>"Live data is patches"</h3>
                 <p>
-                    "These are this server's readings, streamed as HTML. The runtime swaps each in by its id, with no script of this page's own. The page timed is this one, 1,000 wall tiles in each render: heavier than the item page the certificate measures."
+                    "These are this server's readings, streamed as HTML. The runtime swaps each in by its id, with no script of this page's own."
                 </p>
                 <p>
                     "Open this page in a second tab and the count of pages following goes up in both. Close it and the stream's signal aborts on the server, and the count comes back down. A stream carries a cursor, so a reconnect resumes where it left off."

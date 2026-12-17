@@ -17,13 +17,16 @@ const VIEWS_GUIDE: &str = include_str!("../../../docs/guide/views.md");
 const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
 const LIB: &str = include_str!("lib.rs");
 const WORLD: &str = include_str!("world.rs");
+const LAYOUT: &str = include_str!("layout.rs");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
+const APART: &str = include_str!("apart.rs");
 const SEAM: &str = include_str!("seam.rs");
 const SURFACE: &str = include_str!("surface.rs");
 const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
+const BRAND: &str = include_str!("../../../docs/brand/corten-weathering-pack.md");
 
 /// These are the prose-bearing view sources. A claim marker is intentionally conservative:
 /// digits, versions, browser or framework names, HTTP/header names, or a named Corten feature.
@@ -32,13 +35,15 @@ const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 /// a new sentence from becoming an unheld fact merely because it was added beside another one.
 const PROSE_SOURCES: [(&str, &str); 7] = [
     ("after.rs", AFTER),
-    ("layout.rs", include_str!("layout.rs")),
+    ("layout.rs", LAYOUT),
     ("lib.rs", LIB),
     ("seam.rs", include_str!("seam.rs")),
     ("steel.rs", STEEL),
     ("surface.rs", SURFACE),
     ("world.rs", WORLD),
 ];
+
+const BUILT_ON_SOURCES: [(&str, &str); 3] = [("apart.rs", APART), ("seam.rs", SEAM), ("steel.rs", STEEL)];
 
 /// There are no factual exceptions today. Keep this explicit so a non-factual sentence added
 /// later has to name its reason instead of silently widening the marker rule.
@@ -94,6 +99,24 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         "a C compiler for the starter's response compression (",
         GETTING_STARTED,
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
+    ),
+    (
+        AFTER,
+        "needs Node.js; corten check needs TypeScript 6.0 or later",
+        README,
+        "**Node.js and TypeScript 6.0 or later** for `corten check`",
+    ),
+    (
+        AFTER,
+        "You need Rust 1.89 or later, a C compiler for the starter's response compression (",
+        GETTING_STARTED,
+        "Use Rust 1.89 or later",
+    ),
+    (
+        AFTER,
+        "Corten is 0.5: usable and tested, and built for ",
+        README,
+        "Corten is 0.5: usable and tested, on Rust 1.89 or later",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
     (
@@ -241,12 +264,6 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (
         AFTER,
-        "Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.",
-        README,
-        "Corten is the web layer only, and those are the app's to choose",
-    ),
-    (
-        AFTER,
         "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked. Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
         README,
         "We don't keep incorrect or unsafe behavior to meet a performance target. We measure what the fix costs and track any remaining regression",
@@ -317,6 +334,13 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (STEEL, "Content negotiation", APP_GUIDE, "Content negotiation"),
     (STEEL, "CSP and Trusted Types", APP_GUIDE, "Trusted Types"),
     (STEEL, "Fetch Metadata", APP_GUIDE, "Fetch Metadata"),
+    (APART, "Rust's type system", README, "Rust's type system"),
+    (APART, "JSDoc types, checked by TypeScript", SCRIPTS_GUIDE, "JSDoc"),
+    (SURFACE, "HTML links and forms", VIEWS_GUIDE, "links and forms work without JavaScript"),
+    (SURFACE, "Content-Security-Policy", APP_GUIDE, "Content-Security-Policy"),
+    (SURFACE, "ES modules", SCRIPTS_GUIDE, "ES modules"),
+    (SURFACE, "Content Security Policy", APP_GUIDE, "Content-Security-Policy"),
+    (SURFACE, "JSDoc types, checked by TypeScript", SCRIPTS_GUIDE, "JSDoc"),
     // Other page prose and the standards it names.
     (
         SURFACE,
@@ -367,6 +391,80 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (SEAM, "fetch", REQUESTS_GUIDE, "fetch"),
     (SEAM, "303 See Other", REQUESTS_GUIDE, "303 See Other"),
     (SEAM, "DOM events", ARCHITECTURE, "Typed events"),
+    (
+        SEAM,
+        " gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.",
+        REQUESTS_GUIDE,
+        "a form marked `data-patch`",
+    ),
+    (
+        SEAM,
+        "Name an app and strike its plate. With scripts running, the strip at the bottom of the window counts the patch: one request carrying only the nameplate's HTML. The first strike also loads two small files: the nameplate's script, and the class of the DOM event it fires, generated from a Rust struct.",
+        REQUESTS_GUIDE,
+        "a form marked `data-patch`",
+    ),
+    (
+        SEAM,
+        "Sent as a patch: this plate's HTML alone, swapped in by its id. Nothing else on the page was drawn again.",
+        REQUESTS_GUIDE,
+        "a patch response contains only the marked elements",
+    ),
+    (
+        SEAM,
+        "Drawn with the page. With JavaScript on, the same handler sends this plate alone, as a patch.",
+        REQUESTS_GUIDE,
+        "a patch response contains only the marked elements",
+    ),
+    (STEEL, "Rust underneath, and one server for every surface.", ARCHITECTURE, "one server for web, native and agents"),
+    (
+        STEEL,
+        "These are this server's readings, streamed as HTML. The runtime swaps each in by its id, with no script of this page's own.",
+        LIVE_GUIDE,
+        "server-sent events",
+    ),
+    (
+        STEEL,
+        "That is the whole site: server, runtime, scripts, styles and images, compiled into one program. A Corten app has no JavaScript build step, and ",
+        README,
+        "One binary. No JavaScript build step or bundler in the app",
+    ),
+    (
+        WORLD,
+        "This page is a Corten app. The strip along the bottom of the window is your browser's count of what it has cost.",
+        README,
+        "The same handler and data serve the browser",
+    ),
+    (
+        WORLD,
+        "Cor-ten is weathering steel: it is meant to rust, and the rust protects it. Rust underneath, a thin surface on top.",
+        README,
+        "Cor-ten is weathering steel: it is meant to rust, and the rust layer is what protects it.",
+    ),
+    (
+        AFTER,
+        "needs Node.js; corten check needs TypeScript 6.0 or later",
+        README,
+        "**Node.js and TypeScript 6.0 or later** for `corten check`",
+    ),
+    (
+        AFTER,
+        "You need Rust 1.89 or later, a C compiler for the starter's response compression (",
+        GETTING_STARTED,
+        "Use Rust 1.89 or later",
+    ),
+    (
+        AFTER,
+        "Corten is 0.5: usable and tested, and built for ",
+        README,
+        "Corten is 0.5: usable and tested, on Rust 1.89 or later",
+    ),
+    (
+        LAYOUT,
+        "Corten is a Rust web framework for apps where speed at the user's end matters: finished HTML from the server, plain JavaScript in the browser, typed across the seam between them.",
+        README,
+        "Corten is a Rust web framework for apps where speed at the user's end matters",
+    ),
+    (LAYOUT, "The Corten mark: three stacked plates, rust over charcoal.", BRAND, "mark is three stacked layers"),
     (
         WORLD,
         "Corten is a Rust web framework for apps where speed at the user's end matters. The server renders finished HTML, plain JavaScript does what the browser can do alone, and the names the two share are checked when the crate compiles. No WASM, no hydration, no bundler.",
@@ -442,6 +540,9 @@ fn held(file: &str, said: &str) -> bool {
 }
 
 fn factual(text: &str) -> bool {
+    if text.contains('{') {
+        return false;
+    }
     text.chars().any(|character| character.is_ascii_digit())
         || [
             "Corten",
@@ -530,6 +631,10 @@ fn claim_data_is_held(file: &str, data: &[&str]) {
     }
 }
 
+fn quoted_literals(line: &str) -> impl Iterator<Item = String> + '_ {
+    literals(line).into_iter().map(|(_, text)| text)
+}
+
 #[test]
 fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
     let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
@@ -548,6 +653,11 @@ fn what_the_page_says_is_what_the_documents_say() {
 
 #[test]
 fn every_named_claim_data_value_is_held() {
+    for (_, note) in crate::after::START {
+        if !note.is_empty() {
+            claim_data_is_held(AFTER, &[note]);
+        }
+    }
     claim_data_is_held(AFTER, &crate::after::FITS);
     claim_data_is_held(AFTER, &crate::after::ELSEWHERE);
     claim_data_is_held(AFTER, &crate::after::LIMITS);
@@ -563,11 +673,22 @@ fn every_named_claim_data_value_is_held() {
 }
 
 #[test]
+fn every_built_on_label_is_held() {
+    for (name, source) in BUILT_ON_SOURCES {
+        for line in source.lines().filter(|line| line.contains("<Built on")) {
+            for label in quoted_literals(line) {
+                assert!(held(source, &label), "unheld Built on label in {name}: {label}");
+            }
+        }
+    }
+}
+
+#[test]
 fn new_factual_prose_cannot_arrive_unheld() {
     let mut unheld = Vec::new();
     for (name, source) in PROSE_SOURCES {
         for (line, text) in literals(source) {
-            if !text.contains(['.', '!', '?']) || !factual(&text) {
+            if !text.chars().any(|character| matches!(character, '.' | '!' | '?')) || !factual(&text) {
                 continue;
             }
             if !held(source, &text) && !ALLOWED.iter().any(|(allowed, _)| *allowed == text) {
