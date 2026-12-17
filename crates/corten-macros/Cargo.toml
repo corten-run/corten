@@ -12,3 +12,6 @@ categories = ["web-programming", "template-engine"]
 
 [lib]
 proc-macro = true
+
+[lints]
+workspace = true

@@ -16155,6 +16155,10 @@ rules something out.
     extends one where it cannot say something). A format only Corten's own
     server and runtime read (the `data-on` wire format) needs no standard, but stays internal:
     nothing outside the framework may depend on it.
+11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Every workspace crate and example takes
+    `unsafe_code = "forbid"` from the workspace lints, tests and build scripts included. A
+    dependency may use `unsafe` behind its API. An app that forbids `unsafe_code` can use
+    `corten-macros`: the examples build under the same lint.
 
 ## Limits
 
