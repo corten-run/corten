@@ -2,7 +2,7 @@
 # What relay.sh decides from what two machines and the site answer, run as root in a container
 # by the Site machine workflow's check and never on a machine: it installs sshd, makes a user
 # and starts an sshd for the machine that serves and one for the new machine.
-#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:24.04 bash /deploy/infra/relay.test.sh
+#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:26.04 bash /deploy/infra/relay.test.sh
 # ssh and sshd are the real ones. The command the key runs on a machine is a stand-in
 # (handover.test.sh runs the real one), and so is curl. The relay's waits do not pass here:
 # its `sleep` moves its clock on instead, so its ten and twenty-five minutes run out at once.

@@ -2,7 +2,7 @@
 # What provision.sh does in the deploy user's directories, run as root in a container by the
 # Site machine workflow's check and never on a machine: it makes a user and writes under /etc,
 # /home and /opt.
-#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:24.04 sh /deploy/provision.test.sh
+#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:26.04 sh /deploy/provision.test.sh
 # Those lines run again whenever the script does, and the deploy key is on the machine by
 # then: root must write nothing through a link that user put there. Only those lines are run
 # here, cut out of the script from where it makes the user to the comment after them: the
