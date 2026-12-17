@@ -1,6 +1,6 @@
 import { readHttp } from "./http.mjs";
 import { errors as playwrightErrors } from "@playwright/test";
-import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
+import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, settleReply, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function patchUploads(errors, page, part) {
@@ -169,11 +169,12 @@ export async function uploadReplies(page, errors, png) {
    * @param {import("@playwright/test").Route} route @param {number} status
    */
   const answerUpload = async (route, status) => {
-    const answered = await driverStep(`upload error ${status}: fulfill`, route.fulfill({ status }).then(() => true, (/** @type {Error} */ e) => {
-      unfulfilled = e.message.split("\n")[0];
-      return false;
-    }));
-    if (!answered) await driverStep(`upload error ${status}: abort refused reply`, route.abort().catch(() => {}));
+    let answered = true;
+    await settleReply(`upload error ${status}: fulfill`, route.fulfill({ status }), (error) => {
+      unfulfilled = error.message.split("\n")[0];
+      answered = false;
+    });
+    if (!answered) await settleReply(`upload error ${status}: abort refused reply`, route.abort());
   };
   const pressUpload = async () => {
     unfulfilled = "";
@@ -293,7 +294,7 @@ export async function abandonedUploads(page, png) {
       // The held upload then answers, sending the page elsewhere: an upload still listened to would
       // take the page there.
       for (const route of heldUploads) {
-        await driverStep(`${name}: settle the held upload`, route.fulfill({ status: 204, headers: { "corten-location": "/news" } }).catch(() => {}));
+        await settleReply(`${name}: settle the held upload`, route.fulfill({ status: 204, headers: { "corten-location": "/news" } }));
       }
       await leave.waitForTimeout(500);
       const afterLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
@@ -355,7 +356,7 @@ export async function abandonedUploads(page, png) {
       for (const route of heldModules) {
         const module = await driverStep(`${name}: fetch the held module`, race.request.get(route.request().url(), { timeout: 5000 }));
         await withCleanup(
-          () => driverStep(`${name}: settle the held module`, route.fulfill({ response: module }).catch(() => {})),
+          () => settleReply(`${name}: settle the held module`, route.fulfill({ response: module })),
           () => driverStep(`${name}: dispose of the module response`, module.dispose()),
         );
       }

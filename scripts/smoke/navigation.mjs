@@ -1,4 +1,4 @@
-import { within, base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor, deliverFixture, driverStep, reportChecksAfter, watchRoute, cleanUp, withCleanup, withContext, openPage, withPage } from "./helpers.mjs";
+import { within, base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor, deliverFixture, driverStep, settleReply, reportChecksAfter, watchRoute, cleanUp, withCleanup, withContext, openPage, withPage } from "./helpers.mjs";
 
 export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSwapped }, openFeeds, holdWatch, abandoned, openStreams, swaps) {
   const current = () => page.$$eval("a[data-nav][aria-current=page]", (links) => links.map((l) => l.getAttribute("href")).join());
@@ -1493,7 +1493,7 @@ export async function fragmentTargets(browser) {
           reach();
           await released;
         }
-        await driverStep(`${name}: fulfill fragment`, route.fulfill({ status: res.status(), headers, body }).catch(() => {}));
+        await settleReply(`${name}: fulfill fragment`, route.fulfill({ status: res.status(), headers, body }));
       },
     );
     return withCleanup(async () => {
@@ -1567,7 +1567,7 @@ export async function fragmentTargets(browser) {
       // a later command start on a page that cleanup is closing.
       return run({
         goto: (url) => driverStep(`${name}: load fragment page`, fixture.during(page.goto(url)), 30_000),
-        evaluate: (fn, arg) => driverStep(`${name}: navigate to fragment or read its state`, fixture.during(page.evaluate(fn, arg)), 30_000),
+        evaluate: (fn, arg) => fixture.during(driverStep(`${name}: navigate to fragment or read its state`, page.evaluate(fn, arg), 30_000)),
         keyboard: page.keyboard,
       }, held);
     }, () => {
@@ -1941,7 +1941,7 @@ export async function earlyNavigation(browser) {
     const interception = watchRoute(early, name, "**/slow.png", async (route) => {
       await held;
       // Leaving the first document can cancel this request before the reply is sent.
-      await driverStep(`${name}: settle held image`, route.fulfill({ status: 404, body: "" }).catch(() => {}));
+      await settleReply(`${name}: settle held image`, route.fulfill({ status: 404, body: "" }));
     });
     await withCleanup(async () => {
       await interception.install();

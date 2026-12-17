@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { openOwnedContext, openPage } from "./helpers.mjs";
 import { failedAlertsRead, pageRefresh } from "./page-refresh.mjs";
 
 for (const fault of ["registration stalls", "navigation fails", "reply stalls", "unroute stalls", "late console error", "5021", "5021 and unroute stalls", "none"]) {
@@ -102,4 +103,43 @@ test("the initial alerts part cannot report success before its route is removed"
   assert.equal(listener, null);
   assert.equal(output.length, 4);
   for (const line of output) assert.match(line, /^FAIL .*initial route removal failed/);
+});
+
+// Real timers run the earlier guard callback and its microtasks before the
+// next timer. Ticking both deadlines together hid the generic startup label.
+test("guarded shared Alerts deadlines name the case with real timers", { timeout: 15_000 }, async () => {
+  const never = new Promise(() => {});
+  await Promise.all(["install route", "remove route", "fulfill the 502", "fall back for other requests"].map(async (step) => {
+    let respond, removed = false, closed = false;
+    const page = {
+      async route(_, handler) {
+        respond = handler;
+        if (step === "install route") await never;
+      },
+      async unroute(_, handler) {
+        assert.equal(handler, respond);
+        removed = true;
+        if (step === "remove route") await never;
+      },
+      async goto() {}, async waitForTimeout() {},
+    };
+    const owner = await openOwnedContext({ newContext: async () => ({
+      newPage: async () => page, async close() { closed = true; },
+    }) }, "Watchlist startup");
+    const shared = await openPage(owner.context, "Watchlist startup");
+    const reads = [];
+    const result = await failedAlertsRead(shared, [], reads, async () => {
+      reads.push("read");
+      await respond({
+        request: () => ({ headers: () => step === "fall back for other requests" ? {} : { corten: "action" } }),
+        async abort() {}, fallback: () => never,
+        async fulfill() { if (step === "fulfill the 502") await never; },
+      });
+    }, async () => "Saving...").catch((error) => error);
+    const cleanup = await owner.close().catch((error) => error);
+    const expected = `failed alerts read: ${step} timed out after 5000 ms`;
+    assert.equal(result?.message, expected);
+    assert.equal(cleanup?.message, expected);
+    assert.ok(removed && closed);
+  }));
 });

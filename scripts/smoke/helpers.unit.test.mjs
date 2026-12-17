@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { base, within, holdReply, withRoutes, busyEnded, watchBusy, withPage } from "./helpers.mjs";
+import { base, driverStep, within, holdReply, withRoutes, busyEnded, watchBusy, withPage } from "./helpers.mjs";
 import { handlerEncoding } from "./handler-arguments.mjs";
 import { liveRegion } from "./live-region.mjs";
 import { partReads } from "./parts.mjs";
@@ -327,5 +327,23 @@ for (const method of ["route", "unroute"]) {
     assert.match(String(await run), /outer deadline/);
     for (const call of start.mock.calls)
       assert.ok(clear.mock.calls.some((c) => c.arguments[0] === call.result), "uncleared timer: " + call.arguments[1]);
+  });
+}
+
+for (const method of ["evaluate", "keyboard.press", "mouse.move"]) {
+  test("the guard keeps an equal case deadline for " + method, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const page = { evaluate: stuck, keyboard: { press: stuck }, mouse: { move: stuck } };
+    const result = withPage({ newContext: async () => ({
+      newPage: async () => page, async close() {},
+    }) }, "Watchlist startup", async (p) => {
+      const work = method === "evaluate" ? p.evaluate(() => true) :
+        method === "keyboard.press" ? p.keyboard.press("Enter") : p.mouse.move(0, 0);
+      // Inspect the guard's recorded error, even when the caller catches the deadline.
+      await driverStep("edit form: " + method, work, 30_000).catch(() => {});
+    }).catch((e) => e);
+    await nextTurn();
+    t.mock.timers.tick(30_000);
+    assert.equal((await result)?.message, "edit form: " + method + " timed out after 30000 ms");
   });
 }

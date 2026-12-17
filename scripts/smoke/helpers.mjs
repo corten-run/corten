@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chromium, firefox, webkit } from "@playwright/test";
 import { browserBug } from "../browser-bugs.mjs";
 import { steady } from "../steady.mjs";
-import { driverStep, within, withCleanup } from "./deadline.mjs";
+import { DriverTimeout, driverStep, guardedStep, within, withCleanup } from "./deadline.mjs";
 import { stall } from "../stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
 
@@ -115,11 +115,21 @@ const watchBusy = (page, selector) =>
 export const expectedBadGateway = (message) =>
   message === "Failed to load resource: the server responded with a status of 502 (Bad Gateway)";
 
+/** Some requests may already have been cancelled. Handle a browser refusal,
+ * not a missed driver deadline. Keep the guarded promise intact until named.
+ * @param {string} name @param {Promise<void>} work @param {(error: Error) => void} [refused] */
+export function settleReply(name, work, refused) {
+  return driverStep(name, work).catch((error) => {
+    if (error instanceof DriverTimeout) throw error;
+    refused?.(error);
+  });
+}
+
 /** @param {string} name @param {import("@playwright/test").Route} route
  * @param {Parameters<import("@playwright/test").Route["fulfill"]>[0]} options */
-export const deliverFixture = (name, route, options) => driverStep(name, route.fulfill(options).catch((cause) => {
+export const deliverFixture = (name, route, options) => settleReply(name, route.fulfill(options), (cause) => {
   throw new Error(`${name} failed`, { cause });
-}));
+});
 
 /**
  * A shared page stays open and keeps its other routes. Targeted unroute stops new dispatch but
@@ -139,8 +149,11 @@ export function watchRoute(page, name, match, respond) {
     const reply = Promise.resolve().then(() => respond(route)).catch(async (error) => {
       failure ??= { error };
       failed.resolve(error);
-      // The request may already be gone. A failed abort cannot replace the response error.
-      await driverStep(`${name}: abort the failed response`, Promise.resolve().then(() => route.abort())).catch(() => {});
+      try {
+        await driverStep(`${name}: abort the failed response`, route.abort());
+      } catch {
+        // The request may already be gone. Keep the original response error.
+      }
     }).finally(() => active.delete(reply));
     active.add(reply);
     return reply;
@@ -308,8 +321,8 @@ function guardPage(page, name, context) {
     pending.add(reject);
     // A handler that tolerates an expected browser rejection must not turn
     // our own deadline into a pass by sampling the page again.
-    const result = within(ms, `${name}: ${method} timed out after ${ms} ms`, Promise.race([work, promise]), fail)
-      .finally(() => pending.delete(reject));
+    const result = guardedStep(ms, `${name}: ${method} timed out after ${ms} ms`, Promise.race([work, promise]), fail,
+      () => pending.delete(reject));
     // A waiter can reject while its triggering action is still being awaited.
     void result.catch(() => {});
     return result;
@@ -348,7 +361,7 @@ function guardPage(page, name, context) {
           const work = send(...args);
           const { promise, reject } = Promise.withResolvers();
           sending.add(reject);
-          const reply = within(ms, what, Promise.race([work, promise]), fail).finally(() => {
+          const reply = guardedStep(ms, what, Promise.race([work, promise]), fail, () => {
             replies.delete(reply);
             sending.delete(reject);
           });

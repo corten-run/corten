@@ -339,7 +339,7 @@ for (const [entry, name, fault] of [
   });
 }
 
-for (const stall of ["fulfill matched route", "navigate to fragment"]) {
+for (const stall of ["fulfill fragment", "navigate to fragment"]) {
   test("fragment targets: stalled " + stall, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const cleanup = [];
@@ -353,7 +353,7 @@ for (const stall of ["fulfill matched route", "navigate to fragment"]) {
       async goto() {},
       async evaluate() {
         if (++reads < 3) return true;
-        if (stall === "fulfill matched route") void respond({
+        if (stall === "fulfill fragment") void respond({
           request: () => ({ headers: () => ({}), method: () => "GET" }),
           fetch: async () => ({ headers: () => ({}), text: async () => "", status: () => 200 }),
           fulfill: () => never,
@@ -366,10 +366,10 @@ for (const stall of ["fulfill matched route", "navigate to fragment"]) {
       newPage: async () => page, async close() { cleanup.push("close"); },
     }) }).catch((error) => error);
     await nextTurn();
-    t.mock.timers.tick(stall === "fulfill matched route" ? 5000 : 30_000);
+    t.mock.timers.tick(stall === "fulfill fragment" ? 5000 : 30_000);
     const outcome = await Promise.race([result, nextTurn("pending")]);
     assert.match(String(outcome), new RegExp("fragment targets: " + stall + ".*timed out"));
-    assert.deepEqual(cleanup, [...(stall === "fulfill matched route" ? ["abort"] : []), "unroute", "close"]);
+    assert.deepEqual(cleanup, [...(stall === "fulfill fragment" ? ["abort"] : []), "unroute", "close"]);
   });
 }
 
