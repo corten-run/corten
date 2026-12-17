@@ -2051,8 +2051,8 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
 
 /// Text writes beside [`planned_write_app`]'s JSON one: `/api/text/{id}` reads the body as a
 /// `String` and `/api/bytes/{id}` as `Bytes`, each answering text and counting each run before
-/// anything else. `0` then waits past the deadline and `1` panics.
-#[cfg(feature = "json")]
+/// anything else. `0` then waits past the deadline and `1` panics. Built without the `json`
+/// feature too: neither reader needs it.
 pub(super) fn planned_text_write_app(
     runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     policy: crate::security::Policy,
@@ -2093,7 +2093,6 @@ pub(super) fn planned_text_write_app(
 /// A text write is planned as a JSON one is: a handler that reads `Params` and then the body as
 /// `String` or `Bytes`, answering text, takes the write plan, in the app's router and a per-core
 /// worker's copy, with the stages' answer.
-#[cfg(feature = "json")]
 #[tokio::test(flavor = "current_thread")]
 async fn planned_text_write_takes_string_and_bytes_readers() {
     use std::sync::{atomic::AtomicUsize, Arc};
@@ -2113,6 +2112,77 @@ async fn planned_text_write_takes_string_and_bytes_readers() {
         let staged = app().router().oneshot(write(path)).await.unwrap();
         assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{path}: App::router takes the stages");
         assert_eq!(staged.into_body().collect().await.unwrap().to_bytes(), answer);
+    }
+}
+
+/// Each of Corten's whole-body readers takes the write plan with each buffered answer: a `Json<T>`
+/// reader answering text, and a `String` or `Bytes` reader answering `Json<T>` (the other two shapes
+/// have tests of their own), each with the plan for its answer's type, the stages' answer, and only
+/// on the native router.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
+    #[derive(crate::Route)]
+    #[route("/api/json-text/{id}")]
+    struct JsonText {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/string-json/{id}")]
+    struct StringJson {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/bytes-json/{id}")]
+    struct BytesJson {
+        id: u32,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+            api.route::<JsonText>(crate::route::post(
+                |crate::Params(at): crate::Params<JsonText>, crate::Json(n): crate::Json<i64>| async move {
+                    format!("sum {}", i64::from(at.id) + n)
+                },
+            ))
+            .route::<StringJson>(crate::route::post(|crate::Params(at): crate::Params<StringJson>, body: String| async move {
+                crate::Json(format!("{}:{body}", at.id))
+            }))
+            .route::<BytesJson>(crate::route::post(
+                |crate::Params(at): crate::Params<BytesJson>, body: crate::http::Bytes| async move {
+                    crate::Json(format!("{}:{}", at.id, body.len()))
+                },
+            ))
+        })
+    };
+    let write = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("20"))
+            .unwrap()
+    };
+    for (path, answer, kind) in [
+        ("/api/json-text/7", "sum 27", "text/plain; charset=utf-8"),
+        ("/api/string-json/7", "\"7:20\"", "application/json"),
+        ("/api/bytes-json/7", "\"7:2\"", "application/json"),
+    ] {
+        for router in [app().build_router(true), app().build_router(true).for_worker()] {
+            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let got = router.oneshot(write(path)).await.unwrap();
+            assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "{path}: the write was planned");
+            // The plan writes the answer's type from its compiled fields: the text plan's or the JSON one's.
+            let fields = got.body().read_fields().expect("the plan's fields").bytes().to_ascii_lowercase();
+            let typed = format!("content-type: {kind}\r\n");
+            assert!(fields.windows(typed.len()).any(|line| line == typed.as_bytes()), "{path}: {fields:?}");
+            assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), answer, "{path}");
+        }
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let staged = app().router().oneshot(write(path)).await.unwrap();
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{path}: App::router takes the stages");
+        assert_eq!(staged.headers()[header::CONTENT_TYPE], kind, "{path}");
+        assert_eq!(staged.into_body().collect().await.unwrap().to_bytes(), answer, "{path}");
     }
 }
 
@@ -2390,8 +2460,9 @@ async fn planned_json_write_refuses_a_cross_site_credentialed_write_before_its_h
     }
 }
 
-/// Only a `POST` whose last reader is Corten's own `Json<T>` and whose others read the URL alone
-/// takes the write plan, and only in a scope the read plan could serve, in an app that counts no
+/// Only a `POST` whose last reader is one of Corten's own whole-body readers (`Json<T>`, `String`,
+/// `Bytes`) and whose others read the URL alone takes the write plan (each with each answer:
+/// `planned_write_takes_each_whole_body_reader_with_each_answer`), and only in a scope the read plan could serve, in an app that counts no
 /// writes against kept answers.
 #[cfg(feature = "json")]
 #[tokio::test]

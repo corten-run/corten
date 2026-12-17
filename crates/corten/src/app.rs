@@ -4401,8 +4401,8 @@ pub(crate) struct ReadPlans {
     json: Arc<PlannedRead>,
     #[cfg(feature = "json")]
     write: Option<Arc<PlannedWrite>>,
-    /// The write plan for a buffered text answer, beside `write`.
-    #[cfg(feature = "json")]
+    /// The write plan for a buffered text answer, beside `write`: built without the `json`
+    /// feature too, since a `String` or `Bytes` reader needs none.
     write_text: Option<Arc<PlannedWrite>>,
     text: Arc<PlannedRead>,
     pub(crate) stages: Arc<dyn crate::router::Stages>,
@@ -4420,9 +4420,9 @@ impl ReadPlans {
     }
 
     /// The write plan for a handler whose answer is `kind`: buffered JSON or text.
-    #[cfg(feature = "json")]
     pub(crate) fn for_write(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedWrite>> {
         match kind {
+            #[cfg(feature = "json")]
             crate::answer::sealed::Read::Json => self.write.as_ref(),
             crate::answer::sealed::Read::Text => self.write_text.as_ref(),
             crate::answer::sealed::Read::Ordinary => None,
@@ -4678,13 +4678,13 @@ impl PlannedRead {
     }
 }
 
-/// A `POST` whose arguments are URL readers and Corten's buffered `Json<T>` body, answered with
-/// buffered JSON: the planned JSON read's fixed fields, deadline and failures, admitted only past
+/// A `POST` whose arguments are URL readers and one of Corten's whole-body readers (`Json<T>`,
+/// `String`, `Bytes`), answered with buffered JSON or text: the planned read's fixed fields,
+/// deadline and failures for that answer, admitted only past
 /// the host check and the same-origin check the stages make for every write. A request the host
 /// check refuses, or with a field off the list, takes the stages, which answer it as before. One
 /// the same-origin check refuses gets the stages' own refusal ([`PlannedWrite::refuse`]); the
 /// handler never runs for either.
-#[cfg(feature = "json")]
 pub(crate) struct PlannedWrite {
     read: Arc<PlannedRead>,
     /// The other origins `Policy::allow_origin` lets write, as the stages compare them.
@@ -4693,7 +4693,7 @@ pub(crate) struct PlannedWrite {
     hsts: bool,
 }
 
-#[cfg(all(test, feature = "json"))]
+#[cfg(test)]
 std::thread_local! {
     /// Requests the write plan took, failures included: none for a write the stages refuse.
     pub(crate) static PLANNED_WRITE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -4709,7 +4709,6 @@ std::thread_local! {
 #[derive(Default)]
 pub(crate) struct WorkerPlans {
     reads: std::collections::HashMap<*const PlannedRead, Arc<PlannedRead>>,
-    #[cfg(feature = "json")]
     writes: std::collections::HashMap<*const PlannedWrite, Arc<PlannedWrite>>,
 }
 
@@ -4720,7 +4719,6 @@ impl WorkerPlans {
     }
 
     /// This worker's copy of `plan`, whose read plan is this worker's copy of its own.
-    #[cfg(feature = "json")]
     pub(crate) fn write(&mut self, plan: &Arc<PlannedWrite>) -> Arc<PlannedWrite> {
         if let Some(copy) = self.writes.get(&Arc::as_ptr(plan)) {
             return copy.clone();
@@ -4731,7 +4729,6 @@ impl WorkerPlans {
     }
 }
 
-#[cfg(feature = "json")]
 impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
@@ -4766,8 +4763,9 @@ impl PlannedWrite {
     }
 
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
-    /// a JSON write brings: its type and framing, which the native parser has already checked and
-    /// the body reader reads, and `Origin`, which the same-origin check reads.
+    /// a write brings: its type and framing, which the native parser has already checked and the
+    /// body reader reads (`Json<T>` the type, `String` and `Bytes` neither), and `Origin`, which
+    /// the same-origin check reads.
     /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
     /// `Authorization`, and no stage before or after this handler shape answers differently for them:
     /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text

@@ -2731,15 +2731,15 @@ rules something out.
     has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
     `identity`: a write that offers a coding the stages can apply goes to them before its fields
     are read, so the plan never compresses; the parser has already checked the framing. Credentials
-    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
-    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    do not make this answer personal, as they would a page's or a `Cache` answer's: none of the
+    three readers can read them, and no stage answers this shape differently for them. With no CORS origins the
     same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
     that carries one, and the plan never runs where an API has any). The caller, a redirect's
     notice and the visitor's zone are read only through readers this shape cannot take
     (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
     only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
-    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
-    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    depend on a request's credentials only for an answer with a `Cache` mark, which neither a
+    buffered `Json<T>` nor a text answer carries, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
     that carries the visitor's credentials is the case the same-origin check exists for, and it
     is refused before any of the app's code like any other. It then runs
     the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
@@ -2782,6 +2782,19 @@ rules something out.
     (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
     planned write, and the release build of the crate's tests no longer fit the hosted runner's
     memory.
+
+    `String` and `Bytes` joined `Json<T>` on the write plan, answered with text as well as JSON
+    ([#3404 Plan a POST that reads its body as String or Bytes](https://github.com/corten-run/corten/pull/3404)),
+    which made one Revisit-when below true: another reader entered the fixed response path. The
+    Choice was read again for them. Each reads the body alone with the scope's limit and no field,
+    so `Content-Type` is not theirs to check; `String` refuses a body that is not UTF-8 with the
+    stages' 400 before the handler runs and `Bytes` takes it as it is. A text answer's fixed
+    fields are the planned text read's, which the stages give every caller of such a route. Each
+    reader is planned with each answer (`planned_write_takes_each_whole_body_reader_with_each_answer`),
+    and the wire tests compare every status's bytes and body with the stages', with the browser's
+    fields, credentials, the visitor's zone, trusted proxies and HTTPS only, a stalled body's 408
+    and a kept connection after a 413 or 400 (`planned_text_write_*`). The text write needs no
+    feature, as the text read needs none; only `Json<T>` needs `json`.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
@@ -3877,7 +3890,8 @@ rules something out.
     Corten's own failure), a write stage other than the host and same-origin checks comes to run
     before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
     `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
-    rule or a `Vary` on credentials), another reader enters the fixed response path, its scope's
+    rule or a `Vary` on credentials), another reader enters the fixed response path (last met
+    when `String` and `Bytes` joined the write plan, 2026-12-16), its scope's
     lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
     planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower

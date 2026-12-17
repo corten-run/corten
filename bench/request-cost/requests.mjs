@@ -216,7 +216,8 @@ const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
 const off = {
-  // A staged route in an API: typed query parameters in, a short String out.
+  // A route in an API: typed query parameters in, a short String out. The GET takes the stages,
+  // and the POST, which reads its body as a String, the planned write on a native connection.
   get: { configuration: "api", request: get("/baseline11?a=1&b=2"), body: "3" },
   post: { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "post-absolute": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", true), body: "23" },

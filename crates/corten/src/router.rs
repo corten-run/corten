@@ -82,8 +82,7 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         None
     }
 
-    /// The same for a `POST` whose last argument is Corten's buffered JSON body.
-    #[cfg(feature = "json")]
+    /// The same for a `POST` whose last argument is one of Corten's whole-body readers.
     fn bind_write(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
@@ -146,7 +145,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         }
     }
 
-    #[cfg(feature = "json")]
     fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         if H::BINDS_WRITE {
             self.bind_planned_write(plans)
@@ -190,14 +188,12 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
     }
 
     /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
-    #[cfg(feature = "json")]
     fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_write(H::WRITE)?;
         Some(self.write_method(plan.clone()))
     }
 
     /// This handler's planned write of `plan`, bound again as [`Self::read_method`] is.
-    #[cfg(feature = "json")]
     fn write_method(self: Arc<Self>, plan: Arc<crate::app::PlannedWrite>) -> Route {
         let bound = Arc::new((self.clone(), plan.clone()));
         let refusing = plan.clone();
@@ -1135,7 +1131,6 @@ fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> 
             any = true;
         }
     }
-    #[cfg(feature = "json")]
     if let Some(route) = &mut slots[POST] {
         if let Some(planned) = route.clone().bind_write(plans) {
             *route = planned;
@@ -1178,7 +1173,6 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
 /// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
 /// same-origin check refuses it with the stages' refusal, or it takes the stages with the
 /// ordinary handler.
-#[cfg(feature = "json")]
 struct WriteMethod<F, G> {
     plan: Arc<crate::app::PlannedWrite>,
     planned: F,
@@ -1188,7 +1182,6 @@ struct WriteMethod<F, G> {
     again: Box<dyn Fn(Arc<crate::app::PlannedWrite>) -> Route + Send + Sync>,
 }
 
-#[cfg(feature = "json")]
 impl<F, G> Endpoint for WriteMethod<F, G>
 where
     F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,

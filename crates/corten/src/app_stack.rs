@@ -135,9 +135,7 @@ pub(super) struct Stack<'a, M = std::convert::Infallible, F = ()> {
     /// Whether a write on this stack is counted against the answers the app keeps
     /// (`crate::kept::Answers::writing`), which only the stage future does. No layer holds it and
     /// no word removes it (docs/router-layers.md, The floor). The stack that keeps no layer
-    /// answers no write, so none of its is counted. Read for the write plan, which is JSON's
-    /// alone.
-    #[cfg(feature = "json")]
+    /// answers no write, so none of its is counted. Read for the write plans, JSON's and text's.
     counts_writes: bool,
     deadline: Option<Deadline>,
     middleware: Option<M>,
@@ -180,7 +178,6 @@ impl Stack<'_> {
             without: crate::stage::Words::NONE,
             floor: base.floor(mount, base.block),
             direct: base.direct,
-            #[cfg(feature = "json")]
             counts_writes: false,
             deadline: None,
             middleware: None,
@@ -241,7 +238,6 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             without,
             floor: base.floor(mount, None),
             direct: base.direct,
-            #[cfg(feature = "json")]
             counts_writes: layer.shared.kept.is_some(),
             deadline: (!without.has(Words::DEADLINE)).then_some(Deadline { bounds: layer.bounds }),
             middleware: Some(Middleware(layer.steps.scope(scope))),
@@ -276,8 +272,8 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         (Arc::new(At::<S, false> { layer, scope, wire, without }), plans)
     }
 
-    /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
-    /// same layers with their startup halves alone left to run. A request's half of a layer must
+    /// The planned shapes: a buffered text or JSON read's and write's, each the same layers with
+    /// their startup halves alone left to run. A request's half of a layer must
     /// then be nothing: no middleware step, a failure that is the floor's JSON, the security and
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows, or a route that goes without them. A write is planned only where the app
@@ -308,7 +304,6 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         #[cfg(feature = "json")]
         let json = plan(crate::api::JSON)?;
         let text = plan(crate::response::TEXT)?;
-        #[cfg(feature = "json")]
         let write = |read: &Arc<PlannedRead>| {
             (!self.counts_writes && self.without.is_empty()).then(|| {
                 Arc::new(super::PlannedWrite {
@@ -321,7 +316,6 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         Some(ReadPlans {
             #[cfg(feature = "json")]
             write: write(&json),
-            #[cfg(feature = "json")]
             write_text: write(&text),
             #[cfg(feature = "json")]
             json,

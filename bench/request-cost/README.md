@@ -86,7 +86,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
-| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
+| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | `post` with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
 | `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `reset-own` | `api`, with `App::own_http1(true)` | One `get` per connection, then a client TCP reset after reading the answer | Length-framed `3`, without `Connection: close` |
@@ -311,9 +311,11 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
-answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
-compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+`get` and `unstaged` differ by more than the stages. The historical handler, which also answers
+`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
+refuses it). `get` takes the stages. `post`, a `String` write, takes the planned write on a native
+connection ([design Choice 28](../../docs/design.md#choice-fixed-stages)), and `post-fields`,
+whose fields that plan does not admit, the stages. `text-planned` reads only `Params`, so it qualifies for the built-in text
 read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an

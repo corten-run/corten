@@ -45,7 +45,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         }
     }
 
-    #[cfg(all(test, feature = "json"))]
+    #[cfg(test)]
     fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         None
     }
@@ -259,7 +259,7 @@ impl Piece for Whole<false, crate::app::ReadFields> {
         Body(Some(self))
     }
 
-    #[cfg(all(test, feature = "json"))]
+    #[cfg(test)]
     fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         Some(&self.1)
     }
@@ -286,7 +286,7 @@ impl Body {
         self.0.as_ref().map_or(StreamState::Sized, |piece| piece.stream_state())
     }
 
-    #[cfg(all(test, feature = "json"))]
+    #[cfg(test)]
     pub(crate) fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         self.0.as_ref()?.read_fields()
     }

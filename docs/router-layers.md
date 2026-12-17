@@ -1335,7 +1335,7 @@ Smallest first, each pull request reviewable and readable alone.
    `Base` (the host check, `hsts`, `corten dev` and how the router is served), which makes
    each route's floor, and a stack with no security headers layer takes the floor's block
    there. `unstaged`'s lane is the shape of the value with every slot empty, and the stage
-   future, with the planned JSON and text reads and the planned JSON write, the shapes of the
+   future, with the planned JSON and text reads and writes, the shapes of the
    one that keeps every layer. The middleware slot holds the scope's steps, typed by the app's
    tuple, so an app whose tuple always has a step is still compiled with no planned stage.
 

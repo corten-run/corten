@@ -387,8 +387,8 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     const URL_ONLY: bool = false;
     const READ: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
-    /// Every argument but the last is a URL reader and the last is Corten's buffered JSON body
-    /// ([`FromRequest::PLANNED_BODY`]).
+    /// Every argument but the last is a URL reader and the last is one of Corten's whole-body
+    /// readers, `Json<T>`, `String` or `Bytes` ([`FromRequest::PLANNED_BODY`]).
     const PLANNED_BODY: bool = false;
     const WRITE: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
     /// Whether startup may bind [`Handler::read`] or [`Handler::write`]. Each is a constant on its
@@ -428,8 +428,8 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         self.call(req, state)
     }
 
-    /// Called only for a startup-proved fixed answer whose arguments are URL readers and Corten's
-    /// buffered JSON body, after the plan's host and same-origin checks admitted the request.
+    /// Called only for a startup-proved fixed answer whose arguments are URL readers and one of
+    /// Corten's whole-body readers, after the plan's host and same-origin checks admitted the request.
     fn write(
         self,
         req: Request,
