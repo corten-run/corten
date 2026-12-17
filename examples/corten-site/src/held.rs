@@ -114,6 +114,12 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     ),
     (
         AFTER,
+        "serves http://localhost:3000 and reloads on save",
+        GETTING_STARTED,
+        "http://localhost:3000, rebuilds on save, open pages reload",
+    ),
+    (
+        AFTER,
         "You need Rust 1.89 or later, a C compiler for the starter's response compression (",
         GETTING_STARTED,
         "Use Rust 1.89 or later",
@@ -316,7 +322,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (
         STEEL,
         "zstd, Brotli or gzip, whichever your browser asked for. One feature turns it on.",
-        DEPLOY_GUIDE,
+        APP_GUIDE,
         "Compression is negotiated (`Accept-Encoding`)",
     ),
     (
@@ -703,7 +709,8 @@ fn new_factual_prose_cannot_arrive_unheld() {
             if !text.chars().any(|character| matches!(character, '.' | '!' | '?')) || !factual(&text) {
                 continue;
             }
-            if !held(source, &text) && !ALLOWED.iter().any(|(allowed, _)| *allowed == text) {
+            let claim = text.trim_matches(|character: char| character.is_whitespace() || matches!(character, '(' | ')' | ','));
+            if !held(source, claim) && !ALLOWED.iter().any(|(allowed, _)| *allowed == text) {
                 unheld.push(format!("{name}:{line}: {text}"));
             }
         }
