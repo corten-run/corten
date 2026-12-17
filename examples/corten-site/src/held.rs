@@ -369,7 +369,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (
         SURFACE,
         "HTML links and forms",
-        VIEWS_GUIDE,
+        README,
         "Every page's first render comes from the server, and links and forms work without JavaScript",
     ),
     (SURFACE, "Content-Security-Policy", APP_GUIDE, "Content-Security-Policy"),
@@ -380,7 +380,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (
         SURFACE,
         "Every page arrives rendered. Links are links and forms post, so a page works before its scripts load, and without them.",
-        VIEWS_GUIDE,
+        README,
         "Every page's first render comes from the server, and links and forms work without JavaScript",
     ),
     (
