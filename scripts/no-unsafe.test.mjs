@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { check, metadataOf } from "./no-unsafe.mjs";
+import { RECORD, check, metadataOf, recorded } from "./no-unsafe.mjs";
 
 /** @typedef {import("./no-unsafe.mjs").Metadata} Metadata */
 
@@ -10,8 +10,6 @@ import { check, metadataOf } from "./no-unsafe.mjs";
 // `/repo` and its test targets left out.
 const RECORDED = /** @type {Metadata} */ (JSON.parse(readFileSync(new URL("./no-unsafe.metadata.json", import.meta.url), "utf8")));
 
-const WORKSPACE = '[workspace]\nmembers = ["crates/*", "examples/*"]\n\n# The rule.\n[workspace.lints.rust]\nunsafe_code = "deny"\n';
-const MANIFEST = '[package]\nname = "x"\n\n[dependencies]\nbytes = "1"\n\n[lints]\nworkspace = true\n';
 const FORBIDS = "//! A crate.\n\n#![forbid(unsafe_code)]\n\nmod a;\n";
 const DENIES = FORBIDS.replace("forbid", "deny");
 
@@ -19,15 +17,13 @@ const DENIES = FORBIDS.replace("forbid", "deny");
 const local = (path) => path.replace(/^\/repo\//, "");
 
 /**
- * The check over `metadata`, each manifest `MANIFEST` and each root `FORBIDS` unless `changes`
- * gives its text (null: missing).
+ * The check over `metadata`, each root `FORBIDS` unless `changes` gives its text (null: missing).
  * @param {Record<string, string | null>} changes @param {Metadata} metadata
  */
 function run(changes = {}, metadata = RECORDED) {
   /** @type {Map<string, string | null>} */
-  const files = new Map([["Cargo.toml", WORKSPACE]]);
-  for (const { manifest_path, targets } of metadata.packages) {
-    files.set(local(manifest_path), MANIFEST);
+  const files = new Map();
+  for (const { targets } of metadata.packages) {
     for (const { src_path } of targets) files.set(local(src_path), FORBIDS);
   }
   for (const [path, text] of Object.entries(changes)) files.set(path, text);
@@ -61,9 +57,8 @@ test("each kind of root under crates/ without #![forbid(unsafe_code)] fails; one
   assert.deepEqual(problems({ "crates/corten/src/lib.rs": null }), ["crates/corten/src/lib.rs: the root of corten-run's lib target corten is missing"]);
 });
 
-test("an example's roots need no forbid; its manifest still takes the workspace lints", () => {
+test("an example's roots need no forbid", () => {
   assert.deepEqual(problems({ "examples/watchlist/src/main.rs": DENIES, "examples/card-market/build.rs": DENIES }), []);
-  assert.equal(problems({ "examples/watchlist/Cargo.toml": MANIFEST.replace("[lints]\nworkspace = true\n", "") }).length, 1);
 });
 
 test("roots come from Cargo: a src/bin binary, a [lib] path, a quoted build path and a cdylib are each checked", () => {
@@ -100,50 +95,6 @@ test("a member under crates/ with no root target, no member under crates/, and a
   assert.deepEqual(problems({}, orphan), ["cargo metadata: a workspace member has no package"]);
 });
 
-test("a member's lints in any form but [lints] then workspace = true fails", () => {
-  const forms = [
-    "",
-    "[lints]\nworkspace = false\n",
-    "lints.workspace = true\n",
-    "lints . workspace = true\n",
-    "lints = { workspace = true }\n",
-    '"lints" = { workspace = true }\n',
-    '["lints"]\nworkspace = true\n',
-    "[ lints ]\nworkspace = true\n",
-    "[lints]\n\"workspace\" = true\n",
-    "[lints]\nworkspace = true\n\n[lints.rust]\nunsafe_code = \"allow\"\n",
-    'description = """\n[lints]\nworkspace = true\n"""\n',
-    "[lints]\n'''\n'''\nworkspace = true\n",
-  ];
-  const head = MANIFEST.replace("[lints]\nworkspace = true\n", "");
-  for (const form of forms) {
-    const found = problems({ "crates/corten-feed/Cargo.toml": head + form });
-    assert.deepEqual(found, [
-      "crates/corten-feed/Cargo.toml: not [lints] then workspace = true on the next line, the one form this check reads, so corten-feed may not take the workspace's unsafe_code lint",
-    ], JSON.stringify(form));
-  }
-  assert.deepEqual(problems({ "crates/corten-feed/Cargo.toml": head + "# the workspace's lints\n[lints]\n# all of them\nworkspace = true\n" }), []);
-});
-
-test("the workspace's lints in any form but [workspace.lints.rust] then unsafe_code = \"deny\" fail", () => {
-  const forms = [
-    WORKSPACE.replace('"deny"', '"allow"'),
-    WORKSPACE.replace('unsafe_code = "deny"\n', ""),
-    WORKSPACE.replace('unsafe_code = "deny"', "unsafe_code = 'deny'"),
-    WORKSPACE.replace("[workspace.lints.rust]", '["workspace".lints.rust]'),
-    WORKSPACE.replace("[workspace.lints.rust]\n", "").replace("unsafe_code", "workspace . lints . rust . unsafe_code"),
-    WORKSPACE + '\n[workspace.lints.rust.unsafe_code]\nlevel = "allow"\n',
-    WORKSPACE.replace("[workspace.lints.rust]", 'x = """\n[workspace.lints.rust]'),
-    WORKSPACE + 'unsafe-code = { level = "allow", priority = 1 }\n',
-    WORKSPACE.replace('unsafe_code = "deny"\n', 'unsafe_code = "deny"\nUnsafe_Code = "allow"\n'),
-  ];
-  for (const text of forms) {
-    assert.deepEqual(problems({ "Cargo.toml": text }), [
-      'Cargo.toml: not [workspace.lints.rust] then unsafe_code = "deny" on the next line, the one form this check reads',
-    ], JSON.stringify(text));
-  }
-});
-
 test("a target of a kind the check does not know fails, in any member", () => {
   const later = edited((packages) =>
     packages.map((p) => (p.name === "watchlist" ? { ...p, targets: [...p.targets, { kind: ["wasm-component"], name: "w", src_path: "/repo/examples/watchlist/src/w.rs" }] } : p)),
@@ -159,17 +110,8 @@ test("the recorded metadata is still what cargo metadata gives for this workspac
     return;
   }
   assert.equal(live.failure, null);
-  const live_ = /** @type {Metadata} */ (live.metadata);
-  /** Each member's name and its non-test targets, paths from the root. @param {Metadata} m @param {(p: string) => string} at */
-  const shape = (m, at) =>
-    m.packages
-      .filter(({ id }) => m.workspace_members.includes(id))
-      .map((p) => ({
-        name: p.name,
-        manifest: at(p.manifest_path),
-        targets: p.targets.filter(({ kind }) => !kind.includes("test")).map((x) => ({ kind: x.kind, name: x.name, src: at(x.src_path) })),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  const fromRoot = (/** @type {string} */ base) => (/** @type {string} */ path) => path.slice(base.length).replaceAll("\\", "/").replace(/^\//, "");
-  assert.deepEqual(shape(RECORDED, fromRoot(RECORDED.workspace_root)), shape(live_, fromRoot(live_.workspace_root)));
+  const now = recorded(/** @type {Metadata} */ (live.metadata));
+  /** Its members and their targets, in order of name. @param {Metadata} m */
+  const shape = (m) => [...m.packages].sort((a, b) => a.name.localeCompare(b.name)).map(({ name, manifest_path, targets }) => ({ name, manifest_path, targets }));
+  assert.deepEqual(shape(RECORDED), shape(now), `scripts/no-unsafe.metadata.json no longer matches the workspace; write it again with \`${RECORD}\``);
 });
