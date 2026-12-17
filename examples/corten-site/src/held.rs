@@ -30,7 +30,7 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 42] = [
+const HELD: [(&str, &str, &str, &str); 44] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -153,6 +153,8 @@ const HELD: [(&str, &str, &str, &str); 42] = [
         "Compare adapters within a run, not against the historical tables below.",
     ),
     (CERT, "Two rounds from November 2026", README, "round r16 (2026-11-06 to 2026-11-07"),
+    (CERT, "On a throttled phone, round r16's item page was interactive in ", DESIGN, "round r16's Chromium browser pass"),
+    (CERT, "frameworks: Remix 3 was behind", PERFORMANCE, "| | **Corten (views)** | Solid 1.9 | Svelte 5 | Vue 3.5 | React 19 | Remix 3 | Plain JS (floor) |"),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
