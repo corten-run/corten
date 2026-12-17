@@ -130,7 +130,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
             <div class={Slab {}}>
                 <h3>"The browser acts on what it has"</h3>
                 <p>
-                    "These 1,000 samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is."
+                    "These " {t.number(SAMPLES as usize)} " samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is."
                 </p>
                 <p>
                     "The same control is a link: with no script, the server puts them in order and draws the page again."
@@ -143,7 +143,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
 }
 
 /// How many samples the wall holds.
-const SAMPLES: u16 = 1000;
+pub(crate) const SAMPLES: u16 = 1000;
 
 /// The readings 0 to 999 in an order that looks like none: shuffled once, the same for every
 /// page, so the wall costs a render nothing but writing it.
@@ -198,7 +198,7 @@ pub(crate) fn Wall<'a>(here: Here<'a>, t: Msg) -> impl Render {
                     }
                 </output>
             </div>
-            <div ref={grid} class={Grid} role="img" aria-label="1,000 samples, each colored by its reading">
+            <div ref={grid} class={Grid} role="img" aria-label={format!("{} samples, each colored by its reading", t.number(SAMPLES as usize))}>
                 for reading in readings {
                     <i
                         class={(

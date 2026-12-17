@@ -8,15 +8,28 @@ const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
+const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
 const SURFACE: &str = include_str!("surface.rs");
 const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
+const SEAM: &str = include_str!("seam.rs");
+
+const PAGE_SOURCES: [(&str, &str); 8] = [
+    ("after.rs", AFTER),
+    ("surface.rs", SURFACE),
+    ("steel.rs", STEEL),
+    ("seam.rs", SEAM),
+    ("layout.rs", include_str!("layout.rs")),
+    ("ledger.rs", include_str!("ledger.rs")),
+    ("world.rs", include_str!("world.rs")),
+    ("cert.rs", CERT),
+];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 30] = [
+const HELD: [(&str, &str, &str, &str); 38] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -67,6 +80,11 @@ const HELD: [(&str, &str, &str, &str); 30] = [
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (AFTER, "serves http://localhost:3000 and reloads on save", GETTING_STARTED, "corten dev        # http://localhost:3000, rebuilds on save, open pages reload"),
+    (AFTER, "HTTP/2 or HTTP/3", README, "serves browsers HTTP/2 or HTTP/3"),
+    (AFTER, "The API will change before 1.0.", README, "The API will change before 1.0"),
+    (AFTER, "64 users, from memory and over HTTP", README, "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP"),
+    (AFTER, "27,327 against Corten's 20,705", README, "second than Corten (27,327 against 20,705)"),
     (
         AFTER,
         "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
@@ -116,6 +134,7 @@ const HELD: [(&str, &str, &str, &str); 30] = [
         PERFORMANCE,
         "Compare adapters within a run, not against the historical tables below.",
     ),
+    (CERT, "Two rounds from November 2026", README, "round r16 (2026-11-06 to 2026-11-07"),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
@@ -142,7 +161,132 @@ const HELD: [(&str, &str, &str, &str); 30] = [
         README,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
     ),
+    (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
+    (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
+    (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
 ];
+
+/// Numbers in markup or formatting that are not page claims: each entry names the exact string
+/// and why its number is structural, generated, or an example rather than a factual sentence.
+const ALLOWED: [(&str, &str, &str); 21] = [
+    ("surface.rs", "1,000", "legacy source text is not page prose"),
+    ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
+    ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
+    ("steel.rs", "{count} {}", "the CPU value is formatted from live limits"),
+    ("steel.rs", "{in_use} of {}{} MiB", "the gauge value is formatted from live memory"),
+    ("layout.rs", "utf-8", "HTML charset metadata"),
+    ("layout.rs", "width=device-width, initial-scale=1", "viewport metadata"),
+    ("layout.rs", "#1c2020", "theme-color CSS value"),
+    ("layout.rs", "1280", "Open Graph image width metadata"),
+    ("layout.rs", "640", "Open Graph image height metadata"),
+    ("layout.rs", "149", "lockup image width metadata"),
+    ("layout.rs", "35", "lockup image height metadata"),
+    ("world.rs", "274", "mark image width metadata"),
+    ("world.rs", "169", "mark image height metadata"),
+    ("ledger.rs", "0 requests", "empty live-readout placeholder before the first reading"),
+    ("seam.rs", "Layer 2 of 3", "the page's structural layer label"),
+    ("surface.rs", "Layer 1 of 3", "the page's structural layer label"),
+    ("steel.rs", "Layer 3 of 3", "the page's structural layer label"),
+    ("seam.rs", "32", "the input's HTML maximum length"),
+    ("steel.rs", "0", "the meter's HTML lower bound"),
+    ("steel.rs", "100", "the meter's HTML upper bound"),
+    ("steel.rs", "80", "the meter's high-water presentation bound"),
+];
+
+fn flat_contains(text: &str, fragment: &str) -> bool {
+    flat(text).contains(&flat(fragment))
+}
+
+/// Rust string literals in production source, without comments. The site displays some source
+/// files verbatim; those files are handled separately so this check remains about page prose.
+fn string_literals(source: &str) -> Vec<&str> {
+    let bytes = source.as_bytes();
+    let mut literals = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if source[at..].starts_with("//") {
+            at += source[at..].find('\n').map_or(bytes.len() - at, |end| end);
+            continue;
+        }
+        if source[at..].starts_with("/*") {
+            at += source[at + 2..].find("*/").map_or(bytes.len() - at, |end| end + 4);
+            continue;
+        }
+        if bytes[at] == b'r' {
+            let hashes = bytes[at + 1..].iter().take_while(|&&byte| byte == b'#').count();
+            let quote = at + 1 + hashes;
+            if quote < bytes.len() && bytes[quote] == b'"' {
+                let end = quote + 1 + source[quote + 1..].find(&format!("\"{}", "#".repeat(hashes))).unwrap_or(bytes.len() - quote - 1);
+                literals.push(&source[quote + 1..end.min(bytes.len())]);
+                at = (end + hashes + 1).min(bytes.len());
+                continue;
+            }
+        }
+        if bytes[at] == b'"' {
+            let start = at + 1;
+            let mut end = start;
+            while end < bytes.len() {
+                if bytes[end] == b'\\' {
+                    end += 2;
+                } else if bytes[end] == b'"' {
+                    literals.push(&source[start..end]);
+                    at = end + 1;
+                    break;
+                } else {
+                    end += 1;
+                }
+            }
+            if end >= bytes.len() {
+                break;
+            }
+            continue;
+        }
+        at += 1;
+    }
+    literals
+}
+
+fn numbers(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        at += 1;
+        while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b',' || bytes[at] == b'.') {
+            at += 1;
+        }
+        found.push(&text[start..at]);
+    }
+    found
+}
+
+fn held_number(file: &str, literal: &str, number: &str) -> bool {
+    HELD.iter().any(|(held_file, said, document, source)| {
+        *held_file == file && literal.contains(said) && flat_contains(document, source) && said.contains(number)
+    })
+}
+
+fn allowed_number(file: &str, literal: &str) -> Option<&'static str> {
+    ALLOWED.iter().find(|(allowed_file, allowed, _)| *allowed_file == file && literal.contains(allowed)).map(|(_, _, reason)| *reason)
+}
+
+fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
+    if file == "cert.rs" && cert::number_data().iter().any(|data| *data == literal) {
+        return Some("cert.rs measured data");
+    }
+    if held_number(file, literal, number) {
+        return Some("held sentence");
+    }
+    if allowed_number(file, literal).is_some() {
+        return allowed_number(file, literal);
+    }
+    None
+}
 
 /// A text with each run of white space made one space, so a sentence a document wraps is found.
 fn flat(text: &str) -> String {
@@ -168,6 +312,27 @@ fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
     let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
     assert!(runtime_size_agrees(readme, "Corten's runtime, described below. Corten's runtime, 11.0 KB gzipped"));
     assert!(!runtime_size_agrees(readme, "Corten's runtime, 9.9 KB gzipped"));
+}
+
+#[test]
+fn every_page_number_has_a_source_or_an_honest_exception() {
+    let mut missing = Vec::new();
+    for (file, source) in PAGE_SOURCES {
+        for literal in string_literals(source).into_iter().filter(|literal| !numbers(literal).is_empty()) {
+            for number in numbers(literal) {
+                if number_status(file, literal, number).is_none() {
+                    missing.push(format!("{file}: {literal:?} contains {number}"));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "unheld page numbers:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn a_new_number_is_not_held_by_an_unrelated_sentence() {
+    assert!(!held_number("after.rs", "A new 123 claim.", "123"));
+    assert!(held_number("after.rs", "The API will change before 1.0.", "1.0"));
 }
 
 #[test]
