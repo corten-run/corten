@@ -213,6 +213,11 @@ branch for one patch, not a maintained release branch.
    under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
+6. Once step 5's pull request is merged, run the [Site drift workflow](.github/workflows/site-drift.yml)
+   (or run its `scripts/site-drift.sh` comparison by hand) and confirm the live site names the
+   patch version. Its served heat must be that merge to `main` or a later `main` commit; the patch
+   tag itself is not on `main`. Record the run and the live-site result on step 5's pull request.
+   Treat a missing or failing output as incomplete and use the recovery below.
 
 ### Patch candidate checks
 
@@ -316,8 +321,13 @@ substitute for checking the public outputs.
    Dockerfile's install line runs as written, since it names the release just published: the
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
-4. Record the candidate SHA, run, version and verification results in the release-preparation
-   pull request. Treat a missing or failing output as incomplete and use the recovery below.
+4. For a release prepared from `main`, run the [Site drift workflow](.github/workflows/site-drift.yml)
+   (or run its `scripts/site-drift.sh` comparison by hand) and confirm the live site names the new
+   version. Also confirm that its served heat is the candidate commit or a later commit on `main`.
+   Record the candidate SHA, run, version and live-site result in the release-preparation pull
+   request. Treat a missing or failing output as incomplete and use the recovery below. A patch
+   release is checked after its versioned section is added to `main`, in step 6 of
+   [Patch from a release tag](#patch-from-a-release-tag) above.
 
 ## Recover a failed release
 

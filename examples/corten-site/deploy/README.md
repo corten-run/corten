@@ -18,6 +18,7 @@ what is in use of that limit instead, and each gauge says which it is.
 | `release.sh` | what a deploy runs on the machine: check each upload, switch the site and the examples it serves together, and prune old ones |
 | `hold.mjs` | measures what the site holds: memory idle and with streams open, uncompressed or as a browser asks for them, and pages a second meanwhile, with the CPU and memory the server says are in use |
 | [`site.yml`](../../../.github/workflows/site.yml) | the workflow that builds and ships each change on `main` |
+| [`site-drift.yml`](../../../.github/workflows/site-drift.yml) | the scheduled and post-run check that compares the live site's heat and release with `main` and GitHub's latest release |
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
 | [`site-machine.yml`](../../../.github/workflows/site-machine.yml) | the workflow that checks `infra/` and applies it on `main` |
 
@@ -426,6 +427,12 @@ then does not know it: that one replacement moves the address first.
    ```
 
 6. Run the Site workflow (`gh workflow run site.yml`). It starts the service for the first time.
+   The Site drift workflow checks the live JSON after Site, Site machine and Release runs, and
+   every three hours. It also checks the newest main commit that touches the Site workflow's
+   own path filter and the newest GitHub release. When the site's heat is behind, it dispatches
+   Site at most once per three hours. If only the release is behind, it fails without dispatching
+   because a redeploy cannot add a missing latest-release section to main's `CHANGELOG.md`; those
+   checks leave the condition visible.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
 skips any ref but `main`.
@@ -454,6 +461,11 @@ take the release, or the site does not answer all three as this commit and every
 ready within 20 tries, the workflow points `current` back at the release before, restarts, says
 whether that one answers as its own commit, and fails. The newest three releases are kept, and the one served
 always.
+
+The separate Site drift workflow is a five-minute check, not a deploy. It skips while a Site or
+Site machine run is queued or in progress and while `SITE_HOST` is unset. A failed build-container
+pull is therefore recovered by the next scheduled or post-run check rather than by a retry inside
+the job container, whose image must already be pulled before any step can run.
 
 Three cases leave a release served that was not checked. The first deploy has no release before
 it to go back to, so one that fails stays as it is. A put-back that does not succeed in three
