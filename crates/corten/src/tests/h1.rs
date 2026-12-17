@@ -856,7 +856,13 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("cross-site fetch", fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\n"), "20"), 403, false, false),
         // Spellings no arm of the head's matches, which `http` reads and still marks for the check.
         ("cross-site fetch in capitals", fixed(post, &format!("{json}SEC-FETCH-SITE: cross-site\r\n"), "20"), 403, false, false),
-        ("cross-site origin in capitals", fixed(post, &format!("{json}ORIGIN: https://elsewhere.test\r\n"), "20"), 403, false, false),
+        (
+            "cross-site origin in capitals",
+            fixed(post, &format!("{json}ORIGIN: https://elsewhere.test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
         (
             "cross-site with a cookie",
             fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nCookie: a=b\r\n"), "20"),
