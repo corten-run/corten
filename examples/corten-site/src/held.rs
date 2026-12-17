@@ -80,10 +80,20 @@ const HELD: [(&str, &str, &str, &str); 38] = [
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
-    (AFTER, "serves http://localhost:3000 and reloads on save", GETTING_STARTED, "corten dev        # http://localhost:3000, rebuilds on save, open pages reload"),
+    (
+        AFTER,
+        "serves http://localhost:3000 and reloads on save",
+        GETTING_STARTED,
+        "corten dev        # http://localhost:3000, rebuilds on save, open pages reload",
+    ),
     (AFTER, "HTTP/2 or HTTP/3", README, "serves browsers HTTP/2 or HTTP/3"),
     (AFTER, "The API will change before 1.0.", README, "The API will change before 1.0"),
-    (AFTER, "64 users, from memory and over HTTP", README, "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP"),
+    (
+        AFTER,
+        "64 users, from memory and over HTTP",
+        README,
+        "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP",
+    ),
     (AFTER, "27,327 against Corten's 20,705", README, "second than Corten (27,327 against 20,705)"),
     (
         AFTER,
@@ -216,7 +226,8 @@ fn string_literals(source: &str) -> Vec<&str> {
             let hashes = bytes[at + 1..].iter().take_while(|&&byte| byte == b'#').count();
             let quote = at + 1 + hashes;
             if quote < bytes.len() && bytes[quote] == b'"' {
-                let end = quote + 1 + source[quote + 1..].find(&format!("\"{}", "#".repeat(hashes))).unwrap_or(bytes.len() - quote - 1);
+                let end =
+                    quote + 1 + source[quote + 1..].find(&format!("\"{}", "#".repeat(hashes))).unwrap_or(bytes.len() - quote - 1);
                 literals.push(&source[quote + 1..end.min(bytes.len())]);
                 at = (end + hashes + 1).min(bytes.len());
                 continue;
@@ -272,7 +283,10 @@ fn held_number(file: &str, literal: &str, number: &str) -> bool {
 }
 
 fn allowed_number(file: &str, literal: &str) -> Option<&'static str> {
-    ALLOWED.iter().find(|(allowed_file, allowed, _)| *allowed_file == file && literal.contains(allowed)).map(|(_, _, reason)| *reason)
+    ALLOWED
+        .iter()
+        .find(|(allowed_file, allowed, _)| *allowed_file == file && literal.contains(allowed))
+        .map(|(_, _, reason)| *reason)
 }
 
 fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
