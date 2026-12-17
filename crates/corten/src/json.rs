@@ -398,17 +398,24 @@ pub struct Written {
     last: usize,
     /// The smaller of what the last two answers needed.
     both: usize,
+    /// Whether many routes write the type (a `serde_json::Value`), so two large answers in a row
+    /// may come from routes other than the next one's, and nothing starts past [`MOST_START`].
+    shared: bool,
 }
 
 impl Written {
     /// Nothing written yet: the derive's start.
-    pub const NEW: Written = Written { size: 0, last: 0, both: 0 };
+    pub const NEW: Written = Written { size: 0, last: 0, both: 0, shared: false };
+
+    /// Nothing written yet, for a type many routes write.
+    const SHARED: Written = Written { shared: true, ..Written::NEW };
 
     /// The capacity the next answer starts at: the size, but past [`MOST_START`] only as far as
     /// both of the last two answers needed. One large answer after smaller ones leaves the next at
-    /// most at the ceiling, and steady large answers start at their own size.
+    /// most at the ceiling, and steady large answers start at their own size. A shared type's
+    /// answers never start past the ceiling.
     fn start(self) -> usize {
-        self.size.min(self.both.max(MOST_START))
+        self.size.min(if self.shared { MOST_START } else { self.both.max(MOST_START) })
     }
 
     /// After an answer of `len` bytes. The size goes up at once to what it needed and an eighth
@@ -420,7 +427,7 @@ impl Written {
     fn after(self, len: usize) -> Written {
         let want = len.saturating_add(len / 8);
         let size = if want >= self.size || self.size / 4 > len { want } else { self.size - (self.size - want) / 32 };
-        Written { size, last: want, both: want.min(self.last) }
+        Written { size, last: want, both: want.min(self.last), ..self }
     }
 }
 
@@ -1293,7 +1300,8 @@ impl<K: JsonKey, V: ToJson, S> ToJson for HashMap<K, V, S> {
 macro_rules! serde_json_values {
     ($($t:ty),*) => {$(
         /// Written by serde_json (it cannot fail for a `Value`), into a vector sized as a derived
-        /// type's is.
+        /// type's is, but never starting past the 64 KiB ceiling: every route that answers a `Value`
+        /// shares its size, so two large answers in a row say nothing about the next.
         impl ToJson for $t {
             fn write_json(&self, out: &mut Vec<u8>) {
                 __private::serde(self, out)
@@ -1301,7 +1309,7 @@ macro_rules! serde_json_values {
 
             fn __json_size() -> Option<&'static SizeHint> {
                 std::thread_local! {
-                    static SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+                    static SIZE: std::cell::Cell<Written> = const { std::cell::Cell::new(Written::SHARED) };
                 }
                 Some(&SIZE)
             }
@@ -2290,6 +2298,18 @@ mod tests {
         let small = serde_json::json!({ "name": "x" });
         assert_eq!(to_vec(&small).capacity(), 65_536);
         assert_eq!(to_vec(&small).capacity(), 128);
+    }
+
+    /// Two 10 MB values in a row do not start the next value past the ceiling, as two of a derived
+    /// type would: other routes write `Value` too. A steady large value grows from the ceiling.
+    #[test]
+    fn a_serde_json_value_never_starts_past_the_ceiling() {
+        let huge = serde_json::Value::String("x".repeat(10_000_000));
+        assert_eq!(to_vec(&huge).len(), 10_000_002);
+        assert_eq!(to_vec(&huge).len(), 10_000_002);
+        let small = to_vec(&serde_json::json!("x"));
+        assert_eq!((small.len(), small.capacity()), (3, 65_536));
+        assert_eq!(start_size::<serde_json::Value>(), 128);
     }
 
     /// A value's and a map's sizes are each thread's own, either way, as a derived type's are.
