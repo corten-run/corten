@@ -373,7 +373,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         "Every page's first render comes from the server, and links and forms work without JavaScript",
     ),
     (SURFACE, "Content-Security-Policy", APP_GUIDE, "Content-Security-Policy"),
-    (SURFACE, "ES modules", SCRIPTS_GUIDE, "ES modules"),
+    (SURFACE, "ES modules", SCRIPTS_GUIDE, "modules are compiled into the binary"),
     (SURFACE, "Content Security Policy", APP_GUIDE, "Content-Security-Policy"),
     (SURFACE, "JSDoc types, checked by TypeScript", SCRIPTS_GUIDE, "JSDoc"),
     // Other page prose and the standards it names.
