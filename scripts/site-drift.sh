@@ -124,7 +124,7 @@ parse_pathspecs() {
       } else {
         for (i = 1; i <= exclude_count; i++) {
           value_prefix = prefix(value)
-          if ((exclude_prefixes[i] != "" && index(value, exclude_prefixes[i]) == 1) ||
+          if (exclude_prefixes[i] == "" || index(value, exclude_prefixes[i]) == 1 ||
               (value_prefix != "" && index(excludes[i], value_prefix) == 1)) {
             error("an overlapping include follows an exclude; Git pathspecs cannot mirror GitHub ordered filters safely")
           }
