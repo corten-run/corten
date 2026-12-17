@@ -134,7 +134,13 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         AFTER,
         "Measured before and after, with the number that can see the change.",
         README,
-        "measured before and after with the number that can see the change",
+        "measured before and after with the number that can see it",
+    ),
+    (
+        AFTER,
+        "AI coding agents can help maintain specialized code. Where both versions are correct and reliable, we ask what harder-to-read code saves in latency, CPU time or memory. When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
+        README,
+        "AI coding agents make specialized code easier to write and maintain",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
     (
