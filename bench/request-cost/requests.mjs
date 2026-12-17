@@ -368,8 +368,8 @@ const off = {
   // request no planned write admits, so it takes the stages whatever plan `post` takes.
   "post-fields": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, FIELDS), body: "23" },
   // `post` from curl with an app's own key after its type and length, as `json-write-api-key`
-  // sends it: a name outside the plan's list, read last, so the write declines after admission
-  // has read every other field.
+  // sends it: a name outside the plan's list, sent last, which the write declines from the
+  // connection's note of the names however late it comes.
   "post-api-key": {
     configuration: "api", body: "23",
     request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["User-Agent: curl/8.23.0", "Accept: */*"], ["X-Api-Key: probe"]),

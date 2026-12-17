@@ -57,7 +57,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { CONTINUE, resetUpload } from "./requests.mjs";
+import { CONTINUE, resetUpload, VALUE_RECORDS } from "./requests.mjs";
 import { answer } from "./test-answer.mjs";
 
 const state = process.env.STAND_IN;
@@ -353,7 +353,7 @@ function serve() {
           type = `content-type: application/${refused ? "problem+json" : "json"}\r\n`;
         }
         if (configuration === "json-value" && line === "POST /value/count") {
-          body = "17";
+          body = String(VALUE_RECORDS);
           type = "content-type: application/json\r\n";
         }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {

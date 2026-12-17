@@ -2790,21 +2790,37 @@ rules something out.
     so `Content-Type` is not theirs to check; `String` refuses a body that is not UTF-8 with the
     stages' 400 before the handler runs and `Bytes` takes it as it is. A text answer's fixed
     fields are the planned text read's, which the stages give every caller of such a route. Each
-    reader is planned with each answer (`planned_write_takes_each_whole_body_reader_with_each_answer`),
-    and the wire tests compare every status's bytes and body with the stages', with the browser's
-    fields, credentials, the visitor's zone, trusted proxies and HTTPS only, a stalled body's 408
-    and a kept connection after a 413 or 400 (`planned_text_write_*`). The text write needs no
-    feature, as the text read needs none; only `Json<T>` needs `json`. Counted by Request Cost
-    (hosted, Callgrind medians a request, `703f451667` against `8be3479c8a`): `post` went from
+    reader is planned with each answer (`planned_write_takes_each_whole_body_reader_with_each_answer`
+    in process, `planned_cross_write_wire_matches_the_layered_service` on the wire), and the wire
+    tests compare every status's bytes and body with the stages', with the browser's fields,
+    credentials, the visitor's zone, trusted proxies and HTTPS only, a stalled body's 408 and a
+    kept connection after a 413 or 400 (`planned_text_write_*`). The text write needs no feature,
+    as the text read needs none; only `Json<T>` needs `json`. Counted by Request Cost (hosted, the
+    median of three Callgrind windows a request on each build and one allocation window,
+    `703f451667` against `8be3479c8a`): `post` went from
     15,258 to 12,167 instructions and from 10 to 7 allocations, `post-absolute` from 17,726 to
     14,587, `post-chunked` from 24,766 to 21,411 (14 to 11 allocations) and
     `post-chunked-extensions` from 52,978 to 48,197, with the `-own` rows the same. The `GET`s of
     the same route, which take the planned stages once its `POST` is planned, rose 4 to 14 each
     (`get`, `get-any` and `get-any-last` +5, `get-browser` +4, `get-10` +13, `get-10-own` +14).
-    `body-reset-own`, a write declined on `Expect` that now pays the admission scan, rose 126
-    (+0.292%), inside the budget. The `json-write` rows moved by 5 to 11 fewer, and system calls a
-    request stayed at three on `get`, `post` and `get-10-own`. It claims no cycle, time or
-    throughput change.
+    `body-reset-own`, a write declined on `Expect` that then paid the admission scan, rose 126
+    (+0.292%), and system calls a request stayed at three on `get`, `post` and `get-10-own`.
+    A `String` write the plan declined still paid for the planned stages' entry and that scan:
+    counted locally at `c8d08930c1`, with trace fields after `Host` it rose 146 (+0.85%), with
+    curl's fields and a trailing `X-Api-Key` 193 (+1.10%) and with a coding offer 108 (+0.63%),
+    over the counted budget.
+    Corten's connection now notes, as it reads the head, the names the write declines as well
+    as the read (`PlannedRead::WRITE_DECLINES`) and an `Accept-Encoding` line other than
+    `identity` (`PlannedRead::CODED`), and the route reads that note before the stages are asked
+    for a plan (`Endpoint::plans`): a declined write takes the stages with its route at about the
+    cost of a route with no plan, and an admitted one does not read its names again. A test holds
+    the note to the write's own scan (`a_heads_note_declines_a_write_where_the_write_plans_scan_does`).
+    Counted locally (Callgrind, the median of three runs a build, `bac5f499d8` against
+    `8be3479c8a`): `post-fields` +27 (+0.16%),
+    `post-api-key` +27 (+0.15%), `post-coding` +30 (+0.18%), `post` -3,122, `json-write-api-key`
+    -173, `json-write-browser` -89 and `body-reset-own` -35, with the `GET`s +4 to +14 as before
+    (`get-browser` +11, which now reads its offer's value as the head is read). It claims no
+    cycle, time or throughput change.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
@@ -3900,7 +3916,8 @@ rules something out.
     +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
-    at `703f451667`, given with the write plan above, and its wire tests against the stages); value
+    at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
+    plan above, and its wire tests against the stages); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3909,8 +3926,9 @@ rules something out.
     Corten's own failure), a write stage other than the host and same-origin checks comes to run
     before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
     `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
-    rule or a `Vary` on credentials), another reader enters the fixed response path (last met
-    when `String` and `Bytes` joined the write plan, 2026-12-16), its scope's
+    rule or a `Vary` on credentials), another reader or answer enters the fixed response path (last
+    met when `String` and `Bytes` joined the write plan and a planned write came to answer text,
+    2026-12-16), its scope's
     lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
     planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
@@ -4016,7 +4034,8 @@ rules something out.
 
     Last checked: 2026-12-16, the write plan's readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
-    write plan above); 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
+    write plan above); 2026-12-16, the declined text writes from the connection's note of the
+    names, at `bac5f499d8` against `8be3479c8a`; 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
     `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-16, `bc8818d14f` against `2ce820319b` on x86-64 Linux with
     rustc 1.100.1. In `http` 1.6.0, `HeaderMap` boxes its extra values and collision state.
     A scope holds its lines as a slice, not a map (`a_scope_s_layout`), but `http::Request`
@@ -14754,7 +14773,8 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
-    and the planned read's classification, and the order of `close` and `keep-alive` on
+    and the planned read's classification (and at `bac5f499d8` the write plan's classes beside it and
+    the mark of an `Accept-Encoding` value other than `identity`), and the order of `close` and `keep-alive` on
     separate lines in `h1/head.rs`; 2026-12-16, `h1/head.rs` at `bc8818d14f` against `http` 1.6.0's
     `header/name.rs` and `header/map.rs`: `clear` keeps the index and any storage for
     repeated values, and the six- and twelve-slot capacities are unchanged. Tokio

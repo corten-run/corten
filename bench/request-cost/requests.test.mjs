@@ -1,6 +1,6 @@
 // node --test bench/request-cost/requests.test.mjs
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -669,15 +669,21 @@ test("the value case's body is JSON of no fixed shape that fits one of the conne
   assert.deepEqual(Buffer.from(VALUE_WIRE, "latin1"), Buffer.from(VALUE_DOCUMENT, "utf8"));
   assert.ok(VALUE_WIRE.length > VALUE_DOCUMENT.length, "text beyond ASCII");
   assert.equal(VALUE_WIRE.length, 7295);
-  // Head and body together within the 8,192 bytes a kept connection's read is offered
-  // (`READ`, crates/corten/src/h1.rs), with the longest port, so no body is taken in two reads.
+  // Head and body together within what a kept connection's read is offered (`READ`, read from
+  // crates/corten/src/h1.rs so a change to it fails here), with the longest port, so no body is
+  // taken in two reads.
+  const h1 = readFileSync(new URL("../../crates/corten/src/h1.rs", import.meta.url), "utf8");
+  const read = Number(/^const READ: usize = (\d+);$/m.exec(h1)?.[1]);
+  assert.equal(read, 8192, "the README's figure");
   const request = /** @type {(port: number) => Buffer} */ (cases["json-value"]?.request)(65535);
-  assert.ok(request.length <= 8192, String(request.length));
+  assert.ok(request.length <= read, String(request.length));
   const depth = (/** @type {unknown} */ value) => value !== null && typeof value === "object"
     ? 1 + Math.max(0, ...Object.values(value).map(depth)) : 0;
   assert.equal(depth(document), 8);
   for (const kind of ['\\"', "\\\\", "\\t", "\\u0007", "null", "true", "false", ".25", "-1.5", "東京", "é"]) assert.ok(VALUE_DOCUMENT.includes(kind), kind);
-});test("a list of cases is refused when it names one that is not a case", () => {
+});
+
+test("a list of cases is refused when it names one that is not a case", () => {
   assert.deepEqual(named("get,page-browser"), ["get", "page-browser"]);
   assert.throws(() => named("get,pages"), /no case "pages"/);
   assert.throws(() => named("toString"), /no case "toString"/);
