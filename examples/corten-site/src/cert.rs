@@ -389,7 +389,8 @@ pub(crate) fn number_data() -> Vec<&'static str> {
     }
     for (_, said, columns) in &TRAILING {
         data.push(*said);
-        for (_, _, words, apps) in columns.iter().copied() {
+        for (_, column, words, apps) in columns.iter().copied() {
+            data.extend([column]);
             data.extend([words]);
             data.extend(apps.iter().copied());
         }
@@ -574,7 +575,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
             <section class={Part}>
                 <h3 class={Heading}>"Earlier rounds"</h3>
                 <p class={Lede}>
-                    "Two rounds from November 2026, kept as they were measured: an older marketplace workload on the server, and a client-heavy round in the browser. Both trees predate the 0.2.0 release, and neither round is compared with the groups above."
+                    "Two rounds from November 2026, kept as they were measured: an older marketplace workload on the server, and a client-heavy round in the browser. Both trees predate the release named above, and neither round is compared with the groups above."
                 </p>
             </section>
             <section class={Part}>

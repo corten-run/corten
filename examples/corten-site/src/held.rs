@@ -207,9 +207,14 @@ fn flat_contains(text: &str, fragment: &str) -> bool {
     flat(text).contains(&flat(fragment))
 }
 
+fn page_source(file: &str) -> Option<&'static str> {
+    PAGE_SOURCES.iter().find(|(name, _)| *name == file).map(|(_, source)| *source)
+}
+
 /// Rust string literals in production source, without comments. The site displays some source
 /// files verbatim; those files are handled separately so this check remains about page prose.
 fn string_literals(source: &str) -> Vec<&str> {
+    let source = source.split("#[cfg(test)]").next().unwrap_or(source);
     let bytes = source.as_bytes();
     let mut literals = Vec::new();
     let mut at = 0;
@@ -268,8 +273,14 @@ fn numbers(text: &str) -> Vec<&str> {
         }
         let start = at;
         at += 1;
-        while at < bytes.len() && (bytes[at].is_ascii_digit() || bytes[at] == b',' || bytes[at] == b'.') {
+        while at < bytes.len() && bytes[at].is_ascii_digit() {
             at += 1;
+        }
+        while at + 1 < bytes.len() && (bytes[at] == b',' || bytes[at] == b'.') && bytes[at + 1].is_ascii_digit() {
+            at += 1;
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                at += 1;
+            }
         }
         found.push(&text[start..at]);
     }
@@ -277,8 +288,9 @@ fn numbers(text: &str) -> Vec<&str> {
 }
 
 fn held_number(file: &str, literal: &str, number: &str) -> bool {
+    let Some(file) = page_source(file) else { return false };
     HELD.iter().any(|(held_file, said, document, source)| {
-        *held_file == file && literal.contains(said) && flat_contains(document, source) && said.contains(number)
+        *held_file == file && literal.contains(said) && flat_contains(document, source) && numbers(said).contains(&number)
     })
 }
 
@@ -354,6 +366,6 @@ fn what_the_page_says_is_what_the_documents_say() {
     assert!(runtime_size_agrees(README, SURFACE), "site runtime size differs from README");
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
-        assert!(flat(document).contains(source), "no document says: {source}");
+        assert!(flat_contains(document, source), "no document says: {source}");
     }
 }
