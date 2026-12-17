@@ -6,7 +6,7 @@
 //! copied into the response as it is, so only the values are written per request. A request for
 //! the item page's view model as JSON costs half the instructions it did through serde_json
 //! (see the changelog). The response is written into a `Vec` the body takes as it is, sized from
-//! what the type wrote last time.
+//! what the type wrote before on the same thread, up to 64 KiB ([`to_vec`]).
 //!
 //! ```
 //! use corten::prelude::*;
@@ -362,17 +362,43 @@ impl<T: ToJson> IntoResponse for Json<T> {
 
 /// `value`'s JSON, in a vector sized from what its type wrote before on this thread.
 pub fn to_vec<T: ToJson + ?Sized>(value: &T) -> Vec<u8> {
-    let size = T::__json_size();
-    let last = size.map_or(0, |s| s.get());
-    let mut out = Vec::with_capacity(last.max(128));
+    let mut out = Vec::with_capacity(start_size::<T>());
     value.write_json(&mut out);
-    if let Some(size) = size {
-        // Up at once to what this value needed, and down a little at a time: a type whose values
-        // differ in size is sized for its larger ones, not grown again after each smaller one.
-        let want = out.len() + out.len() / 8;
-        size.set(if want >= last { want } else { last - (last - want) / 32 });
-    }
+    wrote::<T>(out.len());
     out
+}
+
+/// The most a type's JSON starts at, whatever it wrote before. The body keeps the vector's
+/// capacity until the answer is sent, so this bounds what one small answer can hold after a large
+/// one. Every JSON answer the benchmarks read is under it with its eighth to spare (HttpArena's
+/// largest, 24 KiB, starts at 27 KiB), and it is the output space the gzip coder keeps
+/// (`compress.rs`); a larger answer grows from it.
+const MOST_START: usize = 64 << 10;
+
+/// The capacity `T`'s JSON starts at on this thread: 128 bytes for a type without a size.
+pub(crate) fn start_size<T: ToJson + ?Sized>() -> usize {
+    T::__json_size().map_or(0, |s| s.get()).max(128)
+}
+
+/// Notes that `T` wrote `len` bytes of JSON on this thread, for [`start_size`].
+pub(crate) fn wrote<T: ToJson + ?Sized>(len: usize) {
+    if let Some(size) = T::__json_size() {
+        size.set(next_size(size.get(), len));
+    }
+}
+
+/// The size to start at after one of `last` wrote `len` bytes. Up at once to what it needed and an
+/// eighth more, so a type whose values differ a little is sized for its larger ones; down a
+/// thirty-second of the way while it stays within twice what was written, so such a mix does not
+/// shrink and grow again; and down at once past that, so one large answer leaves at most one
+/// over-sized one after it. Never above [`MOST_START`].
+fn next_size(last: usize, len: usize) -> usize {
+    let want = (len + len / 8).min(MOST_START);
+    if want >= last || last > 2 * len {
+        want
+    } else {
+        last - (last - want) / 32
+    }
 }
 
 /// The size a type's JSON is written at on one thread, which [`to_vec`] sizes the next vector
@@ -2100,17 +2126,57 @@ mod tests {
     #[derive(ToJson)]
     struct Note(String);
 
-    /// A type's size goes up at once to what a value needed (and an eighth more), comes down a
-    /// thirty-second of the way at a time, and is each thread's own.
+    /// A string `len` bytes long as JSON, quotes included.
+    fn note(len: usize) -> Note {
+        Note("x".repeat(len - 2))
+    }
+
+    fn note_size() -> usize {
+        Note::__json_size().unwrap().get()
+    }
+
+    /// The next vector starts at the size the last answer left, and one huge answer leaves one
+    /// small answer after it at the 64 KiB ceiling, not at its own size, and the next at its need.
     #[test]
-    fn a_size_rises_at_once_falls_slowly_and_is_each_threads_own() {
-        let size = || Note::__json_size().unwrap().get();
-        assert_eq!(to_vec(&Note("x".repeat(798))).len(), 800);
-        assert_eq!(size(), 900);
-        assert_eq!(to_vec(&Note(String::new())).len(), 2);
-        assert_eq!(size(), 900 - (900 - 2) / 32);
-        std::thread::spawn(|| assert_eq!(Note::__json_size().unwrap().get(), 0)).join().unwrap();
-        assert_eq!(size(), 872);
+    fn a_small_answer_after_a_huge_one_starts_at_most_at_the_ceiling_and_the_next_at_its_need() {
+        assert_eq!(to_vec(&note(800)).len(), 800);
+        assert_eq!(note_size(), 900);
+        assert_eq!(to_vec(&note(800)).capacity(), 900);
+        assert_eq!(to_vec(&note(1 << 20)).len(), 1 << 20);
+        assert_eq!(note_size(), 65_536);
+        let small = to_vec(&note(102));
+        assert_eq!((small.len(), small.capacity()), (102, 65_536));
+        assert_eq!(note_size(), 114);
+        assert_eq!(to_vec(&note(102)).capacity(), 128);
+    }
+
+    /// Answers that take turns at 1,000 and 1,500 bytes all start where the larger fits, the size
+    /// moving between 1,670 and 1,687 bytes: never shrunk below the larger nor grown again.
+    #[test]
+    fn a_steady_mix_of_sizes_stays_sized_for_the_larger() {
+        to_vec(&note(1_500));
+        let mut starts = Vec::new();
+        for _ in 0..20 {
+            starts.push(to_vec(&note(1_000)).capacity());
+            starts.push(to_vec(&note(1_500)).capacity());
+        }
+        assert!(starts.chunks(2).all(|turn| turn == [1_687, 1_670]), "{starts:?}");
+        assert_eq!(note_size(), 1_687);
+    }
+
+    /// One thread's answers do not size another's, either way.
+    #[test]
+    fn a_size_is_each_threads_own() {
+        to_vec(&note(900));
+        assert_eq!(note_size(), 1_012);
+        std::thread::spawn(|| {
+            assert_eq!(note_size(), 0);
+            to_vec(&note(9_000));
+            assert_eq!(note_size(), 10_125);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(note_size(), 1_012);
     }
 
     #[derive(Debug, PartialEq, FromJson)]

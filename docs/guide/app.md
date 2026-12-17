@@ -3203,7 +3203,9 @@ Under the prefix:
    with serde or it is a feed row; an agent tool's output is a `ToJson` too, and its input a
    `FromJson`. The derive lays the JSON out when the crate compiles, so a response copies one byte
    string between each pair of values instead of writing every key, quote and comma, into a `Vec`
-   sized from the type's last response that the body keeps. It reads `#[serde(...)]` and writes the
+   the body keeps, sized from what the type wrote before on the same thread: up at once to a larger
+   answer, down at once after one under half that size, and never starting above 64 KiB. It reads
+   `#[serde(...)]` and writes the
    bytes `serde_json` would. A `#[serde(flatten)]` field whose type is a struct that derives
    `ToJson` is written in place, its members laid out the same way; an attribute it cannot follow
    (`flatten` of a map or an enum, `serialize_with`) does not compile. A field whose type has only
