@@ -14,6 +14,11 @@ lost to a reload.
 Read it when several signed-in people act on the same thing in real time, or when your app keeps
 its data in a database.
 
+[Live auction-room](https://auction-room.corten.run/)
+
+The live demo's writes are public and reset nightly. It has no `HOUSE_KEY`, so visitors cannot
+sign in as the house; lots close by their own timer.
+
 ## Run it
 
 From this directory:

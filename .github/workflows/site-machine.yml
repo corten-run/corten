@@ -15,6 +15,8 @@ on:
       - examples/corten-site/deploy/release.sh
       - examples/corten-site/deploy/nginx.conf
       - examples/corten-site/deploy/corten-site.service
+      - examples/corten-site/deploy/corten-*.service
+      - examples/corten-site/deploy/corten-*.timer
       - .github/workflows/site-machine.yml
   pull_request:
     paths:
@@ -24,6 +26,8 @@ on:
       - examples/corten-site/deploy/release.sh
       - examples/corten-site/deploy/nginx.conf
       - examples/corten-site/deploy/corten-site.service
+      - examples/corten-site/deploy/corten-*.service
+      - examples/corten-site/deploy/corten-*.timer
       - .github/workflows/site-machine.yml
   workflow_dispatch:
     inputs:
@@ -119,6 +123,7 @@ jobs:
       TF_VAR_domain: ${{ vars.SITE_DOMAIN }}
       TF_VAR_zone: ${{ vars.SITE_ZONE }}
       TF_VAR_redirects: ${{ vars.SITE_REDIRECTS || '[]' }}
+      TF_VAR_examples: ${{ vars.SITE_EXAMPLES || '[]' }}
       TF_VAR_manage_dns: ${{ vars.SITE_DNS_ELSEWHERE != 'true' }}
       TF_VAR_refuse_mail: ${{ vars.SITE_REFUSES_MAIL == 'true' }}
       TF_VAR_machine: ${{ vars.SITE_MACHINE }}

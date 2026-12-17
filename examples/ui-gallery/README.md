@@ -13,6 +13,10 @@ the shipping settings (a select, a slider, a switch and a text area) and the que
 in an accordion. Read it when you need a widget the browser has no element for, or to see a kit
 component in use.
 
+[Live ui-gallery](https://ui-gallery.corten.run/)
+
+The live demo's writes are public and its in-memory state resets nightly.
+
 ## Run it
 
 From this directory:

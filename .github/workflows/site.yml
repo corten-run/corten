@@ -1,8 +1,8 @@
-# Ships examples/corten-site to the machine that serves it (examples/corten-site/deploy/README.md):
-# tests the site, builds the release binary, copies it over SSH, points `current` at it and
-# restarts the service, then asks the site for its page, its commit and its live stream. A site
-# that does not answer as this commit is put back on the release before. Does nothing until the
-# repository variable SITE_HOST names a machine.
+# Ships the site and its six live examples to the machine that serves them
+# (examples/corten-site/deploy/README.md): tests the site, builds every binary in one release,
+# copies them over SSH, points `current` at it and restarts the services, then asks the site for
+# its page, its commit and its live stream. A site that does not answer as this commit is put back
+# on the release before. Does nothing until the repository variable SITE_HOST names a machine.
 name: Site
 
 on:
@@ -10,6 +10,12 @@ on:
     branches: [main]
     paths:
       - examples/corten-site/**
+      - examples/watchlist/**
+      - examples/card-market/**
+      - examples/seller-desk/**
+      - examples/deck-builder/**
+      - examples/ui-gallery/**
+      - examples/auction-room/**
       # A change to what a machine is made from is the Site machine workflow's: it makes the new
       # machine and runs this one when that machine answers. Shipped from here as well, a release
       # would go to a machine about to be removed, or to one still setting itself up. The guide
@@ -83,8 +89,11 @@ jobs:
       # CI tests a pull request before it merges; this tests the commit that is about to be served.
       - name: The site's tests
         run: cargo test --locked -p corten-site
-      - name: Build the release the site will say it is
-        run: CORTEN_SITE_HEAT="${GITHUB_SHA::7}" cargo build --release --locked -p corten-site
+      - name: Build the site and examples in one release
+        run: >-
+          CORTEN_SITE_HEAT="${GITHUB_SHA::7}" cargo build --release --locked
+          -p corten-site -p watchlist -p card-market -p seller-desk -p deck-builder -p ui-gallery
+          -p auction-room
       - name: The deploy key, and the machine's own host key
         env:
           SITE_SSH_KEY: ${{ secrets.SITE_SSH_KEY }}
@@ -109,12 +118,19 @@ jobs:
           ssh="ssh $options deploy@$SITE_HOST"
           # deploy/release.sh runs on the machine, sent with each deploy.
           machine() { $ssh sh -s -- "$@" < examples/corten-site/deploy/release.sh; }
+          binaries=(corten-site watchlist card-market seller-desk deck-builder ui-gallery auction-room)
+          sums=()
+          for binary in "${binaries[@]}"; do
+            sums+=("$binary:$(sha256sum "target/release/$binary" | cut -d' ' -f1)")
+          done
           before=$($ssh 'readlink /opt/corten-site/current 2>/dev/null || true')
           # Nothing on the machine has changed until `serve`: a failure up to there leaves the
           # site as it was.
           $ssh "mkdir -p $release"
-          scp $options target/release/corten-site "deploy@$SITE_HOST:$release/corten-site.new"
-          machine install "$release" "$(sha256sum target/release/corten-site | cut -d' ' -f1)"
+          for binary in "${binaries[@]}"; do
+            scp $options "target/release/$binary" "deploy@$SITE_HOST:$release/$binary.new"
+          done
+          machine install "$release" "${sums[@]}"
           # The page as HTML names the commit it was built from, its JSON does too, and its live
           # stream sends a reading every second. Each answer is read whole before it is searched.
           page() { got=$(curl -fsS --max-time 5 "$site/") && printf '%s' "$got" | grep -q "built from $1"; }

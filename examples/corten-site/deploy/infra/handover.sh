@@ -11,6 +11,7 @@
 set -eu
 
 domain=''
+examples=''
 . /root/deploy/site.conf
 # Where boot.sh looks for what was handed over.
 handed=/var/lib/corten-site-handover
@@ -32,6 +33,25 @@ give)
         ;;
     esac
     [ "$served" = "/opt/corten-site/releases/$name" ] || { echo "no release is served here" >&2; exit 1; }
+    binaries='corten-site'
+    for example in $examples; do
+        case $example in
+        watchlist.*) binaries="$binaries watchlist" ;;
+        card-market.*) binaries="$binaries card-market" ;;
+        seller-desk.*) binaries="$binaries seller-desk" ;;
+        deck-builder.*) binaries="$binaries deck-builder" ;;
+        ui-gallery.*) binaries="$binaries ui-gallery" ;;
+        auction-room.*) binaries="$binaries auction-room" ;;
+        esac
+    done
+    complete=yes
+    for binary in $binaries; do
+        [ -x "$served/$binary" ] || complete=no
+    done
+    if [ "$complete" = no ] && [ -d "$served" ]; then
+        echo "the served release has no required binary" >&2
+        exit 1
+    fi
     [ -e "/etc/letsencrypt/live/$domain/fullchain.pem" ] || { echo "no certificate for $domain here" >&2; exit 1; }
     # From inside the releases' directory, which is the deploy user's to rename: what is
     # read is the directory this is in, whatever its path leads to afterwards.
@@ -60,7 +80,23 @@ take)
     release=''
     for each in "$handed.new"/*/; do
         each=${each%/}
-        [ "${each##*/}" != etc ] && [ ! -L "$each" ] && [ -x "$each/corten-site" ] || continue
+        [ "${each##*/}" != etc ] && [ ! -L "$each" ] || continue
+        complete=yes
+        binaries='corten-site'
+        for example in $examples; do
+            case $example in
+            watchlist.*) binaries="$binaries watchlist" ;;
+            card-market.*) binaries="$binaries card-market" ;;
+            seller-desk.*) binaries="$binaries seller-desk" ;;
+            deck-builder.*) binaries="$binaries deck-builder" ;;
+            ui-gallery.*) binaries="$binaries ui-gallery" ;;
+            auction-room.*) binaries="$binaries auction-room" ;;
+            esac
+        done
+        for binary in $binaries; do
+            [ -x "$each/$binary" ] || complete=no
+        done
+        [ "$complete" = yes ] || continue
         release=$each
     done
     [ -n "$release" ] || { echo "no release in what was sent" >&2; exit 1; }

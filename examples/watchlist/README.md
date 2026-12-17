@@ -4,6 +4,10 @@ A stock watchlist: the stocks you follow with their prices live, the market's ne
 and your account. Read it first: it is the example with the most of Corten in it, one piece per
 route, styled utility-first from design tokens.
 
+[Live watchlist](https://watchlist.corten.run/)
+
+The live demo's writes are public and its in-memory state resets nightly.
+
 ## Run it
 
 From this directory:

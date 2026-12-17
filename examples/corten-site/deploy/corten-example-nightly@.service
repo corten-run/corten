@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart a Corten example for its nightly reset
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart corten-%i.service

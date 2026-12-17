@@ -47,6 +47,16 @@ elsewhere() {
 
 is "the lines that make the deploy user are found in provision.sh" grep -q useradd /tmp/lines
 is "  and no line outside them names a directory of that user's" fails elsewhere
+for service in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    is "provision installs the $service service" grep -q "corten-$service.service" "$here/provision.sh"
+    is "the $service service file is present" test -s "$here/corten-$service.service"
+done
+is "the nightly instance service is present" test -s "$here/corten-example-nightly@.service"
+rejects_example() {
+    sh "$here/provision.sh" site.test someone@site.test /tmp/deploy.pub "" "" "watchlist.other.test" 2> /tmp/said && return 1
+    grep -q "give each name" /tmp/said
+}
+is "provision refuses an example outside the site domain" rejects_example
 is "a first run ends well" provision
 is "  the key's directory the deploy user's alone" owned "deploy 700" /home/deploy/.ssh
 is "  and the key's file" owned "deploy 600" /home/deploy/.ssh/authorized_keys

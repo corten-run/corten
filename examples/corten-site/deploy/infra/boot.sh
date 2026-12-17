@@ -7,8 +7,8 @@
 # name may not reach it for a while, its DNS still on its way.
 set -eu
 
-# Written by main.tf: the four it sets.
-domain='' email='' machine='' redirects=''
+# Written by main.tf: the five it sets.
+domain='' email='' machine='' redirects='' examples=''
 . /root/deploy/site.conf
 
 # First, so the workflow that made this machine can reach it while it installs: the handover
@@ -93,6 +93,35 @@ held() {
     openssl x509 -in "/etc/letsencrypt/live/$domain/fullchain.pem" -noout -ext subjectAltName |
         tr ',' '\n' | sed -n 's/^ *DNS://p' | grep -vxF "$domain" || true
 }
+held_redirects() {
+    for name in $(held); do
+        case $name in
+        watchlist.* | card-market.* | seller-desk.* | deck-builder.* | ui-gallery.* | auction-room.*) ;;
+        *) printf '%s ' "$name" ;;
+        esac
+    done
+}
+held_examples() {
+    for name in $(held); do
+        case $name in
+        watchlist.* | card-market.* | seller-desk.* | deck-builder.* | ui-gallery.* | auction-room.*)
+            case " $examples " in *" $name "*) printf '%s ' "$name" ;; esac
+            ;;
+        esac
+    done
+}
+restart_examples() {
+    for name in $examples; do
+        case $name in
+        watchlist.*) systemctl restart corten-watchlist.service ;;
+        card-market.*) systemctl restart corten-card-market.service ;;
+        seller-desk.*) systemctl restart corten-seller-desk.service ;;
+        deck-builder.*) systemctl restart corten-deck-builder.service ;;
+        ui-gallery.*) systemctl restart corten-ui-gallery.service ;;
+        auction-room.*) systemctl restart corten-auction-room.service ;;
+        esac
+    done
+}
 take_over() {
     if [ -d "$handed/etc/letsencrypt" ]; then
         # cli.ini is the certbot package's own and is not sent: where an earlier try has
@@ -101,12 +130,28 @@ take_over() {
         rm -rf /etc/letsencrypt
         mv "$handed/etc/letsencrypt" /etc/letsencrypt
     fi
-    sh /root/deploy/provision.sh "$domain" "$email" /root/deploy/deploy.pub "$machine" "$(held | tr '\n' ' ')"
+    sh /root/deploy/provision.sh "$domain" "$email" /root/deploy/deploy.pub "$machine" "$(held_redirects)" "$(held_examples)"
     placed=no
     for release in "$handed"/*/; do
         release=${release%/}
         name=${release##*/}
-        [ ! -L "$release" ] && [ -x "$release/corten-site" ] || continue
+        [ ! -L "$release" ] || continue
+        complete=yes
+        binaries='corten-site'
+        for example in $examples; do
+            case $example in
+            watchlist.*) binaries="$binaries watchlist" ;;
+            card-market.*) binaries="$binaries card-market" ;;
+            seller-desk.*) binaries="$binaries seller-desk" ;;
+            deck-builder.*) binaries="$binaries deck-builder" ;;
+            ui-gallery.*) binaries="$binaries ui-gallery" ;;
+            auction-room.*) binaries="$binaries auction-room" ;;
+            esac
+        done
+        for binary in $binaries; do
+            [ -x "$release/$binary" ] || complete=no
+        done
+        [ "$complete" = yes ] || continue
         # A release's name was a deploy's to choose on the machine before this one, which
         # sends none that a command would take for an option, nor `etc`, where certbot's
         # directory lay (handover.sh). Refused here too.
@@ -122,6 +167,7 @@ take_over() {
         runuser -u deploy -- ln -sfn "/opt/corten-site/releases/$name" /opt/corten-site/next
         runuser -u deploy -- mv -T /opt/corten-site/next /opt/corten-site/current
         systemctl restart corten-site.service
+        restart_examples
         placed=yes
     done
     # handover.sh takes nothing without a release in it; were one not put in place all the
@@ -166,14 +212,14 @@ wait_for "$domain"
 # and is left as it is: a second run would start the firewall again under a machine that
 # serves.
 listed() { tr ' ' '\n' | grep . | sort -u; }
-if [ -e /var/lib/corten-site-boot.handed ] && [ "$(echo "$redirects" | listed)" = "$(held | listed)" ]; then
+if [ -e /var/lib/corten-site-boot.handed ] && [ "$(echo "$redirects $examples" | listed)" = "$(held | listed)" ]; then
     echo "the names given are the ones the certificate holds: nothing more to set up"
 else
-    for name in $redirects; do
+    for name in $redirects $examples; do
         wait_for "$name"
     done
-    if [ -n "$redirects" ] || [ -e /var/lib/corten-site-boot.handed ]; then
-        sh /root/deploy/provision.sh "$domain" "$email" /root/deploy/deploy.pub "$machine" "$redirects"
+    if [ -n "$redirects" ] || [ -n "$examples" ] || [ -e /var/lib/corten-site-boot.handed ]; then
+        sh /root/deploy/provision.sh "$domain" "$email" /root/deploy/deploy.pub "$machine" "$redirects" "$examples"
     fi
 fi
 rm -f /var/www/html/.well-known/acme-challenge/corten-site-boot

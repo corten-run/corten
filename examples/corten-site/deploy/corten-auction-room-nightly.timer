@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly reset of the auction-room example
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+Unit=corten-example-nightly@auction-room.service

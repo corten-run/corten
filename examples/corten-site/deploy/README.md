@@ -13,8 +13,9 @@ what is in use of that limit instead, and each gauge says which it is.
 |---|---|
 | `provision.sh` | sets up a fresh Ubuntu 26.04 machine, and leaves what is in place when run again |
 | `corten-site.service` | the systemd service: the binary as a user that owns nothing |
+| `corten-*.service` and `corten-*.timer` | the six example services and their nightly resets; each has its own loopback port, memory and CPU limit |
 | `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), the streams asked for as zstd or uncompressed, and other names sent on to the site's |
-| `release.sh` | what a deploy runs on the machine: check an upload, switch to a release, and prune old ones |
+| `release.sh` | what a deploy runs on the machine: check all seven uploads, switch the site and examples together, and prune old ones |
 | `hold.mjs` | measures what the site holds: memory idle and with streams open, uncompressed or as a browser asks for them, and pages a second meanwhile, with the CPU and memory the server says are in use |
 | [`site.yml`](../../../.github/workflows/site.yml) | the workflow that builds and ships each change on `main` |
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
@@ -22,6 +23,20 @@ what is in use of that limit instead, and each gauge says which it is.
 
 The Site machine workflow checks the configuration and runs the machine's shell fixtures on
 Ubuntu 26.04. Its apply job uses the same Ubuntu 26.04 runner.
+
+The six live examples are optional machine configuration. `SITE_EXAMPLES`, when present, is a JSON
+list of `watchlist.<domain>`, `card-market.<domain>`, `seller-desk.<domain>`,
+`deck-builder.<domain>`, `ui-gallery.<domain>` and `auction-room.<domain>`. The bootstrap script
+sets all six; a fork that sets only `SITE_DOMAIN` gets the site without their DNS, certificate or
+services. When enabled, each name is an A record in the same zone when `manage_dns` is true, and
+all names are on the same certificate.
+
+Each example is a separate DynamicUser systemd service on loopback ports 3101 through 3106,
+limited to 128 MiB and 20% of one CPU. Its in-memory writes are public and disappear at the
+nightly restart. `auction-room` uses its own state directory, removes its SQLite database before
+every start, and has no `HOUSE_KEY`, so the public copy cannot sign in as the house. The examples'
+static files and demo fixtures are compiled into their binaries, so the release carries each
+binary rather than a shared static directory.
 
 No container runs on the machine. The Site workflow builds in a pinned Ubuntu 26.04 container, the
 same release the machine runs, so the binary finds the C library it was linked against. The
@@ -121,9 +136,10 @@ apply the workflow asks the machine at the address for the site, and starts the 
 when a machine it made answers or the one there answers 502, as nginx does with no release
 behind it and also while the service is down.
 
-A new droplet serves before the address moves because it is handed what the old one serves
-with. Every droplet lets one key, the handover key, run one command as root
-(`infra/handover.sh`), which gives certbot's directory and the release being served, or takes
+A new droplet serves before the address moves because it is handed the certificate and the
+complete site-and-examples release the old one serves with. Every droplet lets one key, the
+handover key, run one command as root (`infra/handover.sh`), which gives certbot's directory and
+the release being served, or takes
 them on a machine that is not set up yet. The key signs in as a user of its own, `handover`,
 which may do nothing else, and not as root: a droplet made with no key of the account is
 sent a password for root, and where that password must be changed first, sshd lets no key
@@ -340,12 +356,13 @@ visited; serve the site from a name whose subdomains are all HTTPS, or from a su
 
 ## Every change
 
-A push to `main` that touches the site, the crates, the workspace's manifests or the changelog
-runs the workflow. It runs
-the site's tests, builds the release with the commit's name in it and copies it to a directory
-of its own, `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks it
-against the build's SHA-256. Nothing the site is served from has changed up to there. Then it
-points `/opt/corten-site/current` at the release and restarts the service, and asks for the
+A push to `main` that touches the site, one of the six examples, the crates, the workspace's
+manifests or the changelog runs the workflow. It runs the site's tests, builds the site and all
+six examples in one release with the commit's name in it and copies the seven binaries to a
+directory of its own, `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine
+checks every uploaded SHA-256 before it points `/opt/corten-site/current` at the release and
+restarts the enabled services. Nothing the site or an example is served from has changed up to
+there. The workflow then asks for the
 page, which names its commit, for the same as JSON, and for a reading from the live stream. If
 the machine does not take the release, or the site does not answer all three as this commit
 within 20 tries, the workflow points `current` back at the release before, restarts, says

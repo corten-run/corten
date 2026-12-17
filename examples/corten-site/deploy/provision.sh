@@ -2,14 +2,15 @@
 # Sets up a fresh Ubuntu 26.04 machine to serve the site: nginx with a Let's Encrypt certificate
 # in front, the site as a systemd service behind it, and a `deploy` user the workflow ships
 # releases as. Run as root, from this directory on the machine (README.md here):
-#   sh provision.sh <domain> <email for Let's Encrypt> <the deploy key's public half, a file> ['<what the machine is>' ['<names that redirect>']]
-# The last argument is the other names that send their visitors to the site's, with spaces
-# between them, such as 'www.example.com': each must reach this machine already.
+#   sh provision.sh <domain> <email for Let's Encrypt> <the deploy key's public half, a file> ['<what the machine is>' ['<names that redirect>' ['<example names>']]]
+# The last two arguments are the other names that send visitors to the site's, and the example
+# names that serve an app of their own, with spaces between them. Each must reach this machine
+# already before a certificate is requested.
 # Safe to run again: each step leaves what is already in place.
 set -eu
 
-if [ $# -lt 3 ] || [ $# -gt 5 ] || [ -z "$1" ] || [ -z "$2" ] || [ -z "$3" ]; then
-    echo "usage: sh provision.sh <domain> <email for Let's Encrypt> <the deploy key's public half, a file> ['<what the machine is>' ['<names that redirect>']]" >&2
+if [ $# -lt 3 ] || [ $# -gt 6 ] || [ -z "$1" ] || [ -z "$2" ] || [ -z "$3" ]; then
+    echo "usage: sh provision.sh <domain> <email for Let's Encrypt> <the deploy key's public half, a file> ['<what the machine is>' ['<names that redirect>' ['<example names>']]]" >&2
     exit 1
 fi
 domain=$1
@@ -19,6 +20,7 @@ key=$3
 [ -f "$key" ] && grep -q . "$key" || { echo "the deploy key's public half is not a file with a key in it: $key" >&2; exit 1; }
 machine=${4:-}
 redirects=${5:-}
+examples=${6:-}
 here=$(cd "$(dirname "$0")" && pwd)
 # The names are written into nginx's configuration and handed to certbot, and each reads them
 # its own way: a name is lower-case letters, digits, dots and hyphens, does not start with a
@@ -29,21 +31,41 @@ not_a_name() {
     echo "give each name alone, in lower case: no scheme, path or port, and the site's own name once" >&2
     exit 1
 }
-case $redirects in
-*[!a-z0-9.\ -]*) not_a_name ;;
-esac
-# One space between two names and none around them, so no names is the empty text.
-# shellcheck disable=SC2086 # one name a word
-redirects=$(printf '%s ' $redirects)
-redirects=${redirects% }
-for name in "$domain" $redirects; do
+validate_names() {
+    names=$1
+    case $names in
+    *[!a-z0-9.\ -]*) not_a_name ;;
+    esac
+    # shellcheck disable=SC2086 # one name a word
+    names=$(printf '%s ' $names)
+    names=${names% }
+    printf '%s' "$names"
+}
+redirects=$(validate_names "$redirects")
+examples=$(validate_names "$examples")
+for name in "$domain" $redirects $examples; do
     case $name in
     "" | -* | .* | *. | *..* | *[!a-z0-9.-]*) not_a_name ;;
     esac
 done
-case " $redirects " in
-*" $domain "*) not_a_name ;;
-esac
+for names in "$redirects" "$examples"; do
+    case " $names " in
+    *" $domain "*) not_a_name ;;
+    esac
+done
+for name in $redirects; do
+    case " $examples " in *" $name "*) not_a_name ;; esac
+done
+seen_examples=
+for name in $examples; do
+    case $name in
+    watchlist.* | card-market.* | seller-desk.* | deck-builder.* | ui-gallery.* | auction-room.*) ;;
+    *) not_a_name ;;
+    esac
+    [ "${name#*.}" = "$domain" ] || not_a_name
+    case " $seen_examples " in *" $name "*) not_a_name ;; esac
+    seen_examples="$seen_examples $name"
+done
 # What the machine is, as the page states it: the argument, or what an earlier run was given.
 [ -n "$machine" ] || machine=$(sed -n 's/^CORTEN_SITE_MACHINE=//p' /etc/corten-site.env 2>/dev/null || true)
 # systemd reads quotes and backslashes in an environment file as its own, not as the text, and
@@ -84,11 +106,56 @@ runuser -u deploy -- mkdir -p -m 755 /opt/corten-site/releases
 
 # The deploy restarts the service and nothing else.
 cat > /etc/sudoers.d/corten-site <<'EOF'
-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart corten-site.service
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart corten-site.service, /usr/bin/systemctl restart corten-watchlist.service, /usr/bin/systemctl restart corten-card-market.service, /usr/bin/systemctl restart corten-seller-desk.service, /usr/bin/systemctl restart corten-deck-builder.service, /usr/bin/systemctl restart corten-ui-gallery.service, /usr/bin/systemctl restart corten-auction-room.service
 EOF
 chmod 440 /etc/sudoers.d/corten-site
 visudo -cf /etc/sudoers.d/corten-site
 
+# The examples are separate services, each with its own loopback port and state directory. Their
+# static files and fixtures are embedded by Corten at build time; only the binaries belong in a
+# release. An absent example list is deliberate: forks with only SITE_DOMAIN still get the site.
+for service in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    install -m 644 "$here/corten-$service.service" "/etc/systemd/system/corten-$service.service"
+done
+install -m 644 "$here/corten-example-nightly@.service" /etc/systemd/system/corten-example-nightly@.service
+for timer in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    install -m 644 "$here/corten-$timer-nightly.timer" "/etc/systemd/system/corten-$timer-nightly.timer"
+done
+systemctl daemon-reload
+example_setup() {
+    name=$1
+    case $name in
+    watchlist.*) binary=watchlist; port=3101 ;;
+    card-market.*) binary=card-market; port=3102 ;;
+    seller-desk.*) binary=seller-desk; port=3103 ;;
+    deck-builder.*) binary=deck-builder; port=3104 ;;
+    ui-gallery.*) binary=ui-gallery; port=3105 ;;
+    auction-room.*) binary=auction-room; port=3106 ;;
+    *) echo "unknown example name: $name" >&2; exit 1 ;;
+    esac
+    cat > "/etc/corten-$binary.env" <<EOF
+HOST=127.0.0.1
+PORT=$port
+HOSTS=$name
+PROXIES=127.0.0.1
+PUBLIC_ORIGIN=https://$name
+HTTPS=1
+EOF
+    systemctl enable "corten-$binary.service"
+    systemctl enable "corten-$binary-nightly.timer"
+}
+for name in $examples; do
+    example_setup "$name"
+done
+for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    case " $examples " in
+    *" $binary."*) ;;
+    *)
+        systemctl disable --now "corten-$binary.service" "corten-$binary-nightly.timer" 2>/dev/null || true
+        rm -f "/etc/corten-$binary.env"
+        ;;
+    esac
+done
 cat > /etc/corten-site.env <<EOF
 HOST=127.0.0.1
 PORT=3000
@@ -160,13 +227,13 @@ held() {
 }
 given() {
     # shellcheck disable=SC2086 # one name a word
-    printf '%s\n' "$domain" $redirects | sort -u
+    printf '%s\n' "$domain" $redirects $examples | sort -u
 }
 install -d /var/www/html
 if [ ! -e "$certificate" ] || [ "$(held)" != "$(given)" ]; then
     systemctl start nginx
     set -- -d "$domain"
-    for name in $redirects; do
+    for name in $redirects $examples; do
         set -- "$@" -d "$name"
     done
     certbot certonly --webroot -w /var/www/html --cert-name "$domain" "$@" --renew-with-new-domains \
@@ -174,7 +241,21 @@ if [ ! -e "$certificate" ] || [ "$(held)" != "$(given)" ]; then
 fi
 # `_`, which is no host's name, stands where there are none, so the server that redirects is
 # there and no visitor reaches it.
-sed -e "s/SITE_DOMAIN/$domain/g" -e "s/SITE_REDIRECTS/${redirects:-_}/g" "$here/nginx.conf" > /etc/nginx/sites-available/corten-site
+backends=
+for name in $examples; do
+    case $name in
+    watchlist.*) backends="$backends $name 127.0.0.1:3101;" ;;
+    card-market.*) backends="$backends $name 127.0.0.1:3102;" ;;
+    seller-desk.*) backends="$backends $name 127.0.0.1:3103;" ;;
+    deck-builder.*) backends="$backends $name 127.0.0.1:3104;" ;;
+    ui-gallery.*) backends="$backends $name 127.0.0.1:3105;" ;;
+    auction-room.*) backends="$backends $name 127.0.0.1:3106;" ;;
+    esac
+done
+sed -e "s/SITE_DOMAIN/$domain/g" \
+    -e "s/SITE_REDIRECTS/${redirects:-_}/g" \
+    -e "s/SITE_EXAMPLES/${examples:-_}/g" \
+    -e "s/SITE_EXAMPLE_BACKENDS/$backends/g" "$here/nginx.conf" > /etc/nginx/sites-available/corten-site
 ln -sf /etc/nginx/sites-available/corten-site /etc/nginx/sites-enabled/corten-site
 rm -f /etc/nginx/sites-enabled/default
 nginx -t

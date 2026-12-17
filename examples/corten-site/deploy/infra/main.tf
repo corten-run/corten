@@ -10,14 +10,27 @@ locals {
   # What the machine is handed as it starts (cloud-init). Files go over as base64, so nothing
   # in them is read as YAML.
   files = {
-    "/root/deploy/provision.sh"                    = file("${path.module}/../provision.sh")
-    "/root/deploy/nginx.conf"                      = file("${path.module}/../nginx.conf")
-    "/root/deploy/corten-site.service"             = file("${path.module}/../corten-site.service")
-    "/root/deploy/boot.sh"                         = file("${path.module}/boot.sh")
-    "/root/deploy/handover.sh"                     = file("${path.module}/handover.sh")
-    "/root/deploy/deploy.pub"                      = "${trimspace(var.deploy_key)}\n"
-    "/root/deploy/handover.pub"                    = "${trimspace(var.handover_key)}\n"
-    "/etc/systemd/system/corten-site-boot.service" = file("${path.module}/corten-site-boot.service")
+    "/root/deploy/provision.sh"                      = file("${path.module}/../provision.sh")
+    "/root/deploy/nginx.conf"                        = file("${path.module}/../nginx.conf")
+    "/root/deploy/corten-site.service"               = file("${path.module}/../corten-site.service")
+    "/root/deploy/corten-watchlist.service"          = file("${path.module}/../corten-watchlist.service")
+    "/root/deploy/corten-card-market.service"        = file("${path.module}/../corten-card-market.service")
+    "/root/deploy/corten-seller-desk.service"        = file("${path.module}/../corten-seller-desk.service")
+    "/root/deploy/corten-deck-builder.service"       = file("${path.module}/../corten-deck-builder.service")
+    "/root/deploy/corten-ui-gallery.service"         = file("${path.module}/../corten-ui-gallery.service")
+    "/root/deploy/corten-auction-room.service"       = file("${path.module}/../corten-auction-room.service")
+    "/root/deploy/corten-example-nightly@.service"   = file("${path.module}/../corten-example-nightly@.service")
+    "/root/deploy/corten-watchlist-nightly.timer"    = file("${path.module}/../corten-watchlist-nightly.timer")
+    "/root/deploy/corten-card-market-nightly.timer"  = file("${path.module}/../corten-card-market-nightly.timer")
+    "/root/deploy/corten-seller-desk-nightly.timer"  = file("${path.module}/../corten-seller-desk-nightly.timer")
+    "/root/deploy/corten-deck-builder-nightly.timer" = file("${path.module}/../corten-deck-builder-nightly.timer")
+    "/root/deploy/corten-ui-gallery-nightly.timer"   = file("${path.module}/../corten-ui-gallery-nightly.timer")
+    "/root/deploy/corten-auction-room-nightly.timer" = file("${path.module}/../corten-auction-room-nightly.timer")
+    "/root/deploy/boot.sh"                           = file("${path.module}/boot.sh")
+    "/root/deploy/handover.sh"                       = file("${path.module}/handover.sh")
+    "/root/deploy/deploy.pub"                        = "${trimspace(var.deploy_key)}\n"
+    "/root/deploy/handover.pub"                      = "${trimspace(var.handover_key)}\n"
+    "/etc/systemd/system/corten-site-boot.service"   = file("${path.module}/corten-site-boot.service")
     # Read by boot.sh as shell. Each value is checked to hold no quote (variables.tf), the size
     # and region in the third among them.
     "/root/deploy/site.conf" = join("", [
@@ -25,6 +38,7 @@ locals {
       "email='${var.email}'\n",
       "machine='${local.machine}'\n",
       "redirects='${join(" ", var.redirects)}'\n",
+      "examples='${join(" ", var.examples)}'\n",
     ])
   }
 
@@ -173,6 +187,22 @@ resource "digitalocean_record" "redirect" {
     precondition {
       condition     = each.value == local.zone || endswith(each.value, ".${local.zone}")
       error_message = "A name that redirects is not in the zone given: its record would be written under another name."
+    }
+  }
+}
+
+resource "digitalocean_record" "example" {
+  for_each = var.manage_dns ? toset(var.examples) : toset([])
+  domain   = digitalocean_domain.site[0].id
+  type     = "A"
+  name     = each.value == local.zone ? "@" : trimsuffix(each.value, ".${local.zone}")
+  value    = digitalocean_reserved_ip.site.ip_address
+  ttl      = 300
+
+  lifecycle {
+    precondition {
+      condition     = each.value == local.zone || endswith(each.value, ".${local.zone}")
+      error_message = "An example name is not in the zone given: its record would be written under another name."
     }
   }
 }

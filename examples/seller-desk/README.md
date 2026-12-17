@@ -14,6 +14,10 @@ too, narrowed to a price by one class of the cell's own. One part writes a kit l
 CSS: the table, because the kit's table scrolls sideways and the grid's header stays as the rows
 scroll.
 
+[Live seller-desk](https://seller-desk.corten.run/)
+
+The live demo's writes are public and its in-memory state resets nightly.
+
 This repository formats wider than rustfmt's defaults, so [`src/ui.rs`](src/ui.rs) differs from
 what `corten ui` writes: a comment says why, a `#[rustfmt::skip]` on each module keeps the copies as the
 kit lays them out, and `COMPONENTS` is on one line. `corten ui add` gives a new module the skip

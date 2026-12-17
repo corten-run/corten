@@ -27,6 +27,29 @@ variable "redirects" {
   }
 }
 
+variable "examples" {
+  description = "Names of the live examples, each served on its own subdomain and covered by the site's certificate. An empty list keeps a fork with only SITE_DOMAIN site-only."
+  type        = list(string)
+  default     = []
+  validation {
+    condition = alltrue([
+      for name in var.examples : endswith(name, ".${var.domain}") && contains(
+        ["watchlist", "card-market", "seller-desk", "deck-builder", "ui-gallery", "auction-room"],
+        trimsuffix(name, ".${var.domain}")
+      )
+    ])
+    error_message = "Each example must be one of the six named subdomains of the site domain."
+  }
+  validation {
+    condition = (
+      length(distinct(var.examples)) == length(var.examples) &&
+      length(setintersection(toset(var.examples), toset(var.redirects))) == 0 &&
+      !contains(var.examples, var.domain)
+    )
+    error_message = "Give each example once, and do not use the site's or a redirect's name."
+  }
+}
+
 variable "manage_dns" {
   description = "Whether the zone's records are kept here. Set false where its DNS stays elsewhere, and point an A record at the address this gives."
   type        = bool
