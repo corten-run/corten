@@ -422,7 +422,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         REQUESTS_GUIDE,
         "data-patch` form",
     ),
-    (SEAM, "HTML forms", VIEWS_GUIDE, "forms work without JavaScript"),
+    (SEAM, "HTML forms", README, "forms work without JavaScript"),
     (SEAM, "fetch", REQUESTS_GUIDE, "fetch"),
     (SEAM, "303 See Other", REQUESTS_GUIDE, "303 See Other"),
     (SEAM, "DOM events", ARCHITECTURE, "Typed events"),
