@@ -388,13 +388,13 @@ pub(crate) fn wrote<T: ToJson + ?Sized>(len: usize) {
 }
 
 /// The size to start at after one of `last` wrote `len` bytes. Up at once to what it needed and an
-/// eighth more, so a type whose values differ a little is sized for its larger ones; down a
-/// thirty-second of the way while it stays within twice what was written, so such a mix does not
-/// shrink and grow again; and down at once past that, so one large answer leaves at most one
-/// over-sized one after it. Never above [`MOST_START`].
+/// eighth more, so a type whose values differ is sized for its larger ones; down a thirty-second of
+/// the way while it stays within four times what was written, so such a mix (HttpArena's JSON
+/// answers differ by twice) does not shrink and grow again; and down at once past that, so one
+/// large answer leaves at most one over-sized one after it. Never above [`MOST_START`].
 fn next_size(last: usize, len: usize) -> usize {
     let want = (len + len / 8).min(MOST_START);
-    if want >= last || last > 2 * len {
+    if want >= last || last > 4 * len {
         want
     } else {
         last - (last - want) / 32
@@ -2160,18 +2160,19 @@ mod tests {
         assert_eq!(to_vec(&note(102)).capacity(), 128);
     }
 
-    /// Answers that take turns at 1,000 and 1,500 bytes all start where the larger fits, the size
-    /// moving between 1,670 and 1,687 bytes: never shrunk below the larger nor grown again.
+    /// Answers that take turns at 4,190 and 8,397 bytes (HttpArena's smallest and largest JSON)
+    /// all start where the larger fits, the size moving between 9,299 and 9,446 bytes: never
+    /// shrunk below the larger nor grown again.
     #[test]
     fn a_steady_mix_of_sizes_stays_sized_for_the_larger() {
-        to_vec(&note(1_500));
+        to_vec(&note(8_397));
         let mut starts = Vec::new();
         for _ in 0..20 {
-            starts.push(to_vec(&note(1_000)).capacity());
-            starts.push(to_vec(&note(1_500)).capacity());
+            starts.push(to_vec(&note(4_190)).capacity());
+            starts.push(to_vec(&note(8_397)).capacity());
         }
-        assert!(starts.chunks(2).all(|turn| turn == [1_687, 1_670]), "{starts:?}");
-        assert_eq!(note_size(), 1_687);
+        assert!(starts.chunks(2).all(|turn| turn == [9_446, 9_299]), "{starts:?}");
+        assert_eq!(note_size(), 9_446);
     }
 
     /// One thread's answers do not size another's, either way.
