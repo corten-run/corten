@@ -130,6 +130,12 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         README,
         "Corten is 0.5: usable and tested, on Rust 1.89 or later",
     ),
+    (
+        AFTER,
+        "Measured before and after, with the number that can see the change.",
+        README,
+        "measured before and after with the number that can see the change",
+    ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
     (
         AFTER,
@@ -349,7 +355,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (STEEL, "Last-Event-ID", LIVE_GUIDE, "Last-Event-ID"),
     (STEEL, "AbortSignal", README, "`AbortSignal` stops work in the browser and on the server alike"),
     (STEEL, "HTTP caching", APP_GUIDE, "Caching"),
-    (STEEL, "Content negotiation", APP_GUIDE, "Content negotiation"),
+    (STEEL, "Content negotiation", DESIGN, "content negotiation"),
     (STEEL, "CSP and Trusted Types", APP_GUIDE, "Trusted Types"),
     (STEEL, "Fetch Metadata", APP_GUIDE, "Fetch Metadata"),
     (APART, "Rust's type system", README, "Rust's type system"),
