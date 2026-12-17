@@ -410,7 +410,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (
         SURFACE,
         "These 1,000 samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is.",
-        VIEWS_GUIDE,
+        README,
         "the browser does everything it can with the data it already has",
     ),
     (SURFACE, "The DOM", VIEWS_GUIDE, "the DOM"),
