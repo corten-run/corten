@@ -223,8 +223,11 @@ the visit's abort only until the visit ends.
 Back and forward draw the page again from the server and let the browser restore the scroll
 position. When you return to a page you left by following a focused link in `<main>`, focus
 returns to that link without scrolling, so Tab goes on from there. The link must still have
-the same address and be in the same place among the links in `<main>`. If something else
-has focus when the page comes back, the runtime leaves it there.
+the same address and be in the same place among the links in `<main>`. If anything takes
+focus while the page comes back, even in the page it replaces, or something else has focus then,
+the runtime leaves focus there. A link counts once its page's address has changed, including when
+the server sends it on (`corten-location`), and comes back once: the next return to that page
+leaves focus alone.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
