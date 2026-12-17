@@ -81,7 +81,12 @@ const HELD: [(&str, &str, &str, &str); 42] = [
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
     ),
     (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
-    (AFTER, "needs Node.js; corten check needs TypeScript 6.0 or later", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (
+        AFTER,
+        "needs Node.js; corten check needs TypeScript 6.0 or later",
+        README,
+        "**Node.js and TypeScript 6.0 or later** for `corten check`",
+    ),
     (
         AFTER,
         "serves http://localhost:3000 and reloads on save",
