@@ -56,14 +56,14 @@ in its result, or `TRAILING` where another app now does better than Corten.
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
-| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `e3a8dd0ebe4c` | 2026-12-16 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | `e3a8dd0ebe4c` | 2026-12-16 | [Report](localized-marketplace/report.md) |
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `57a2267bc726` | 2026-12-17 | [Report](catalog-page/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `57a2267bc726` | 2026-12-17 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `12de6b2574ff` | 2026-12-13 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | `e3a8dd0ebe4c` | 2026-12-16 | [Report](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `57a2267bc726` | 2026-12-17 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `12de6b2574ff` | 2026-12-13 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
-| client-heavy | Mounting and updating interactive browser screens | `e3a8dd0ebe4c` | 2026-12-16 | [Report](client-heavy/report.md) |
-| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `e3a8dd0ebe4c` | 2026-12-16 | [Report](live-delivery/report.md) |
-| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `e3a8dd0ebe4c` | 2026-12-16 | [Report](recoverable-live/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `57a2267bc726` | 2026-12-17 | [Report](client-heavy/report.md) |
+| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `57a2267bc726` | 2026-12-17 | [Report](live-delivery/report.md) |
+| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `57a2267bc726` | 2026-12-17 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->

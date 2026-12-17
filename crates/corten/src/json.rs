@@ -2105,6 +2105,22 @@ mod tests {
         assert_eq!(<Arc<Id>>::__json_size().map(|s| s as *const _), Id::__json_size().map(|s| s as *const _));
     }
 
+    #[derive(ToJson)]
+    struct Note(String);
+
+    /// A type's size goes up at once to what a value needed (and an eighth more), comes down a
+    /// thirty-second of the way at a time, and is each thread's own.
+    #[test]
+    fn a_size_rises_at_once_falls_slowly_and_is_each_threads_own() {
+        let size = || Note::__json_size().unwrap().get();
+        assert_eq!(to_vec(&Note("x".repeat(798))).len(), 800);
+        assert_eq!(size(), 900);
+        assert_eq!(to_vec(&Note(String::new())).len(), 2);
+        assert_eq!(size(), 900 - (900 - 2) / 32);
+        std::thread::spawn(|| assert_eq!(Note::__json_size().unwrap().get(), 0)).join().unwrap();
+        assert_eq!(size(), 872);
+    }
+
     #[derive(Debug, PartialEq, FromJson)]
     struct Alert {
         email: String,
