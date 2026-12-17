@@ -78,6 +78,7 @@ ready)
     # requests in flight, which nginx keeps no count of for a request from here (nginx.conf).
     # Anyone could fill those from outside, and every deploy would then be put back. The first
     # that does not answer 200 is named, and the rest are not asked.
+    command -v curl > /dev/null || { echo "curl is not installed, so no example can be asked" >&2; exit 1; }
     for name in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
         [ -e "/etc/corten-$name.env" ] || continue
         host=$(sed -n 's/^HOSTS=//p' "/etc/corten-$name.env")

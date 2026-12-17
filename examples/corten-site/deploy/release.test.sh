@@ -141,6 +141,7 @@ asked_curl() { grep -qF -- "$1" /tmp/curl; }
     is "  the watchlist asked at its name, through nginx here" asked_curl '--resolve watchlist.site.test:443:127.0.0.1 https://watchlist.site.test/health/ready'
     is "  the card market too" asked_curl '--resolve card-market.site.test:443:127.0.0.1 https://card-market.site.test/health/ready'
     is "  and no example it does not serve" fails grep -q seller-desk /tmp/curl
+    is "  checking the certificate nginx serves for that name" fails grep -qE -- '(^| )(-k|--insecure)( |$)' /tmp/curl
     is "  each asked within 5 seconds, failing on an error status" sh -c '[ "$(grep -c -- "-fsS --max-time 5 " /tmp/curl)" = 2 ]'
     printf '%s\n' 'watchlist.site.test 200' 'card-market.site.test 429' > /tmp/answers
     is "one answered 429, as nginx refuses one over its counts, is not ready, and is named" refused 'card-market.site.test is not ready (429)' machine ready
