@@ -192,19 +192,26 @@ const focusIn = (page, name, selector, what = "read focus and scroll") => driver
   y: scrollY,
 }), selector));
 
+// Where a story list's first Tab stop starts: its heading, clicked. After a swap, WebKit's Tab goes
+// on from where the old `<main>` was, not from the start of the page.
+const stories = "section[aria-labelledby] > h2";
+
 /**
- * Makes the link the first Tab stop (the server draws the page without that again), reaches it with
- * Tab, scrolls away from it and follows it with Enter, as a keyboard user does. Returns the address
- * it had and the scroll position it was followed from.
- * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector @param {string} [href]
+ * Reaches the link with Tab, scrolls away from it and follows it with Enter, as a keyboard user
+ * does: as the first Tab stop (the server draws the page without that again), or, with `from`,
+ * the first one after that element, clicked. Returns the address it had and the scroll position it
+ * was followed from.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector
+ * @param {{ href?: string, from?: string }} [how]
  */
-async function follow(page, name, selector, href) {
-  const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, href) => {
+async function follow(page, name, selector, { href, from } = {}) {
+  const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, [href, first]) => {
     const link = /** @type {HTMLAnchorElement} */ (el);
-    link.tabIndex = 1;
+    if (first) link.tabIndex = 1;
     if (href) link.href = href;
     return link.href;
-  }, href));
+  }, /** @type {[string | undefined, boolean]} */ ([href, !from])));
+  if (from) await driverStep(`${name}: click before the link`, page.click(from));
   await driverStep(`${name}: Tab to the link`, page.keyboard.press("Tab"));
   const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((selector) => {
     if (document.activeElement !== document.querySelector(selector)) throw Error("Tab missed the link");
@@ -259,7 +266,7 @@ const backToLinkCases = [
   // The link the server draws in that place now goes elsewhere: another item, not the one followed.
   ["Back does not focus another link in the same place", async (page, name) => {
     const link = story(2, "p");
-    const { to } = await follow(page, name, link, "/alerts");
+    const { to } = await follow(page, name, link, { href: "/alerts" });
     await reach(page, name, "Alerts", onAlerts);
     await driverStep(`${name}: go back`, page.goBack());
     await reach(page, name, "News", onNews);
@@ -292,7 +299,7 @@ const backToLinkCases = [
       await sendOn(routes, name, false);
       await follow(page, name, first);
       await reach(page, name, "the sector's page", onSector);
-      const { to } = await follow(page, name, second);
+      const { to } = await follow(page, name, second, { from: stories });
       await reach(page, name, "Alerts", onAlerts);
       await driverStep(`${name}: go back two pages`, page.evaluate(() => history.go(-2)));
       await reach(page, name, "News", onNews);
@@ -324,13 +331,13 @@ const backToLinkCases = [
   // While News is on its way back, the user tabs to a link on the page still shown, which the swap
   // then removes: focus is left with the page, not moved to the link followed.
   ["Back does not move focus the user moved while the page came back", async (page, name) => {
-    const [link, mine] = [story(2, "p"), story(1, "p")];
+    const [link, mine] = [story(2, "p"), story(1, "h3")];
     const wait = holdReply(page);
     await withRoutes(page, name, async (routes) => {
       await holdNews(routes, name, wait);
       await follow(page, name, link);
       await reach(page, name, "the sector's page", onSector);
-      await driverStep(`${name}: make a link on the sector's page the first Tab stop`, page.$eval(mine, (el) => void (/** @type {HTMLElement} */ (el).tabIndex = 1)));
+      await driverStep(`${name}: click before the sector page's first story`, page.click(stories));
       await driverStep(`${name}: go back`, page.goBack());
       await reach(page, name, "News on its way", () => location.pathname === "/news" && !location.search && !!document.querySelector("main[aria-busy]"));
       await driverStep(`${name}: Tab while News is on its way`, page.keyboard.press("Tab"));
@@ -379,7 +386,7 @@ const backToLinkCases = [
       });
       await follow(page, name, first);
       await reach(page, name, "the sector's page", onSector);
-      await follow(page, name, second);
+      await follow(page, name, second, { from: stories });
       await reach(page, name, "the story on its way", () => location.search.startsWith("?sector=") && !!document.querySelector("main[aria-busy]"));
       await driverStep(`${name}: go back before the story's address`, page.goBack());
       await reach(page, name, "News", onNews);
