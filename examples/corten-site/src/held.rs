@@ -8,6 +8,15 @@ const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
+const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
+const DEPLOY_GUIDE: &str = include_str!("../../../docs/guide/deploy.md");
+const LIVE_GUIDE: &str = include_str!("../../../docs/guide/live-data.md");
+const REQUESTS_GUIDE: &str = include_str!("../../../docs/guide/requests-and-forms.md");
+const SCRIPTS_GUIDE: &str = include_str!("../../../docs/guide/scripts.md");
+const VIEWS_GUIDE: &str = include_str!("../../../docs/guide/views.md");
+const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
+const LIB: &str = include_str!("lib.rs");
+const WORLD: &str = include_str!("world.rs");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -15,8 +24,27 @@ const SURFACE: &str = include_str!("surface.rs");
 const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
+/// These are the prose-bearing view sources. A claim marker is intentionally conservative:
+/// digits, versions, browser or framework names, HTTP/header names, or a named Corten feature.
+/// A complete literal containing one of those markers must occur in `HELD`; a literal in one of
+/// the certificate's data tables is checked by `cert.rs` against its report instead. This keeps
+/// a new sentence from becoming an unheld fact merely because it was added beside another one.
+const PROSE_SOURCES: [(&str, &str); 7] = [
+    ("after.rs", AFTER),
+    ("layout.rs", include_str!("layout.rs")),
+    ("lib.rs", LIB),
+    ("seam.rs", include_str!("seam.rs")),
+    ("steel.rs", STEEL),
+    ("surface.rs", SURFACE),
+    ("world.rs", WORLD),
+];
+
+/// There are no factual exceptions today. Keep this explicit so a non-factual sentence added
+/// later has to name its reason instead of silently widening the marker rule.
+const ALLOWED: [(&str, &str); 0] = [];
+
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 30] = [
+const HELD: &[(&str, &str, &str, &str)] = &[
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -142,6 +170,140 @@ const HELD: [(&str, &str, &str, &str); 30] = [
         README,
         "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
     ),
+
+    // The choice lists in `after.rs` are prose data, not unreviewed labels.
+    (AFTER, "Stores and marketplaces", README, "stores, marketplaces"),
+    (AFTER, "Dashboards and admin tools", README, "dashboards, admin tools"),
+    (AFTER, "Rich editing screens", README, "rich editing screens"),
+    (AFTER, "Content with live parts", README, "content with live parts"),
+    (
+        AFTER,
+        "Teams that want Rust on the server and the platform's own JavaScript in the browser, with types across the seam",
+        README,
+        "Rust on the server and the platform's own HTML and JavaScript in the browser, with the seams between them checked by the compiler",
+    ),
+    (
+        AFTER,
+        "An offline-first app whose data lives on the device. Corten's offline support is a fallback page and cached files.",
+        README,
+        "an offline-first app whose data lives on the device (Corten's offline support is a fallback page and cached files)",
+    ),
+    (AFTER, "Server-side TSX or React components.", README, "server-side TSX or React components"),
+    (AFTER, "A pure static site. A static site generator is simpler.", README, "a pure static site (a static site generator is simpler)"),
+    (
+        AFTER,
+        "A framework that brings the database, the job queue and the mailer. Corten is the web layer: sessions, sign-in and the data layer are the app's.",
+        README,
+        "a framework that brings the database, job queue and mailer: Corten is the web layer, and those are the app's to choose",
+    ),
+    (
+        AFTER,
+        "Corten speaks HTTP/1.1. A proxy or CDN in front serves browsers HTTP/2 or HTTP/3, which an app with live streams needs.",
+        README,
+        "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves browsers HTTP/2 or HTTP/3",
+    ),
+    (
+        AFTER,
+        "Pages swap without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147 and later, Safari 26.2 and later). Older browsers load each page in full; forms, patches and handlers still work.",
+        README,
+        "Pages swap without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+, Safari 26.2+); elsewhere each link is a full page load, and forms, patches and handlers still work",
+    ),
+    (AFTER, "A native app shell is planned, not built.", ARCHITECTURE, "A desktop shell (not built)"),
+    (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
+    (
+        AFTER,
+        "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and production defaults. In the Catalog Page group's latest run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
+        README,
+        "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and the production defaults above.",
+    ),
+    (
+        AFTER,
+        "HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles.",
+        README,
+        "HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles.",
+    ),
+    (
+        AFTER,
+        "Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived.",
+        README,
+        "Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived.",
+    ),
+    (
+        AFTER,
+        "No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.",
+        README,
+        "No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.",
+    ),
+    (
+        AFTER,
+        "Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.",
+        README,
+        "Corten is the web layer only, and those are the app's to choose",
+    ),
+    (
+        AFTER,
+        "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked. Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
+        README,
+        "We don't keep incorrect or unsafe behavior to meet a performance target. We measure what the fix costs and track any remaining regression",
+    ),
+    (AFTER, "Performance at the user's end", README, "Performance at the user's end"),
+    (
+        AFTER,
+        "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
+        README,
+        "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
+    ),
+    (
+        AFTER,
+        "So the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses. Every pull request is reviewed against the values, in this order, before it merges.",
+        README,
+        "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
+    ),
+
+    // The response descriptions are held to the guide's defaults; Server-Timing is this site's
+    // own middleware and is held to the implementation that writes it.
+    (STEEL, "No inline script or style runs, and scripts load from this origin alone. Trusted Types guard what a script may write into the page.", APP_GUIDE, "a CSP that allows no inline script of Corten's"),
+    (STEEL, "One reader's page is never handed to another. A handler says so when an answer is for everyone.", APP_GUIDE, "everything rendered `private, no-cache`"),
+    (STEEL, "A reload of a page that has not changed is answered 304, with no body.", DEPLOY_GUIDE, "a `304` for a page the proxy did not store comes only from the app"),
+    (STEEL, "zstd, Brotli or gzip, whichever your browser asked for. One feature turns it on.", DEPLOY_GUIDE, "Compression is negotiated (`Accept-Encoding`)"),
+    (STEEL, "The page, a patch of it and its JSON share this address, and a cache keeps them apart.", ARCHITECTURE, "Responses carry `Vary: corten, accept`, so caches keep the two apart"),
+    (STEEL, "A file is what the server says it is, never what it looks like.", APP_GUIDE, "`X-Content-Type-Options: nosniff`"),
+    (STEEL, "A window another site opens gets no handle on this one.", APP_GUIDE, "frame and opener headers"),
+    (STEEL, "Camera, microphone, location and the rest stay off until the app asks for one.", APP_GUIDE, "a `Permissions-Policy` on each full document that denies 16 powerful features"),
+    (STEEL, "This site's own: a short middleware times each request, and the strip at the bottom reads it back.", LIB, "Times each request and says so in `Server-Timing`"),
+    (STEEL, "Server-sent events", LIVE_GUIDE, "server-sent events"),
+    (STEEL, "Last-Event-ID", LIVE_GUIDE, "Last-Event-ID"),
+    (STEEL, "AbortSignal", README, "`AbortSignal` stops work in the browser and on the server alike"),
+    (STEEL, "HTTP caching", APP_GUIDE, "Caching"),
+    (STEEL, "Content negotiation", APP_GUIDE, "Content negotiation"),
+    (STEEL, "CSP and Trusted Types", APP_GUIDE, "Trusted Types"),
+    (STEEL, "Fetch Metadata", APP_GUIDE, "Fetch Metadata"),
+
+    // Other page prose and the standards it names.
+    (SURFACE, "Every page arrives rendered. Links are links and forms post, so a page works before its scripts load, and without them.", VIEWS_GUIDE, "Every page's first render comes from the server, and links and forms work without JavaScript"),
+    (SURFACE, "This page came with a policy that forbids every script, and your browser is enforcing it. The plate behind the page is flat and the live numbers do not move. The links and forms still work.", APP_GUIDE, "a page whose policy forbids every script"),
+    (SURFACE, "The link below reloads this page under a policy that forbids every script, enforced by your browser.", APP_GUIDE, "a page whose policy forbids every script"),
+    (SURFACE, "A component is a Rust function, and one with no script sends no JavaScript. Behavior is a function in a file beside its component, called from the markup by name and served as written, less its comments.", SCRIPTS_GUIDE, "a component's script"),
+    (SURFACE, "Under those functions is Corten's runtime, 18.1 KB gzipped, which swaps pages, patches forms and holds live streams. It keeps no virtual DOM, and nothing runs for an element until an event reaches it.", README, "18.1 KB (gzip) runtime"),
+    (SURFACE, "These 1,000 samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is.", VIEWS_GUIDE, "the browser does everything it can with the data it already has"),
+    (SURFACE, "The DOM", VIEWS_GUIDE, "the DOM"),
+    (SURFACE, "Performance timing", APP_GUIDE, "performance timing"),
+    (SEAM, "A form marked ", REQUESTS_GUIDE, "`data-patch`"),
+    (SEAM, " gets back only the elements that changed. Without JavaScript it posts, and the same handler answers for the whole page.", REQUESTS_GUIDE, "a form marked `data-patch`"),
+    (SEAM, "HTML forms", VIEWS_GUIDE, "forms work without JavaScript"),
+    (SEAM, "fetch", REQUESTS_GUIDE, "fetch"),
+    (SEAM, "303 See Other", REQUESTS_GUIDE, "303 See Other"),
+    (SEAM, "DOM events", ARCHITECTURE, "Typed events"),
+    (WORLD, "Corten is a Rust web framework for apps where speed at the user's end matters. The server renders finished HTML, plain JavaScript does what the browser can do alone, and the names the two share are checked when the crate compiles. No WASM, no hydration, no bundler.", README, "Corten is a Rust web framework for apps where speed at the user's end matters"),
+
+    // The certificate's static prose is held here; its rows and figures are data held by cert.rs.
+    (CERT, "Each group runs Corten's app and other frameworks' apps for the same workload on one host. A report compares the apps of its own run: it is an observation at that commit and host size, not a ranking of frameworks or a comparison between runs, and a failed or incomplete result is not a zero.", RESULTS, "They are observations at the listed commits and host sizes, not a framework-wide ranking or a comparison between runs"),
+    (CERT, "The live groups ran once at each fan-out level, so their small gaps are not conclusive. Every column of every report is one link away, the ones where Corten trails included.", RESULTS, "one run at each fan-out level"),
+    (CERT, "Two rounds from November 2026, kept as they were measured: an older marketplace workload on the server, and a client-heavy round in the browser. Both trees predate the 0.2.0 release, and neither round is compared with the groups above.", PERFORMANCE, "Historical measurements"),
+    (CERT, "A historical round, not a ranking of frameworks: Corten's maintainers wrote all eighteen apps, none has yet been reviewed in full by its framework's maintainers, and their localization work was not equal. Corten's own row is the claim. On one CPU and 1 GiB, Corten served ", PERFORMANCE, "Corten's maintainers wrote every app; none has yet been reviewed in full by its framework's maintainers"),
+    (CERT, "Corten sends no framework to the browser, and a screen a script changes tests that: a table of rows, each app written as its js-framework-benchmark entry is. Shorter is better.", PERFORMANCE, "Each framework's app is written the way its keyed [js-framework-benchmark]"),
+    (CERT, "Conditions. Round r16 (2026-11-06 to 2026-11-07, at eea6adb, one DigitalOcean c-8 droplet, Xeon Platinum 8168): an item page with a listings table, offers and a form that patches, items in memory, 64 users, requests sent uncompressed as curl sends them; a browser's request costs Corten more. Each app was set up the way its framework is run in production. ", PERFORMANCE, "Measured on one DigitalOcean c-8 droplet (Xeon Platinum 8168) on 2026-11-06 to 2026-11-07"),
+    (CERT, "Conditions. Round browser-4 (2026-11-11, at 3fb4b1ac, Chromium 156 on Linux, Xeon Platinum 8358). Times run from the click to the DOM being updated, and takeover from the HTML being parsed to the app marking itself ready; memory is what JavaScript holds for each row. The page draws ", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`, on a DigitalOcean c-8 droplet with a Xeon Platinum 8358"),
 ];
 
 /// A text with each run of white space made one space, so a sentence a document wraps is found.
@@ -163,6 +325,99 @@ fn runtime_size_agrees(readme: &str, site: &str) -> bool {
     })
 }
 
+fn held(file: &str, said: &str) -> bool {
+    HELD.iter().any(|(source, text, _, _)| *source == file && flat(text).contains(said))
+}
+
+fn factual(text: &str) -> bool {
+    text.chars().any(|character| character.is_ascii_digit())
+        || [
+            "Corten",
+            "Rust",
+            "JavaScript",
+            "WASM",
+            "HTML",
+            "DOM",
+            "HTTP",
+            "API",
+            "browser",
+            "Chrome",
+            "Edge",
+            "Firefox",
+            "Safari",
+            "Chromium",
+            "axum",
+            "htmx",
+            "Leptos",
+            "Next.js",
+            "SvelteKit",
+            "Nuxt",
+            "Rails",
+            "Phoenix",
+            "Laravel",
+            "AbortSignal",
+            "Trusted Types",
+            "Content-",
+            "cache-control",
+            "etag",
+            "vary",
+            "server-timing",
+            "Fetch Metadata",
+            "hydration",
+            "bundler",
+            "live streams",
+        ]
+        .iter()
+        .any(|marker| text.contains(marker))
+}
+
+fn literals(source: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for (line_number, line) in source.lines().enumerate() {
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            break;
+        }
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at] == b'/' && at + 1 < bytes.len() && bytes[at + 1] == b'/' {
+                break;
+            }
+            if bytes[at] != b'"' || (at > 0 && bytes[at - 1] == b'\'') || (at > 0 && bytes[at - 1] == b'r') {
+                at += 1;
+                continue;
+            }
+            let start = at + 1;
+            at = start;
+            let mut value = String::new();
+            while at < bytes.len() {
+                match bytes[at] {
+                    b'\\' if at + 1 < bytes.len() => {
+                        value.push(bytes[at + 1] as char);
+                        at += 2;
+                    }
+                    b'"' => {
+                        found.push((line_number + 1, value));
+                        at += 1;
+                        break;
+                    }
+                    byte => {
+                        value.push(byte as char);
+                        at += 1;
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+fn claim_data_is_held(file: &str, data: &[&str]) {
+    for claim in data {
+        assert!(held(file, claim), "unheld data claim: {claim}");
+    }
+}
+
 #[test]
 fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
     let readme = "An old build had a 9.9 KB (gzip) runtime. DATA 9.9 KB (gzip) runtime. An 11.0 KB (gzip) runtime;";
@@ -177,4 +432,36 @@ fn what_the_page_says_is_what_the_documents_say() {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat(document).contains(source), "no document says: {source}");
     }
+}
+
+#[test]
+fn every_named_claim_data_value_is_held() {
+    claim_data_is_held(AFTER, &crate::after::FITS);
+    claim_data_is_held(AFTER, &crate::after::ELSEWHERE);
+    claim_data_is_held(AFTER, &crate::after::LIMITS);
+    for (_, difference) in crate::after::AGAINST {
+        claim_data_is_held(AFTER, &[difference]);
+    }
+    for (_, note) in crate::after::ORDER {
+        claim_data_is_held(AFTER, &[note]);
+    }
+    for (_, note) in crate::steel::HEADERS {
+        claim_data_is_held(STEEL, &[note]);
+    }
+}
+
+#[test]
+fn new_factual_prose_cannot_arrive_unheld() {
+    let mut unheld = Vec::new();
+    for (name, source) in PROSE_SOURCES {
+        for (line, text) in literals(source) {
+            if !text.contains(['.', '!', '?']) || !factual(&text) {
+                continue;
+            }
+            if !held(source, &text) && !ALLOWED.iter().any(|(allowed, _)| *allowed == text) {
+                unheld.push(format!("{name}:{line}: {text}"));
+            }
+        }
+    }
+    assert!(unheld.is_empty(), "new factual page prose must be held or allowed:\n{}", unheld.join("\n"));
 }

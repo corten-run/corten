@@ -28,7 +28,7 @@ cd my-app
 corten dev
 ";
 
-const FITS: [&str; 5] = [
+pub(crate) const FITS: [&str; 5] = [
     "Stores and marketplaces",
     "Dashboards and admin tools",
     "Rich editing screens",
@@ -36,7 +36,7 @@ const FITS: [&str; 5] = [
     "Teams that want Rust on the server and the platform's own JavaScript in the browser, with types across the seam",
 ];
 
-const ELSEWHERE: [&str; 4] = [
+pub(crate) const ELSEWHERE: [&str; 4] = [
     "An offline-first app whose data lives on the device. Corten's offline support is a fallback page and cached files.",
     "Server-side TSX or React components.",
     "A pure static site. A static site generator is simpler.",
@@ -44,7 +44,7 @@ const ELSEWHERE: [&str; 4] = [
 ];
 
 /// What a reader should know before choosing, from the README and the design's limits.
-const LIMITS: [&str; 4] = [
+pub(crate) const LIMITS: [&str; 4] = [
     "Corten speaks HTTP/1.1. A proxy or CDN in front serves browsers HTTP/2 or HTTP/3, which an app with live streams needs.",
     "Pages swap without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147 and later, Safari 26.2 and later). Older browsers load each page in full; forms, patches and handlers still work.",
     "A native app shell is planned, not built.",
@@ -53,7 +53,7 @@ const LIMITS: [&str; 4] = [
 
 /// What the reader would otherwise pick, and what is different. Each is a claim the repository
 /// makes of Corten; none is a verdict on the other.
-const AGAINST: [(&str, &str); 5] = [
+pub(crate) const AGAINST: [(&str, &str); 5] = [
     (
         "axum or another Rust server with a template engine",
         "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and production defaults. In the Catalog Page group's latest run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
@@ -77,7 +77,7 @@ const AGAINST: [(&str, &str); 5] = [
 ];
 
 /// The README's order for when two values conflict, first deciding.
-const ORDER: [(&str, &str); 4] = [
+pub(crate) const ORDER: [(&str, &str); 4] = [
     (
         "Correctness, security, privacy and reliability",
         "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked. Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
