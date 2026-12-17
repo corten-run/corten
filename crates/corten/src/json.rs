@@ -1289,7 +1289,7 @@ macro_rules! serde_json_values {
         }
     )*};
 }
-serde_json_values!(serde_json::Value, serde_json::Map<String, serde_json::Value>, serde_json::Number);
+serde_json_values!(serde_json::Value, serde_json::Map<String, serde_json::Value>);
 
 macro_rules! by_serde {
     ($($t:ty),*) => {$(
@@ -1306,6 +1306,8 @@ macro_rules! by_serde {
     )*};
 }
 by_serde!(
+    // A number has no size: it never passes the 128 bytes a vector starts at.
+    serde_json::Number,
     std::path::Path,
     std::path::PathBuf,
     std::net::IpAddr,
@@ -2187,14 +2189,22 @@ mod tests {
         assert_eq!(note_size(), 1_012);
     }
 
-    /// A `serde_json` value is sized from what values of its kind wrote before, as a derived type is.
+    /// A `serde_json` value or map starts its next vector at what its kind wrote before, each kind
+    /// its own and held to the same ceiling as a derived type; a number has no size.
     #[test]
-    fn a_serde_json_value_sizes_its_next_vector_from_its_last() {
-        let value = serde_json::json!({ "name": "x".repeat(70) });
-        assert_eq!(to_vec(&value).len(), 81);
-        assert_eq!(serde_json::Value::__json_size().unwrap().get(), 81 + 81 / 8);
-        assert!(serde_json::Map::<String, serde_json::Value>::__json_size().is_some());
-        assert!(serde_json::Number::__json_size().is_some());
+    fn a_serde_json_value_or_map_starts_its_next_vector_at_what_its_kind_wrote() {
+        let value = serde_json::json!({ "name": "x".repeat(990) });
+        assert_eq!(to_vec(&value).len(), 1_001);
+        assert_eq!(to_vec(&value).capacity(), 1_126);
+        let map = value.as_object().unwrap();
+        assert_eq!(to_vec(map).capacity(), 128);
+        assert_eq!(to_vec(map).capacity(), 1_126);
+        assert!(serde_json::Number::__json_size().is_none());
+
+        to_vec(&serde_json::json!({ "name": "x".repeat(1 << 20) }));
+        let small = serde_json::json!({ "name": "x" });
+        assert_eq!(to_vec(&small).capacity(), 65_536);
+        assert_eq!(to_vec(&small).capacity(), 128);
     }
 
     #[derive(Debug, PartialEq, FromJson)]
