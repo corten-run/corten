@@ -3036,6 +3036,13 @@ function posts(event) {
  */
 const sourceIn = (event, selector) => event.sourceElement instanceof Element && !!closestOf(event.sourceElement, selector);
 
+// The focused link in `<main>` each history entry was left by, by its place among the links there
+// and its address, not the node or its detached page. A replacement history entry (even one with
+// the same key) does not inherit the old entry's link. Back or forward to the entry uses it once.
+/** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
+const followed = new WeakMap();
+const pageLinks = () => document.querySelectorAll("main a[href]");
+
 /**
  * The element a page's `#fragment` names, found as HTML finds the one a full load scrolls to: an
  * id, else an `<a name>`, as written, then percent-decoded. Decoded as HTML does, never throwing: a
@@ -3098,10 +3105,37 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // change): the page changes under the user, who stays where they were reading, on the control
   // they used. Kept across a redirect the server answers with.
   const place = again || sourceIn(event, "[data-keep-place]") ? placeOf(document.activeElement) : event.info?.[KEEP_PLACE];
+  const entry = navigation?.currentEntry;
+  if (entry && event.navigationType === "push") {
+    // Kept once the page is left, when the address changes (a handler runs only then): a link
+    // given up before it (back, another link) leaves the entry's link as it was. The runtime's own
+    // navigation in a link's place (a `corten-location`) carries the link.
+    const link = startedBy(event);
+    const left = place === undefined && link instanceof HTMLAnchorElement && link === document.activeElement && entry.key === drawnFor
+      ? { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href }
+      : undefined;
+    event.intercept({ handler: async () => void (left ? followed.set(entry, left) : followed.delete(entry)) });
+  }
   if (place === undefined) {
-    // Back and forward: the browser puts the user back where they were on that entry.
+    // Leave scroll restoration to the browser. A different result in the same slot
+    // must not receive focus, nor does one once anything took focus since back or forward began
+    // (the user in the page still shown, the page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
-      event.intercept({ handler: () => visit(url, event.signal, redirected, false, undefined, undefined, written, through) });
+      let moved = false;
+      const move = () => (moved = true);
+      const stop = () => removeEventListener("focusin", move, true);
+      addEventListener("focusin", move, true);
+      event.signal.addEventListener("abort", stop);
+      event.intercept({ handler: async () => {
+        const back = navigation?.currentEntry;
+        await visit(url, event.signal, redirected, false, undefined, undefined, written, through).finally(stop);
+        const saved = back && followed.get(back);
+        if (!saved || event.signal.aborted) return;
+        followed.delete(back);
+        if (moved || back.key !== drawnFor || document.activeElement !== document.body) return;
+        const link = pageLinks()[saved.nth];
+        if (link instanceof HTMLAnchorElement && link.href === saved.href) focusOn(link);
+      } });
       return;
     }
     // A new page starts at its `#id`, else at the top, by the browser's own scroll to the fragment

@@ -1,4 +1,4 @@
-import { base, skip, check, driverStep, reportChecksAfter, watchRoute, withCleanup, withPage } from "./helpers.mjs";
+import { base, skip, check, deliverFixture, driverStep, holdReply, precommits, reportChecksAfter, settleReply, watchRoute, withCleanup, withPage, withRoutes } from "./helpers.mjs";
 
 /**
  * @param {import("@playwright/test").Page} page
@@ -170,6 +170,252 @@ export async function typedThrough(browser, name, news, leave, backs = 1) {
       };
     }, fixture.remove);
   });
+}
+
+/** A story's link on News: its headline's (`h3`) or its sector's (`p`). @param {number} n @param {"h3" | "p"} part */
+const story = (n, part) => `#stories > li:nth-child(${n}) ${part} a`;
+// Each page drawn and settled: back or forward has ended, with what it did to focus.
+const onNews = () => location.pathname === "/news" && !location.search && !navigation.transition && !document.querySelector("main[aria-busy]") && !!document.querySelector("#stories");
+const onSector = () => location.pathname === "/news" && location.search.startsWith("?sector=") && !location.hash && !navigation.transition && !document.querySelector("main[aria-busy]");
+const onAlerts = () => location.pathname === "/alerts" && !navigation.transition && !document.querySelector("main[aria-busy]");
+const onPlace = () => location.hash === "#briefing" && new URLSearchParams(location.search).has("r") && !navigation.transition && !document.querySelector("main[aria-busy]");
+
+/** @param {import("@playwright/test").Page} page @param {string} name @param {string} what @param {() => boolean} test */
+const reach = (page, name, what, test) => driverStep(`${name}: wait for ${what}`, page.waitForFunction(test));
+
+/** Where focus is, read without moving it, and where the page is scrolled.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector */
+const focusIn = (page, name, selector, what = "read focus and scroll") => driverStep(`${name}: ${what}`, page.evaluate((selector) => ({
+  on: document.activeElement === document.querySelector(selector),
+  body: document.activeElement === document.body,
+  href: /** @type {HTMLAnchorElement | null} */ (document.querySelector(selector))?.href,
+  y: scrollY,
+}), selector));
+
+// Where a story list's first Tab stop starts: its heading, clicked. After a swap, WebKit's Tab goes
+// on from where the old `<main>` was, not from the start of the page.
+const stories = "section[aria-labelledby] > h2";
+
+/**
+ * Reaches the link with Tab, scrolls away from it and follows it with Enter, as a keyboard user
+ * does: as the first Tab stop (the server draws the page without that again), or, with `from`,
+ * the first one after that element, clicked. Returns the address it had and the scroll position it
+ * was followed from.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector
+ * @param {{ href?: string, from?: string }} [how]
+ */
+async function follow(page, name, selector, { href, from } = {}) {
+  const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, [href, first]) => {
+    const link = /** @type {HTMLAnchorElement} */ (el);
+    if (first) link.tabIndex = 1;
+    if (href) link.href = href;
+    return link.href;
+  }, /** @type {[string | undefined, boolean]} */ ([href, !from])));
+  if (from) await driverStep(`${name}: click before the link`, page.click(from));
+  await driverStep(`${name}: Tab to the link`, page.keyboard.press("Tab"));
+  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((selector) => {
+    if (document.activeElement !== document.querySelector(selector)) throw Error("Tab missed the link");
+    scrollTo(0, 100);
+    return scrollY;
+  }, selector));
+  await driverStep(`${name}: follow the link`, page.keyboard.press("Enter"));
+  return { to, before };
+}
+
+/**
+ * The server's answer to a link it sends to another address (`corten-location`), for the runtime's
+ * read alone: `fragment`, the sector's page at its briefing; else Alerts.
+ * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {boolean} fragment
+ */
+const sendOn = (routes, name, fragment) => routes.install(
+  (url) => (fragment ? url.pathname === "/news" && url.searchParams.has("sector") && !url.searchParams.has("r") : url.pathname.endsWith("/read")),
+  (route) => {
+    const url = new URL(route.request().url());
+    return route.request().headers().corten
+      ? deliverFixture(`${name}: answer with another address`, route, { status: 204, headers: { "corten-location": fragment ? `${url.pathname}${url.search}&r=1#briefing` : "/alerts" } })
+      : driverStep(`${name}: pass the request on`, route.fallback());
+  },
+);
+
+/**
+ * Holds the first read of News the runtime makes (back to it), until `wait` is released.
+ * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {ReturnType<typeof holdReply>} wait
+ */
+function holdNews(routes, name, wait) {
+  let held = 0;
+  return routes.install((url) => url.pathname === "/news" && !url.search, async (route) => {
+    if (!route.request().headers().corten || held++) return driverStep(`${name}: pass the request on`, route.fallback());
+    await wait.promise;
+    await settleReply(`${name}: answer the held read`, route.fallback());
+  });
+}
+
+/** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
+const backToLinkCases = [
+  ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
+    const link = story(2, "p");
+    const { to, before } = await follow(page, name, link);
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const back = await focusIn(page, name, link);
+    await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+    const next = await focusIn(page, name, story(3, "h3"), "read the next Tab stop");
+    check(name, back.href === to && back.on && before > 0 && back.y === before && next.on, JSON.stringify({ before, back, next }));
+  }],
+  // The link the server draws in that place now goes elsewhere: another item, not the one followed.
+  ["Back does not focus another link in the same place", async (page, name) => {
+    const link = story(2, "p");
+    const { to } = await follow(page, name, link, { href: "/alerts" });
+    await reach(page, name, "Alerts", onAlerts);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const back = await focusIn(page, name, link);
+    check(name, back.href !== to && back.body, JSON.stringify(back));
+  }],
+  // Where the address waits for the answer, the server's `corten-location` is followed by the
+  // runtime's own navigation in the link's place, which has no source element of its own.
+  ...[false, true].map((fragment) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    fragment ? "Back after a redirect to a place on a page restores focus to the link" : "Back after a redirect restores focus to the link",
+    async (page, name) => {
+      const link = story(2, fragment ? "p" : "h3");
+      await withRoutes(page, name, async (routes) => {
+        await sendOn(routes, name, fragment);
+        const { to } = await follow(page, name, link);
+        await reach(page, name, "where the server sent it", fragment ? onPlace : onAlerts);
+        await driverStep(`${name}: go back`, page.goBack());
+        await reach(page, name, "News", onNews);
+        const back = await focusIn(page, name, link);
+        await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+        const next = await focusIn(page, name, fragment ? story(3, "h3") : story(2, "p"), "read the next Tab stop");
+        check(name, back.href === to && back.on && next.on, JSON.stringify({ back, next }));
+      });
+    },
+  ])),
+  // Back two pages, then forward to the one between: its link, kept, as Back keeps one.
+  ["Forward restores focus to the link followed from that page", async (page, name) => {
+    const [first, second] = [story(2, "p"), story(1, "h3")];
+    await withRoutes(page, name, async (routes) => {
+      await sendOn(routes, name, false);
+      await follow(page, name, first);
+      await reach(page, name, "the sector's page", onSector);
+      const { to } = await follow(page, name, second, { from: stories });
+      await reach(page, name, "Alerts", onAlerts);
+      await driverStep(`${name}: go back two pages`, page.evaluate(() => history.go(-2)));
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, first, "read focus on News");
+      await driverStep(`${name}: go forward`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, second, "read focus on the sector's page");
+      await driverStep(`${name}: Tab after Forward`, page.keyboard.press("Tab"));
+      const next = await focusIn(page, name, story(1, "p"), "read the next Tab stop");
+      check(name, back.on && ahead.href === to && ahead.on && next.on, JSON.stringify({ back, ahead, next }));
+    });
+  }],
+  // Back, Tab on, forward and back again: the link was used once, so focus stays with the page.
+  ["Back restores the followed link once", async (page, name) => {
+    const link = story(2, "p");
+    await follow(page, name, link);
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const first = await focusIn(page, name, link, "read focus after the first Back");
+    await driverStep(`${name}: Tab away from the link`, page.keyboard.press("Tab"));
+    await driverStep(`${name}: go forward`, page.goForward());
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back again`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const again = await focusIn(page, name, link, "read focus after the second Back");
+    check(name, first.on && !again.on && again.body, JSON.stringify({ first, again }));
+  }],
+  // While News is on its way back, the user tabs to a link on the page still shown, which the swap
+  // then removes: focus is left with the page, not moved to the link followed.
+  ["Back does not move focus the user moved while the page came back", async (page, name) => {
+    const [link, mine] = [story(2, "p"), story(1, "h3")];
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await holdNews(routes, name, wait);
+      await follow(page, name, link);
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: click before the sector page's first story`, page.click(stories));
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News on its way", () => location.pathname === "/news" && !location.search && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: Tab while News is on its way`, page.keyboard.press("Tab"));
+      const moved = await focusIn(page, name, mine, "read the focus the user moved");
+      wait.release();
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, link);
+      check(name, moved.on && !back.on && back.body, JSON.stringify({ moved, back }));
+    }, wait.release);
+  }],
+  // Back left for Forward before News came: the link is not used up, and the next Back restores it.
+  ["Back left for another traversal keeps the link for the next Back", async (page, name) => {
+    const link = story(2, "p");
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await holdNews(routes, name, wait);
+      const { to } = await follow(page, name, link);
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News on its way", () => location.pathname === "/news" && !location.search && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: go forward before News comes`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, link, "read focus on the sector's page");
+      wait.release();
+      await driverStep(`${name}: go back again`, page.goBack());
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, link);
+      await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+      const next = await focusIn(page, name, story(3, "h3"), "read the next Tab stop");
+      check(name, ahead.body && back.href === to && back.on && next.on, JSON.stringify({ ahead, back, next }));
+    }, wait.release);
+  }],
+  // A link given up before its address changed (Back while its page was on its way) was never
+  // followed: forward to that page does not focus it.
+  ["Forward does not focus a link left before its address changed", async (page, name) => {
+    if (!(await driverStep(`${name}: read whether the address waits for the answer`, page.evaluate(precommits)))) {
+      return skip(name, "no precommitHandler: the address changes at the click, so the link is followed at once");
+    }
+    const [first, second] = [story(2, "p"), story(1, "h3")];
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await routes.install((url) => url.pathname.endsWith("/read"), async (route) => {
+        if (!route.request().headers().corten) return driverStep(`${name}: pass the request on`, route.fallback());
+        await wait.promise;
+        await settleReply(`${name}: drop the held story`, route.abort());
+      });
+      await follow(page, name, first);
+      await reach(page, name, "the sector's page", onSector);
+      await follow(page, name, second, { from: stories });
+      await reach(page, name, "the story on its way", () => location.search.startsWith("?sector=") && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: go back before the story's address`, page.goBack());
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, first, "read focus on News");
+      await driverStep(`${name}: go forward`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, second, "read focus on the sector's page");
+      check(name, back.on && !ahead.on && ahead.body, JSON.stringify({ back, ahead }));
+    }, wait.release);
+  }],
+];
+
+/**
+ * Back or forward to a page left by a focused link in `<main>` puts focus back on that link, as the
+ * browser does for a page it loaded, once, and only when it is the same link in the same place
+ * and nothing else took focus meanwhile (#3408).
+ * @param {boolean} swaps @param {import("@playwright/test").Browser} browser @param {string} noSwaps
+ */
+export async function backToLink(swaps, browser, noSwaps) {
+  for (const [name, run] of backToLinkCases) {
+    if (!swaps) {
+      skip(name, noSwaps);
+      continue;
+    }
+    await withPage(browser, name, async (page) => {
+      await driverStep(`${name}: open News`, page.goto(`${base}/news`));
+      await run(page, name);
+    });
+  }
 }
 
 export async function history(swaps, browser, noSwaps, errors) {

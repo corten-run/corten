@@ -2,7 +2,37 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { base } from "./helpers.mjs";
-import { history, typedThrough } from "./history.mjs";
+import { backToLink, history, typedThrough } from "./history.mjs";
+
+for (const stall of ["go back", "Tab after Back"]) {
+  test(`Back to a link: a stalled ${stall} stops the case and closes its context`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const calls = [];
+    const act = async (what) => {
+      calls.push(what);
+      if (what === stall) await new Promise(() => {});
+    };
+    const context = {
+      async newPage() {
+        return {
+          context: () => context,
+          async goto() {}, async $eval() {}, async waitForFunction() {},
+          async evaluate() { calls.push("read"); return {}; },
+          keyboard: { press: (key) => act(key === "Tab" && calls.includes("go back") ? "Tab after Back" : key) },
+          goBack: () => act("go back"),
+        };
+      },
+      close: () => act("close"),
+    };
+    const browser = { async newContext() { return context; } };
+    const result = backToLink(true, browser, "").catch((error) => error);
+    await nextTurn();
+    t.mock.timers.tick(5000);
+    const error = await Promise.race([result, nextTurn("pending")]);
+    assert.ok(error.message?.endsWith(`: ${stall} timed out after 5000 ms`), String(error));
+    assert.deepEqual(calls.slice(-2), [stall, "close"]);
+  });
+}
 
 const name = "history test";
 for (const mode of ["stalled route", "stalled removal", "failed navigation", "missing Alerts", "stalled close", "clean close"]) {
