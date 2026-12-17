@@ -99,3 +99,50 @@ test("a workspace that does not deny unsafe_code fails", () => {
   assert.deepEqual(problems({ "Cargo.toml": WORKSPACE.replace('"deny"', '"allow"') }), ['Cargo.toml: [workspace.lints.rust] does not set unsafe_code = "deny"']);
   assert.equal(problems({ "Cargo.toml": WORKSPACE.replace('unsafe_code = "deny"\n', "") }).length, 1);
 });
+
+test("a member glob of another form than a directory or <dir>/* fails, never passing with no members", () => {
+  for (const glob of ["crates/corten*", "crates/**", "./crates/*", "crates/*/", "../crates/*", "crates/?"]) {
+    const found = problems({ "Cargo.toml": WORKSPACE.replace('"crates/*"', JSON.stringify(glob)) });
+    assert.ok(found.includes(`Cargo.toml: member glob "${glob}" is neither a directory nor <dir>/*, so this check cannot read it`), `${glob}: ${found}`);
+    assert.ok(found.includes("Cargo.toml: no member under crates/, so no shipped crate is checked"), `${glob}: ${found}`);
+  }
+});
+
+test("a member glob that matches no tracked manifest fails, and so does a workspace with no member under crates/", () => {
+  assert.deepEqual(problems({ "Cargo.toml": WORKSPACE.replace('"examples/*"', '"examples/*", "tools/*"') }), [
+    'Cargo.toml: member glob "tools/*" matches no tracked Cargo.toml',
+  ]);
+  assert.deepEqual(problems({ "Cargo.toml": WORKSPACE.replace('"crates/*",\n', "") }), ["Cargo.toml: no member under crates/, so no shipped crate is checked"]);
+  assert.deepEqual(problems({ "Cargo.toml": WORKSPACE.replace(/members = \[[^\]]*\]/, 'members = ["crates/*", crates]') }), [
+    'Cargo.toml: [workspace] members is not an array of strings this check reads (["crates/*", crates])',
+  ]);
+});
+
+test("a [lib] or [[bin]] path that names no tracked file fails", () => {
+  assert.deepEqual(problems({ "crates/a/Cargo.toml": manifest('\n[lib]\npath = "src/gone.rs"\n') }), [
+    'crates/a/Cargo.toml: the [lib] or [[bin]] path "src/gone.rs" names no tracked file',
+  ]);
+  assert.deepEqual(problems({ "crates/c/Cargo.toml": manifest('\n[[bin]]\nname = "c"\npath = "src/gone.rs"\n') }), [
+    'crates/c/Cargo.toml: the [lib] or [[bin]] path "src/gone.rs" names no tracked file',
+  ]);
+});
+
+test("a path in single quotes, with a leading ./ or a comment after it, is read as Cargo reads it", () => {
+  for (const written of ["'src/core.rs'", '"./src/core.rs"', '"src/core.rs" # the root', "'./src/core.rs' # the root"]) {
+    const lib = manifest(`\n[lib]\npath = ${written}\n`);
+    assert.deepEqual(problems({ "crates/a/Cargo.toml": lib, "crates/a/src/lib.rs": null, "crates/a/src/core.rs": FORBIDS }), [], written);
+    assert.deepEqual(problems({ "crates/a/Cargo.toml": lib, "crates/a/src/lib.rs": null, "crates/a/src/core.rs": DENIES }), [
+      "crates/a/src/core.rs: no #![forbid(unsafe_code)] at the crate root",
+    ], written);
+  }
+  const build = manifest("build = './gen.rs' # generated\n");
+  assert.deepEqual(problems({ "crates/a/Cargo.toml": build, "crates/a/gen.rs": DENIES }), ["crates/a/gen.rs: no #![forbid(unsafe_code)] at the crate root"]);
+  assert.deepEqual(problems({ "crates/a/Cargo.toml": build }), ['crates/a/Cargo.toml: the build path "gen.rs" names no tracked file']);
+});
+test("lints, lib, bin or package as a dotted key or inline table fails rather than being skipped", () => {
+  for (const line of ["lints.workspace = true", "lints = { workspace = true }", 'lib.path = "src/core.rs"', 'bin = [{ name = "c", path = "c.rs" }]', 'package.build = "gen.rs"']) {
+    const found = problems({ "crates/a/Cargo.toml": `${line}\n${manifest()}` });
+    const key = /** @type {string} */ (/^[a-z.]+/.exec(line.replace(/ =.*/, ""))?.[0]);
+    assert.ok(found.includes(`crates/a/Cargo.toml: ${key} written as a dotted key or inline table, which this check does not read; write it as a table`), `${line}: ${found}`);
+  }
+});

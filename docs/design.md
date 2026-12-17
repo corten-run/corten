@@ -16156,15 +16156,18 @@ rules something out.
     server and runtime read (the `data-on` wire format) needs no standard, but stays internal:
     nothing outside the framework may depend on it.
 11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Each crate root of a member
-    under `crates/` (its library and binaries) and its build script has `#![forbid(unsafe_code)]`,
-    which nothing in it can override. Every workspace member, its tests, examples and build scripts
+    under `crates/` (`src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `src/bin/*/main.rs`, or the
+    `[lib]` or `[[bin]]` path it gives) and its build script has `#![forbid(unsafe_code)]`, which
+    nothing in it can override. Every workspace member, its tests, examples and build scripts
     included, takes `unsafe_code = "deny"` from the workspace lints; an integration test may allow
     it only on a counting `GlobalAlloc` impl, which has no safe form, with a comment saying so.
     `scripts/no-unsafe.mjs` (`npm run check`) fails when the workspace does not deny `unsafe_code`,
     when a member its `members` globs name lacks `[lints] workspace = true`, when a member under
     `crates/` has no root (`src/lib.rs`, `src/main.rs`, or a `[lib]` or `[[bin]]` path), or when
     one of its roots (those, `src/bin/*.rs`, `src/bin/*/main.rs`) or its build script (`build.rs`
-    or the `build` path) lacks the `forbid` on a line of its own. A dependency may use `unsafe`
+    or the `build` path) lacks the `forbid` on a line of its own. What it cannot read fails too: a
+    member glob other than a directory or `<dir>/*`, a glob or path that names no tracked file, no
+    member under `crates/`, `lints`, `lib`, `bin` or `package` as a dotted key or inline table. A dependency may use `unsafe`
     behind its API. The lint does not see `unsafe` that another crate's macro expands into the code
     using it, so it checks neither a dependency's macros in Corten nor Corten's in an app. Several
     of Corten's do write it: `#[derive(Id)]`, `#[event]`, `script!` and a `#[component]` with its
