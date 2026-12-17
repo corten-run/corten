@@ -78,6 +78,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
+| `post-fields` | `api` | `post` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: a `String` write whose request no planned write admits, so it counts the stages' body read whatever plan `post` takes | `23` |
+| `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on its last field, after reading the others | `23` |
+| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, answered by the stages below the compression threshold | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
@@ -127,6 +130,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
 | `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-value` | `json-value` API | `POST /value/count` with `Content-Type: application/json` and a fixed length: a 7,295-byte document, an array of 17 records eight levels deep, read whole as `Json<serde_json::Value>` by a handler that reads nothing else: the write plan, behind the host and same-origin checks | `application/json`, exactly `17` |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
@@ -281,6 +285,20 @@ counted. Release comparisons make no such choice: no release has Corten's own co
 `X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
 admits the credentials and declines `X-Api-Key`, a name outside its list, without reading a
 field, and the ordinary stages take that read.
+
+The `json-value` API has its own route tree too. Its handler reads the body whole as a
+`serde_json::Value`, as an app does that takes JSON of no fixed shape, and answers only how many
+records the document holds, so the count is the read and not a large answer. The request's
+fields (`Host`, `Content-Type`, `Content-Length`) are ones the write plan admits
+(`PlannedWrite::accepts_fields`), so on Corten's connection it takes the write plan, as the
+`json-write` rows do. The document is an array of 17 objects with nested objects and arrays,
+integers, fractions, strings with escapes (a quote, a backslash, a tab and a control character
+written `\u0007`) and text beyond ASCII, booleans and null, 7,295 bytes of UTF-8 and eight levels
+deep. With its head it fits one 8,192-byte read of a kept connection, so every request's body is
+settled the same way. A larger body is taken in more than one read, which can settle alternate
+requests differently and make the figure a mean of two patterns that hides a change to one. It is fixed, so every request reads the same bytes. The case adds one capture, three
+depth-one instruction windows and one allocation window per build to the hosted job, with no added
+idle or depth-16 runs.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.

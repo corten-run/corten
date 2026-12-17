@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|prose|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -343,6 +343,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("answers") => App::new(answers::router()),
         Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
+        Some("json-value") => App::new(Routes::new()).dev(false).api(json_values::api),
         Some("response-fields") => App::new(response_fields::router()),
         Some("static") => App::new(Routes::new()).assets(Static),
         Some("screen") => App::new(screens::router()),
@@ -483,6 +484,20 @@ async fn json_read(Params(at): Params<json_reads::Read>) -> Json<u32> {
 /// The id plus the number in the JSON body.
 async fn json_write(Params(at): Params<json_reads::Sum>, Json(n): Json<u32>) -> Json<u32> {
     Json(at.id + n)
+}
+
+#[corten::routes(api = Root)]
+mod json_values {
+    #[route("/value")]
+    pub struct Root;
+
+    #[route("/value/count", post = crate::json_value)]
+    pub struct Count;
+}
+
+/// How many entries the top level of a JSON body read whole as a `Value` holds.
+async fn json_value(Json(document): Json<serde_json::Value>) -> Json<usize> {
+    Json(document.as_array().map_or(0, Vec::len))
 }
 
 #[corten::routes]
