@@ -399,7 +399,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         SURFACE,
         "A component is a Rust function, and one with no script sends no JavaScript. Behavior is a function in a file beside its component, called from the markup by name and served as written, less its comments.",
         SCRIPTS_GUIDE,
-        "a component's script",
+        "A component with behavior has a script next to it.",
     ),
     (
         SURFACE,
