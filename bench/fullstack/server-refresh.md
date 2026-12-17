@@ -21,8 +21,10 @@ client `sticky` join parameter survives `push_navigate/2`) and
 with no new dependency or build step. It also carries bug fixes the advisories
 do not explain (HTML formatter, tag parser, component cleanup, client DOM
 patching), so under the [security fix rule](../../CONTRIBUTING.md#security-fixes)
-it waited the ordinary three days, which ended at 18:38 UTC on December 17.
-[1.2.18](https://hex.pm/packages/phoenix_live_view/1.2.18) was not yet past the wait.
+it takes the ordinary [waiting period](../../CONTRIBUTING.md#waiting-period):
+published at 18:38 UTC on December 14, it is past the wait from 18:38 UTC on
+December 17. [1.2.18](https://hex.pm/packages/phoenix_live_view/1.2.18), published
+at 15:26 UTC on December 15, is not.
 Neither app defines an `on_mount` hook, calls `push_navigate` or allows
 uploads, so by code reading neither reaches the fixed paths. Earlier results keep
 their measured inputs; this is not a speed comparison.
