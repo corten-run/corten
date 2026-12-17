@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Test-only overrides are SITE_DRIFT_JSON_FILE, SITE_DRIFT_LATEST_TAG,
-# SITE_DRIFT_MAIN_REF, and SITE_DRIFT_SKIP_GH_HISTORY=1. SITE_DRIFT_NO_DISPATCH=1
+# SITE_DRIFT_MAIN_REF, SITE_DRIFT_PRINT_PATHS=1, SITE_DRIFT_WORKFLOW_FILE, and
+# SITE_DRIFT_SKIP_GH_HISTORY=1. SITE_DRIFT_NO_DISPATCH=1
 # is also useful for a local dry run: it reports drift without starting Site.
 
 repo=${GITHUB_REPOSITORY:-corten-run/corten}
@@ -11,6 +12,7 @@ json_file=${SITE_DRIFT_JSON_FILE:-}
 main_ref=${SITE_DRIFT_MAIN_REF:-origin/main}
 pathspec_file=
 json_temp_file=
+pathspecs=()
 
 cleanup() {
   [[ -z $json_temp_file ]] || rm -f -- "$json_temp_file"
@@ -27,6 +29,130 @@ fail() {
   echo "::error::$*"
   exit 1
 }
+
+parse_pathspecs() {
+  pathspec_file=$(mktemp)
+  if ! awk '
+    function error(message) {
+      print "::error::site.yml push paths: " message > "/dev/stderr"
+      invalid = 1
+    }
+    function unquote(value) {
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) {
+        return substr(value, 2, length(value) - 2)
+      }
+      return value
+    }
+    function prefix(value) {
+      sub(/\*+$/, "", value)
+      return value
+    }
+    function strip_comment(value, i, c, quote, escaped) {
+      for (i = 1; i <= length(value); i++) {
+        c = substr(value, i, 1)
+        if (escaped) {
+          escaped = 0
+          continue
+        }
+        if (quote == "\"" && c == "\\") {
+          escaped = 1
+          continue
+        }
+        if (quote == "") {
+          if (c == "\"" || c == "\047") {
+            quote = c
+          } else if (c == "#" && i > 1 && substr(value, i - 1, 1) ~ /[[:space:]]/) {
+            return substr(value, 1, i - 1)
+          }
+        } else if (c == quote) {
+          quote = ""
+        }
+      }
+      return value
+    }
+    /^  push:[[:space:]]*$/ {
+      if (in_push) error("found a second push block")
+      in_push = 1
+      saw_push = 1
+      next
+    }
+    in_push && in_paths && $0 ~ /^[[:space:]]*#/ { next }
+    in_push && /^  [^[:space:]]/ {
+      in_push = 0
+      in_paths = 0
+      next
+    }
+    in_push && /^    paths-ignore([[:space:]]*:|[[:space:]])/ {
+      error("paths-ignore is not supported; use a block paths list")
+      saw_paths_ignore = 1
+      next
+    }
+    in_push && /^    paths:/ {
+      if (saw_paths) error("found more than one paths block")
+      saw_paths = 1
+      if ($0 !~ /^    paths:[[:space:]]*$/) {
+        error("paths must use a block sequence, not flow syntax")
+        in_paths = 0
+      } else {
+        in_paths = 1
+      }
+      next
+    }
+    in_push && in_paths && /^    [^[:space:]]/ {
+      in_paths = 0
+      next
+    }
+    in_push && in_paths {
+      if ($0 ~ /^[[:space:]]*$/) next
+      if ($0 !~ /^      - /) {
+        error("paths must contain only list entries")
+        next
+      }
+      value = strip_comment(substr($0, 9))
+      sub(/[[:space:]]+$/, "", value)
+      value = unquote(value)
+      if (value == "") {
+        error("paths contains an empty pattern")
+        next
+      }
+      if (substr(value, 1, 1) == "!") {
+        saw_exclude = 1
+        exclude_count++
+        excludes[exclude_count] = substr(value, 2)
+        exclude_prefixes[exclude_count] = prefix(excludes[exclude_count])
+        printf ":(exclude,glob)%s\n", substr(value, 2)
+      } else {
+        for (i = 1; i <= exclude_count; i++) {
+          value_prefix = prefix(value)
+          if ((exclude_prefixes[i] != "" && index(value, exclude_prefixes[i]) == 1) ||
+              (value_prefix != "" && index(excludes[i], value_prefix) == 1)) {
+            error("an overlapping include follows an exclude; Git pathspecs cannot mirror GitHub ordered filters safely")
+          }
+        }
+        printf ":(glob)%s\n", value
+      }
+      path_count++
+      next
+    }
+    END {
+      if (!saw_push) error("no push block was found")
+      if (!saw_paths) error("no push paths block was found")
+      if (saw_paths_ignore) error("paths-ignore is not supported")
+      if (!path_count) error("the push paths block is empty")
+      if (invalid) exit 1
+    }
+  ' "${SITE_DRIFT_WORKFLOW_FILE:-.github/workflows/site.yml}" > "$pathspec_file"; then
+    fail "could not parse the push paths in site.yml."
+  fi
+  mapfile -t pathspecs < "$pathspec_file"
+  (( ${#pathspecs[@]} > 0 )) || fail "site.yml has no push path filter to derive site inputs from."
+}
+
+parse_pathspecs
+if [[ ${SITE_DRIFT_PRINT_PATHS:-} == 1 ]]; then
+  printf '%s\n' "${pathspecs[@]}"
+  exit 0
+fi
 
 if [[ -z ${SITE_HOST:-} ]]; then
   notice "SITE_HOST is unset; Site deploys are off, so live-site drift is skipped."
@@ -74,100 +200,13 @@ if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; th
   )
 fi
 
-pathspec_file=$(mktemp)
-if ! awk '
-  function error(message) {
-    print "::error::site.yml push paths: " message > "/dev/stderr"
-    invalid = 1
-  }
-  function unquote(value) {
-    if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) {
-      return substr(value, 2, length(value) - 2)
-    }
-    return value
-  }
-  function prefix(value) {
-    sub(/\*+$/, "", value)
-    return value
-  }
-  /^  push:[[:space:]]*$/ {
-    if (in_push) error("found a second push block")
-    in_push = 1
-    saw_push = 1
-    next
-  }
-  in_push && /^  [^[:space:]]/ {
-    in_push = 0
-    in_paths = 0
-    next
-  }
-  in_push && /^    paths-ignore([[:space:]]*:|[[:space:]])/ {
-    error("paths-ignore is not supported; use a block paths list")
-    saw_paths_ignore = 1
-    next
-  }
-  in_push && /^    paths:/ {
-    if (saw_paths) error("found more than one paths block")
-    saw_paths = 1
-    if ($0 !~ /^    paths:[[:space:]]*$/) {
-      error("paths must use a block sequence, not flow syntax")
-      in_paths = 0
-    } else {
-      in_paths = 1
-    }
-    next
-  }
-  in_push && in_paths && /^    [^[:space:]]/ {
-    in_paths = 0
-    next
-  }
-  in_push && in_paths {
-    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^      #/) next
-    if ($0 !~ /^      - /) {
-      error("paths must contain only list entries")
-      next
-    }
-    value = unquote(substr($0, 9))
-    if (value == "") {
-      error("paths contains an empty pattern")
-      next
-    }
-    if (substr(value, 1, 1) == "!") {
-      saw_exclude = 1
-      exclude_count++
-      excludes[exclude_count] = substr(value, 2)
-      exclude_prefixes[exclude_count] = prefix(excludes[exclude_count])
-      printf ":(exclude,glob)%s\n", substr(value, 2)
-    } else {
-      for (i = 1; i <= exclude_count; i++) {
-        if (index(value, exclude_prefixes[i]) == 1 || index(excludes[i], prefix(value)) == 1) {
-          error("an overlapping include follows an exclude; GitHub can re-include in order, but Git pathspecs cannot mirror that safely")
-        }
-      }
-      printf ":(glob)%s\n", value
-    }
-    path_count++
-    next
-  }
-  END {
-    if (!saw_push) error("no push block was found")
-    if (!saw_paths) error("no push paths block was found")
-    if (saw_paths_ignore) error("paths-ignore is not supported")
-    if (!path_count) error("the push paths block is empty")
-    if (invalid) exit 1
-  }
-' .github/workflows/site.yml > "$pathspec_file"; then
-  fail "could not parse the push paths in site.yml."
-fi
-mapfile -t pathspecs < "$pathspec_file"
-(( ${#pathspecs[@]} > 0 )) || fail "site.yml has no push path filter to derive site inputs from."
-
 git rev-parse --verify "${main_ref}^{commit}" >/dev/null 2>&1 \
   || fail "the main comparison ref is not a commit: $main_ref"
 
 # GitHub's ordered paths filter can re-include a path after an exclude; Git pathspecs do not have
-# the same ordered-filter semantics. The current later includes are disjoint, but a later include
-# that overlaps an earlier exclude is rejected instead of silently comparing different inputs.
+# the same ordered-filter semantics. The check below catches only literal-prefix overlaps; the
+# current site.yml has later unrelated includes after its excludes, so rejecting every later
+# include would reject the workflow itself.
 # First parent: a merged pull request is deployed as its merge commit (the push Site ran for),
 # not as the branch commit that changed the files.
 expected_commit=$(git log -1 --first-parent --format=%H "$main_ref" -- "${pathspecs[@]}")
@@ -225,24 +264,25 @@ compare_versions() {
   fi
 }
 
-behind=0
+heat_behind=0
 if ! git merge-base --is-ancestor "$expected_commit" "$served_commit"; then
   echo "site heat is behind: served $served_heat, expected $expected_heat ($expected_commit)"
-  behind=1
+  heat_behind=1
 else
   echo "site heat is current or newer: served $served_heat, expected $expected_heat ($expected_commit)"
 fi
 release_comparison=$(compare_versions "$served_release" "$expected_release")
+release_behind=0
 if [[ $release_comparison == -1 ]]; then
   echo "site release is behind: served $served_release, expected $expected_release ($latest_tag)"
-  behind=1
+  release_behind=1
 else
   echo "site release is current or newer: served $served_release, expected $expected_release ($latest_tag)"
 fi
 if git merge-base --is-ancestor "$release_commit" "$main_ref"; then
   if ! git merge-base --is-ancestor "$release_commit" "$served_commit"; then
     echo "site heat predates the latest main release: served $served_heat, release commit $release_commit"
-    behind=1
+    heat_behind=1
   else
     echo "site heat includes the latest main release commit: $release_commit"
   fi
@@ -250,7 +290,20 @@ else
   echo "latest release tag $latest_tag is not on main; release version comparison is authoritative"
 fi
 
-if (( behind )); then
+if (( release_behind && !heat_behind )); then
+  main_has_release=0
+  if git cat-file -e "$main_ref:CHANGELOG.md" 2>/dev/null \
+    && git show "$main_ref:CHANGELOG.md" | awk -v release="$expected_release" \
+      'index($0, "## " release " (") == 1 { found = 1 } END { exit !found }'; then
+    main_has_release=1
+  fi
+  if (( !main_has_release )); then
+    fail "site release is behind, but main's CHANGELOG.md has no section for the latest release $latest_tag; the site heat is current, so no Site dispatch was made"
+  fi
+  fail "site release is behind while the site heat is current or newer; a redeploy cannot fix release-only drift, so no Site dispatch was made"
+fi
+
+if (( heat_behind )); then
   if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
     # A dispatch that succeeded from a commit holding everything expected, while the site is still
     # behind, would only be repeated: stop there. An older dispatch (one before the expected

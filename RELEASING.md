@@ -213,6 +213,12 @@ branch for one patch, not a maintained release branch.
    under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
+6. Run the [Site drift workflow](.github/workflows/site-drift.yml) (or run its
+   `scripts/site-drift.sh` comparison by hand) and confirm the live site names the patch version.
+   Its served heat must be the candidate commit or a later commit on `main`; the patch tag itself
+   does not need to be an ancestor of `main`. Record the candidate SHA, run, version and live-site
+   result in the release-preparation pull request. Treat a missing or failing output as incomplete
+   and use the recovery below.
 
 ### Patch candidate checks
 
@@ -316,13 +322,13 @@ substitute for checking the public outputs.
    Dockerfile's install line runs as written, since it names the release just published: the
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
-4. Run the [Site drift workflow](.github/workflows/site-drift.yml) (or run its
-   `scripts/site-drift.sh` comparison by hand) and confirm the live site names the new version.
-   For a release cut from `main`, also confirm that its served heat is the candidate commit or a
-   later commit on `main`; a patch release cut from `patch/X.Y.Z` is checked by its version and
-   does not need its tag commit to be an ancestor of `main`. Record the candidate SHA, run, version
-   and live-site result in the release-preparation pull request. Treat a missing or failing output
-   as incomplete and use the recovery below.
+4. For a release prepared from `main`, run the [Site drift workflow](.github/workflows/site-drift.yml)
+   (or run its `scripts/site-drift.sh` comparison by hand) and confirm the live site names the new
+   version. Also confirm that its served heat is the candidate commit or a later commit on `main`.
+   Record the candidate SHA, run, version and live-site result in the release-preparation pull
+   request. Treat a missing or failing output as incomplete and use the recovery below. A patch
+   release is checked after its versioned section is added to `main`, in step 6 of
+   [Patch from a release tag](#patch-from-a-release-tag) above.
 
 ## Recover a failed release
 

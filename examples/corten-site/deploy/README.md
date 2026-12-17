@@ -332,11 +332,10 @@ then does not know it: that one replacement moves the address first.
 6. Run the Site workflow (`gh workflow run site.yml`). It starts the service for the first time.
    The Site drift workflow checks the live JSON after Site, Site machine and Release runs, and
    every three hours. It also checks the newest main commit that touches the Site workflow's
-   own path filter and the newest GitHub release. When either is behind, it dispatches Site at
-   most once per three hours, never dispatches from the completed Site workflow-dispatch run that
-   triggered the check, and does not dispatch when the most recent Site workflow-dispatch run
-   succeeded from a commit that already held what is expected but the site is still behind; those checks fail without a second dispatch so the
-   condition remains visible.
+   own path filter and the newest GitHub release. When the site's heat is behind, it dispatches
+   Site at most once per three hours. If only the release is behind, it fails without dispatching
+   because a redeploy cannot add a missing latest-release section to main's `CHANGELOG.md`; those
+   checks leave the condition visible.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
 skips any ref but `main`.
