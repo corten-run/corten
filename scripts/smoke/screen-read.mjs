@@ -1,22 +1,28 @@
-import { base, engine, skip, check } from "./helpers.mjs";
+import { readHttp } from "./http.mjs";
+import { driverStep, withPage, base, engine, skip, check } from "./helpers.mjs";
 
 export async function screenRead(browser) {
   // A script reads a screen's data with read() (corten/read), typed by its route's data = Reading:
   // the route's JSON, asked for with Accept: application/json through the browser's HTTP cache, so
   // a second read asks with the tag it kept and is answered 304, with no body. An answer that is
   // not a success rejects with a ReadError of its status, and an abort with the signal's reason.
-  {
-    const reader = await browser.newPage();
+  await withPage(browser, "screen read", async (reader) => {
     /** Each read's Accept, If-None-Match and status, in order, and the tags it was answered with. @type {string[]} */
     const reads = [];
     /** @type {string[]} */
     const tags = [];
-    reader.on("response", async (response) => {
+    const observed = [];
+    reader.on("response", (response) => {
       const request = response.request();
       if (new URL(request.url()).pathname !== "/smoke/reading" || request.resourceType() === "document") return;
-      const headers = await request.allHeaders();
-      reads.push(`${headers.accept} ${headers["if-none-match"] ?? "-"} ${response.status()}`);
-      tags.push((await response.allHeaders()).etag ?? "-");
+      const observation = driverStep("screen read: request and response headers", Promise.all([request.allHeaders(), response.allHeaders()]))
+        .then(([headers, answer]) => {
+          reads.push(`${headers.accept} ${headers["if-none-match"] ?? "-"} ${response.status()}`);
+          tags.push(answer.etag ?? "-");
+        });
+      // Observe failures immediately, then require all headers before checking the reads.
+      void observation.catch(() => {});
+      observed.push(observation);
     });
     await reader.goto(`${base}/smoke/reading`);
     const readOnce = async () => {
@@ -24,15 +30,16 @@ export async function screenRead(browser) {
         const out = document.getElementById("reader");
         if (out) out.textContent = "";
       });
-      await reader.getByRole("button", { name: "Read" }).click();
+      await driverStep("screenRead: readOnce: click", reader.getByRole("button", { name: "Read" }).click(), 30_000);
       return reader
         .waitForFunction(() => document.getElementById("reader")?.textContent || null, undefined, { timeout: 5000 })
-        .then((shown) => shown.jsonValue(), () => null);
+        .then((shown) => driverStep("screenRead: readOnce: jsonValue", shown.jsonValue()), () => null);
     };
     const first = await readOnce();
     const second = await readOnce();
     await reader.waitForTimeout(200);
-    const served = await (await reader.request.get(`${base}/smoke/reading`)).text();
+    await Promise.all(observed);
+    const served = await driverStep("screenRead: served: text", (await driverStep("screenRead: served: get", reader.request.get(`${base}/smoke/reading`), 30_000)).text());
     check(
       "a script's read() gets its screen's typed data from the route's JSON",
       first === "Reading 40" && second === "Reading 40" && reads.length > 0 && reads.every((r) => r.startsWith("application/json ")) && served.includes(`data-on='click:reader.show(@out,"/smoke/reading",$s)'`),
@@ -45,8 +52,10 @@ export async function screenRead(browser) {
     // for the runtime's navigation fetch, examples/card-market/smoke.mjs) and gets the whole answer.
     const revalidateName = "a second read() asks with the tag the browser kept, and an unchanged answer is a 304";
     const [, named = "", status = ""] = (reads[1] ?? "").split(" ");
-    const revalidated = await fetch(`${base}/smoke/reading`, { headers: { accept: "application/json", "if-none-match": tags[0] ?? "" } });
-    const revalidatedBody = await revalidated.text();
+    const { status: revalidatedStatus, body: revalidatedBody } = await readHttp("screen read: revalidate", async (signal) => {
+      const response = await fetch(`${base}/smoke/reading`, { signal, headers: { accept: "application/json", "if-none-match": tags[0] ?? "" } });
+      return { status: response.status, body: await response.text() };
+    });
     if (engine === "webkit") skip(revalidateName, "Playwright's WebKit does not revalidate a fetch it kept: it asks again without If-None-Match");
     else
       check(
@@ -54,9 +63,9 @@ export async function screenRead(browser) {
         reads.length === 2 &&
           /^W\/"[0-9a-f]{16}"$/.test(tags[0] ?? "") &&
           (engine === "chromium" ? named === tags[0] : status === "304") &&
-          revalidated.status === 304 &&
+          revalidatedStatus === 304 &&
           revalidatedBody === "",
-        `${JSON.stringify(reads)} ${JSON.stringify(tags)} ${revalidated.status} ${revalidatedBody.length}`,
+        `${JSON.stringify(reads)} ${JSON.stringify(tags)} ${revalidatedStatus} ${revalidatedBody.length}`,
       );
     const outcomes = await reader.evaluate(async () => {
       const { read, ReadError } = await import(new URL("corten-read.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
@@ -110,6 +119,5 @@ export async function screenRead(browser) {
         outcomes.notJson === "ReadError 0 SyntaxError",
       JSON.stringify(outcomes),
     );
-    await reader.close();
-  }
+  });
 }

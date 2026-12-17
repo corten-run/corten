@@ -1,4 +1,5 @@
-import { base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
+import { readHttp } from "./http.mjs";
+import { driverStep, base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
 
 export async function componentLifecycle(page, live, prices, feedSources, signsIn) {
   // Text a script computes, from the catalog: on:connect={js::watch(.., updates, t.js().prices_updates())},
@@ -11,7 +12,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   );
 
   // A handler with per-component state (keep()): on:click={js::pause(target, price, change)}.
-  check("the script reveals its controls", await page.isVisible(`${live} button`));
+  check("the script reveals its controls", await driverStep("componentLifecycle: page: isVisible", page.isVisible(`${live} button`)));
   await page.click(`${live} button`);
   const paused = await prices();
   await page.waitForTimeout(2500);
@@ -91,7 +92,8 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // The feed has the whole market; the page, the stocks on the list.
   const latest = async () => {
     const ids = await page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.getAttribute("data-key")));
-    const snap = await (await fetch(`${base}/feed/stocks`, { headers: { accept: "application/json" } })).json();
+    const snap = await readHttp("component lifecycle: read stock snapshot", async (signal) =>
+      (await fetch(`${base}/feed/stocks`, { signal, headers: { accept: "application/json" } })).json());
     /** @param {number} bp */
     const trend = (bp) => (bp > 0 ? "up" : bp < 0 ? "down" : "flat");
     return JSON.stringify(
@@ -110,9 +112,9 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // on:document:keydown={js::pauseKey(..)}: a component's handler for a key pressed anywhere on
   // the page, while the component is on it. "p" pauses whatever has focus, and again resumes.
   await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const pressedByKey = await page.getAttribute(`${live} button`, "aria-pressed");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   check(
     "a key pressed anywhere on the page runs a component's handler for it, once",
     pressedByKey === "true" && (await page.getAttribute(`${live} button`, "aria-pressed")) === "false",
@@ -150,20 +152,20 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     document.body.append(host);
   });
   await page.focus("#shortcut-box");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const fromBox = await pressed();
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   check("a shortcut's key pressed on a checkbox is the page's", fromBox === "true" && (await pressed()) === "false", String(fromBox));
   await page.focus("#shortcut-text");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const typed = await page.inputValue("#shortcut-text");
   await page.evaluate(() => /** @type {HTMLDialogElement} */ (document.getElementById("shortcut-dialog")).showModal());
   await page.focus("#shortcut-in");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const inDialog = await pressed();
   // A patch removes the focused button: focus falls to <body>, and the modal still holds the page.
   await page.evaluate(() => document.getElementById("shortcut-in")?.remove());
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const behindModal = await pressed();
   await page.evaluate(() => /** @type {HTMLDialogElement} */ (document.getElementById("shortcut-dialog")).close());
   // Fullscreen is :modal too, and is not a dialog: the page's shortcuts still work in it.
@@ -179,9 +181,9 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   if (await page.evaluate(() => document.fullscreenElement === null)) skip("a shortcut works in fullscreen", "the browser did not go fullscreen");
   else {
     await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-    await page.keyboard.press("p");
+    await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
     const full = await pressed();
-    await page.keyboard.press("p");
+    await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
     await page.evaluate(() => document.exitFullscreen());
     check("a shortcut works in fullscreen", full === "true" && (await pressed()) === "false", String(full));
   }
@@ -358,7 +360,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Halcyon Health"));
   check("form patch replaces the message by id", true);
   check("watching a stock adds its row, and the form no longer offers it", (await page.$('[data-ref="price"][data-key="HLTH"]')) !== null && (await page.$('select[name=id] option[value="HLTH"]')) === null);
-  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 });
   const sources = await feedSources();
   check(
     "the list a patch put in subscribes again, and the one it replaced closes its stream",

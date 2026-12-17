@@ -1,10 +1,10 @@
-import { base, check, withPage } from "./helpers.mjs";
+import { driverStep, base, check, reportChecksAfter, withPage } from "./helpers.mjs";
 
 export async function handlerEncoding(page) {
   // `data-on` is single-quoted, so the JSON of a handler's arguments (here the feed's address and
   // the formats) goes in with its quotes as they are, and the watch above read them as written.
   {
-    const served = await (await page.request.get(base)).text();
+    const served = await driverStep("handlerEncoding: served: text", (await driverStep("handlerEncoding: served: get", page.request.get(base), 30_000)).text());
     const watched = /data-on='connect:live_prices\.watch\(([^']*)\)'/.exec(served)?.[1] ?? "";
     check(
       "data-on is single-quoted, its JSON's quotes as they are",
@@ -15,53 +15,50 @@ export async function handlerEncoding(page) {
 }
 
 export async function opaqueHandlerScope(browser) {
-  const page = await browser.newPage();
-  try {
+  await reportChecksAfter((check) => withPage(browser, "shared handler scope", async (page) => {
     const parents = page.locator('[data-scope="shared-refs-page"]');
     const parent = parents.nth(1);
     const child = parent.locator('[data-scope="part-boundary"]');
     for (const kind of ["inline", "macro", "function", "closure", "opaque"]) {
       await page.goto(`${base}/smoke/shared-refs`);
       const button = child.getByRole("button", { name: `Check ${kind} handler scope` });
-      const binding = await button.getAttribute("data-on");
+      const binding = await driverStep("opaqueHandlerScope: binding: getAttribute", button.getAttribute("data-on"), 30_000);
       check(`${kind} markup encodes its parent scope`, binding === "click:shared_ref_scope.run($c/shared-refs-page)", binding ?? "");
-      await button.click();
-      await page.locator('[title="Shared handler ran"]').waitFor({ timeout: 5000 });
+      await driverStep("opaqueHandlerScope: button: click", button.click(), 30_000);
+      await driverStep("opaqueHandlerScope: page: waitFor", page.locator('[title="Shared handler ran"]').waitFor({ timeout: 5000 }), 30_000);
       check(`a shared handler in ${kind} markup acts on its parent, not the nested scope`,
-        (await parent.getAttribute("title")) === "Shared handler ran" &&
-        (await child.getAttribute("title")) === null && (await parents.nth(0).getAttribute("title")) === null);
+        (await driverStep("opaqueHandlerScope: parent: getAttribute", parent.getAttribute("title"), 30_000)) === "Shared handler ran" &&
+        (await driverStep("opaqueHandlerScope: child: getAttribute", child.getAttribute("title"), 30_000)) === null && (await driverStep("opaqueHandlerScope: parents: getAttribute", parents.nth(0).getAttribute("title"), 30_000)) === null);
     }
-    await page.keyboard.press("Escape");
+    await driverStep("opaqueHandlerScope: page: press", page.keyboard.press("Escape"), 30_000);
     check("a document key handler acts on its own root, not the surrounding component",
-      (await child.locator('[data-scope="document-key"][title="Shared handler ran"]').count()) === 1 &&
-      (await child.getAttribute("title")) === null);
+      (await driverStep("opaqueHandlerScope: child: count", child.locator('[data-scope="document-key"][title="Shared handler ran"]').count())) === 1 &&
+      (await driverStep("opaqueHandlerScope: child: getAttribute", child.getAttribute("title"), 30_000)) === null);
 
     const activate = async (stage, label) => {
       const part = child.getByText(label, { exact: true });
-      await parent.evaluate((el) => el.removeAttribute("title"));
-      await part.click();
-      await parent.and(page.locator('[title="Owner handler ran"]')).waitFor({ timeout: 5000 });
+      await driverStep("opaqueHandlerScope: activate: evaluate", parent.evaluate((el) => el.removeAttribute("title")), 30_000);
+      await driverStep("opaqueHandlerScope: activate: click", part.click(), 30_000);
+      await driverStep("opaqueHandlerScope: activate: waitFor", parent.and(page.locator('[title="Owner handler ran"]')).waitFor({ timeout: 5000 }), 30_000);
       check(`the part activates its owner after ${stage}`,
-        (await part.getAttribute("data-on")) === "click:shared_refs_page.mark($c/shared-refs-page)" &&
-        (await child.getAttribute("title")) === null && (await parents.first().getAttribute("title")) === null);
+        (await driverStep("opaqueHandlerScope: activate: getAttribute", part.getAttribute("data-on"), 30_000)) === "click:shared_refs_page.mark($c/shared-refs-page)" &&
+        (await driverStep("opaqueHandlerScope: activate: getAttribute", child.getAttribute("title"), 30_000)) === null && (await driverStep("opaqueHandlerScope: activate: getAttribute", parents.first().getAttribute("title"), 30_000)) === null);
     };
-    await child.getByRole("button", { name: "Check detached save" }).click();
-    await parent.and(page.locator('[title="Save handler ran"]')).waitFor({ timeout: 5000 });
+    await driverStep("opaqueHandlerScope: child: click", child.getByRole("button", { name: "Check detached save" }).click(), 30_000);
+    await driverStep("opaqueHandlerScope: parent: waitFor", parent.and(page.locator('[title="Save handler ran"]')).waitFor({ timeout: 5000 }), 30_000);
     check("a detached ref and scope both target the owner despite a child ref with the same name",
-      await child.getByRole("button", { name: "Owner save" }).isEnabled() &&
-      await child.getByRole("button", { name: "Child save" }).isDisabled());
+      await driverStep("opaqueHandlerScope: child: isEnabled", child.getByRole("button", { name: "Owner save" }).isEnabled(), 30_000) &&
+      await driverStep("opaqueHandlerScope: child: isDisabled", child.getByRole("button", { name: "Child save" }).isDisabled(), 30_000));
     await activate("initial load", "Original 2");
-    const shell = await page.locator("html").elementHandle();
+    const shell = await driverStep("opaqueHandlerScope: shell: elementHandle", page.locator("html").elementHandle(), 30_000);
     const retained = await page.evaluate(() => "navigation" in window);
-    await page.getByRole("link", { name: "Navigate with part" }).click();
-    await parents.first().getByText("Replacement 1", { exact: true }).waitFor();
-    if (retained) check("the part was navigated to in the same shell", await shell.evaluate((el) => el.isConnected));
+    await driverStep("opaqueHandlerScope: page: click", page.getByRole("link", { name: "Navigate with part" }).click(), 30_000);
+    await driverStep("opaqueHandlerScope: parents: waitFor", parents.first().getByText("Replacement 1", { exact: true }).waitFor(), 30_000);
+    if (retained) check("the part was navigated to in the same shell", await driverStep("opaqueHandlerScope: shell: evaluate", shell.evaluate((el) => el.isConnected), 30_000));
     await activate("navigation", "Original 2");
-    await parent.getByRole("button", { name: "Replace part" }).click();
+    await driverStep("opaqueHandlerScope: parent: click", parent.getByRole("button", { name: "Replace part" }).click(), 30_000);
     await activate("patch_or", "Replacement 2");
-  } finally {
-    await page.close();
-  }
+  }));
 }
 
 export async function handlerArguments(browser) {
@@ -69,12 +66,12 @@ export async function handlerArguments(browser) {
   // (`&#39;` in the single-quoted attribute), quotes, `&` and `<` in them, and so are the text and
   // the booleans elements give their refs (`ref={said.with(..)}`, `data-ref-value`, JSON read with
   // `JSON.parse`), in the page's order.
-  await withPage(browser, "Quoted arguments", async (quoted) => {
+  await reportChecksAfter((check) => withPage(browser, "Quoted arguments", async (quoted) => {
     await quoted.goto(`${base}/smoke/quoted`);
     const got = await quoted
       .waitForFunction(() => document.getElementById("quoted")?.textContent || null, undefined, { timeout: 5000 })
-      .then((shown) => shown.jsonValue(), () => null);
-    const served = await (await quoted.request.get(`${base}/smoke/quoted`)).text();
+      .then((shown) => driverStep("handlerArguments: got: jsonValue", shown.jsonValue()), () => null);
+    const served = await driverStep("handlerArguments: served: text", (await driverStep("handlerArguments: served: get", quoted.request.get(`${base}/smoke/quoted`), 30_000)).text());
     const text = `It's "<b>" & more`;
     const written = `It&#39;s \\"&lt;b&gt;\\" &amp; more`;
     check(
@@ -92,33 +89,32 @@ export async function handlerArguments(browser) {
         served.includes(`<li data-ref="held" data-ref-value='true'>`),
       `${got} ${/<li data-ref="said"[^>]*>/.exec(served)?.[0] ?? "no ref value"}`,
     );
-  });
+  }));
 
   // Two elements with one data-on text and a JSON array argument, [0]: the handler adds to the
   // array it gets. The first is pressed twice, then the second once; sharing the array would
   // show the first's two additions in the second.
-  await withPage(browser, "Pushed arguments", async (page) => {
+  await reportChecksAfter((check) => withPage(browser, "Pushed arguments", async (page) => {
     await page.goto(`${base}/smoke/pushed`);
     const first = page.locator('[data-push="first"]');
     const second = page.locator('[data-push="second"]');
-    const sameText = (await first.getAttribute("data-on")) === (await second.getAttribute("data-on"));
+    const sameText = (await driverStep("handlerArguments: sameText: getAttribute", first.getAttribute("data-on"), 30_000)) === (await driverStep("handlerArguments: sameText: getAttribute", second.getAttribute("data-on"), 30_000));
     for (const button of [first, first, second]) {
       // A click before the module is in runs nothing, so press until the text changes, once.
-      const before = await button.textContent();
-      for (let tries = 0; tries < 20 && (await button.textContent()) === before; tries += 1) {
-        await button.click();
-        await page.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await button.elementHandle(), before }, { timeout: 250 }).catch(() => {});
+      const before = await driverStep("handlerArguments: before: textContent", button.textContent(), 30_000);
+      for (let tries = 0; tries < 20 && (await driverStep("handlerArguments: button: textContent", button.textContent(), 30_000)) === before; tries += 1) {
+        await driverStep("handlerArguments: button: click", button.click(), 30_000);
+        await page.waitForFunction(({ el, before }) => el?.textContent !== before, { el: await driverStep("handlerArguments: button: elementHandle", button.elementHandle(), 30_000), before }, { timeout: 250 }).catch(() => {});
       }
     }
-    const pushed = `${await first.textContent()} ${await second.textContent()}`;
+    const pushed = `${await driverStep("handlerArguments: pushed: textContent", first.textContent(), 30_000)} ${await driverStep("handlerArguments: pushed: textContent", second.textContent(), 30_000)}`;
     check("two elements with the same data-on text and a JSON array argument each get their own array", sameText && pushed === "[0,1,2] [0,1]", `${pushed} (same text: ${sameText})`);
-  });
+  }));
 
-  {
-    const scoped = await browser.newPage();
+  await reportChecksAfter((check) => withPage(browser, "nested handler scope", async (scoped) => {
     await scoped.goto(`${base}/smoke/scope`);
     const probes = scoped.locator("[data-scope-probe]");
-    const names = await probes.evaluateAll((items) => items.map((p) => p.getAttribute("data-scope-probe")).join(","));
+    const names = await driverStep("handlerArguments: names: evaluateAll", probes.evaluateAll((items) => items.map((p) => p.getAttribute("data-scope-probe")).join(",")));
     check("the nested scope fixture has both inside and outside controls", names === "inside,section,outside,other", names);
     for (const [root, expected] of [
       ["hoisted", "inside,section"],
@@ -126,25 +122,23 @@ export async function handlerArguments(browser) {
       ["ancestor", "section"],
       ["filtered", "inside,section"],
     ]) {
-      const matched = await probes.evaluateAll(
+      const matched = await driverStep("handlerArguments: matched: evaluateAll", probes.evaluateAll(
         (probes, root) => probes.filter((p) => getComputedStyle(p).getPropertyValue(`--smoke-${root}-scope`) === "yes").map((p) => p.getAttribute("data-scope-probe")).join(","),
         root,
-      );
+      ));
       check(`the ${root} inner scope styles only its owned paragraphs`, matched === expected, matched);
     }
-    await scoped.close();
-  }
+  }));
   // A handler given a form's fields (`js::fill(f.weight, ..)`) gets their controls when it runs,
   // found by name in its own form: a select, an input, a textarea, a checkbox, a radio group's
   // inputs and a row's field (`parcels[1].weight`), which a component with no refs draws. A call
   // whose form has no such control, or one of another kind, runs nothing and says which.
-  {
-    const shipped = await browser.newPage();
+  await reportChecksAfter((check) => withPage(browser, "handler form controls", async (shipped) => {
     /** @type {string[]} */
     const shipErrors = [];
     shipped.on("pageerror", (e) => shipErrors.push(e.message));
     await shipped.goto(`${base}/smoke/fields`);
-    const served = await (await shipped.request.get(`${base}/smoke/fields`)).text();
+    const served = await driverStep("handlerArguments: served: text", (await driverStep("handlerArguments: served: get", shipped.request.get(`${base}/smoke/fields`), 30_000)).text());
     await shipped.selectOption('select[name="service"]', "air");
     const filled = await shipped
       .waitForFunction(() => document.querySelector("#ship-form output")?.textContent || null, undefined, { timeout: 5000 })
@@ -171,7 +165,7 @@ export async function handlerArguments(browser) {
     );
     for (const [name, field, has] of [["Weigh the note", "note", "its form has textarea"], ["Weigh elsewhere", "weight", "its form has none"]]) {
       const before = shipErrors.length;
-      await shipped.getByRole("button", { name }).click();
+      await driverStep("handlerArguments: shipped: click", shipped.getByRole("button", { name }).click(), 30_000);
       for (let waited = 0; shipErrors.length === before && waited < 5000; waited += 50) await shipped.waitForTimeout(50);
       // Long enough for a second report, which would be a fault.
       await shipped.waitForTimeout(100);
@@ -210,8 +204,8 @@ export async function handlerArguments(browser) {
     {
       await shipped.dispatchEvent("#ship-form", "dblclick");
       await shipped.click("#ship-form ul li");
-      await shipped.getByRole("button", { name: "Mark from outside" }).click();
-      await shipped.getByText("Mark from the label").click();
+      await driverStep("handlerArguments: shipped: click", shipped.getByRole("button", { name: "Mark from outside" }).click(), 30_000);
+      await driverStep("handlerArguments: shipped: click", shipped.getByText("Mark from the label").click(), 30_000);
       const marks = await shipped
         .waitForFunction(() => document.querySelectorAll("[data-form]").length === 4, undefined, { timeout: 5000 })
         .then(
@@ -261,9 +255,9 @@ export async function handlerArguments(browser) {
     // A group no control of the form has is empty; one whose name is the form's select runs
     // nothing and says why.
     {
-      await shipped.getByRole("button", { name: "Count extras" }).click();
+      await driverStep("handlerArguments: shipped: click", shipped.getByRole("button", { name: "Count extras" }).click(), 30_000);
       const before = shipErrors.length;
-      await shipped.getByRole("button", { name: "Count services" }).click();
+      await driverStep("handlerArguments: shipped: click", shipped.getByRole("button", { name: "Count services" }).click(), 30_000);
       for (let waited = 0; shipErrors.length === before && waited < 5000; waited += 50) await shipped.waitForTimeout(50);
       await shipped.waitForTimeout(100);
       const said = shipErrors.slice(before);
@@ -293,6 +287,5 @@ export async function handlerArguments(browser) {
       return `${fresh.value},${old.value}`;
     });
     check("a handler given a field gets the control its form has when it runs, not one a patch replaced, nor an element whose id is its name", replaced === "9,2", replaced);
-    await shipped.close();
-  }
+  }));
 }

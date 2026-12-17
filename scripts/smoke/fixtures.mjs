@@ -75,7 +75,7 @@ export async function openWatchlist(browser) {
       await init();
       const fixture = await prepareWatchlist(browser, await openPage(context, name), bug);
       ready = true;
-      return fixture;
+      return { ...fixture, close };
     } catch (error) {
       preservePendingRequests(context, name, error);
       throw error;
@@ -318,7 +318,7 @@ async function prepareWatchlist(browser, page, bug) {
   // Playwright's WebKit stores a Secure cookie from http://localhost but never sends it back.
   const signsIn = !webkit;
   const live = "[data-scope=live-prices]";
-  await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {}), 10_000);
+  await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }), 10_000);
   check("on:connect runs the script's watch(), which subscribes to the feed",
     (await driverStep("Watchlist startup: read feed status", page.getAttribute(live, "data-status"), 30_000)) === "live");
   seen("Shared refs probe: open the probe context");
