@@ -154,7 +154,12 @@ const HELD: [(&str, &str, &str, &str); 44] = [
     ),
     (CERT, "Two rounds from November 2026", README, "round r16 (2026-11-06 to 2026-11-07"),
     (CERT, "On a throttled phone, round r16's item page was interactive in ", DESIGN, "round r16's Chromium browser pass"),
-    (CERT, "frameworks: Remix 3 was behind", PERFORMANCE, "| | **Corten (views)** | Solid 1.9 | Svelte 5 | Vue 3.5 | React 19 | Remix 3 | Plain JS (floor) |"),
+    (
+        CERT,
+        "frameworks: Remix 3 was behind",
+        PERFORMANCE,
+        "| | **Corten (views)** | Solid 1.9 | Svelte 5 | Vue 3.5 | React 19 | Remix 3 | Plain JS (floor) |",
+    ),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
