@@ -39,13 +39,14 @@ nobody signs in to it. Anywhere else, the same scripts are run by hand.
 
 ### From `infra/`, on DigitalOcean
 
-`infra/` is OpenTofu configuration for what the site runs on: one droplet (the smallest,
-`s-1vcpu-512mb-10gb`, with Ubuntu 26.04), an address that stays when the droplet is replaced, a
-firewall, and the DNS zone with the name's record. The `Site machine` workflow checks it on a
-pull request and applies it on `main`, keeping its state in a Spaces bucket. A droplet made this
-way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cloud-init), and
-runs them itself: the first one once the site's name reaches it, and one that replaces another
-with that one's certificate and release, before the address moves to it.
+`infra/` is OpenTofu configuration for what the site runs on: one droplet
+(`s-1vcpu-1gb-intel`, 1 GB, the least `sfo3` offers, with Ubuntu 26.04), an address that stays
+when the droplet is replaced, a firewall, and the DNS zone with the name's record. The `Site
+machine` workflow checks it on a pull request and applies it on `main`, keeping its state in a
+Spaces bucket. A droplet made this way is handed `provision.sh`, `nginx.conf` and the service
+file as it starts (cloud-init), and runs them itself: the first one once the site's name reaches
+it, and one that replaces another with that one's certificate and release, before the address
+moves to it.
 
 The workflow pins one OpenTofu version for both checks and apply, and the SHA-256 of that version's
 Linux amd64 archive beside it (`TOFU_VERSION` and `TOFU_SHA256`). Both jobs download the archive and
@@ -279,10 +280,10 @@ then does not know it: that one replacement moves the address first.
 
 ### By hand, on any machine
 
-1. Create the machine. On DigitalOcean the smallest droplet is `s-1vcpu-512mb-10gb`:
+1. Create the machine. On DigitalOcean the least memory `sfo3` offers is 1 GB, `s-1vcpu-1gb-intel`:
 
    ```sh
-   doctl compute droplet create corten-site --image ubuntu-26-04-x64 --size s-1vcpu-512mb-10gb --region sfo3 --ssh-keys <your key id>
+   doctl compute droplet create corten-site --image ubuntu-26-04-x64 --size s-1vcpu-1gb-intel --region sfo3 --ssh-keys <your key id>
    ```
 
 2. Point the site's DNS name at its address, and wait until it resolves: the certificate is

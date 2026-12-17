@@ -60,12 +60,12 @@ variable "region" {
 }
 
 variable "size" {
-  description = "The droplet's size. The default is the smallest there is."
+  description = "The droplet's size. The default, 1 GB, is the least memory the default region offers: DigitalOcean's 512 MB size is not offered there."
   type        = string
-  default     = "s-1vcpu-512mb-10gb"
+  default     = "s-1vcpu-1gb-intel"
   validation {
     condition     = can(regex("^[a-z0-9-]+$", var.size))
-    error_message = "Give the size's slug, such as s-1vcpu-512mb-10gb."
+    error_message = "Give the size's slug, such as s-1vcpu-1gb-intel."
   }
 }
 
