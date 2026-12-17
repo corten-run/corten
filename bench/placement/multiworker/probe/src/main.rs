@@ -1,7 +1,10 @@
 // The example's short GET, and an API's planned JSON and text reads, on one app shared by the
-// per-core workers.
+// per-core workers. Adapted for the JSON size readings: `/api/rows` and `/api/value` answer a
+// derived type and a `serde_json::Value` of 50 rows (about 4 KB), and their `-mixed` forms one of
+// 10 to 100 rows, a different count each answer a worker serves.
 use corten::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::LazyLock;
 
 // One writer per cache-line-separated slot. No shared increment or lock on the
 // measured path. The driver reads both slots only before and after load.
@@ -43,6 +46,62 @@ mod api {
 
     #[route("/api/text", get = crate::text)]
     pub struct TextRead;
+
+    #[route("/api/rows", get = crate::rows)]
+    pub struct RowsRead;
+
+    #[route("/api/rows-mixed", get = crate::rows_mixed)]
+    pub struct RowsMixedRead;
+
+    #[route("/api/value", get = crate::value)]
+    pub struct ValueRead;
+
+    #[route("/api/value-mixed", get = crate::value_mixed)]
+    pub struct ValueMixedRead;
+}
+
+#[derive(ToJson)]
+struct Row {
+    id: usize,
+    name: &'static str,
+    price: usize,
+    tags: [&'static str; 2],
+}
+
+#[derive(ToJson)]
+struct Rows {
+    items: Vec<Row>,
+    count: usize,
+}
+
+fn make_rows(count: usize) -> Rows {
+    let items = (0..count).map(|id| Row { id, name: "A row of the JSON listing", price: 100 + id, tags: ["one", "two"] }).collect();
+    Rows { items, count }
+}
+
+/// The same rows as a `serde_json::Value`, made once for each count from 10 to 100.
+static VALUES: LazyLock<Vec<serde_json::Value>> = LazyLock::new(|| {
+    (10..=100)
+        .map(|count| {
+            let items: Vec<_> = (0..count)
+                .map(|id| serde_json::json!({ "id": id, "name": "A row of the JSON listing", "price": 100 + id, "tags": ["one", "two"] }))
+                .collect();
+            serde_json::json!({ "items": items, "count": count })
+        })
+        .collect()
+});
+
+thread_local! {
+    static TURN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 10 to 100, stepping by 37 rows a turn on this worker, so each answer differs from the last.
+fn mixed_count() -> usize {
+    TURN.with(|turn| {
+        let next = (turn.get() + 37) % 91;
+        turn.set(next);
+        10 + next
+    })
 }
 
 async fn unstaged() -> &'static str {
@@ -58,6 +117,26 @@ async fn json() -> Json<u32> {
 async fn text() -> String {
     served();
     "ok".to_owned()
+}
+
+async fn rows() -> Json<Rows> {
+    served();
+    Json(make_rows(50))
+}
+
+async fn rows_mixed() -> Json<Rows> {
+    served();
+    Json(make_rows(mixed_count()))
+}
+
+async fn value() -> Json<&'static serde_json::Value> {
+    served();
+    Json(&VALUES[50 - 10])
+}
+
+async fn value_mixed() -> Json<&'static serde_json::Value> {
+    served();
+    Json(&VALUES[mixed_count() - 10])
 }
 
 async fn workers() -> String {
