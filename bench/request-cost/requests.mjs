@@ -95,9 +95,9 @@ const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => 
   "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
   ...after(port), "", "20",
 ].join("\r\n"), "latin1");
-const post = (path, type, body, absolute = false) => (port) => {
+const post = (path, type, body, absolute = false, more = /** @type {string[]} */ ([])) => (port) => {
   const origin = `http://localhost:${port}`;
-  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
+  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...more, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
 };
 
 /**
@@ -358,6 +358,9 @@ const off = {
     configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS),
     request: post("/value/count", "application/json", VALUE_DOCUMENT),
   },
+  // `post` from a traced service client, with `FIELDS` after `Host`: a `String` write whose
+  // request no planned write admits, so it takes the stages whatever plan `post` takes.
+  "post-fields": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, FIELDS), body: "23" },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",
