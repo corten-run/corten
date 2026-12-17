@@ -7,8 +7,9 @@
 #   sh -s serve <release directory>
 #       point `current` at a release and restart the site, and each example this machine serves
 #       that the release has
-#   sh -s examples
-#       the names of the examples this machine serves, one a line
+#   sh -s ready
+#       whether each example this machine serves answers ready at its own name, asked through
+#       nginx from the machine itself; says which one does not
 #   sh -s prune
 #       remove all but the newest three releases, never the one served, and what a deploy that
 #       stopped at its upload left
@@ -69,9 +70,22 @@ serve)
         fi
     done
     ;;
-examples)
+ready)
+    # An example this machine serves has an environment file (provision.sh), which names it. It
+    # is asked here, at its name through nginx on this machine, so the answer comes with the
+    # certificate nginx serves for that name and from the example nginx sends it on to, and
+    # nothing outside the machine stands in the way: not DNS, and not the examples' counts of
+    # requests in flight, which nginx keeps no count of for a request from here (nginx.conf).
+    # Anyone could fill those from outside, and every deploy would then be put back. The first
+    # that does not answer 200 is named, and the rest are not asked.
     for name in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-        [ ! -e "/etc/corten-$name.env" ] || sed -n 's/^HOSTS=//p' "/etc/corten-$name.env"
+        [ -e "/etc/corten-$name.env" ] || continue
+        host=$(sed -n 's/^HOSTS=//p' "/etc/corten-$name.env")
+        [ -n "$host" ] || { echo "/etc/corten-$name.env names no host" >&2; exit 1; }
+        code=
+        code=$(curl -fsS --max-time 5 -o /dev/null -w '%{http_code}' --resolve "$host:443:127.0.0.1" \
+            "https://$host/health/ready" 2>/dev/null) || true
+        [ "$code" = 200 ] || { echo "$host is not ready (${code:-no answer})" >&2; exit 1; }
     done
     ;;
 prune)
@@ -88,7 +102,7 @@ prune)
     done
     ;;
 *)
-    echo "usage: install <release directory> <name:sha256> ... | serve <release directory> | examples | prune" >&2
+    echo "usage: install <release directory> <name:sha256> ... | serve <release directory> | ready | prune" >&2
     exit 2
     ;;
 esac

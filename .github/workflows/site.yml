@@ -143,9 +143,12 @@ jobs:
           json() { got=$(curl -fsS --max-time 5 -H 'accept: application/json' "$site/") && printf '%s' "$got" | grep -q "\"heat\":\"$1\""; }
           stream() { curl -sS -N --max-time 5 "$site/live/works" 2>/dev/null | grep -q '^event: patch'; }
           # Each example the machine serves (it has an environment file there) says it is ready, at
-          # its own name through nginx. Every one was restarted from this release by `serve`.
-          ready() { for name in $examples; do curl -fsS --max-time 5 -o /dev/null "https://$name/health/ready" || return 1; done; }
-          if machine serve "$release" && examples=$(machine examples); then
+          # its own name through nginx, asked on the machine itself (release.sh `ready`): from
+          # here, a missing DNS record, or anyone holding an example's requests in flight at
+          # nginx's limit, would put back every deploy. Every one was restarted from this release
+          # by `serve`.
+          ready() { machine ready 2>/dev/null; }
+          if machine serve "$release"; then
             for try in $(seq 1 20); do
               if page "$commit" && json "$commit" && stream && ready; then
                 echo "$site/ is serving $commit"
@@ -154,9 +157,10 @@ jobs:
               fi
               sleep 1
             done
-            echo "the site did not come up as $commit with each example it serves ready ($(printf '%s ' $examples))"
+            echo "the site did not come up as $commit with each example it serves ready"
+            machine ready || true
           else
-            echo "the machine did not take $release, or did not say which examples it serves"
+            echo "the machine did not take $release"
           fi
           if [ -z "$before" ]; then
             echo "there is no release before this one to put back"

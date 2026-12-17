@@ -60,9 +60,10 @@ nowhere.
 
 `provision.sh` writes an example's environment file, enables it and starts it only after nginx
 has been reloaded with its name under a certificate that holds it. A deploy asks each example
-that has that file whether it is ready (`/health/ready` at its own name) and puts the whole
-release back if one is not, so an example whose name the certificate does not hold yet, being
-asked for or refused, is not asked after and holds back no deploy. Until then its name is
+that has that file whether it is ready (`/health/ready` at its own name, asked on the machine
+through nginx, so with the certificate nginx serves for it) and puts the whole release back if
+one is not, so an example whose name the certificate does not hold yet, being asked for or
+refused, is not asked after and holds back no deploy. Until then its name is
 answered by the site's server and certificate. A machine handed a release from before the
 examples serves the site and leaves each example stopped until a deploy brings its binary.
 
@@ -443,7 +444,12 @@ features of Corten its tests ran with. It copies the seven binaries to a directo
 SHA-256 before it points `/opt/corten-site/current` at the release and restarts the site and each
 example it serves. Nothing the site or an example is served from has changed up to there. The
 workflow then asks for the page, which names its commit, for the same as JSON, for a reading from
-the live stream, and each example the machine serves whether it is ready. If the machine does not
+the live stream, and each example the machine serves whether it is ready. That last is asked on
+the machine itself, over the deploy's SSH connection (`release.sh ready`), of nginx at each
+example's name: the answer is still the example's, under the certificate that holds its name,
+but no DNS record and none of the examples' counts of requests in flight stand in the way, which
+anyone could fill and so have every deploy put back (nginx does not count a request from the
+machine itself there; it counts it as one reader's, as any other). If the machine does not
 take the release, or the site does not answer all three as this commit and every example as
 ready within 20 tries, the workflow points `current` back at the release before, restarts, says
 whether that one answers as its own commit, and fails. The newest three releases are kept, and the one served

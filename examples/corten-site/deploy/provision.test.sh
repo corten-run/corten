@@ -147,7 +147,7 @@ is "  leaves no environment file" fails test -e /etc/corten-card-market.env
 # The rest of the script, from the certificate to the end, with stand-ins for certbot and nginx
 # that say what they were asked in the same list as systemctl. An example given is set up only
 # after nginx is reloaded with its name under a certificate that holds it: until then a deploy,
-# which asks each example with an environment file whether it is ready (release.sh `examples`),
+# which asks each example with an environment file whether it is ready (release.sh `ready`),
 # would reach its name at the site's server and certificate, and be put back.
 sed -n '/^certificate=/,/^echo "Ready/p' "$here/provision.sh" > /tmp/end
 cat > /tmp/bin/certbot <<'EOF'

@@ -83,9 +83,10 @@ until apt-get update; do
     [ "$tries" -lt 20 ] || exit 1
     sleep 15
 done
-# sudo and sshd are on a cloud image already; the deploy's one sudo rule and the firewall's
-# OpenSSH profile need them wherever this runs.
-apt-get install -y --no-install-recommends nginx certbot openssl ufw sudo openssh-server
+# sudo, sshd and curl are on a cloud image already; the deploy's one sudo rule, the firewall's
+# OpenSSH profile and the deploy's check that each example is ready (release.sh `ready`, which
+# checks the certificate nginx serves) need them wherever this runs.
+apt-get install -y --no-install-recommends nginx certbot openssl ufw sudo openssh-server curl ca-certificates
 
 # Each deploy's release lands in a directory of its own under /opt/corten-site/releases, and
 # `current` points at the one served.
@@ -117,7 +118,7 @@ visudo -cf /etc/sudoers.d/corten-site
 # stopped and its environment file removed, so a run without its name takes it off the machine.
 # One that is given is set up at the end, once nginx sends its name on to it under a certificate
 # that holds the name: a deploy asks each example with an environment file whether it is ready,
-# at its own name (release.sh `examples`), and until then that name would be answered by the
+# at its own name (release.sh `ready`), and until then that name would be answered by the
 # site's server with a certificate that does not hold it.
 # Their static files and fixtures are in their binaries, so a release holds nothing else of
 # theirs.
