@@ -363,7 +363,7 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (STEEL, "HTTP caching", APP_GUIDE, "Caching"),
     (STEEL, "Content negotiation", DESIGN, "content negotiation"),
     (STEEL, "CSP and Trusted Types", APP_GUIDE, "Trusted Types"),
-    (STEEL, "Fetch Metadata", APP_GUIDE, "Fetch Metadata"),
+    (STEEL, "Fetch Metadata", DESIGN, "Fetch Metadata"),
     (APART, "Rust's type system", README, "Rust's type system"),
     (APART, "JSDoc types, checked by TypeScript", SCRIPTS_GUIDE, "JSDoc"),
     (SURFACE, "HTML links and forms", VIEWS_GUIDE, "links and forms work without JavaScript"),
