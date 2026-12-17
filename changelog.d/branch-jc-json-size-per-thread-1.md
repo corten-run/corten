@@ -1,0 +1,1 @@
+- `Json` answers and `json::to_vec` size their buffer from what the type wrote before on the same worker thread, kept up to its larger values, instead of one size every thread wrote after each answer.
