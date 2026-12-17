@@ -331,7 +331,7 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
         b"origin" | b"Origin" => {
-            *names |= OUT;
+            *names |= OUT | PlannedRead::SITED;
             header::ORIGIN
         }
         b"range" | b"Range" => {
@@ -362,7 +362,10 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
             *names |= OUT | WRITE_OUT;
             header::IF_NONE_MATCH
         }
-        b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
+        b"sec-fetch-site" | b"Sec-Fetch-Site" => {
+            *names |= PlannedRead::SITED;
+            const { HeaderName::from_static("sec-fetch-site") }
+        }
         b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
         b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
         b"sec-fetch-user" | b"Sec-Fetch-User" => const { HeaderName::from_static("sec-fetch-user") },
@@ -385,6 +388,9 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         _ => {
             let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
             *names |= PlannedRead::names(&taken) & (OUT | WRITE_OUT);
+            if taken == header::ORIGIN || taken == "sec-fetch-site" {
+                *names |= PlannedRead::SITED;
+            }
             return Ok(taken);
         }
     };

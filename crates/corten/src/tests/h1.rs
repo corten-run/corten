@@ -8635,9 +8635,10 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
         // What the connection notes for its service's call with the request.
         let names = made.names;
         assert_ne!(names & PlannedRead::READ, 0, "{head}");
-        // An `Accept-Encoding` value's mark beside them (`PlannedRead::CODED`).
+        // An `Accept-Encoding` value's mark beside them (`PlannedRead::CODED`), and the mark of
+        // an `Origin` or `Sec-Fetch-Site` line (`PlannedRead::SITED`).
         (
-            names & !PlannedRead::CODED,
+            names & !(PlannedRead::CODED | PlannedRead::SITED),
             made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)),
         )
     };
@@ -8684,6 +8685,28 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     for name in admitted {
         assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
     }
+}
+
+/// A head with an `Origin` or `Sec-Fetch-Site` line, in any spelling, is marked as one the write's
+/// same-origin check reads, and only such a head: a write without the mark is admitted unread
+/// (`PlannedWrite::admits`), so a line the mark missed would skip the check.
+#[test]
+fn a_head_marks_the_lines_the_same_origin_check_reads() {
+    use crate::app::PlannedRead;
+    let marked = |line: &str| {
+        let head = format!("POST / HTTP/1.1\r\nHost: localhost\r\n{line}\r\nContent-Length: 0\r\n\r\n");
+        built(&head).expect(&head).names & PlannedRead::SITED != 0
+    };
+    for name in ["Origin", "Sec-Fetch-Site"] {
+        for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
+            assert!(marked(&format!("{spelling}: http://localhost")), "{spelling}");
+        }
+    }
+    for line in ["Sec-Fetch-Mode: cors", "Origins: x", "Sec-Fetch-Sites: x", "Referer: http://localhost/", "X-Origin: x"] {
+        assert!(!marked(line), "{line}");
+    }
+    let head = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+    assert_eq!(built(head).expect(head).names & PlannedRead::SITED, 0);
 }
 
 /// What the connection notes of a write's names declines it exactly where the write plan's own
@@ -9220,6 +9243,34 @@ async fn a_planned_read_without_compression_reads_no_offer() {
         assert_eq!(statuses(&got), [200], "{path}");
         assert_eq!(PLANNED_WRITES.get() - planned, 1, "{path}: the read is planned");
         assert_eq!(OFFERS_READ.get() - offers, read, "{path}");
+    }
+    native.stop().await;
+}
+
+/// Nor does it read the offer of a request whose head the connection found no coding in, on a
+/// route with compression: with no `Accept-Encoding` line, or only `identity`, the planned answer
+/// is identity, as it is when the offer is read. A coding offered in any line is read.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn a_planned_read_reads_no_offer_the_head_has_no_coding_in() {
+    use crate::app::OFFERS_READ;
+    use crate::h1::head::PLANNED_WRITES;
+    let native = Served::start(App::new(Routes::new()).dev(false).api(long_uncoded_api::api), true).await;
+    let offers = [
+        "",
+        "Accept-Encoding: identity\r\n",
+        "Accept-Encoding: IDENTITY\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+    ];
+    for (offer, read) in offers.into_iter().zip([0, 0, 0, 1]) {
+        let req = format!("GET /long/coded HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n{offer}Connection: close\r\n\r\n");
+        let (before, planned) = (OFFERS_READ.get(), PLANNED_WRITES.get());
+        let got = native.closed(&req).await;
+        assert_eq!(statuses(&got), [200], "{offer:?}");
+        assert_eq!(PLANNED_WRITES.get() - planned, 1, "{offer:?}: the read is planned");
+        assert_eq!(OFFERS_READ.get() - before, read, "{offer:?}");
+        let head = got.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+        assert_eq!(head.contains("\r\ncontent-encoding: "), read == 1, "{offer:?}: {head}");
     }
     native.stop().await;
 }
