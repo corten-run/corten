@@ -28,11 +28,13 @@ jobs:
     env:
       SITE_HOST: ${{ vars.SITE_HOST }}
       SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           ref: main
+          persist-credentials: false
       - name: Compare the live site with main and the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/site-drift.sh

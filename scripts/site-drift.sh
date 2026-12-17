@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Test-only overrides are SITE_DRIFT_JSON_FILE, SITE_DRIFT_LATEST_TAG,
+# SITE_DRIFT_MAIN_REF, and SITE_DRIFT_SKIP_GH_HISTORY=1. SITE_DRIFT_NO_DISPATCH=1
+# is also useful for a local dry run: it reports drift without starting Site.
+
 repo=${GITHUB_REPOSITORY:-corten-run/corten}
 domain=${SITE_DOMAIN:-}
 json_file=${SITE_DRIFT_JSON_FILE:-}
+main_ref=${SITE_DRIFT_MAIN_REF:-origin/main}
+pathspec_file=
+json_temp_file=
+
+cleanup() {
+  [[ -z $json_temp_file ]] || rm -f -- "$json_temp_file"
+  [[ -z $pathspec_file ]] || rm -f -- "$pathspec_file"
+}
+
+trap cleanup EXIT
 
 notice() {
   echo "::notice::$*"
@@ -27,9 +41,11 @@ active_runs() {
     --jq 'any(.[]; .status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending")'
 }
 
-if [[ $(active_runs site.yml) == true || $(active_runs site-machine.yml) == true ]]; then
-  notice "A Site or Site machine run is queued or in progress; live-site drift is skipped."
-  exit 0
+if [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
+  if [[ $(active_runs site.yml) == true || $(active_runs site-machine.yml) == true ]]; then
+    notice "A Site or Site machine run is queued or in progress; live-site drift is skipped."
+    exit 0
+  fi
 fi
 
 redeploy_suppressed=0
@@ -42,7 +58,7 @@ if [[ ${GITHUB_EVENT_NAME:-} == workflow_run && -n ${GITHUB_EVENT_PATH:-} && -f 
   fi
 fi
 
-if (( ! redeploy_suppressed )); then
+if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
   now=$(date +%s)
   while IFS= read -r started_at; do
     [[ -n $started_at ]] || continue
@@ -58,78 +74,193 @@ if (( ! redeploy_suppressed )); then
   )
 fi
 
-# Keep this list in the workflow: GitHub's ordered paths filter and this comparison then have one
-# source, including its exclusions. Git's glob pathspecs have the same include/exclude shape.
-mapfile -d '' pathspecs < <(
-  awk '
-    /^    paths:/ { in_paths = 1; next }
-    in_paths && /^  [^ ]/ { exit }
-    in_paths && /^      - / {
-      sub(/^      - /, "")
-      sub(/^"/, "")
-      sub(/"$/, "")
-      sub(/^\047/, "")
-      sub(/\047$/, "")
-      if (substr($0, 1, 1) == "!") {
-        printf ":(exclude,glob)%s\0", substr($0, 2)
-      } else {
-        printf ":(glob)%s\0", $0
-      }
+pathspec_file=$(mktemp)
+if ! awk '
+  function error(message) {
+    print "::error::site.yml push paths: " message > "/dev/stderr"
+    invalid = 1
+  }
+  function unquote(value) {
+    if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) {
+      return substr(value, 2, length(value) - 2)
     }
-  ' .github/workflows/site.yml
-)
+    return value
+  }
+  function prefix(value) {
+    sub(/\*+$/, "", value)
+    return value
+  }
+  /^  push:[[:space:]]*$/ {
+    if (in_push) error("found a second push block")
+    in_push = 1
+    saw_push = 1
+    next
+  }
+  in_push && /^  [^[:space:]]/ {
+    in_push = 0
+    in_paths = 0
+    next
+  }
+  in_push && /^    paths-ignore([[:space:]]*:|[[:space:]])/ {
+    error("paths-ignore is not supported; use a block paths list")
+    saw_paths_ignore = 1
+    next
+  }
+  in_push && /^    paths:/ {
+    if (saw_paths) error("found more than one paths block")
+    saw_paths = 1
+    if ($0 !~ /^    paths:[[:space:]]*$/) {
+      error("paths must use a block sequence, not flow syntax")
+      in_paths = 0
+    } else {
+      in_paths = 1
+    }
+    next
+  }
+  in_push && in_paths && /^    [^[:space:]]/ {
+    in_paths = 0
+    next
+  }
+  in_push && in_paths {
+    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^      #/) next
+    if ($0 !~ /^      - /) {
+      error("paths must contain only list entries")
+      next
+    }
+    value = unquote(substr($0, 9))
+    if (value == "") {
+      error("paths contains an empty pattern")
+      next
+    }
+    if (substr(value, 1, 1) == "!") {
+      saw_exclude = 1
+      exclude_count++
+      excludes[exclude_count] = substr(value, 2)
+      exclude_prefixes[exclude_count] = prefix(excludes[exclude_count])
+      printf ":(exclude,glob)%s\n", substr(value, 2)
+    } else {
+      for (i = 1; i <= exclude_count; i++) {
+        if (index(value, exclude_prefixes[i]) == 1 || index(excludes[i], prefix(value)) == 1) {
+          error("an overlapping include follows an exclude; GitHub can re-include in order, but Git pathspecs cannot mirror that safely")
+        }
+      }
+      printf ":(glob)%s\n", value
+    }
+    path_count++
+    next
+  }
+  END {
+    if (!saw_push) error("no push block was found")
+    if (!saw_paths) error("no push paths block was found")
+    if (saw_paths_ignore) error("paths-ignore is not supported")
+    if (!path_count) error("the push paths block is empty")
+    if (invalid) exit 1
+  }
+' .github/workflows/site.yml > "$pathspec_file"; then
+  fail "could not parse the push paths in site.yml."
+fi
+mapfile -t pathspecs < "$pathspec_file"
 (( ${#pathspecs[@]} > 0 )) || fail "site.yml has no push path filter to derive site inputs from."
 
+git rev-parse --verify "${main_ref}^{commit}" >/dev/null 2>&1 \
+  || fail "the main comparison ref is not a commit: $main_ref"
+
+# GitHub's ordered paths filter can re-include a path after an exclude; Git pathspecs do not have
+# the same ordered-filter semantics. The current later includes are disjoint, but a later include
+# that overlaps an earlier exclude is rejected instead of silently comparing different inputs.
 # First parent: a merged pull request is deployed as its merge commit (the push Site ran for),
 # not as the branch commit that changed the files.
-expected_commit=$(git log -1 --first-parent --format=%H origin/main -- "${pathspecs[@]}")
+expected_commit=$(git log -1 --first-parent --format=%H "$main_ref" -- "${pathspecs[@]}")
 [[ $expected_commit =~ ^[0-9a-f]{40}$ ]] || fail "could not find the newest main commit touching site inputs."
 expected_heat=${expected_commit:0:7}
 
 if [[ -n $json_file ]]; then
   [[ -f $json_file ]] || fail "the supplied site JSON file does not exist: $json_file"
 else
-  json_file=$(mktemp)
-  trap 'rm -f "$json_file"' EXIT
+  json_temp_file=$(mktemp)
+  json_file=$json_temp_file
   curl --fail --silent --show-error --location --connect-timeout 5 --max-time 15 \
     --header 'Accept: application/json' "https://$domain/" > "$json_file"
 fi
 
-read -r served_heat served_release < <(jq -er '[.data.heat, .data.release] | @tsv' "$json_file")
+if ! served_values=$(jq -er '[.data.heat, .data.release] | @tsv' "$json_file"); then
+  fail "the live site returned JSON that could not be parsed: $json_file"
+fi
+IFS=$'\t' read -r served_heat served_release <<< "$served_values"
 served_heat=${served_heat//$'\r'/}
 served_release=${served_release//$'\r'/}
 [[ $served_heat =~ ^[0-9a-f]{7}$ ]] || fail "the live site returned an invalid heat: $served_heat"
 [[ $served_release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the live site returned an invalid release: $served_release"
 
-latest_tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+latest_tag=${SITE_DRIFT_LATEST_TAG:-}
+if [[ -z $latest_tag ]]; then
+  latest_tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+fi
 [[ $latest_tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the latest GitHub release has an invalid tag: $latest_tag"
 expected_release=${latest_tag#v}
 release_commit=$(git rev-parse --verify "$latest_tag^{commit}" 2>/dev/null) || fail "the latest release tag is not present in the checkout: $latest_tag"
-served_commit=$(git rev-parse --verify "$served_heat^{commit}" 2>/dev/null) || fail "the live site heat is not a commit in main's history: $served_heat"
+served_commit=$(git rev-parse --verify "$served_heat^{commit}" 2>/dev/null) || fail "the live site heat is not a commit in the checkout: $served_heat"
+git merge-base --is-ancestor "$served_commit" "$main_ref" \
+  || fail "the live site heat is not on the main branch history: $served_heat"
+
+compare_versions() {
+  local left=$1 right=$2
+  local left_major left_minor left_patch right_major right_minor right_patch
+  IFS=. read -r left_major left_minor left_patch <<< "$left"
+  IFS=. read -r right_major right_minor right_patch <<< "$right"
+  if (( 10#$left_major < 10#$right_major )); then
+    echo -1
+  elif (( 10#$left_major > 10#$right_major )); then
+    echo 1
+  elif (( 10#$left_minor < 10#$right_minor )); then
+    echo -1
+  elif (( 10#$left_minor > 10#$right_minor )); then
+    echo 1
+  elif (( 10#$left_patch < 10#$right_patch )); then
+    echo -1
+  elif (( 10#$left_patch > 10#$right_patch )); then
+    echo 1
+  else
+    echo 0
+  fi
+}
 
 behind=0
-if [[ $served_heat != "$expected_heat" ]]; then
+if ! git merge-base --is-ancestor "$expected_commit" "$served_commit"; then
   echo "site heat is behind: served $served_heat, expected $expected_heat ($expected_commit)"
   behind=1
 else
-  echo "site heat is current: served $served_heat, expected $expected_heat ($expected_commit)"
+  echo "site heat is current or newer: served $served_heat, expected $expected_heat ($expected_commit)"
 fi
-if [[ $served_release != "$expected_release" ]]; then
+release_comparison=$(compare_versions "$served_release" "$expected_release")
+if [[ $release_comparison == -1 ]]; then
   echo "site release is behind: served $served_release, expected $expected_release ($latest_tag)"
   behind=1
 else
-  echo "site release is current: served $served_release, expected $expected_release ($latest_tag)"
+  echo "site release is current or newer: served $served_release, expected $expected_release ($latest_tag)"
 fi
-if ! git merge-base --is-ancestor "$release_commit" "$served_commit"; then
-  echo "site heat predates the latest release: served $served_heat, release commit $release_commit"
-  behind=1
+if git merge-base --is-ancestor "$release_commit" "$main_ref"; then
+  if ! git merge-base --is-ancestor "$release_commit" "$served_commit"; then
+    echo "site heat predates the latest main release: served $served_heat, release commit $release_commit"
+    behind=1
+  else
+    echo "site heat includes the latest main release commit: $release_commit"
+  fi
 else
-  echo "site heat includes the latest release commit: $release_commit"
+  echo "latest release tag $latest_tag is not on main; release version comparison is authoritative"
 fi
 
 if (( behind )); then
+  if (( ! redeploy_suppressed )) && [[ ${SITE_DRIFT_SKIP_GH_HISTORY:-} != 1 ]]; then
+    last_dispatch_succeeded=$(gh run list --repo "$repo" --workflow site.yml --event workflow_dispatch --branch main --limit 1 \
+      --json status,conclusion --jq 'any(.[]; .status == "completed" and .conclusion == "success")')
+    if [[ $last_dispatch_succeeded == true ]]; then
+      redeploy_suppressed=1
+      echo "the most recent Site workflow_dispatch succeeded while the site is behind; a second dispatch is suppressed"
+    fi
+  fi
   if (( redeploy_suppressed )); then
-    fail "the live site is still behind after an earlier Site redeploy; no second dispatch was made (served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release)"
+    fail "the live site is still behind after an earlier Site workflow_dispatch; no second dispatch was made (served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release)"
   fi
   if [[ ${SITE_DRIFT_NO_DISPATCH:-} == 1 ]]; then
     fail "the live site is behind (dispatch suppressed for a local dry run): served heat=$served_heat, expected heat=$expected_heat; served release=$served_release, expected release=$expected_release"
