@@ -4392,8 +4392,8 @@ pub(crate) type ReadOffer = Option<crate::compress::Winner>;
 #[cfg(not(feature = "compress-rust"))]
 pub(crate) type ReadOffer = Option<std::convert::Infallible>;
 
-/// The read plans offered to the methods in one scope, and the JSON write plan where the app
-/// counts no writes, used only at startup: the planned shapes of the scope's stack
+/// The read plans offered to the methods in one scope, and the JSON and text write plans where
+/// the app counts no writes, used only at startup: the planned shapes of the scope's stack
 /// (`stack::Stack::staged`, which decides whether it has them).
 #[derive(Clone)]
 pub(crate) struct ReadPlans {
@@ -4401,6 +4401,9 @@ pub(crate) struct ReadPlans {
     json: Arc<PlannedRead>,
     #[cfg(feature = "json")]
     write: Option<Arc<PlannedWrite>>,
+    /// The write plan for a buffered text answer, beside `write`: built without the `json`
+    /// feature too, since a `String` or `Bytes` reader needs none.
+    write_text: Option<Arc<PlannedWrite>>,
     text: Arc<PlannedRead>,
     pub(crate) stages: Arc<dyn crate::router::Stages>,
 }
@@ -4416,12 +4419,13 @@ impl ReadPlans {
         }
     }
 
-    /// The write plan for a handler whose answer is `kind`: buffered JSON alone.
-    #[cfg(feature = "json")]
+    /// The write plan for a handler whose answer is `kind`: buffered JSON or text.
     pub(crate) fn for_write(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedWrite>> {
         match kind {
+            #[cfg(feature = "json")]
             crate::answer::sealed::Read::Json => self.write.as_ref(),
-            _ => None,
+            crate::answer::sealed::Read::Text => self.write_text.as_ref(),
+            crate::answer::sealed::Read::Ordinary => None,
         }
     }
 }
@@ -4518,6 +4522,15 @@ impl PlannedRead {
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
     pub(crate) const READ: u8 = 16;
+    /// What the write plan makes of a name ([`PlannedWrite::accepts_noted`]), beside the read's
+    /// classes, which it ignores: one the write declines too, outside both lists, and not a
+    /// write's type, framing or `Origin`, which only the read declines.
+    pub(crate) const WRITE_DECLINES: u8 = 32;
+    /// Set by Corten's connection beside the names' classes for an `Accept-Encoding` line other
+    /// than `identity`, as it reads the line: an offer of a coding, which the write declines, as
+    /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
+    /// neither plan reads the offer again to decline it.
+    pub(crate) const CODED: u8 = 64;
 
     /// `names`: what the connection found of the request's field names as it read its head, or
     /// 0 for a request it did not read, whose names the plan reads itself.
@@ -4530,7 +4543,7 @@ impl PlannedRead {
         } else {
             // The note is of this request's names: nothing between the head's read and here
             // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
-            debug_assert_eq!(names, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
+            debug_assert_eq!(names & !Self::CODED, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
@@ -4555,7 +4568,7 @@ impl PlannedRead {
             }
             valued |= class;
         }
-        valued == 0 || Self::accepts_valued(headers, valued)
+        valued & Self::VALUED == 0 || Self::accepts_valued(headers, valued)
     }
 
     /// The one list of the names a plan admits. An API does not negotiate a page mode or locale,
@@ -4586,10 +4599,12 @@ impl PlannedRead {
             header::ACCEPT_ENCODING => Self::ENCODING,
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
+            // A write's own fields, which only a read declines.
+            header::CONTENT_TYPE | header::CONTENT_LENGTH | header::TRANSFER_ENCODING | header::ORIGIN => Self::DECLINES,
             // The usual refusals, by the standard name's tag without spelling the name.
-            header::ORIGIN | header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES,
+            header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES | Self::WRITE_DECLINES,
             _ if Self::accepts_other(name) => 0,
-            _ => Self::DECLINES,
+            _ => Self::DECLINES | Self::WRITE_DECLINES,
         }
     }
 
@@ -4674,13 +4689,13 @@ impl PlannedRead {
     }
 }
 
-/// A `POST` whose arguments are URL readers and Corten's buffered `Json<T>` body, answered with
-/// buffered JSON: the planned JSON read's fixed fields, deadline and failures, admitted only past
+/// A `POST` whose arguments are URL readers and one of Corten's whole-body readers (`Json<T>`,
+/// `String`, `Bytes`), answered with buffered JSON or text: the planned read's fixed fields,
+/// deadline and failures for that answer, admitted only past
 /// the host check and the same-origin check the stages make for every write. A request the host
 /// check refuses, or with a field off the list, takes the stages, which answer it as before. One
 /// the same-origin check refuses gets the stages' own refusal ([`PlannedWrite::refuse`]); the
 /// handler never runs for either.
-#[cfg(feature = "json")]
 pub(crate) struct PlannedWrite {
     read: Arc<PlannedRead>,
     /// The other origins `Policy::allow_origin` lets write, as the stages compare them.
@@ -4689,7 +4704,7 @@ pub(crate) struct PlannedWrite {
     hsts: bool,
 }
 
-#[cfg(all(test, feature = "json"))]
+#[cfg(test)]
 std::thread_local! {
     /// Requests the write plan took, failures included: none for a write the stages refuse.
     pub(crate) static PLANNED_WRITE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -4705,7 +4720,6 @@ std::thread_local! {
 #[derive(Default)]
 pub(crate) struct WorkerPlans {
     reads: std::collections::HashMap<*const PlannedRead, Arc<PlannedRead>>,
-    #[cfg(feature = "json")]
     writes: std::collections::HashMap<*const PlannedWrite, Arc<PlannedWrite>>,
 }
 
@@ -4716,7 +4730,6 @@ impl WorkerPlans {
     }
 
     /// This worker's copy of `plan`, whose read plan is this worker's copy of its own.
-    #[cfg(feature = "json")]
     pub(crate) fn write(&mut self, plan: &Arc<PlannedWrite>) -> Arc<PlannedWrite> {
         if let Some(copy) = self.writes.get(&Arc::as_ptr(plan)) {
             return copy.clone();
@@ -4727,16 +4740,26 @@ impl WorkerPlans {
     }
 }
 
-#[cfg(feature = "json")]
 impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
+    /// `names` is what Corten's connection noted of the request's field names as it read the head
+    /// ([`crate::h1::names`]), whose fields the router has already checked with
+    /// [`Self::accepts_noted`] before it took the plan (`Endpoint::plans`), or 0 for a request
+    /// that connection did not read, whose fields are read here.
     #[inline(always)]
-    pub(crate) fn admits(&self, req: &Request) -> Option<bool> {
+    pub(crate) fn admits(&self, req: &Request, names: u8) -> Option<bool> {
         let headers = req.headers();
+        // The note is of this request's names: nothing between the head's read and here changes
+        // its fields (docs/design.md#choice-fixed-stages, Revisit when).
+        debug_assert!(
+            names == 0
+                || names & !PlannedRead::CODED
+                    == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
+        );
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
-            && Self::accepts_fields(headers)
+            && (names != 0 || Self::accepts_fields(headers))
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.read.host.asked(req) == crate::security::Asked::Here;
@@ -4762,16 +4785,18 @@ impl PlannedWrite {
     }
 
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
-    /// a JSON write brings: its type and framing, which the native parser has already checked and
-    /// the body reader reads, and `Origin`, which the same-origin check reads.
-    /// Neither `Params` nor `Json` can read `Cookie` or `Authorization`, and no stage before or
-    /// after this handler shape answers differently for them: with no CORS origins the
-    /// same-origin check does not read them, a buffered `Json<T>` carries no `Cache` mark, so
+    /// a write brings: its type and framing, which the native parser has already checked and the
+    /// body reader reads (`Json<T>` the type, `String` and `Bytes` neither), and `Origin`, which
+    /// the same-origin check reads.
+    /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
+    /// `Authorization`, and no stage before or after this handler shape answers differently for them:
+    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
+    /// answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
     #[inline(always)]
-    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+    pub(crate) fn accepts_fields(headers: &http::HeaderMap) -> bool {
         let mut valued = 0;
         for name in headers.keys() {
             match *name {
@@ -4797,6 +4822,17 @@ impl PlannedWrite {
             }
         }
         valued == 0 || PlannedRead::accepts_valued(headers, valued)
+    }
+
+    /// [`Self::accepts_fields`] from what Corten's connection noted as it read the head (`names`,
+    /// not 0, [`PlannedRead::names`] and [`PlannedRead::CODED`]), so a declined write takes the
+    /// stages before the plan is asked, without reading a name or the coding offer: only the
+    /// values of `Accept` and `Connection` are read, when the request has them.
+    #[inline(always)]
+    pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
+        const VALUED: u8 = PlannedRead::ACCEPT | PlannedRead::CONNECTION;
+        names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
+            && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(

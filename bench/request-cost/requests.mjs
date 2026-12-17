@@ -241,7 +241,8 @@ const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
 const off = {
-  // A staged route in an API: typed query parameters in, a short String out.
+  // A route in an API: typed query parameters in, a short String out. The GET takes the stages,
+  // and the POST, which reads its body as a String, the planned write on a native connection.
   get: { configuration: "api", request: get("/baseline11?a=1&b=2"), body: "3" },
   post: { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "post-absolute": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", true), body: "23" },
@@ -367,8 +368,8 @@ const off = {
   // request no planned write admits, so it takes the stages whatever plan `post` takes.
   "post-fields": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, FIELDS), body: "23" },
   // `post` from curl with an app's own key after its type and length, as `json-write-api-key`
-  // sends it: a name outside the plan's list, read last, so the write declines after admission
-  // has read every other field.
+  // sends it: a name outside the plan's list, sent last, which the write declines from the
+  // connection's note of the names however late it comes.
   "post-api-key": {
     configuration: "api", body: "23",
     request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["User-Agent: curl/8.23.0", "Accept: */*"], ["X-Api-Key: probe"]),

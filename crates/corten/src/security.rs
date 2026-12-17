@@ -2045,7 +2045,7 @@ impl Policy {
 }
 
 /// The 403 the same-origin check answers a refused write with, before an API or page shapes it:
-/// the stages' ([`Applied::refuse`]) and the JSON write plan's (`crate::app::PlannedWrite`).
+/// the stages' ([`Applied::refuse`]) and the write plan's (`crate::app::PlannedWrite`).
 pub(crate) fn cross_site_refusal() -> Response {
     crate::cache::unshared((StatusCode::FORBIDDEN, "Cross-site request refused.").into_response())
 }

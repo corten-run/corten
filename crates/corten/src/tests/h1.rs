@@ -949,6 +949,467 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     eager.stop().await;
 }
 
+/// The text write plan against the same app behind an outer layer, which takes the stages, for a
+/// `String` and a `Bytes` reader: every reply equal but `Date`, the handler run as often, and the
+/// plan taken only past the host and same-origin checks, with the body's limit, deadline, panic
+/// and UTF-8 refusals the stages' own. A text reader takes any content type, or none. Each client
+/// waits for the reply's first byte before it half-closes, so no case probes a waiting handler.
+#[tokio::test]
+async fn planned_text_write_wire_matches_the_layered_service() {
+    use super::api::planned_text_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    use crate::h1::head::PLANNED_WRITES;
+    let policy = || crate::security::Policy::new().host("localhost").allow_origin("https://partner.example");
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(planned_text_write_app(planned.clone(), policy()), true).await;
+    let eager = Served::start(
+        planned_text_write_app(staged.clone(), policy())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let browser = "Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\n";
+    // `String` answers `{id}:{body}` and `Bytes` `{id}:{length}`.
+    fn as_text(body: &[u8]) -> String {
+        String::from_utf8_lossy(body).into_owned()
+    }
+    fn as_length(body: &[u8]) -> String {
+        body.len().to_string()
+    }
+    for (route, answer) in [("text", as_text as fn(&[u8]) -> String), ("bytes", as_length)] {
+        let fixed = |line: &str, fields: &str, body: &[u8]| {
+            let mut request =
+                format!("{line} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+            request.extend_from_slice(body);
+            request
+        };
+        let post = format!("POST /api/{route}/7");
+        let at = |id: &str| format!("POST /api/{route}/{id}");
+        let chunked = |fields: &str, chunks: &str| {
+            format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Transfer-Encoding: chunked\r\n\r\n{chunks}")
+                .into_bytes()
+        };
+        let cross = "Origin: https://elsewhere.test\r\n";
+        let ok = |body: &[u8]| format!("7:{}", answer(body));
+        // The refusals' bodies, the same with the `json` feature or without it.
+        let refused = |status: u16| {
+            match status {
+                413 => r#"{"title":"Payload Too Large","status":413,"detail":"Failed to buffer the request body: length limit exceeded"}"#,
+                400 => r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `x` to a `u32`"}"#,
+                503 => r#"{"title":"Service Unavailable","status":503}"#,
+                500 => r#"{"title":"Internal Server Error","status":500}"#,
+                403 => r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#,
+                421 => "Misdirected request.",
+                _ => unreachable!(),
+            }
+            .to_owned()
+        };
+        // Label, request, status, the answer's body, whether the plan takes it, and whether the
+        // handler runs.
+        let mut cases = vec![
+            ("fixed body", fixed(&post, "", b"20"), 200, ok(b"20"), true, true),
+            ("text type", fixed(&post, "Content-Type: text/plain\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("JSON type", fixed(&post, "Content-Type: application/json\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("empty body", fixed(&post, "", b""), 200, ok(b""), true, true),
+            ("empty chunked body", chunked("", "0\r\n\r\n"), 200, ok(b""), true, true),
+            ("absolute target", fixed(&format!("POST http://localhost/api/{route}/7"), "", b"20"), 200, ok(b"20"), true, true),
+            ("chunked body", chunked("", "2\r\n20\r\n0\r\n\r\n"), 200, ok(b"20"), true, true),
+            ("chunked in pieces", chunked("", "1\r\n2\r\n1\r\n0\r\n0\r\n\r\n"), 200, ok(b"20"), true, true),
+            ("chunked with extensions", chunked("", "2;a=b\r\n20\r\n0\r\n\r\n"), 200, ok(b"20"), true, true),
+            ("same-origin page", fixed(&post, "Origin: http://localhost\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("same-origin browser fetch", fixed(&post, browser, b"20"), 200, ok(b"20"), true, true),
+            ("forwarded", fixed(&post, "X-Forwarded-For: 192.0.2.7\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("kept connection", fixed(&post, "Connection: keep-alive\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("allowed partner origin", fixed(&post, "Origin: https://partner.example\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("cookie", fixed(&post, "Cookie: a=b\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("authorization", fixed(&post, "Authorization: Bearer test\r\n", b"20"), 200, ok(b"20"), true, true),
+            (
+                "credentialed browser fetch",
+                fixed(&post, &format!("{browser}Cookie: session=1\r\n"), b"20"),
+                200,
+                ok(b"20"),
+                true,
+                true,
+            ),
+            ("over the limit", fixed(&post, "", b"11111111111111111111"), 413, refused(413), true, false),
+            ("chunked over the limit", chunked("", "14\r\n11111111111111111111\r\n0\r\n\r\n"), 413, refused(413), true, false),
+            ("unreadable parameter", fixed(&at("x"), "", b"20"), 400, refused(400), true, false),
+            ("handler past its deadline", fixed(&at("0"), "", b"20"), 503, refused(503), true, true),
+            ("handler panics", fixed(&at("1"), "", b"20"), 500, refused(500), true, true),
+            ("cross-site origin", fixed(&post, cross, b"20"), 403, refused(403), false, false),
+            ("cross-site chunked", chunked(cross, "2\r\n20\r\n0\r\n\r\n"), 403, refused(403), false, false),
+            (
+                "cross-site with a cookie",
+                fixed(&post, &format!("{cross}Cookie: a=b\r\n"), b"20"),
+                403,
+                refused(403),
+                false,
+                false,
+            ),
+            ("null origin", fixed(&post, "Origin: null\r\n", b"20"), 403, refused(403), false, false),
+            ("cross-site fetch", fixed(&post, "Sec-Fetch-Site: cross-site\r\n", b"20"), 403, refused(403), false, false),
+            (
+                "disallowed Host",
+                String::from_utf8(fixed(&post, "", b"20"))
+                    .unwrap()
+                    .replace("Host: localhost", "Host: elsewhere.test")
+                    .into_bytes(),
+                421,
+                refused(421),
+                false,
+                false,
+            ),
+            (
+                "absolute target elsewhere",
+                fixed(&format!("POST http://elsewhere.test/api/{route}/7"), "", b"20"),
+                421,
+                refused(421),
+                false,
+                false,
+            ),
+            ("coding offer", fixed(&post, "Accept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), false, true),
+            ("expect", fixed(&post, "Expect: 100-continue\r\n", b"20"), 200, ok(b"20"), false, true),
+            ("unknown field", fixed(&post, "X-Api-Key: probe\r\n", b"20"), 200, ok(b"20"), false, true),
+            (
+                "HTTP/1.0",
+                String::from_utf8(fixed(&post, "", b"20")).unwrap().replace("HTTP/1.1", "HTTP/1.0").into_bytes(),
+                200,
+                ok(b"20"),
+                false,
+                true,
+            ),
+        ];
+        if route == "text" {
+            // `String` refuses a body that is not UTF-8 before the handler runs.
+            cases.push(("not UTF-8", fixed(&post, "", b"2\xff"), 400,
+                String::from(r#"{"title":"Bad Request","status":400,"detail":"Request body didn't contain valid UTF-8: invalid utf-8 sequence of 1 bytes from index 1"}"#),
+                true,
+                false,
+            ));
+        } else {
+            // `Bytes` takes it as it is.
+            cases.push(("not UTF-8", fixed(&post, "", b"2\xff"), 200, ok(b"2\xff"), true, true));
+        }
+        for (label, request, status, body, plan, runs) in cases {
+            let label = format!("{route}, {label}");
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                let refusals = PLANNED_REFUSALS.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(&request).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                let planned_here = ran && plan;
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
+                assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && status == 403), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                // Every answer's body, past an interim 100 Continue's head.
+                let last = &reply[reply.rfind("HTTP/1.").unwrap()..];
+                assert_eq!(&last[last.find("\r\n\r\n").unwrap() + 4..], body, "{label}: {reply:?}");
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// The write plan's cross shapes, a `Json<T>` reader answering text and a `String` or `Bytes`
+/// reader answering `Json<T>`, against the same app behind an outer layer, which takes the stages:
+/// every reply equal but `Date`, its body the expected one, the handler run as often, and the plan
+/// taken only where its fields, host and same-origin checks admit the write.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_cross_write_wire_matches_the_layered_service() {
+    use super::api::planned_cross_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    use crate::h1::head::PLANNED_WRITES;
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(planned_cross_write_app(planned.clone()), true).await;
+    let eager = Served::start(
+        planned_cross_write_app(staged.clone())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let json = "Content-Type: application/json\r\n";
+    let browser = "Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Encoding: identity\r\n";
+    let forbidden = r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#;
+    for (route, answer, reads_json) in
+        [("json-text", "sum 27", true), ("string-json", "\"7:20\"", false), ("bytes-json", "\"7:2\"", false)]
+    {
+        let fixed =
+            |fields: &str| format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: 2\r\n\r\n20");
+        // Label, request, status, the answer's body (`None`: the stages' own, compared below),
+        // whether the plan takes it, and whether the handler runs.
+        let cases = [
+            ("JSON type", fixed(json), 200, Some(answer), true, true),
+            ("browser fetch", fixed(&format!("{json}{browser}")), 200, Some(answer), true, true),
+            ("cookie", fixed(&format!("{json}Cookie: a=b\r\n")), 200, Some(answer), true, true),
+            (
+                "text type",
+                fixed("Content-Type: text/plain\r\n"),
+                if reads_json { 415 } else { 200 },
+                (!reads_json).then_some(answer),
+                true,
+                !reads_json,
+            ),
+            (
+                "cross-site origin",
+                fixed(&format!("{json}Origin: https://elsewhere.test\r\n")),
+                403,
+                Some(forbidden),
+                false,
+                false,
+            ),
+            ("coding offer", fixed(&format!("{json}Accept-Encoding: gzip, deflate\r\n")), 200, Some(answer), false, true),
+            ("unknown field", fixed(&format!("{json}X-Api-Key: probe\r\n")), 200, Some(answer), false, true),
+            (
+                "trace fields",
+                fixed(&format!("X-Request-Id: 1\r\nTraceparent: 00-1-2-01\r\n{json}")),
+                200,
+                Some(answer),
+                false,
+                true,
+            ),
+        ];
+        for (label, request, status, body, plan, runs) in cases {
+            let label = format!("{route}, {label}");
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                let refusals = PLANNED_REFUSALS.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                let planned_here = ran && plan;
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
+                assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && status == 403), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                if let Some(body) = body {
+                    assert_eq!(&reply[reply.find("\r\n\r\n").unwrap() + 4..], body, "{label}: {reply:?}");
+                }
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// Bodies the handler never reads or refuses (one over the limit, a refused parameter, a body that
+/// is not UTF-8) leave the connection kept and the next request whole after a planned text write,
+/// as after the stages.
+#[tokio::test]
+async fn planned_text_write_pipeline_matches_the_layered_service() {
+    use super::api::planned_text_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    use crate::h1::head::PLANNED_WRITES;
+    let app = |runs| planned_text_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let native = Served::start(app(Arc::new(AtomicUsize::new(0))), true).await;
+    let eager = Served::start(
+        app(Arc::new(AtomicUsize::new(0)))
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let post = |target: &str, fields: &str, body: &[u8]| {
+        let mut request =
+            format!("POST {target} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+        request.extend_from_slice(body);
+        request
+    };
+    let request = [
+        post("/api/text/7", "", b"20"),
+        // Declined from the connection's note between planned writes: a name off the list.
+        post("/api/text/7", "X-Api-Key: probe\r\n", b"20"),
+        post("/api/text/7", "", b"11111111111111111111"),
+        post("/api/bytes/7", "", b"20"),
+        // And a coding offer.
+        post("/api/bytes/7", "Accept-Encoding: gzip, deflate\r\n", b"20"),
+        post("/api/text/x", "", b"20"),
+        post("/api/text/7", "", b"21"),
+        post("/api/text/7", "", b"2\xff"),
+        post("/api/bytes/7", "", b"2\xff"),
+        post("/api/text/7", "Origin: https://elsewhere.test\r\n", b"20"),
+        b"GET /api/missing HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec(),
+        post("/api/text/7", "Connection: close\r\n", b"22"),
+    ]
+    .concat();
+    let (writes, plans, refusals) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+    let got = native.closed(&request).await;
+    let taken =
+        || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
+    let expected = eager.closed(&request).await;
+    assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
+    assert_eq!(statuses(&got), [200, 200, 413, 200, 200, 400, 200, 400, 200, 403, 404, 200], "{got:?}");
+    // Five answered by the plan with a 200, eight taken by it, one of them refused, and the two
+    // the note declined answered by the stages; the layer took the stages.
+    assert_eq!(taken(), (5, 8, 1));
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A text body that stops arriving is the stages' 408 at the scope's deadline, and a handler that
+/// waits past it their 503, on the plan as on the stages; the connection ends as it does there.
+#[tokio::test]
+async fn planned_text_write_deadline_matches_the_layered_service() {
+    use super::api::planned_text_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    let app = |runs| planned_text_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(app(planned.clone()), true).await;
+    let eager = Served::start(
+        app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    for route in ["text", "bytes"] {
+        let head = format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n");
+        for (label, request, status, runs) in [
+            ("stalled fixed body", format!("{head}Content-Length: 2\r\n\r\n2"), 408, 0),
+            ("stalled chunked body", format!("{head}Transfer-Encoding: chunked\r\n\r\n2\r\n2"), 408, 0),
+            ("stalled same-origin body", format!("{head}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), 408, 0),
+            (
+                "handler past its deadline",
+                format!("POST /api/{route}/0 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n20"),
+                503,
+                1,
+            ),
+        ] {
+            let label = format!("{route}, {label}");
+            let mut replies = Vec::new();
+            for (server, count) in [(&native, &planned), (&eager, &staged)] {
+                let (plans, before) = (PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                // No half-close: the client is still there, sending nothing more.
+                let (reply, closed) = server.within(&request, Duration::from_secs(2)).await;
+                assert_eq!(statuses(&reply), [status], "{label}: {reply:?}");
+                assert_eq!(count.load(SeqCst) - before, runs, "{label}");
+                if std::ptr::eq(server, &native) {
+                    assert_eq!(PLANNED_WRITE_RUNS.get() - plans, 1, "{label}: the plan answered");
+                }
+                replies.push((undated(reply.as_bytes()), closed));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// Credentials change nothing the stages send for a `Params` and `String` or `Bytes` write either:
+/// with the visitor's zone learned and written, trusted proxies, and the app HTTPS only or not, each
+/// kind of `Cookie` and `Authorization` gets the layered service's bytes on every status, with the
+/// handler run as often, and none reaches the handler past the same-origin check's refusal.
+#[cfg(feature = "zones")]
+#[tokio::test]
+async fn planned_text_write_with_credentials_matches_the_layered_service_with_zones_and_proxies() {
+    use super::api::planned_text_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    let credentials = [
+        "Cookie: session=1\r\n",
+        "Cookie: corten-zone=America/Chicago\r\n",
+        "Cookie: corten-zone=America/Chicago; session=1\r\n",
+        "Cookie: __Host-corten-notice=p=/api/text/7&m=saved\r\n",
+        "Cookie: corten-notice=p=/api/text/7&m=saved\r\nOrigin: http://localhost\r\n",
+        "Cookie: session=1\r\nCookie: corten-zone=Europe/Paris\r\n",
+        "Authorization: Bearer test\r\n",
+        "Authorization: Basic dTpw\r\nCookie: session=1\r\nX-Forwarded-For: 192.0.2.7\r\n",
+        "Cookie: session=1\r\nOrigin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nAccept-Language: fr\r\n",
+    ];
+    // Route, id, body, status, whether the handler runs.
+    let shapes: [(&str, &str, &[u8], u16, bool); 10] = [
+        ("text", "7", b"20", 200, true),
+        ("text", "7", b"", 200, true),
+        ("text", "7", b"2\xff", 400, false),
+        ("text", "7", b"11111111111111111111", 413, false),
+        ("text", "x", b"20", 400, false),
+        ("text", "0", b"20", 503, true),
+        ("text", "1", b"20", 500, true),
+        ("bytes", "7", b"2\xff", 200, true),
+        ("bytes", "7", b"11111111111111111111", 413, false),
+        ("bytes", "1", b"20", 500, true),
+    ];
+    for hsts in [false, true] {
+        let policy = || {
+            let policy = crate::security::Policy::new()
+                .host("localhost")
+                .allow_origin("https://partner.example")
+                .proxy("127.0.0.0/8")
+                .proxy("::1");
+            if hsts {
+                policy.hsts()
+            } else {
+                policy
+            }
+        };
+        let app = |runs| planned_text_write_app(runs, policy()).zoned_dates();
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = Served::start(app(planned.clone()), true).await;
+        let eager = Served::start(
+            app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        let mut cases = Vec::new();
+        for credential in credentials {
+            for (route, id, body, status, runs) in shapes {
+                cases.push((credential, route, id, credential.to_owned(), body, status, true, runs));
+            }
+            // The same credentials from another site's page.
+            let refused = credential.replace("Origin: http://localhost\r\n", "").replace("same-origin", "cross-site");
+            cases.push((
+                credential,
+                "text",
+                "7",
+                format!("{refused}Origin: https://elsewhere.test\r\n"),
+                b"20",
+                403,
+                false,
+                false,
+            ));
+        }
+        for (credential, route, id, fields, body, status, admitted, runs) in cases {
+            let label = format!("hsts {hsts}: {route}/{id} {status} with {credential:?}");
+            let mut request =
+                format!("POST /api/{route}/{id} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n", body.len())
+                    .into_bytes();
+            request.extend_from_slice(body);
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (plans, refusals, before) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get(), count.load(SeqCst));
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(&request).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran && admitted), "{label}: planned");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && !admitted), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                assert!(!reply.to_ascii_lowercase().contains("set-cookie"), "{label}: {reply:?}");
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
 /// Credentials change nothing the stages send for a `Params` and `Json` write, so the plan admits
 /// them: with the visitor's zone learned and written (`client_zone`, `zoned_dates`), trusted
 /// proxies, and the app HTTPS only or not, each kind of `Cookie` (a session, the zone's alone or
@@ -8174,7 +8635,11 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
         // What the connection notes for its service's call with the request.
         let names = made.names;
         assert_ne!(names & PlannedRead::READ, 0, "{head}");
-        (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
+        // An `Accept-Encoding` value's mark beside them (`PlannedRead::CODED`).
+        (
+            names & !PlannedRead::CODED,
+            made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)),
+        )
     };
     let declined = [
         "Proxy-Authorization",
@@ -8218,6 +8683,51 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     }
     for name in admitted {
         assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
+    }
+}
+
+/// What the connection notes of a write's names declines it exactly where the write plan's own
+/// scan of its fields does (`PlannedWrite::accepts_fields`), so a write the router sends to the
+/// stages from the note before asking the plan is one the plan would have sent there: a write's
+/// type, framing and `Origin` are admitted, a coding offer only as `identity`.
+#[test]
+fn a_heads_note_declines_a_write_where_the_write_plans_scan_does() {
+    use crate::app::PlannedWrite;
+    let fields: [(&[&str], bool); 24] = [
+        (&[], true),
+        (&["Origin: http://localhost"], true),
+        (&["User-Agent: curl/8.23.0", "Accept: */*"], true),
+        (&["Accept: application/json"], true),
+        (&["Accept: text/html"], false),
+        (&["Accept-Encoding: identity"], true),
+        (&["ACCEPT-ENCODING: IDENTITY"], true),
+        (&["Accept-Encoding: gzip, deflate"], false),
+        (&["Accept-Encoding: identity", "Accept-Encoding: br"], false),
+        (&["Connection: keep-alive"], true),
+        (&["Connection: upgrade"], false),
+        (&["Cookie: a=b", "Authorization: Bearer x", "Referer: http://localhost/"], true),
+        (&["Sec-Fetch-Mode: cors", "Priority: u=1", "X-Forwarded-For: x"], true),
+        (&["X-Request-Id: 1", "Traceparent: 00-1-2-01"], false),
+        (&["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"], false),
+        (&["x-api-key: probe"], false),
+        (&["Expect: 100-continue"], false),
+        (&["If-None-Match: \"a\""], false),
+        (&["If-Match: \"a\""], false),
+        (&["Range: bytes=0-1"], false),
+        (&["Upgrade: h2c"], false),
+        (&["Forwarded: for=x"], false),
+        (&["Proxy-Authorization: x"], false),
+        (&["Purpose: prefetch"], false),
+    ];
+    for (more, admitted) in fields {
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n{}\r\n",
+            more.iter().map(|field| format!("{field}\r\n")).collect::<String>()
+        );
+        let made = built(&head).expect(&head);
+        let headers = &made.parts.headers;
+        assert_eq!(PlannedWrite::accepts_fields(headers), admitted, "{more:?}");
+        assert_eq!(PlannedWrite::accepts_noted(headers, made.names), admitted, "{more:?}");
     }
 }
 

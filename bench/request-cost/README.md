@@ -79,8 +79,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
 | `post-fields` | `api` | `post` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: a `String` write whose request no planned write admits, so it counts the stages' body read whatever plan `post` takes | `23` |
-| `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on its last field, after reading the others | `23` |
-| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, answered by the stages below the compression threshold | `23` |
+| `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on `X-Api-Key`, a name off its list, from the connection's note of the names, before the plan is asked | `23` |
+| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, noted as the head is read, answered by the stages below the compression threshold | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
@@ -89,7 +89,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
-| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
+| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | `post` with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
 | `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `reset-own` | `api`, with `App::own_http1(true)` | One `get` per connection, then a client TCP reset after reading the answer | Length-framed `3`, without `Connection: close` |
@@ -296,9 +296,16 @@ integers, fractions, strings with escapes (a quote, a backslash, a tab and a con
 written `\u0007`) and text beyond ASCII, booleans and null, 7,295 bytes of UTF-8 and eight levels
 deep. With its head it fits one 8,192-byte read of a kept connection, so every request's body is
 settled the same way. A larger body is taken in more than one read, which can settle alternate
-requests differently and make the figure a mean of two patterns that hides a change to one. It is fixed, so every request reads the same bytes. The case adds one capture, three
-depth-one instruction windows and one allocation window per build to the hosted job, with no added
-idle or depth-16 runs.
+requests differently and make the figure a mean of two patterns that hides a change to one. It
+is fixed, so every request reads the same bytes. The case adds one capture, three depth-one
+instruction windows and one allocation window per build to the hosted job, with no added idle or
+hosted depth-16 runs.
+
+`post-fields`, `post-api-key` and `post-coding` are `post` as the write plan declines it: on a
+name off its list sent first, on one sent last, and on a coding offer. Each takes the ordinary
+stages on `post`'s route, so the three count what a declined `String` write pays beside `post`'s
+planned one. Each adds one capture, three depth-one instruction windows and one allocation window
+per build to the hosted job, with no added idle or hosted depth-16 runs.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
@@ -329,9 +336,11 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
-answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
-compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+`get` and `unstaged` differ by more than the stages. The historical handler, which also answers
+`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
+refuses it). `get` takes the stages. `post`, a `String` write, takes the planned write on a native
+connection ([design Choice 28](../../docs/design.md#choice-fixed-stages)), and `post-fields`,
+whose fields that plan does not admit, the stages. `text-planned` reads only `Params`, so it qualifies for the built-in text
 read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
