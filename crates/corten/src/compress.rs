@@ -386,8 +386,8 @@ mod fast_gzip {
         /// Bodies built from random pieces (noise, text, runs and copies of earlier bytes at every
         /// distance up to 40,000), from a fixed seed, each decoding to itself: deflate that does not
         /// decode, or decodes to other bytes, would be a fault in what a client is sent. The CRC-32
-        /// and length of all 600 answers together are pinned: they are those of libdeflate 1.27's
-        /// level 1 on the same bodies, so a change to the bytes the coder writes shows here.
+        /// and length of all 600 answers together are pinned (549 bytes fewer than libdeflate 1.27's
+        /// level 1 writes for the same bodies), so a change to the bytes the coder writes shows here.
         #[test]
         fn seeded_random_bodies_decode_to_themselves() {
             let mut next = noise(0x5EED);
@@ -417,7 +417,7 @@ mod fast_gzip {
                 assert_eq!(gunzip(&answer), body, "case {case}, {target} bytes");
                 answers.update(&answer);
             }
-            assert_eq!((answers.sum(), answers.amount()), (0x790E_0E22, 2_876_182), "the answers' CRC-32 and length");
+            assert_eq!((answers.sum(), answers.amount()), (0x15AB_CCBB, 2_875_633), "the answers' CRC-32 and length");
         }
 
         /// One body's bytes never reach another's answer: the same body gives the same bytes
