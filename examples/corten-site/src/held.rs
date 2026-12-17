@@ -241,7 +241,7 @@ fn string_literals(source: &str) -> Vec<&str> {
     let mut at = 0;
     while at < bytes.len() {
         if source[at..].starts_with("//") {
-            at += source[at..].find('\n').map_or(bytes.len() - at, |end| end);
+            at += source[at..].find('\n').unwrap_or(bytes.len() - at);
             continue;
         }
         if source[at..].starts_with("/*") {
@@ -323,7 +323,7 @@ fn allowed_number(file: &str, literal: &str) -> Option<&'static str> {
 }
 
 fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
-    if file == "cert.rs" && cert::number_data().iter().any(|data| *data == literal) {
+    if file == "cert.rs" && cert::number_data().contains(&literal) {
         return Some("cert.rs measured data");
     }
     if held_number(file, literal, number) {
