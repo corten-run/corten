@@ -1,7 +1,7 @@
 #!/bin/sh
 # What handover.sh gives, takes and refuses, run as root in a container by the Site machine
 # workflow's check and never on a machine: it writes under /etc, /opt, /root and /var/lib.
-#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:24.04 sh /deploy/infra/handover.test.sh
+#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:26.04 sh /deploy/infra/handover.test.sh
 # The name of a release is the deploy user's to choose and root's tar reads it, so most of
 # what is here is a name that must not be carried.
 set -eu

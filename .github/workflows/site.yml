@@ -44,10 +44,10 @@ jobs:
     # Only main is shipped, whatever ref the workflow is run from by hand.
     if: vars.SITE_HOST != '' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    # The machine runs Ubuntu 24.04. The job runs in that release's image, pinned by digest, so
-    # the binary is linked against the C library the machine has, whatever the runner's release.
+    # The machine runs Ubuntu 26.04. The job runs in that release's multi-arch image, pinned by
+    # its index digest, so the binary is linked against the C library the machine has.
     container:
-      image: ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+      image: ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     # A job in a container runs its run steps with sh unless told otherwise. Those below were written
     # for the runner's own default, bash -e, and use its substitutions: they keep it.
     defaults:

@@ -2,7 +2,7 @@
 # What provision.sh does in the deploy user's directories, run as root in a container by the
 # Site machine workflow's check and never on a machine: it makes a user and writes under /etc,
 # /home and /opt.
-#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:24.04 sh /deploy/provision.test.sh
+#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:26.04 sh /deploy/provision.test.sh
 # Those lines run again whenever the script does, and the deploy key is on the machine by
 # then: root must write nothing through a link that user put there. Only those lines are run
 # here, cut out of the script from where it makes the user to the comment after them: the
@@ -71,6 +71,9 @@ is "a run over a releases' directory that is such a link ends well" provision
 is "  and root's directory is as it was" untouched
 as_deploy 'cd /opt/corten-site && rm releases && mv kept releases'
 is "a run with all of it put back ends well" provision
+rmdir /opt/corten-site/releases
+is "a run under umask 077 that makes the releases' directory ends well" sh -c 'umask 077 && key=/tmp/deploy.pub sh -eu /tmp/lines'
+is "  and the directory is still one the service can read" owned "deploy 755" /opt/corten-site/releases
 : > /tmp/empty
 is "provision.sh stops before it installs anything for a key's file that is not there" stops_for /tmp/not-there
 is "  for one that is empty" stops_for /tmp/empty

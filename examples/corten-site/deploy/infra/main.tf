@@ -91,7 +91,7 @@ resource "terraform_data" "served" {
 
 resource "digitalocean_droplet" "site" {
   name      = "corten-site"
-  image     = "ubuntu-24-04-x64"
+  image     = "ubuntu-26-04-x64"
   size      = var.size
   region    = var.region
   ssh_keys  = var.admin_keys

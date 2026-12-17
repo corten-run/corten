@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets up a fresh Ubuntu 24.04 machine to serve the site: nginx with a Let's Encrypt certificate
+# Sets up a fresh Ubuntu 26.04 machine to serve the site: nginx with a Let's Encrypt certificate
 # in front, the site as a systemd service behind it, and a `deploy` user the workflow ships
 # releases as. Run as root, from this directory on the machine (README.md here):
 #   sh provision.sh <domain> <email for Let's Encrypt> <the deploy key's public half, a file> ['<what the machine is>' ['<names that redirect>']]
@@ -77,7 +77,10 @@ sed 's/^/restrict /' "$key" |
     runuser -u deploy -- sh -c 'umask 077
         cat > /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys'
 install -d -o deploy -g deploy /opt/corten-site
-runuser -u deploy -- install -d /opt/corten-site/releases
+# mkdir sets the mode only on a directory it makes: a releases link the deploy user put there is
+# left as it is, and its target's mode with it. The mode is given, not left to the caller's umask,
+# since the service's own user reads releases through it.
+runuser -u deploy -- mkdir -p -m 755 /opt/corten-site/releases
 
 # The deploy restarts the service and nothing else.
 cat > /etc/sudoers.d/corten-site <<'EOF'

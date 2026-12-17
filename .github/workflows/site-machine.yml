@@ -74,11 +74,11 @@ jobs:
       # The one command the handover key runs as root, with the names a deploy could give a
       # release: in a container, since it writes where a machine keeps its certificates.
       - name: What the handover's command gives, takes and refuses
-        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:24.04 sh /deploy/infra/handover.test.sh
+        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd sh /deploy/infra/handover.test.sh
       # What root does in the deploy user's directories each time provision.sh runs, with
       # links that user could have put there.
       - name: What provision.sh writes in the deploy user's directories
-        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:24.04 sh /deploy/provision.test.sh
+        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd sh /deploy/provision.test.sh
       # That the archive OpenTofu is installed from is installed only with the pinned digest, with a stand-in
       # for the download.
       - name: What the OpenTofu install takes and refuses
@@ -86,13 +86,13 @@ jobs:
       # Whether the address moves, moves first or stays, by what two sshds and a stand-in for
       # the site answer.
       - name: What the relay decides
-        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:24.04 bash /deploy/infra/relay.test.sh
+        run: docker run --rm -v "$PWD/..:/deploy:ro" ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd bash /deploy/infra/relay.test.sh
 
   apply:
     needs: check
     # Only main is applied, whatever ref the workflow is run from by hand.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.SITE_STATE_BUCKET != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # The keys are this environment's secrets, and its deployment branch rule is main
     # (bootstrap.sh), so no other branch's workflow can read them.
     environment: site-machine

@@ -11,7 +11,7 @@ what is in use of that limit instead, and each gauge says which it is.
 
 | File | What it is |
 |---|---|
-| `provision.sh` | sets up a fresh Ubuntu 24.04 machine, and leaves what is in place when run again |
+| `provision.sh` | sets up a fresh Ubuntu 26.04 machine, and leaves what is in place when run again |
 | `corten-site.service` | the systemd service: the binary as a user that owns nothing |
 | `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), the streams asked for as zstd or uncompressed, and other names sent on to the site's |
 | `release.sh` | what a deploy runs on the machine: check an upload, switch to a release, and prune old ones |
@@ -20,13 +20,17 @@ what is in use of that limit instead, and each gauge says which it is.
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
 | [`site-machine.yml`](../../../.github/workflows/site-machine.yml) | the workflow that checks `infra/` and applies it on `main` |
 
-The Site machine workflow checks the configuration on Ubuntu 26.04, but runs the machine's
-shell fixtures in Ubuntu 24.04 containers to match the guest. Its apply job still uses an
-Ubuntu 24.04 runner.
+The Site machine workflow checks the configuration and runs the machine's shell fixtures on
+Ubuntu 26.04. Its apply job uses the same Ubuntu 26.04 runner.
 
-No container runs on the machine. The Site workflow builds in a pinned Ubuntu 24.04 container, the
+No container runs on the machine. The Site workflow builds in a pinned Ubuntu 26.04 container, the
 same release the machine runs, so the binary finds the C library it was linked against. The
-runner itself is Ubuntu 26.04. Change the image with the machine's release.
+container uses the multi-arch index digest recorded in `.github/workflows/site.yml`.
+
+At the last package check (2026-12-17), that release provided nginx `1.28.3-2ubuntu1.16`, certbot
+`4.0.0-4ubuntu0.1`, ufw `0.36.2-9build1`, nftables `1.1.6-1`, systemd `259.9-0ubuntu0.1`, and
+the virtual kernel `7.0.0-48.48` with its `linux-modules-7.0.0-48-generic` package. nginx 1.28
+uses `http2 on;` in the Site configuration rather than the older `listen ... http2` form.
 
 ## Once
 
@@ -36,7 +40,7 @@ nobody signs in to it. Anywhere else, the same scripts are run by hand.
 ### From `infra/`, on DigitalOcean
 
 `infra/` is OpenTofu configuration for what the site runs on: one droplet (the smallest,
-`s-1vcpu-512mb-10gb`, with Ubuntu 24.04), an address that stays when the droplet is replaced, a
+`s-1vcpu-512mb-10gb`, with Ubuntu 26.04), an address that stays when the droplet is replaced, a
 firewall, and the DNS zone with the name's record. The `Site machine` workflow checks it on a
 pull request and applies it on `main`, keeping its state in a Spaces bucket. A droplet made this
 way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cloud-init), and
@@ -278,7 +282,7 @@ then does not know it: that one replacement moves the address first.
 1. Create the machine. On DigitalOcean the smallest droplet is `s-1vcpu-512mb-10gb`:
 
    ```sh
-   doctl compute droplet create corten-site --image ubuntu-24-04-x64 --size s-1vcpu-512mb-10gb --region sfo3 --ssh-keys <your key id>
+   doctl compute droplet create corten-site --image ubuntu-26-04-x64 --size s-1vcpu-512mb-10gb --region sfo3 --ssh-keys <your key id>
    ```
 
 2. Point the site's DNS name at its address, and wait until it resolves: the certificate is
