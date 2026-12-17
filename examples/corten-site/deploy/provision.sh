@@ -77,8 +77,10 @@ sed 's/^/restrict /' "$key" |
     runuser -u deploy -- sh -c 'umask 077
         cat > /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys'
 install -d -o deploy -g deploy /opt/corten-site
-# mkdir follows an existing releases symlink, so a repeated run cannot change its target's mode.
-runuser -u deploy -- mkdir -p /opt/corten-site/releases
+# mkdir sets the mode only on a directory it makes: a releases link the deploy user put there is
+# left as it is, and its target's mode with it. The mode is given, not left to the caller's umask,
+# since the service's own user reads releases through it.
+runuser -u deploy -- mkdir -p -m 755 /opt/corten-site/releases
 
 # The deploy restarts the service and nothing else.
 cat > /etc/sudoers.d/corten-site <<'EOF'
