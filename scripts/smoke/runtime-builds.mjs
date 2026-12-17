@@ -1,4 +1,4 @@
-import { base, check, withPage } from "./helpers.mjs";
+import { driverStep, base, check, withPage } from "./helpers.mjs";
 
 /**
  * Which build of the runtime a page loads (`corten::script::Runtime`). A page that says
@@ -35,8 +35,8 @@ export async function runtimeBuilds(browser) {
       runtimes.length === 1 && runtimes[0].endsWith("/handlers.js"),
       runtimes.join() || "no runtime",
     );
-    await page.getByRole("button", { name: "Add" }).click();
-    await page.getByRole("button", { name: "Add" }).click();
+    await driverStep("runtimeBuilds: page: click", page.getByRole("button", { name: "Add" }).click(), 30_000);
+    await driverStep("runtimeBuilds: page: click", page.getByRole("button", { name: "Add" }).click(), 30_000);
     const drawn = await page.evaluate(() => ({
       count: document.querySelector("output")?.textContent,
       rows: [...document.querySelectorAll("main li")].map((li) => li.textContent).join(),
@@ -104,10 +104,10 @@ export async function runtimeBuilds(browser) {
       const r = await request;
       return r ? `${r.resourceType()} corten: ${r.headers()["corten"] ?? "-"}` : "nothing sent";
     };
-    const link = await loads((r) => new URL(r.url()).searchParams.get("form") === "false" && r.method() === "GET", () => page.getByRole("link", { name: "Again" }).click());
+    const link = await loads((r) => new URL(r.url()).searchParams.get("form") === "false" && r.method() === "GET", () => driverStep("runtimeBuilds: link: click", page.getByRole("link", { name: "Again" }).click(), 30_000));
     check("its link loads a whole page", link === "document corten: -", link);
     await page.goto(`${base}/smoke/handlers`);
-    const form = await loads((r) => new URL(r.url()).searchParams.get("form") === "false", () => page.getByRole("button", { name: "Send" }).click());
+    const form = await loads((r) => new URL(r.url()).searchParams.get("form") === "false", () => driverStep("runtimeBuilds: form: click", page.getByRole("button", { name: "Send" }).click(), 30_000));
     check("its form submits as a document", form === "document corten: -", form);
     await page.goto(`${base}/smoke/handlers`);
     await page.evaluate(`(${runtimeOf})().then((corten) => corten.ready)`);
@@ -136,15 +136,15 @@ export async function runtimeBuilds(browser) {
     // post is not refused for an empty key (a 422).
     await page.goto(`${base}/smoke/handlers`);
     await page.evaluate(`(${runtimeOf})().then((corten) => corten.ready)`);
-    await page.getByRole("button", { name: "Copy the form" }).click();
+    await driverStep("runtimeBuilds: page: click", page.getByRole("button", { name: "Copy the form" }).click(), 30_000);
     const postOf = (/** @type {import("@playwright/test").Request} */ r) => r.method() === "POST" && new URL(r.url()).pathname === "/smoke/handlers";
     const posted = page.waitForRequest(postOf, { timeout: 5000 }).catch(() => null);
     const replied = page.waitForResponse((r) => postOf(r.request()), { timeout: 5000 }).catch(() => null);
-    await page.getByRole("button", { name: "Post the copy" }).click();
+    await driverStep("runtimeBuilds: page: click", page.getByRole("button", { name: "Post the copy" }).click(), 30_000);
     const [post, answer] = await Promise.all([posted, replied]);
     const key = new URLSearchParams(post?.postData() ?? "").get("submit") ?? "";
-    await page.waitForURL((url) => url.searchParams.get("sent") === "true", { timeout: 5000 }).catch(() => {});
-    const shown = await page.getByText("Sent", { exact: true }).count();
+    await page.waitForURL((url) => url.searchParams.get("sent") === "true", { timeout: 5000 });
+    const shown = await driverStep("runtimeBuilds: shown: count", page.getByText("Sent", { exact: true }).count());
     check(
       "a form a script copies from a template there posts the submit key the handlers runtime filled, and is not refused",
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key) && [302, 303].includes(answer?.status() ?? 0) && shown === 1,
@@ -216,15 +216,15 @@ async function handedOver(browser) {
     page.on("console", (m) => m.type() === "error" && problems.push(m.text().slice(0, 200)));
     page.on("pageerror", (e) => problems.push(String(e).slice(0, 200)));
     await page.goto(`${base}/smoke/handlers?${query}`);
-    await page.waitForFunction(() => customElements.get("corten-live") !== undefined, null, { timeout: 5000 }).catch(() => null);
+    await page.waitForFunction(() => customElements.get("corten-live") !== undefined, null, { timeout: 5000 });
     const runtimes = scripts.filter((path) => /^\/corten\/[^/]+\/(corten|handlers)\.js$/.test(path)).map((path) => path.split("/").pop());
     return { runtimes: runtimes.sort().join(), problems };
   };
   /** @param {import("@playwright/test").Page} page */
   const bumped = async (page) => {
-    await page.getByRole("button", { name: "Add" }).click();
-    await page.getByRole("button", { name: "Add" }).click();
-    await page.waitForFunction(() => document.querySelector("output")?.textContent === "2", null, { timeout: 5000 }).catch(() => null);
+    await driverStep("handedOver: bumped: click", page.getByRole("button", { name: "Add" }).click(), 30_000);
+    await driverStep("handedOver: bumped: click", page.getByRole("button", { name: "Add" }).click(), 30_000);
+    await page.waitForFunction(() => document.querySelector("output")?.textContent === "2", null, { timeout: 5000 });
     return page.evaluate(() => {
       const count = /** @type {HTMLOutputElement} */ (document.querySelector("output"));
       return { count: count.textContent, same: count.dataset.same ?? "-", rows: [...document.querySelectorAll("main li")].length };
@@ -238,8 +238,8 @@ async function handedOver(browser) {
       opened.runtimes || "no runtime",
     );
     // Before the page is read again (in two seconds), which draws it anew.
-    await page.getByRole("button", { name: "Add" }).click();
-    const count = await page.locator("main output").first().textContent();
+    await driverStep("handedOver: page: click", page.getByRole("button", { name: "Add" }).click(), 30_000);
+    const count = await driverStep("handedOver: count: textContent", page.locator("main output").first().textContent(), 30_000);
     check("its handler runs there", count === "1", `${count}; ${opened.problems.join("; ")}`);
     const read = await page.waitForRequest((r) => r.resourceType() === "fetch" && new URL(r.url()).searchParams.get("again") === "true", { timeout: 5000 }).catch(() => null);
     check("the whole runtime reads the page again, as the mark asks", read !== null, read ? read.url() : "no read");
@@ -262,7 +262,7 @@ async function handedOver(browser) {
   for (const [order, query] of [["after", "whole=true&inline=true"], ["before", "whole=true&inline=true&first=true"]]) {
     await withPage(browser, `inline script with the handlers runtime ${order} the whole one`, async (page) => {
       const opened = await open(page, query);
-      await page.waitForFunction(() => document.documentElement.hasAttribute("data-other-ready"), null, { timeout: 5000 }).catch(() => null);
+      await page.waitForFunction(() => document.documentElement.hasAttribute("data-other-ready"), null, { timeout: 5000 });
       const state = await page.evaluate(() => ({
         ready: document.documentElement.hasAttribute("data-other-ready"),
         live: customElements.get("corten-live") !== undefined,

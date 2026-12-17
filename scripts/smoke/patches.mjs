@@ -1,10 +1,9 @@
-import { base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
+import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
 
 export async function appendPatches(browser, swaps, noSwaps) {
   // Load more (view::Append): the answer adds only the new rows; the ones the page has stay. In a
   // page of its own, so it runs in every engine and leaves this page's history as it is.
-  {
-    const more = await browser.newPage();
+  await withPage(browser, "append patches", async (more) => {
     const moreNavs = [];
     more.on("request", (request) => request.headers()["corten"] === "nav" && moreNavs.push(request.url()));
     await more.goto(`${base}/news`);
@@ -27,7 +26,7 @@ export async function appendPatches(browser, swaps, noSwaps) {
     check("Load more is a patch, not a navigation", moreNavs.length === 0 && grown.search === "", `${moreNavs.length} nav(s), ${grown.search}`);
     await more.click("#load-more button");
     await more.waitForFunction(() => document.querySelectorAll("#stories > li").length === 9);
-    check("the last page hides the button", await more.locator("#load-more button").isHidden());
+    check("the last page hides the button", await driverStep("appendPatches: more: isHidden", more.locator("#load-more button").isHidden()));
     // A sector's box: the stories of that sector alone, three of the nine. (A navigation the
     // runtime intercepts stalls Playwright's WebKit, above.)
     if (swaps) {
@@ -40,7 +39,7 @@ export async function appendPatches(browser, swaps, noSwaps) {
       const formBusy = await busyEnded(more);
       check("the GET form that starts a navigation is busy with main until its page is in", formBusy.with && formBusy.then?.stories === 3, JSON.stringify(formBusy));
       const energy = await more.$$eval("#stories > li", (items) => items.map((li) => li.querySelector("p:last-child a")?.textContent));
-      check("a sector's box lists only its stories", energy.join() === "Energy,Energy,Energy" && (await more.locator("#load-more button").isHidden()), energy.join());
+      check("a sector's box lists only its stories", energy.join() === "Energy,Energy,Energy" && (await driverStep("appendPatches: more: isHidden", more.locator("#load-more button").isHidden())), energy.join());
       // The same for a link: the header's, which the swap keeps.
       await watchBusy(more, 'header a[href="/"]');
       await more.click('header a[href="/"]');
@@ -131,8 +130,7 @@ export async function appendPatches(browser, swaps, noSwaps) {
       );
       // A link whose prefetched answer is held is clicked, then another navigation replaces its
       // own: the link is not left busy waiting for the answer no one will use.
-      let letPrefetch = () => {};
-      const prefetchHeld = new Promise((resolve) => (letPrefetch = () => resolve(undefined)));
+      const { promise: prefetchHeld, release: letPrefetch } = holdReply(more);
       /** @param {URL} url */
       const home = (url) => url.pathname === "/";
       await more.route(home, async (route) => {
@@ -157,8 +155,7 @@ export async function appendPatches(browser, swaps, noSwaps) {
       skip("a GET form with a control named setAttribute navigates and is not left busy", noSwaps);
       skip("a link whose navigation another replaced is not left busy", noSwaps);
     }
-    await more.close();
-  }
+  });
 }
 
 export async function retainedPatchState(page, browser, errors) {
@@ -240,8 +237,7 @@ export async function retainedPatchState(page, browser, errors) {
   // A dialog the server drew open in the page as it loaded, which the user left open: a patch that
   // sends it closed closes it, which takes what the load recorded of it (unrecorded, the open
   // dialog would count as the user's and stay open).
-  {
-    const loadedPage = await (await browser.newContext()).newPage();
+  await withPage(browser, "loaded dialog", async (loadedPage) => {
     const part = (/** @type {string} */ open) => `<section id="loaded-dialog-part"><dialog id="loaded-dialog"${open}><p>Sent open</p></dialog></section>`;
     await loadedPage.route(
       (url) => url.pathname === "/news",
@@ -252,7 +248,7 @@ export async function retainedPatchState(page, browser, errors) {
         const headers = res.headers();
         delete headers["content-encoding"];
         delete headers["content-length"];
-        await route.fulfill({ status: res.status(), headers, body: (await res.text()).replace(/(<main\b[^>]*>)/, `$1${part(" open")}`) });
+        await route.fulfill({ status: res.status(), headers, body: (await driverStep("retainedPatchState: res: text", res.text())).replace(/(<main\b[^>]*>)/, `$1${part(" open")}`) });
       },
     );
     await loadedPage.goto(`${base}/news`);
@@ -268,8 +264,7 @@ export async function retainedPatchState(page, browser, errors) {
       loadedDialog.before === true && loadedDialog.after === false,
       JSON.stringify(loadedDialog),
     );
-    await loadedPage.context().close();
-  }
+  });
   // A table with a menu on every row: a patch of it keeps the one details (found by its place in
   // its row) and the one popover (by id) the user opened, and the rest stay as the server sent them.
   const menus = await page.evaluate(async () => {
@@ -297,8 +292,7 @@ export async function retainedPatchState(page, browser, errors) {
   // (#1371). It opens as drawn, not modal: an app makes it modal with
   // on:connect={corten_ui::dialog::modal(target, signal)}. A press inside it, and a live fragment, keep
   // what the user did (#84).
-  {
-    const sheet = await browser.newPage();
+  await withPage(browser, "patch a sheet", async (sheet) => {
     sheet.on("pageerror", (e) => errors.push(`sheet: ${e.message}`));
     await sheet.goto(`${base}/smoke/sheet`);
     const state = () =>
@@ -310,13 +304,13 @@ export async function retainedPatchState(page, browser, errors) {
     const answered = async (act) => {
       await sheet.evaluate(() => (/** @type {any} */ (window).__sheet = document.getElementById("smoke-sheet")));
       await act();
-      await sheet.waitForFunction(() => document.getElementById("smoke-sheet") !== /** @type {any} */ (window).__sheet, undefined, { timeout: 5000 }).catch(() => {});
+      await sheet.waitForFunction(() => document.getElementById("smoke-sheet") !== /** @type {any} */ (window).__sheet, undefined, { timeout: 5000 });
       return state();
     };
     const closed = () => sheet.waitForFunction(() => !(/** @type {HTMLDialogElement} */ (document.getElementById("smoke-sheet")).open), undefined, { timeout: 5000 }).then(() => true, () => false);
-    const preview = () => sheet.getByRole("button", { name: "Preview", exact: true }).click();
+    const preview = () => driverStep("retainedPatchState: preview: click", sheet.getByRole("button", { name: "Preview", exact: true }).click(), 30_000);
     const first = await answered(preview);
-    await sheet.getByRole("button", { name: "Close", exact: true }).click();
+    await driverStep("retainedPatchState: sheet: click", sheet.getByRole("button", { name: "Close", exact: true }).click(), 30_000);
     const shut = await closed();
     const again = await answered(preview);
     check(
@@ -347,17 +341,16 @@ export async function retainedPatchState(page, browser, errors) {
       if (dialog.open) dialog.close();
       dialog.showModal();
     });
-    /** @type {() => void} */
-    let release = () => {};
+    const { promise: dialogHeld, release } = holdReply(sheet);
     await sheet.route(sheetAnswer, async (route) => {
-      await new Promise((resolve) => (release = () => resolve(undefined)));
+      await dialogHeld;
       await route.continue();
     });
     const inside = await answered(async () => {
       const sent = sheet.waitForRequest((r) => sheetAnswer(new URL(r.url())), { timeout: 5000 }).catch(() => null);
-      await sheet.getByRole("button", { name: "Again", exact: true }).click();
-      await sent;
-      await sheet.keyboard.press("Escape");
+      await driverStep("retainedPatchState: inside: click", sheet.getByRole("button", { name: "Again", exact: true }).click(), 30_000);
+      if (!await sent) throw new Error("sheet: no request before Escape within 5 s");
+      await driverStep("retainedPatchState: inside: press", sheet.keyboard.press("Escape"), 30_000);
       await closed();
       release();
     });
@@ -380,22 +373,21 @@ export async function retainedPatchState(page, browser, errors) {
         const form = dialog.querySelector("form");
         if (form) form.id = "smoke-again";
       });
-      /** @type {() => void} */
-      let let_go = () => {};
+      const { promise: answerHeld, release: let_go } = holdReply(sheet);
       await sheet.route(sheetAnswer, async (route) => {
-        await new Promise((resolve) => (let_go = () => resolve(undefined)));
+        await answerHeld;
         if (body) await route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body });
         else await route.continue();
       });
       const sent = sheet.waitForRequest((r) => sheetAnswer(new URL(r.url())), { timeout: 5000 }).catch(() => null);
-      await sheet.getByRole("button", { name: "Again", exact: true }).click();
-      await sent;
-      await sheet.keyboard.press("Escape");
+      await driverStep("retainedPatchState: pressedInside: click", sheet.getByRole("button", { name: "Again", exact: true }).click(), 30_000);
+      if (!await sent) throw new Error("sheet: no request before Escape within 5 s");
+      await driverStep("retainedPatchState: pressedInside: press", sheet.keyboard.press("Escape"), 30_000);
       await closed();
       await meanwhile();
       await sheet.evaluate(() => (/** @type {any} */ (window).__sheet = document.getElementById("smoke-sheet")));
       let_go();
-      await sheet.waitForFunction(() => document.getElementById("smoke-sheet") !== /** @type {any} */ (window).__sheet, undefined, { timeout: 5000 }).catch(() => {});
+      await sheet.waitForFunction(() => document.getElementById("smoke-sheet") !== /** @type {any} */ (window).__sheet, undefined, { timeout: 5000 });
       await sheet.unroute(sheetAnswer);
       return state();
     };
@@ -407,11 +399,11 @@ export async function retainedPatchState(page, browser, errors) {
     );
     const redrawn = await pressedInside(async () => {
       await sheet.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="sheet-again-live" src="/smoke/live/sheet-again"></corten-live>')));
-      await sheet.waitForFunction(() => document.querySelector("#smoke-sheet p")?.textContent === "Redrawn", undefined, { timeout: 5000 }).catch(() => {});
+      await sheet.waitForFunction(() => document.querySelector("#smoke-sheet p")?.textContent === "Redrawn", undefined, { timeout: 5000 });
     });
     check("a data-patch answer to a form inside a dialog keeps it closed when the dialog was redrawn while it was on its way", redrawn.replaced && redrawn.text === "Preview" && !redrawn.open, JSON.stringify(redrawn));
     // Redrawn above without the form; the app's answer draws it again.
-    await answered(() => sheet.getByRole("button", { name: "Preview", exact: true }).click());
+    await answered(() => driverStep("retainedPatchState: sheet: click", sheet.getByRole("button", { name: "Preview", exact: true }).click(), 30_000));
     const formFirst = await pressedInside(
       async () => {},
       '<form id="smoke-again"><p>Form</p></form><dialog id="smoke-sheet" open><p>Answered</p></dialog>',
@@ -432,8 +424,8 @@ export async function retainedPatchState(page, browser, errors) {
     await sheet.evaluate(() => /** @type {HTMLDialogElement} */ (document.getElementById("smoke-sheet")).close());
     const unfolded = async () => {
       await sheet.evaluate(() => (/** @type {any} */ (window).__more = document.getElementById("smoke-more")));
-      await sheet.getByRole("button", { name: "Unfold", exact: true }).click();
-      await sheet.waitForFunction(() => document.getElementById("smoke-more") !== /** @type {any} */ (window).__more, undefined, { timeout: 5000 }).catch(() => {});
+      await driverStep("retainedPatchState: unfolded: click", sheet.getByRole("button", { name: "Unfold", exact: true }).click(), 30_000);
+      await sheet.waitForFunction(() => document.getElementById("smoke-more") !== /** @type {any} */ (window).__more, undefined, { timeout: 5000 });
       return sheet.evaluate(() => /** @type {HTMLDetailsElement} */ (document.getElementById("smoke-more")).open);
     };
     const unfoldedFirst = await unfolded();
@@ -457,10 +449,9 @@ export async function retainedPatchState(page, browser, errors) {
         dialog.querySelector("input")?.focus();
         /** @type {any} */ (window).__wrapped = dialog;
       });
-      /** @type {() => void} */
-      let let_go = () => {};
+      const { promise: answerHeld, release: let_go } = holdReply(sheet);
       await sheet.route(wrapAnswer, async (route) => {
-        await new Promise((resolve) => (let_go = () => resolve(undefined)));
+        await answerHeld;
         await route.fulfill({
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" },
@@ -470,12 +461,12 @@ export async function retainedPatchState(page, browser, errors) {
       const sent = sheet.waitForRequest((r) => wrapAnswer(new URL(r.url())), { timeout: 5000 }).catch(() => null);
       await press();
       const asked = (await sent) !== null;
-      await sheet.keyboard.press("Escape");
+      await driverStep("retainedPatchState: wrappedInside: press", sheet.keyboard.press("Escape"), 30_000);
       const shut = await sheet
         .waitForFunction(() => !(/** @type {HTMLDialogElement} */ (document.getElementById("smoke-wrapped")).open), undefined, { timeout: 5000 })
         .then(() => true, () => false);
       let_go();
-      await sheet.waitForFunction(() => document.getElementById("smoke-wrapped") !== /** @type {any} */ (window).__wrapped, undefined, { timeout: 5000 }).catch(() => {});
+      await sheet.waitForFunction(() => document.getElementById("smoke-wrapped") !== /** @type {any} */ (window).__wrapped, undefined, { timeout: 5000 });
       await sheet.unroute(wrapAnswer);
       const now = await sheet.evaluate(() => {
         const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-wrapped"));
@@ -483,7 +474,7 @@ export async function retainedPatchState(page, browser, errors) {
       });
       return { asked, shut, ...now };
     };
-    const entered = await wrappedInside(() => sheet.keyboard.press("Enter"));
+    const entered = await wrappedInside(() => driverStep("retainedPatchState: entered: press", sheet.keyboard.press("Enter"), 30_000));
     check(
       "a data-patch answer to Enter in a field of a dialog, in a form with no button around it, keeps it closed when the user closed it on the way",
       entered.asked && entered.shut && entered.replaced && entered.text === "Answered" && !entered.open,
@@ -501,8 +492,7 @@ export async function retainedPatchState(page, browser, errors) {
     // outside the dialog, which the user closed meanwhile: where it was pressed is inside, so the
     // waiting submit's answer keeps the dialog closed.
     const queueAnswer = (/** @type {URL} */ url) => url.pathname === "/smoke/sheet/queued";
-    /** @type {() => void} */
-    let write_back = () => {};
+    const { promise: queuedWrite, release: write_back } = holdReply(sheet);
     let asked = false;
     await sheet.route(queueAnswer, async (route) => {
       const patch = (/** @type {string} */ body) => route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body });
@@ -510,7 +500,7 @@ export async function retainedPatchState(page, browser, errors) {
         asked = true;
         return patch('<dialog id="smoke-queued" open><p>Asked</p></dialog>');
       }
-      await new Promise((resolve) => (write_back = () => resolve(undefined)));
+      await queuedWrite;
       return patch('<span id="smoke-queue-in"></span><div id="smoke-queue-spot"><button form="smoke-queue" name="act" value="ask">Ask</button></div>');
     });
     await sheet.evaluate(() =>
@@ -525,20 +515,20 @@ export async function retainedPatchState(page, browser, errors) {
         ),
     );
     const wrote = sheet.waitForRequest((r) => queueAnswer(new URL(r.url())) && !!r.postData()?.includes("act=write"), { timeout: 5000 }).catch(() => null);
-    await sheet.getByRole("button", { name: "Write", exact: true }).click();
+    await driverStep("retainedPatchState: sheet: click", sheet.getByRole("button", { name: "Write", exact: true }).click(), 30_000);
     const writing = (await wrote) !== null;
     await sheet.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-queued"));
       dialog.showModal();
       /** @type {any} */ (window).__queued = dialog;
     });
-    await sheet.locator("#smoke-queued").getByRole("button", { name: "Ask", exact: true }).click();
-    await sheet.keyboard.press("Escape");
+    await driverStep("retainedPatchState: sheet: click", sheet.locator("#smoke-queued").getByRole("button", { name: "Ask", exact: true }).click(), 30_000);
+    await driverStep("retainedPatchState: sheet: press", sheet.keyboard.press("Escape"), 30_000);
     const queuedShut = await sheet
       .waitForFunction(() => !(/** @type {HTMLDialogElement} */ (document.getElementById("smoke-queued")).open), undefined, { timeout: 5000 })
       .then(() => true, () => false);
     write_back();
-    await sheet.waitForFunction(() => document.getElementById("smoke-queued") !== /** @type {any} */ (window).__queued, undefined, { timeout: 5000 }).catch(() => {});
+    await sheet.waitForFunction(() => document.getElementById("smoke-queued") !== /** @type {any} */ (window).__queued, undefined, { timeout: 5000 });
     await sheet.unroute(queueAnswer);
     const queued = await sheet.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-queued"));
@@ -555,15 +545,15 @@ export async function retainedPatchState(page, browser, errors) {
       JSON.stringify({ writing, queuedShut, asked, ...queued }),
     );
     await sheet.evaluate(() => ["smoke-queue", "smoke-queue-spot", "smoke-queued"].forEach((id) => document.getElementById(id)?.remove()));
-    await sheet.close();
-    // Without JavaScript the same forms are plain GETs: each answer is the whole sheet page, in
-    // its layout, with what was asked for drawn open, never the bare fragment (#1423).
-    const noScript = await browser.newContext({ javaScriptEnabled: false });
-    const bare = await noScript.newPage();
+  });
+  // Without JavaScript the same forms are plain GETs: each answer is the whole sheet page, in
+  // its layout, with what was asked for drawn open, never the bare fragment (#1423).
+  await withContext(browser, "sheet without JavaScript", async (context) => {
+    const bare = await openPage(context, "sheet without JavaScript");
     await bare.goto(`${base}/smoke/sheet`);
     /** Presses `name` and says where the page landed and what is open. @param {string} name */
     const pressed = async (name) => {
-      const [answer] = await Promise.all([bare.waitForNavigation(), bare.getByRole("button", { name, exact: true }).click()]);
+      const [answer] = await Promise.all([bare.waitForNavigation(), driverStep("retainedPatchState: bare: click", bare.getByRole("button", { name, exact: true }).click(), 30_000)]);
       return bare.evaluate((status) => ({
         status,
         path: location.pathname,
@@ -585,8 +575,7 @@ export async function retainedPatchState(page, browser, errors) {
       bareMore.status === 200 && bareMore.path === "/smoke/sheet/more" && bareMore.main && bareMore.details && !bareMore.dialog,
       JSON.stringify(bareMore),
     );
-    await noScript.close();
-  }
+  }, { javaScriptEnabled: false });
   await page.focus("#kept button");
   const buttonFocus = await page.evaluate(async (html) => {
     const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);

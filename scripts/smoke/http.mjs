@@ -1,11 +1,25 @@
 import http from "node:http";
 import zlib from "node:zlib";
+import { within } from "./deadline.mjs";
+
+/** One deadline for opening the request and reading what the check needs.
+ * Abort even after a headers-only check so its unused body cannot keep reading.
+ * @template T @param {string} name @param {(signal: AbortSignal) => Promise<T>} request */
+export async function readHttp(name, request) {
+  const controller = new AbortController();
+  try {
+    return await within(10_000, `${name} timed out after 10000 ms`, request(controller.signal));
+  } finally {
+    controller.abort();
+  }
+}
 
 // The markup this test writes into pages goes through a policy of its own, which the watchlist
 // allows only when run with SMOKE_TRUSTED_TYPES=1 (CONTRIBUTING): without it, say so here rather
 // than fail at each case it sets up.
 export async function validateServer(base) {
-  const csp = (await fetch(base)).headers.get("content-security-policy") ?? "";
+  const csp = await readHttp("Watchlist: read Trusted Types policy", async (signal) =>
+    (await fetch(base, { signal })).headers.get("content-security-policy") ?? "");
   if (!/trusted-types corten smoke\b/.test(csp)) {
     console.error(`The watchlist at ${base} does not allow the test's Trusted Types policy: run it with -e SMOKE_TRUSTED_TYPES=1.\n${csp}`);
     process.exit(1);
@@ -17,12 +31,13 @@ export async function validateServer(base) {
 export async function httpChecks(base, check) {
   /** @param {string} accept @returns {Promise<{ coding: string | undefined, first: string }>} */
   const liveEvent = (accept) =>
-    new Promise((resolve, reject) => {
-      const req = http.get(`${base}/live/trades`, { headers: { "accept-encoding": accept } }, (res) => {
+    readHttp(`live stream (${accept}): read the first event`, (signal) => new Promise((resolve, reject) => {
+      const req = http.get(`${base}/live/trades`, { signal, headers: { "accept-encoding": accept } }, (res) => {
         const coding = res.headers["content-encoding"];
         const body = coding === "gzip" ? res.pipe(zlib.createGunzip()) : coding === "br" ? res.pipe(zlib.createBrotliDecompress()) : res;
         let text = "";
         const timer = setTimeout(() => (req.destroy(), resolve({ coding, first: text })), 5000);
+        signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
         body.on("data", (chunk) => {
           text += chunk.toString();
           if (text.includes("event: patch")) {
@@ -34,7 +49,7 @@ export async function httpChecks(base, check) {
         body.on("error", () => {});
       });
       req.on("error", (e) => (e.message.includes("socket hang up") ? undefined : reject(e)));
-    });
+    }));
   {
     const zstd = await liveEvent("gzip, deflate, br, zstd");
     check("a live stream is zstd for a client that accepts it", zstd.coding === "zstd", String(zstd.coding));
@@ -50,14 +65,14 @@ export async function httpChecks(base, check) {
   {
     /** @param {string | null} host its `Host` line, or `null` for none @returns {Promise<[number | undefined, string]>} */
     const get = (host) =>
-      new Promise((resolve, reject) => {
-        const req = http.get(base, host === null ? { setHost: false } : { headers: { host } }, (res) => {
+      readHttp("Host probe: read response", (signal) => new Promise((resolve, reject) => {
+        const req = http.get(base, host === null ? { signal, setHost: false } : { signal, headers: { host } }, (res) => {
           let text = "";
           res.on("data", (chunk) => (text += chunk));
           res.on("end", () => resolve([res.statusCode, text]));
         });
         req.on("error", reject);
-      });
+      }));
     const port = new URL(base).port;
     const [rebound, body] = await get(`rebound.attacker.example:${port}`);
     check("a request for another host (DNS rebinding) is misdirected", rebound === 421 && !body.includes("<html"), `${rebound} ${body.slice(0, 40)}`);
