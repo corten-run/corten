@@ -4,9 +4,6 @@
 //! is the only test here. The count is the bytes asked of the system allocator: what an allocator
 //! rounds a request up to is its own.
 
-// Test-only counting allocator: `GlobalAlloc` has no safe form.
-#![allow(unsafe_code)]
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -39,6 +36,8 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
+// Test-only counting allocator: `GlobalAlloc` has no safe form.
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let at = System.alloc(layout);
