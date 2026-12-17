@@ -95,30 +95,35 @@ const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => 
   "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
   ...after(port), "", "20",
 ].join("\r\n"), "latin1");
-const post = (path, type, body, absolute = false, more = /** @type {string[]} */ ([])) => (port) => {
+const post = (path, type, body, absolute = false, more = /** @type {string[]} */ ([]), after = /** @type {string[]} */ ([])) => (port) => {
   const origin = `http://localhost:${port}`;
-  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...more, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
+  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...more, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, ...after, "", body].join("\r\n"), "latin1");
 };
 
 /**
  * A JSON document read whole as a `serde_json::Value`, as an app that takes JSON of no fixed
- * shape reads it: an array of 35 records with nested objects and arrays, integers, fractions,
- * escaped strings, booleans and null, 13,123 bytes and eight levels deep. That is the middle of
- * the 2 to 24 KiB the HttpArena `json` profile sends to such a reader. ASCII only, so its
- * Latin-1 request bytes are its UTF-8 ones.
+ * shape reads it: an array of 17 records with nested objects and arrays, integers, fractions,
+ * strings with escapes (a quote, a backslash, a tab and a control character written `\u0007`) and
+ * text beyond ASCII, booleans and null, 7,295 bytes of UTF-8 and eight levels deep, as the
+ * HttpArena `json` profile's documents are. With its head it fits one of the connection's 8,192-byte
+ * reads, so every request's body is settled the same way and the count is the `Value` read, not
+ * the connection taking the body in two reads by turns. `VALUE_WIRE` is its UTF-8 bytes as the
+ * Latin-1 string the requests are built from.
  */
-export const VALUE_RECORDS = 35;
+export const VALUE_RECORDS = 17;
 export const VALUE_DOCUMENT = JSON.stringify(Array.from({ length: VALUE_RECORDS }, (_, i) => ({
   id: 100000000 + i * 7919,
   name: `Record ${i} of the value case`,
+  label: i % 2 ? "Café crème, naïve façade" : "東京の天気 · Größe ±5 °C",
   active: i % 3 !== 0,
   score: i + 0.25,
   tags: ["alpha", `beta-${i}`, "gamma"],
   owner: { id: 4000 + i, handle: `owner_${i}`, verified: i % 2 === 0, note: null },
   history: [{ at: 1700000000 + i, change: -1.5 }, { at: 1700003600 + i, change: 2.75 }],
-  text: 'A "quoted" word, a back\\slash and a tab\there',
+  text: 'A "quoted" word, a back\\slash, a tab\tand a bell\u0007 here',
   nested: { level: { deeper: { deepest: [i, [i + 1, [i + 2]]] } } },
 })));
+export const VALUE_WIRE = Buffer.from(VALUE_DOCUMENT, "utf8").latin1Slice();
 
 /** Frame a body whose validated positive chunk sizes add up to its byte length.
  * @param {Buffer} body @param {number[]} sizes @param {boolean} [extensions] */
@@ -356,11 +361,21 @@ const off = {
   // handler that takes nothing else, which answers how many records the document holds.
   "json-value": {
     configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS),
-    request: post("/value/count", "application/json", VALUE_DOCUMENT),
+    request: post("/value/count", "application/json", VALUE_WIRE),
   },
   // `post` from a traced service client, with `FIELDS` after `Host`: a `String` write whose
   // request no planned write admits, so it takes the stages whatever plan `post` takes.
   "post-fields": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, FIELDS), body: "23" },
+  // `post` from curl with an app's own key after its type and length, as `json-write-api-key`
+  // sends it: a name outside the plan's list, read last, so the write declines after admission
+  // has read every other field.
+  "post-api-key": {
+    configuration: "api", body: "23",
+    request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["User-Agent: curl/8.23.0", "Accept: */*"], ["X-Api-Key: probe"]),
+  },
+  // `post` with a client's coding offer: the write declines on it and the stages answer, the
+  // two-byte answer below the compression threshold.
+  "post-coding": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["Accept-Encoding: gzip, deflate"]), body: "23" },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

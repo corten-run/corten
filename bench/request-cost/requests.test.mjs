@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS, VALUE_WIRE } from "./requests.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -520,8 +520,10 @@ test("each case is its request, byte for byte, to its configuration", () => {
         "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=0\r\n"],
     ].map(([name, field, after = ""]) => [name, ["json-read",
       `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n${after}\r\n20`]])),
-    "json-value": ["json-value", `POST /value/count HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: 13123\r\n\r\n${VALUE_DOCUMENT}`],
+    "json-value": ["json-value", `POST /value/count HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: 7295\r\n\r\n${VALUE_WIRE}`],
     "post-fields": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
+    "post-api-key": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nX-Api-Key: probe\r\n\r\n20`],
+    "post-coding": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Accept-Encoding: gzip, deflate\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
@@ -658,20 +660,24 @@ test("a kept HTTP/1.0 answer must keep the connection and frame the byte 3 by le
   }
 });
 
-test("the value case's body is JSON of no fixed shape, sized like the HttpArena json profile's", () => {
+test("the value case's body is JSON of no fixed shape that fits one of the connection's reads with its head", () => {
   const document = JSON.parse(VALUE_DOCUMENT);
   assert.ok(Array.isArray(document));
   assert.equal(document.length, VALUE_RECORDS);
   assert.equal(cases["json-value"]?.body, String(VALUE_RECORDS));
-  // ASCII only, so the request's Latin-1 bytes and its Content-Length are the document's UTF-8.
-  assert.equal(Buffer.byteLength(VALUE_DOCUMENT), VALUE_DOCUMENT.length);
-  assert.ok(VALUE_DOCUMENT.length > 12 * 1024 && VALUE_DOCUMENT.length < 14 * 1024, String(VALUE_DOCUMENT.length));
+  // The request carries the document's UTF-8 bytes, and its Content-Length counts them.
+  assert.deepEqual(Buffer.from(VALUE_WIRE, "latin1"), Buffer.from(VALUE_DOCUMENT, "utf8"));
+  assert.ok(VALUE_WIRE.length > VALUE_DOCUMENT.length, "text beyond ASCII");
+  assert.equal(VALUE_WIRE.length, 7295);
+  // Head and body together within the 8,192 bytes a kept connection's read is offered
+  // (`READ`, crates/corten/src/h1.rs), with the longest port, so no body is taken in two reads.
+  const request = /** @type {(port: number) => Buffer} */ (cases["json-value"]?.request)(65535);
+  assert.ok(request.length <= 8192, String(request.length));
   const depth = (/** @type {unknown} */ value) => value !== null && typeof value === "object"
     ? 1 + Math.max(0, ...Object.values(value).map(depth)) : 0;
   assert.equal(depth(document), 8);
-  for (const kind of ['\\"', "\\\\", "\\t", "null", "true", "false", ".25", "-1.5"]) assert.ok(VALUE_DOCUMENT.includes(kind), kind);
-});
-test("a list of cases is refused when it names one that is not a case", () => {
+  for (const kind of ['\\"', "\\\\", "\\t", "\\u0007", "null", "true", "false", ".25", "-1.5", "東京", "é"]) assert.ok(VALUE_DOCUMENT.includes(kind), kind);
+});test("a list of cases is refused when it names one that is not a case", () => {
   assert.deepEqual(named("get,page-browser"), ["get", "page-browser"]);
   assert.throws(() => named("get,pages"), /no case "pages"/);
   assert.throws(() => named("toString"), /no case "toString"/);
@@ -686,6 +692,14 @@ test("Media and typed JSON answers have the specified bytes and media type", () 
   }
 });
 
+test("the value case's answer is the record count as JSON, and nothing else", () => {
+  const type = "Content-Type: application/json\r\n";
+  assert.equal(unexpected("json-value", answer(String(VALUE_RECORDS), type)), null);
+  for (const wrong of [String(VALUE_RECORDS - 1), String(VALUE_RECORDS + 1), "0", "35", `"${VALUE_RECORDS}"`, ""]) {
+    assert.match(String(unexpected("json-value", answer(wrong, type))), /body/, wrong);
+  }
+  assert.match(String(unexpected("json-value", answer(String(VALUE_RECORDS), "Content-Type: text/plain\r\n"))), /Content-Type/);
+});
 test("each Media case rejects the other handler's answer", () => {
   for (const [name, other] of /** @type {const} */ ([["media", "media-stream"], ["media-stream", "media"]])) {
     const { body, type } = /** @type {typeof cases[string]} */ (cases[other]);
@@ -758,6 +772,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     post: "23",
     "post-absolute": "23",
     "post-fields": "23",
+    "post-api-key": "23",
+    "post-coding": "23",
     "post-chunked": "123456789123456792",
     "post-chunked-own": "123456789123456792",
     "post-chunked-extensions": "123456789123456792",

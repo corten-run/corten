@@ -353,7 +353,7 @@ function serve() {
           type = `content-type: application/${refused ? "problem+json" : "json"}\r\n`;
         }
         if (configuration === "json-value" && line === "POST /value/count") {
-          body = "35";
+          body = "17";
           type = "content-type: application/json\r\n";
         }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
