@@ -154,8 +154,18 @@ pub const TRAILING: [(Workload, &str, Behind); 5] = [
         Workload::RecoverableLive,
         "In Recoverable Live, ASP.NET, Leptos and Topcoat had a lower p95 at one client (26.0, 26.3 and 29.8 ms against Corten's 36.0), and Phoenix, ASP.NET, Leptos and Topcoat at two (31.2, 30.3, 27.2 and 34.6 ms against 35.8).",
         &[
-            ("", "p95 ms (1 client)", "ASP.NET, Leptos and Topcoat had a lower p95 at one client", &["aspnet", "leptos", "topcoat"]),
-            ("", "p95 ms (2 clients)", "Phoenix, ASP.NET, Leptos and Topcoat at two", &["phoenix", "aspnet", "leptos", "topcoat"]),
+            (
+                "",
+                "p95 ms (1 client)",
+                "ASP.NET, Leptos and Topcoat had a lower p95 at one client",
+                &["aspnet", "leptos", "topcoat"],
+            ),
+            (
+                "",
+                "p95 ms (2 clients)",
+                "Phoenix, ASP.NET, Leptos and Topcoat at two",
+                &["phoenix", "aspnet", "leptos", "topcoat"],
+            ),
         ],
     ),
     (
@@ -954,7 +964,13 @@ mod tests {
                 }
             }
         }
-        for group in [Workload::LiveDelivery, Workload::RecoverableLive, Workload::JsonApi, Workload::LocalizedMarketplace, Workload::ClientHeavy] {
+        for group in [
+            Workload::LiveDelivery,
+            Workload::RecoverableLive,
+            Workload::JsonApi,
+            Workload::LocalizedMarketplace,
+            Workload::ClientHeavy,
+        ] {
             assert!(TRAILING.iter().any(|trailing| trailing.0 == group), "{}", group.dir());
         }
         // The parsing, on a table of each kind.
@@ -1084,10 +1100,7 @@ mod tests {
         }
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
-        let failed: Vec<_> = outcomes
-            .iter()
-            .filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0")
-            .collect();
+        let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
         assert_eq!(failed.len(), 2);
         assert!(failed.iter().all(|row| row[0] == "fastapi" && row[2] == "sat256" && row[4] == "none"));
 
@@ -1097,7 +1110,10 @@ mod tests {
         assert!(said(Workload::ClientHeavy).contains(&format!("({ours} ms against {}'s {theirs} ms)", named(&next))));
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
         assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("solid", "corten"));
-        assert!(said(Workload::ClientHeavy).contains(&format!("Solid created 1000 rows in {:.1} ms against Corten's {:.1} ms", rows[0].1, rows[1].1)));
+        assert!(
+            said(Workload::ClientHeavy)
+                .contains(&format!("Solid created 1000 rows in {:.1} ms against Corten's {:.1} ms", rows[0].1, rows[1].1))
+        );
 
         // Live Delivery: Gin had the smallest memory sample and Corten the next smallest.
         let memory = ranked(Workload::LiveDelivery.report(), "", "Current MiB", false);
