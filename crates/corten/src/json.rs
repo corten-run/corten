@@ -2121,6 +2121,16 @@ mod tests {
         assert_eq!(size(), 872);
     }
 
+    /// A `serde_json` value is sized from what values of its kind wrote before, as a derived type is.
+    #[test]
+    fn a_serde_json_value_sizes_its_next_vector_from_its_last() {
+        let value = serde_json::json!({ "name": "x".repeat(70) });
+        assert_eq!(to_vec(&value).len(), 81);
+        assert_eq!(serde_json::Value::__json_size().unwrap().get(), 81 + 81 / 8);
+        assert!(serde_json::Map::<String, serde_json::Value>::__json_size().is_some());
+        assert!(serde_json::Number::__json_size().is_some());
+    }
+
     #[derive(Debug, PartialEq, FromJson)]
     struct Alert {
         email: String,
