@@ -2242,6 +2242,27 @@ mod tests {
         assert_eq!(to_vec(&small).capacity(), 128);
     }
 
+    /// A value's and a map's sizes are each thread's own, either way, as a derived type's are.
+    #[test]
+    fn a_serde_json_value_or_maps_size_is_each_threads_own() {
+        type Map = serde_json::Map<String, serde_json::Value>;
+        let value = serde_json::json!({ "name": "x".repeat(990) });
+        let map = value.as_object().unwrap().clone();
+        to_vec(&value);
+        to_vec(&map);
+        assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (1_126, 1_126));
+        std::thread::spawn(|| {
+            assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (128, 128));
+            let value = serde_json::json!({ "name": "x".repeat(8_990) });
+            to_vec(&value);
+            to_vec(value.as_object().unwrap());
+            assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (10_126, 10_126));
+        })
+        .join()
+        .unwrap();
+        assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (1_126, 1_126));
+    }
+
     #[derive(Debug, PartialEq, FromJson)]
     struct Alert {
         email: String,
