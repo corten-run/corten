@@ -102,13 +102,11 @@ For a production-shaped tour, run [`watchlist`](examples/watchlist), then
 [`card-market`](examples/card-market) to see live data, typed browser behavior, security
 defaults, localization and JSON routes in a complete app.
 
+The route table comes first: it gives the page a typed address and names the handler for each
+request method. The app entry point follows, then the handlers and the view they share.
+
 ```rust,no_run,edition2024
 use corten::prelude::*;
-
-async fn greet(req: Req, Form(form): Form<GreetForm>) -> HtmlResult {
-    let name = form.name.as_str();
-    req.patch_or(Greeting { name }, || async { req.page(home_page(&req, name)) }).await
-}
 
 #[corten::routes]
 mod url {
@@ -124,6 +122,11 @@ async fn main() -> std::io::Result<()> {
 
 async fn home(req: Req) -> HtmlResult {
     req.page(home_page(&req, ""))
+}
+
+async fn greet(req: Req, Form(form): Form<GreetForm>) -> HtmlResult {
+    let name = form.name.as_str();
+    req.patch_or(Greeting { name }, || async { req.page(home_page(&req, name)) }).await
 }
 
 #[derive(Fields)]
@@ -173,6 +176,12 @@ handler, a patch with a top-level element the browser would drop (one without an
 document without its `<title>`, `<Corten />` (where the runtime and the page's scripts go) or
 `<main>`. Behavior lives in a script next to the component: plain functions the markup calls
 with the elements they use.
+
+### Plain JavaScript at the seam
+
+The server-rendered page can also call a plain JavaScript function. Corten checks the export,
+the ref's element type and the JSDoc parameter when the crate compiles; there is no hydration
+step or client component runtime to learn.
 
 ```rust,ignore
 // src/click_counter.rs
