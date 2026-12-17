@@ -1,6 +1,7 @@
 //! What the page says in prose that no constant draws, each held to the sentence of the
 //! repository it comes from. A document that changes fails the test here, and so does prose that
 //! stops saying it; the tables and the figures drawn from them are held in `cert.rs`.
+use crate::cert;
 
 const PERFORMANCE: &str = include_str!("../../../docs/performance.md");
 const README: &str = include_str!("../../../README.md");
@@ -29,7 +30,7 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 38] = [
+const HELD: [(&str, &str, &str, &str); 39] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -179,7 +180,6 @@ const HELD: [(&str, &str, &str, &str); 38] = [
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
 /// and why its number is structural, generated, or an example rather than a factual sentence.
 const ALLOWED: [(&str, &str, &str); 21] = [
-    ("surface.rs", "1,000", "legacy source text is not page prose"),
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
     ("steel.rs", "{count} {}", "the CPU value is formatted from live limits"),
