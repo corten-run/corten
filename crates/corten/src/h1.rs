@@ -526,8 +526,9 @@ impl Inbox {
 
 std::thread_local! {
     /// While its connection calls its service with a request: what the planned read and write
-    /// make of the request's field names, and whether an `Accept-Encoding` line offers a coding
-    /// ([`names`]). Only [`Forget::note`] sets it.
+    /// make of the request's field names, whether an `Accept-Encoding` line offers a coding and
+    /// whether an `Origin` or `Sec-Fetch-Site` line is there for the same-origin check ([`names`]).
+    /// Only [`Forget::note`] sets it.
     static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 

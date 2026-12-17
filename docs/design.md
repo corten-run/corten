@@ -2744,12 +2744,18 @@ rules something out.
     is refused before any of the app's code like any other. It then runs
     the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
     app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
-    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    code. On a head Corten's connection read, the note marks an `Origin` or `Sec-Fetch-Site` line
+    in any spelling (`PlannedRead::SITED`). A write without the mark has neither field for
+    `Origin::permits` to read, and the check admits such a write whatever the allowed origins, so
+    the plan takes that answer from the note without looking either up; a debug build asserts it
+    against the check on every such write. A refused host, like any field off the list, takes the
+    stages, which answer it there. A
     refused origin is answered by the plan with what the stages send an API with no CORS origins
     for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
     conversion, with the policy's headers and settled private, its unread body dropped. The
     handler never sees a refused write on either path. The same-origin check is not moved or
-    weakened: it runs after the host check and before the handler on both paths, and the wire
+    weakened: its answer is decided after the host check and before the handler on both paths,
+    from the note for a head with neither field and by `Origin::permits` otherwise, and the wire
     tests compare the refusal's bytes with the stages'. The body reader is given the scope's
     limit instead of reading it from a request signal, which no reader on the plan can observe;
     the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
@@ -2835,11 +2841,16 @@ rules something out.
     serves the request.
 
     With compression enabled, a multi-field candidate reads the ordinary encoding offer once,
-    before checking the other admission rules, and that one negotiation serves both paths. A
-    declined read hands it to the ordinary stages, not through a second lookup; only the planned
-    stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
-    winning coding from it, and admission does not read the `Accept-Encoding` values again. The
-    winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
+    before checking the other admission rules, and that one negotiation serves both paths, unless
+    Corten's connection read the head and found no coding offered in it: no `Accept-Encoding`
+    line, or only `identity` (the note's `PlannedRead::CODED` mark is clear). Such a head reads no
+    offer, as its planned answer is identity whatever the stages would negotiate, and a declined
+    one leaves the offer to the ordinary stages, which negotiate it as they answer. A declined
+    read that did read the offer hands it to the ordinary stages, not through a second lookup;
+    only the planned stages hold it, so the ordinary stages' future keeps its size. An admitted
+    read takes the winning coding from it, and admission does not read the `Accept-Encoding`
+    values again.
+    The winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
     the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
     settles once the handler has answered, as on the ordinary path
     ([Choice 82](#choice-request-gzip-first)). A
@@ -3990,9 +4001,13 @@ rules something out.
     runs inside the note's window, so a layer that changed the fields first would be planned on
     names the request no longer has (a debug build asserts the note against the fields in
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
-    (14 at `495e81b986`). Give `Expect`, `Origin`, `Range`, `If-Match`, `Upgrade`,
-    `Sec-WebSocket-Key` and `Sec-WebSocket-Version` back to `http` when the head stops classing
-    names. Every plan declines them, so `field_name` can record that decision as it matches
+    (14 at `495e81b986`). The write plan's same-origin answer stands on the note as well: a head
+    without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a
+    field `Origin::permits` comes to read must set that mark as the head is read, and a coding the
+    stages come to choose from a field other than `Accept-Encoding` must set `PlannedRead::CODED`,
+    which leaves the offer unread when it is clear. Give `Expect`, `Origin`, `Range`, `If-Match`,
+    `Upgrade`, `Sec-WebSocket-Key` and `Sec-WebSocket-Version` back to `http` when the head stops
+    classing names. Every plan declines them, so `field_name` can record that decision as it matches
     their bytes. The last six are here for the cost of reading them on particular requests
     ([Choice 78](#choice-own-http1)), not for how often a browser sends them.
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a

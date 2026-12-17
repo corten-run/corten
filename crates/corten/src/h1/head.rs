@@ -176,8 +176,10 @@ pub(crate) struct Head {
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
     /// What a planned read makes of the field names, as `build` classed them while it read them
-    /// (`PlannedRead::names`, with `PlannedRead::READ` set): the connection notes it for its
-    /// service's call with the request (`super::Forget::note`), and only there.
+    /// (`PlannedRead::names`, with `PlannedRead::READ` set, and `PlannedRead::CODED` and
+    /// `PlannedRead::SITED` for an offered coding and a line the same-origin check reads): the
+    /// connection notes it for its service's call with the request (`super::Forget::note`), and
+    /// only there.
     pub(crate) names: u8,
 }
 
@@ -298,8 +300,10 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// Every read plan declines `Expect` and the six names on writes, ranges and switches for which
 /// Request Cost shows a conversion cost: `Origin`, `Range`, `If-Match`, `Upgrade`,
 /// `Sec-WebSocket-Key` and `Sec-WebSocket-Version`, and the write plan all of them but `Origin`.
-/// The same byte match gives the name and its class. All other names and spellings are `http`'s to read or refuse. A Go front end's
-/// `Sec-Websocket-Key`, for example, goes through `http` and gets the same name and class.
+/// The same byte match gives the name and its class, and marks an `Origin` or `Sec-Fetch-Site`
+/// line (`PlannedRead::SITED`) in any spelling, as the same-origin check reads either. All other
+/// names and spellings are `http`'s to read or refuse. A Go front end's `Sec-Websocket-Key`,
+/// for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
@@ -387,8 +391,11 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         }
         _ => {
             let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
-            *names |= PlannedRead::names(&taken) & (OUT | WRITE_OUT);
-            if taken == header::ORIGIN || taken == "sec-fetch-site" {
+            let class = PlannedRead::names(&taken);
+            *names |= class & (OUT | WRITE_OUT);
+            // Both lines the same-origin check reads are ones the write admits, so a name the
+            // write declines is neither and skips the comparisons.
+            if class & WRITE_OUT == 0 && (taken == header::ORIGIN || taken == "sec-fetch-site") {
                 *names |= PlannedRead::SITED;
             }
             return Ok(taken);
