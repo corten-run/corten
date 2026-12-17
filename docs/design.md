@@ -2794,7 +2794,17 @@ rules something out.
     and the wire tests compare every status's bytes and body with the stages', with the browser's
     fields, credentials, the visitor's zone, trusted proxies and HTTPS only, a stalled body's 408
     and a kept connection after a 413 or 400 (`planned_text_write_*`). The text write needs no
-    feature, as the text read needs none; only `Json<T>` needs `json`.
+    feature, as the text read needs none; only `Json<T>` needs `json`. Counted by Request Cost
+    (hosted, Callgrind medians a request, `703f451667` against `8be3479c8a`): `post` went from
+    15,258 to 12,167 instructions and from 10 to 7 allocations, `post-absolute` from 17,726 to
+    14,587, `post-chunked` from 24,766 to 21,411 (14 to 11 allocations) and
+    `post-chunked-extensions` from 52,978 to 48,197, with the `-own` rows the same. The `GET`s of
+    the same route, which take the planned stages once its `POST` is planned, rose 4 to 14 each
+    (`get`, `get-any` and `get-any-last` +5, `get-browser` +4, `get-10` +13, `get-10-own` +14).
+    `body-reset-own`, a write declined on `Expect` that now pays the admission scan, rose 126
+    (+0.292%), inside the budget. The `json-write` rows moved by 5 to 11 fewer, and system calls a
+    request stayed at three on `get`, `post` and `get-10-own`. It claims no cycle, time or
+    throughput change.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
@@ -3889,7 +3899,8 @@ rules something out.
     `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
     +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
-    no allocation rising and all 114 slots the same); value
+    no allocation rising and all 114 slots the same); measured (the text write's hosted count
+    at `703f451667`, given with the write plan above, and its wire tests against the stages); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -4003,7 +4014,9 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
+    Last checked: 2026-12-16, the write plan's readers and answers when `String` and `Bytes`
+    joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
+    write plan above); 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
     `HeaderMap` in `http` 1.5.0 and 1.6.0; 2026-12-16, `bc8818d14f` against `2ce820319b` on x86-64 Linux with
     rustc 1.100.1. In `http` 1.6.0, `HeaderMap` boxes its extra values and collision state.
     A scope holds its lines as a slice, not a map (`a_scope_s_layout`), but `http::Request`
