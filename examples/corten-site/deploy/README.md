@@ -13,7 +13,7 @@ what is in use of that limit instead, and each gauge says which it is.
 |---|---|
 | `provision.sh` | sets up a fresh Ubuntu 26.04 machine, and leaves what is in place when run again |
 | `corten-site.service` | the systemd service: the binary as a user that owns nothing |
-| `corten-*.service`, `corten-*-reset.timer` and `corten-examples.slice` | the live examples ([below](#the-live-examples)): a service for each, the timers that reset them, and the slice that holds the six below the site |
+| `corten-*.service`, `corten-*-reset.timer` and `examples.slice` | the live examples ([below](#the-live-examples)): a service for each, the timers that reset them, and the slice that holds the six below the site |
 | `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), the streams asked for as zstd or uncompressed, and other names sent on to the site's |
 | `release.sh` | what a deploy runs on the machine: check each upload, switch the site and the examples it serves together, and prune old ones |
 | `hold.mjs` | measures what the site holds: memory idle and with streams open, uncompressed or as a browser asks for them, and pages a second meanwhile, with the CPU and memory the server says are in use |
@@ -88,7 +88,7 @@ else of theirs.
 
 They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-intel`):
 
-1. Memory. The six run in one slice, `corten-examples.slice`, held to 384 MiB together and each to
+1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to
    128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an
    example, measured on a Linux build host as they were added (not on the droplet). What else an
    example holds is mostly for answers it is still sending: one it streams compressed holds a
@@ -106,9 +106,12 @@ They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-in
    ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended there
    and started again; where the machine runs out, the kernel ends an example before the site
    (`OOMScoreAdjust=500`).
-2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth, and when
-   the site and the examples both want it, the slice has a fifth of the weight of the system slice
-   the site and nginx run in (`CPUWeight=20` against 100).
+2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth. It sits
+   directly under the root slice, beside `system.slice`, where the site and nginx run (its name
+   has no dash: systemd reads `a-b.slice` as a slice inside `a.slice`, whose weight alone would
+   be set against the system slice's). So when the site and the examples both want the CPU, the
+   two slices share it by weight, 20 against 100 (`CPUWeight=20`): about a sixth for the six
+   examples and five sixths for the site and nginx, where nothing else on the machine wants it.
 3. Connections. nginx counts the examples' requests apart from the site's: 512 in flight for the
    six together and 128 for any one, streams and WebSockets among them, and of those 32 streams
    and WebSockets for one reader across the six, beside the limits on one reader that the site

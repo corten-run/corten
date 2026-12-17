@@ -14,7 +14,7 @@ locals {
     "/root/deploy/provision.sh"                    = file("${path.module}/../provision.sh")
     "/root/deploy/nginx.conf"                      = file("${path.module}/../nginx.conf")
     "/root/deploy/corten-site.service"             = file("${path.module}/../corten-site.service")
-    "/root/deploy/corten-examples.slice"           = file("${path.module}/../corten-examples.slice")
+    "/root/deploy/examples.slice"                  = file("${path.module}/../examples.slice")
     "/root/deploy/corten-example-reset@.service"   = file("${path.module}/../corten-example-reset@.service")
     "/root/deploy/corten-watchlist.service"        = file("${path.module}/../corten-watchlist.service")
     "/root/deploy/corten-watchlist-reset.timer"    = file("${path.module}/../corten-watchlist-reset.timer")

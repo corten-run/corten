@@ -23,7 +23,7 @@ LimitNOFILE=4096
 # The six share one slice, whose limits are what they may take from the site together; each
 # is held to a part of that, and the kernel ends an example before the site when memory runs
 # out.
-Slice=corten-examples.slice
+Slice=examples.slice
 MemoryMax=128M
 CPUQuota=20%
 OOMScoreAdjust=500

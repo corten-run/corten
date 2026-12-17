@@ -17,7 +17,7 @@ on:
       - examples/corten-site/deploy/corten-site.service
       - examples/corten-site/deploy/corten-*.service
       - examples/corten-site/deploy/corten-*.timer
-      - examples/corten-site/deploy/corten-examples.slice
+      - examples/corten-site/deploy/examples.slice
       - .github/workflows/site-machine.yml
   pull_request:
     paths:
@@ -31,7 +31,7 @@ on:
       - examples/corten-site/deploy/corten-site.service
       - examples/corten-site/deploy/corten-*.service
       - examples/corten-site/deploy/corten-*.timer
-      - examples/corten-site/deploy/corten-examples.slice
+      - examples/corten-site/deploy/examples.slice
       - .github/workflows/site-machine.yml
   workflow_dispatch:
     inputs:

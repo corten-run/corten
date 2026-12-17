@@ -28,7 +28,7 @@ on:
       - "!examples/corten-site/deploy/nginx.conf"
       - "!examples/corten-site/deploy/corten-*.service"
       - "!examples/corten-site/deploy/corten-*.timer"
-      - "!examples/corten-site/deploy/corten-examples.slice"
+      - "!examples/corten-site/deploy/examples.slice"
       - "!examples/corten-site/deploy/README.md"
       - crates/**
       - Cargo.toml

@@ -121,7 +121,7 @@ visudo -cf /etc/sudoers.d/corten-site
 # site's server with a certificate that does not hold it.
 # Their static files and fixtures are in their binaries, so a release holds nothing else of
 # theirs.
-install -m 644 "$here/corten-examples.slice" /etc/systemd/system/corten-examples.slice
+install -m 644 "$here/examples.slice" /etc/systemd/system/examples.slice
 install -m 644 "$here/corten-example-reset@.service" /etc/systemd/system/corten-example-reset@.service
 for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
     install -m 644 "$here/corten-$binary.service" "/etc/systemd/system/corten-$binary.service"

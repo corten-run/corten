@@ -52,9 +52,18 @@ for service in watchlist card-market seller-desk deck-builder ui-gallery auction
     is "the $service service file is present" test -s "$here/corten-$service.service"
 done
 is "the reset instance service is present" test -s "$here/corten-example-reset@.service"
-is "the examples' slice is present" test -s "$here/corten-examples.slice"
+is "the examples' slice is present" test -s "$here/examples.slice"
+# top_level <unit>: the slice it names has no dash, so systemd puts it directly under the root
+# slice, beside system.slice where the site runs, and its CPUWeight is weighed against that one's.
+top_level() {
+    slice=$(sed -n 's/^Slice=//p' "$1")
+    case $slice in
+    "" | *-*) return 1 ;;
+    esac
+}
 for service in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
-    is "  the $service service runs in it" grep -qx "Slice=corten-examples.slice" "$here/corten-$service.service"
+    is "  the $service service runs in it" grep -qx "Slice=examples.slice" "$here/corten-$service.service"
+    is "  which sits beside the site's system slice, not inside another" top_level "$here/corten-$service.service"
     is "  and is not started from a release without its binary" grep -qx "ConditionFileIsExecutable=/opt/corten-site/current/$service" "$here/corten-$service.service"
     is "  its reset timer is one that enabling starts" grep -qx "WantedBy=timers.target" "$here/corten-$service-reset.timer"
     is "  and restarts it" grep -qx "Unit=corten-example-reset@$service.service" "$here/corten-$service-reset.timer"
@@ -104,7 +113,7 @@ is "  and for a directory" stops_for /tmp
 
 # The examples' first lines, from the slice they run in to the site's environment file, with a
 # systemctl that says what it was asked.
-sed -n '/^install -m 644 ".here\/corten-examples.slice"/,/^cat > \/etc\/corten-site.env/p' "$here/provision.sh" |
+sed -n '/^install -m 644 ".here\/examples.slice"/,/^cat > \/etc\/corten-site.env/p' "$here/provision.sh" |
     sed '$d' > /tmp/examples
 mkdir -p /tmp/bin /etc/systemd/system
 cat > /tmp/bin/systemctl <<'EOF'
@@ -117,10 +126,10 @@ set_up() { rm -f /tmp/systemctl; PATH=/tmp/bin:$PATH here=$here domain=site.test
 asked() { grep -qx "$1" /tmp/systemctl; }
 env_is() { [ "$(cat "/etc/corten-$1.env")" = "$(printf '%s\n' HOST=127.0.0.1 "PORT=$2" "HOSTS=$1.site.test" PROXIES=127.0.0.1 ${3:+"$3"})" ]; }
 
-is "the examples' lines are found in provision.sh" grep -q corten-examples.slice /tmp/examples
+is "the examples' lines are found in provision.sh" grep -q examples.slice /tmp/examples
 is "  and end before the site's environment file" fails grep -q corten-site.env /tmp/examples
 is "two examples given" set_up 'watchlist.site.test card-market.site.test'
-is "  the units are installed" test -s /etc/systemd/system/corten-examples.slice
+is "  the units are installed" test -s /etc/systemd/system/examples.slice
 is "    each example's" test -s /etc/systemd/system/corten-auction-room-reset.timer
 is "  no example given has an environment file yet, before nginx sends its name on" fails test -e /etc/corten-watchlist.env
 is "  nor is started" fails asked 'restart corten-watchlist.service'
