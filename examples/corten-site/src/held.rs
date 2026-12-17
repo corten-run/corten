@@ -442,13 +442,13 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         SEAM,
         "Sent as a patch: this plate's HTML alone, swapped in by its id. Nothing else on the page was drawn again.",
         REQUESTS_GUIDE,
-        "a patch response contains only the marked elements",
+        "replaces each element by `id`",
     ),
     (
         SEAM,
         "Drawn with the page. With JavaScript on, the same handler sends this plate alone, as a patch.",
         REQUESTS_GUIDE,
-        "a patch response contains only the marked elements",
+        "replaces each element by `id`",
     ),
     (STEEL, "Rust underneath, and one server for every surface.", ARCHITECTURE, "one server for web, native and agents"),
     (
