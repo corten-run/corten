@@ -1,10 +1,10 @@
 # recoverable-live
 
-Measured commit: `e3a8dd0ebe4c18326dcdb1b15537d0cec1dd46f6`
+Measured commit: `57a2267bc72621e51dc2961a495634b5de2e269b`
 
-Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz`, architecture: `x86_64`
+Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz`, architecture: `x86_64`
 
-Started (UTC): 2026-12-16T05:02:51Z
+Started (UTC): 2026-12-17T04:59:31Z
 
 Runner exit: 0
 
@@ -12,10 +12,10 @@ One repeat per fan-out level. p95 is the latency from publication start to the b
 
 | Adapter | Parity (journeys) | Measurements | p95 ms (1 client) | p95 ms (2 clients) | p95 ms (4 clients) | Effects (4 clients) | CPU ms | Current MiB |
 |---|---|---|---|---|---|---|---|---|
-| corten | passed (6/6) | complete | 31.2 | 25.1 | 26.6 | 240/240 | 49.5 | 3.6 |
-| phoenix | passed (6/6) | complete | 29.5 | 34.9 | 33.2 | 240/240 | 230.6 | 125.2 |
-| rails | passed (6/6) | complete | 51.3 | 40.3 | 49.4 | 240/240 | 280.6 | 104.5 |
-| laravel | passed (6/6) | complete | 43.8 | 293.8 | 1022.8 | 240/240 | 3881.6 | 177.2 |
-| aspnet | passed (6/6) | complete | 36.4 | 23.0 | 35.8 | 240/240 | 147.0 | 44.6 |
-| leptos | passed (6/6) | complete | 33.0 | 35.7 | 34.8 | 240/240 | 50.5 | 10.2 |
-| topcoat | passed (6/6) | complete | 25.2 | 28.9 | 26.7 | 240/240 | 112.8 | 19.9 |
+| corten | passed (6/6) | complete | 36.0 | 35.8 | 22.6 | 240/240 | 45.3 | 5.0 |
+| phoenix | passed (6/6) | complete | 37.8 | 31.2 | 27.5 | 240/240 | 230.5 | 123.3 |
+| rails | passed (6/6) | complete | 52.0 | 39.7 | 46.4 | 240/240 | 303.2 | 107.2 |
+| laravel | passed (6/6) | complete | 47.9 | 543.8 | 728.6 | 240/240 | 2954.0 | 173.8 |
+| aspnet | passed (6/6) | complete | 26.0 | 30.3 | 24.4 | 240/240 | 401.1 | 47.5 |
+| leptos | passed (6/6) | complete | 26.3 | 27.2 | 31.6 | 240/240 | 46.2 | 8.2 |
+| topcoat | passed (6/6) | complete | 29.8 | 34.6 | 29.0 | 240/240 | 106.5 | 10.8 |

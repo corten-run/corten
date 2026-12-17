@@ -43,3 +43,12 @@ Out of scope: the app's own handlers and HTML passed through `raw`, settings an 
 loosen (`allow_style_attributes`, `allow_origin` on a `Policy` or an `Api`, `SetCookie::insecure`, `script_readable`),
 dev mode (`CORTEN_DEV`, `corten dev`), which is not meant to face the internet, and
 vulnerabilities in dependencies that Corten does not make reachable. Report those upstream.
+
+## Dependencies
+
+When an advisory for a dependency affects code Corten makes reachable, a patch release raises
+Corten's minimum requirement past the vulnerable versions where a compatible fixed release exists. A
+dependency release that fixes a published advisory can enter the repository without the three-day
+wait it applies to other new dependency releases, under the conditions in [Security
+fixes](CONTRIBUTING.md#security-fixes). A dependency release that was itself compromised follows
+[Compromised releases](CONTRIBUTING.md#compromised-releases).
