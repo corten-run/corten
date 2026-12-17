@@ -541,6 +541,41 @@ async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
     assert_eq!(kept(), before + 3, "a planned write gives its map back");
 }
 
+/// The plans take a request with its `Host` line only: one built in the process without the
+/// line, which the host check answers as the app's, is the stages' to answer, with the same
+/// answer.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_without_a_host_line_takes_the_stages() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let read = |host: bool| {
+        let read = Request::builder().uri("/api/read/7");
+        (if host { read.header(header::HOST, "localhost") } else { read }).body(Body::empty()).unwrap()
+    };
+    let reads = planned_read_app().build_router(true);
+    let mut answers = Vec::new();
+    for host in [true, false] {
+        let got = reads.clone().oneshot(read(host)).await.unwrap();
+        assert_eq!(got.body().read_fields().is_some(), host, "host line: {host}");
+        assert_eq!(got.status(), StatusCode::OK, "host line: {host}");
+        answers.push(got.into_body().collect().await.unwrap().to_bytes());
+    }
+    assert_eq!(answers[0], answers[1]);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let writes = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
+    let mut answers = Vec::new();
+    for host in [true, false] {
+        let write = Request::builder().method("POST").uri("/api/write/7").header(header::CONTENT_TYPE, "application/json");
+        let write = if host { write.header(header::HOST, "localhost") } else { write };
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let got = writes.clone().oneshot(write.body(Body::from("20")).unwrap()).await.unwrap();
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, usize::from(host), "host line: {host}");
+        assert_eq!(got.status(), StatusCode::OK, "host line: {host}");
+        answers.push(got.into_body().collect().await.unwrap().to_bytes());
+    }
+    assert_eq!(answers, ["27", "27"]);
+}
+
 /// A per-core worker's copy of the router (`Router::for_worker`) still plans the reads and
 /// writes the app's router plans, with the same answers.
 #[cfg(feature = "json")]

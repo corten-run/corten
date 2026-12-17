@@ -9277,21 +9277,3 @@ async fn a_planned_read_reads_no_offer_the_head_has_no_coding_in() {
     }
     native.stop().await;
 }
-
-/// A planned read admits a head with its `Host` line, as it did before it took the line from the
-/// host check: an HTTP/1.0 head without one, which the check answers as the app's, is the
-/// stages' to answer.
-#[cfg(feature = "json")]
-#[tokio::test]
-async fn a_planned_read_takes_a_head_with_a_host_line_only() {
-    use crate::h1::head::PLANNED_WRITES;
-    let native = Served::start(App::new(Routes::new()).dev(false).api(long_uncoded_api::api), true).await;
-    for (host, planned) in [("Host: localhost\r\n", 1), ("", 0)] {
-        let req = format!("GET /long/coded HTTP/1.0\r\n{host}User-Agent: probe\r\n\r\n");
-        let before = PLANNED_WRITES.get();
-        let got = native.closed(&req).await;
-        assert_eq!(statuses(&got), [200], "{host:?}: {got}");
-        assert_eq!(PLANNED_WRITES.get() - before, planned, "{host:?}");
-    }
-    native.stop().await;
-}
