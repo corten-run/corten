@@ -115,7 +115,8 @@ visudo -cf /etc/sudoers.d/corten-site
 # its own, the six in one slice held below the site, and each restarted by a timer, which drops
 # what visitors wrote. One not among the names given is stopped and its environment file
 # removed, so a run without its name takes it off the machine. One that is given is started
-# here when the release served has its binary, and otherwise by the next deploy (release.sh).
+# here, which its unit's condition skips where the release served has no binary for it: the
+# next deploy starts it then (release.sh).
 # Their static files and fixtures are in their binaries, so a release holds nothing else of
 # theirs.
 install -m 644 "$here/corten-examples.slice" /etc/systemd/system/corten-examples.slice
@@ -141,9 +142,7 @@ for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-
         } > "/etc/corten-$binary.env"
         systemctl enable "corten-$binary.service"
         systemctl enable --now "corten-$binary-reset.timer"
-        if [ -x "/opt/corten-site/current/$binary" ]; then
-            systemctl restart "corten-$binary.service"
-        fi
+        systemctl restart "corten-$binary.service"
         ;;
     *)
         systemctl disable --now "corten-$binary.service" "corten-$binary-reset.timer"

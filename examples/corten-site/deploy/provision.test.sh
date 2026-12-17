@@ -112,12 +112,7 @@ chmod 755 /tmp/bin/systemctl
 # set_up <the example names given>
 set_up() { rm -f /tmp/systemctl; PATH=/tmp/bin:$PATH here=$here domain=site.test examples=$1 sh -eu /tmp/examples; }
 asked() { grep -qx "$1" /tmp/systemctl; }
-env_is() { [ "$(cat "/etc/corten-$1.env")" = "$(printf '%s\n' HOST=127.0.0.1 "PORT=$2" "HOSTS=$1.site.test" PROXIES=127.0.0.1 $3)" ]; }
-# The release served has the watchlist's binary and no other example's.
-mkdir -p /tmp/served
-printf '#!/bin/sh\n' > /tmp/served/watchlist
-chmod 755 /tmp/served/watchlist
-ln -sfn /tmp/served /opt/corten-site/current
+env_is() { [ "$(cat "/etc/corten-$1.env")" = "$(printf '%s\n' HOST=127.0.0.1 "PORT=$2" "HOSTS=$1.site.test" PROXIES=127.0.0.1 ${3:+"$3"})" ]; }
 
 is "the examples' lines are found in provision.sh" grep -q corten-examples.slice /tmp/examples
 is "  and end before the site's environment file" fails grep -q corten-site.env /tmp/examples
@@ -129,8 +124,8 @@ is "  the card market those, and that it is served over HTTPS" env_is card-marke
 is "  an example not given has no environment file" fails test -e /etc/corten-seller-desk.env
 is "  each given is enabled" asked 'enable corten-card-market.service'
 is "    with its reset timer started" asked 'enable --now corten-card-market-reset.timer'
-is "  the one whose binary is served is started" asked 'restart corten-watchlist.service'
-is "  and the other is not, until a release has its binary" fails asked 'restart corten-card-market.service'
+is "  and started, which its unit skips where the release has no binary for it" asked 'restart corten-watchlist.service'
+is "    the other too" asked 'restart corten-card-market.service'
 is "  one not given is stopped, with its timer" asked 'disable --now corten-seller-desk.service corten-seller-desk-reset.timer'
 is "one example removed" set_up 'card-market.site.test'
 is "  is stopped, with its timer" asked 'disable --now corten-watchlist.service corten-watchlist-reset.timer'
@@ -138,7 +133,6 @@ is "  and its environment file removed" fails test -e /etc/corten-watchlist.env
 is "  the other stays" env_is card-market 3102 HTTPS=1
 is "none given" set_up ''
 is "  leaves no environment file" fails test -e /etc/corten-card-market.env
-rm /opt/corten-site/current
 
 [ "$failed" = 0 ] || exit 1
 echo "provision.sh writes in the deploy user's directories as that user, and sets up the examples given"

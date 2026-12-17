@@ -108,13 +108,13 @@ served() { [ "$(readlink /opt/corten-site/current)" = "$1" ]; }
     echo HOSTS=card-market.site.test > /etc/corten-card-market.env
     is "the release with every binary is served" serve $releases/seven
     is "  and is the one current points at" served $releases/seven
-    is "  the site is restarted" asked 'restart corten-site.service'
-    is "  each example the machine serves" asked 'restart corten-watchlist.service'
-    is "    the other one" asked 'restart corten-card-market.service'
+    is "  the site is restarted" asked '/usr/bin/systemctl restart corten-site.service'
+    is "  each example the machine serves" asked '/usr/bin/systemctl restart corten-watchlist.service'
+    is "    the other one" asked '/usr/bin/systemctl restart corten-card-market.service'
     is "  and no other" asked_only 3
     is "a release with the site's binary alone is served, as when one from before the examples is put back" serve $releases/one
     is "  and is the one current points at" served $releases/one
-    is "  the site is restarted" asked 'restart corten-site.service'
+    is "  the site is restarted" asked '/usr/bin/systemctl restart corten-site.service'
     is "  and no example, as it has none of their binaries" asked_only 1
     is "a release without the site's binary is refused" refused 'no corten-site binary' serve $releases/example
     is "  and the one served stays" served $releases/one
