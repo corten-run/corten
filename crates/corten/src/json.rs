@@ -2198,7 +2198,8 @@ mod tests {
         assert_eq!(to_vec(&value).len(), 1_001);
         assert_eq!(to_vec(&value).capacity(), 1_126);
         let map = value.as_object().unwrap();
-        assert_eq!(to_vec(map).capacity(), 128);
+        assert_eq!(start_size::<serde_json::Map<String, serde_json::Value>>(), 128);
+        to_vec(map);
         assert_eq!(to_vec(map).capacity(), 1_126);
         assert!(serde_json::Number::__json_size().is_none());
 
