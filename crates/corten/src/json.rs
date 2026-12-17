@@ -1243,10 +1243,18 @@ impl<K: JsonKey, V: ToJson, S> ToJson for HashMap<K, V, S> {
 
 macro_rules! serde_json_values {
     ($($t:ty),*) => {$(
-        /// Written by serde_json (it cannot fail for a `Value`).
+        /// Written by serde_json (it cannot fail for a `Value`), into a vector sized as a derived
+        /// type's is.
         impl ToJson for $t {
             fn write_json(&self, out: &mut Vec<u8>) {
                 __private::serde(self, out)
+            }
+
+            fn __json_size() -> Option<&'static JsonSize> {
+                std::thread_local! {
+                    static SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+                }
+                Some(&SIZE)
             }
 
             fn __well_formed() -> bool {
