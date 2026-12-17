@@ -1,4 +1,4 @@
-import { driverStep, withCleanup } from "./helpers.mjs";
+import { driverStep, withCleanup } from "./deadline.mjs";
 
 /** Check that a patch replaces a plain-text message inside its already exposed live region.
  * @param {import("@playwright/test").Page} page

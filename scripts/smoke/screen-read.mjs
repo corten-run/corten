@@ -1,3 +1,4 @@
+import { readHttp } from "./http.mjs";
 import { driverStep, withPage, base, engine, skip, check } from "./helpers.mjs";
 
 export async function screenRead(browser) {
@@ -51,8 +52,10 @@ export async function screenRead(browser) {
     // for the runtime's navigation fetch, examples/card-market/smoke.mjs) and gets the whole answer.
     const revalidateName = "a second read() asks with the tag the browser kept, and an unchanged answer is a 304";
     const [, named = "", status = ""] = (reads[1] ?? "").split(" ");
-    const revalidated = await fetch(`${base}/smoke/reading`, { headers: { accept: "application/json", "if-none-match": tags[0] ?? "" } });
-    const revalidatedBody = await revalidated.text();
+    const { status: revalidatedStatus, body: revalidatedBody } = await readHttp("screen read: revalidate", async (signal) => {
+      const response = await fetch(`${base}/smoke/reading`, { signal, headers: { accept: "application/json", "if-none-match": tags[0] ?? "" } });
+      return { status: response.status, body: await response.text() };
+    });
     if (engine === "webkit") skip(revalidateName, "Playwright's WebKit does not revalidate a fetch it kept: it asks again without If-None-Match");
     else
       check(
@@ -60,9 +63,9 @@ export async function screenRead(browser) {
         reads.length === 2 &&
           /^W\/"[0-9a-f]{16}"$/.test(tags[0] ?? "") &&
           (engine === "chromium" ? named === tags[0] : status === "304") &&
-          revalidated.status === 304 &&
+          revalidatedStatus === 304 &&
           revalidatedBody === "",
-        `${JSON.stringify(reads)} ${JSON.stringify(tags)} ${revalidated.status} ${revalidatedBody.length}`,
+        `${JSON.stringify(reads)} ${JSON.stringify(tags)} ${revalidatedStatus} ${revalidatedBody.length}`,
       );
     const outcomes = await reader.evaluate(async () => {
       const { read, ReadError } = await import(new URL("corten-read.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);

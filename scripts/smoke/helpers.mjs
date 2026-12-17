@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { chromium, firefox, webkit } from "@playwright/test";
 import { browserBug } from "../browser-bugs.mjs";
 import { steady } from "../steady.mjs";
+import { driverStep, within, withCleanup } from "./deadline.mjs";
 import { stall } from "../stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
 
@@ -110,29 +111,9 @@ const watchBusy = (page, selector) =>
       observer.disconnect();
     }).observe(el, { attributes: true, attributeFilter: ["aria-busy"] });
   }, selector));
-/**
- * Settles as `work` does, or rejects with `what` once `ms` have passed. `work` is left to end on
- * its own (closing its page ends it); a rejection it brings later is already handled here.
- * @template T @param {number} ms @param {string} what @param {Promise<T>} work @param {(error: Error) => void} [onTimeout] @returns {Promise<T>}
- */
-const within = (ms, what, work, onTimeout) => {
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let timer;
-  const late = new Promise((_, reject) => (timer = setTimeout(() => {
-    const error = new Error(what);
-    onTimeout?.(error);
-    reject(error);
-  }, ms)));
-  return /** @type {Promise<T>} */ (Promise.race([work, late])).finally(() => clearTimeout(timer));
-};
-
 /** @param {string} message */
 export const expectedBadGateway = (message) =>
   message === "Failed to load resource: the server responded with a status of 502 (Bad Gateway)";
-
-/** Playwright has no timeout for interception updates or init-script registration.
- * @template T @param {string} what @param {Promise<T>} work @param {number} [ms] */
-export const driverStep = (what, work, ms = 5000) => within(ms, `${what} timed out after ${ms} ms`, work);
 
 /** @param {string} name @param {import("@playwright/test").Route} route
  * @param {Parameters<import("@playwright/test").Route["fulfill"]>[0]} options */
@@ -183,7 +164,10 @@ export function watchRoute(page, name, match, respond) {
         errors.push(error);
       }
       // Check even if the drain timed out on a different callback.
+      // A handler may tolerate a cancelled request, but never the guard's own deadline.
+      const pageFailure = guarded.get(page)?.failure;
       if (failure) errors.unshift(failure.error);
+      if (pageFailure && !errors.includes(pageFailure)) errors.push(pageFailure);
       if (errors.length) {
         for (const secondary of errors.slice(1)) console.error("smoke cleanup:", secondary);
         throw errors[0];
@@ -207,25 +191,6 @@ export function withRoutes(page, name, run, ...release) {
       return fixture.install();
     },
   }), () => cleanUp(...release, ...remove)));
-}
-
-/** Cleanup must not replace the error that caused it to run.
- * @template T @param {() => Promise<T>} run @param {() => Promise<void>} cleanup */
-export async function withCleanup(run, cleanup) {
-  let failure;
-  try {
-    return await run();
-  } catch (error) {
-    failure = { error };
-    throw error;
-  } finally {
-    try {
-      await cleanup();
-    } catch (error) {
-      if (!failure) throw error;
-      if (error !== failure.error) console.error("smoke cleanup:", error);
-    }
-  }
 }
 
 /** Hold observations until their required cleanup has settled. A recorded body failure and
@@ -303,7 +268,7 @@ function guardPage(page, name, context) {
     for (const reject of pending) reject(failure);
   };
   const releases = new Set();
-  const owner = { releases, closing: false };
+  const owner = { releases, closing: false, get failure() { return failure; } };
   guarded.set(page, owner);
   contextDrains.get(context)?.push(async () => {
     owner.closing = true;
@@ -314,7 +279,12 @@ function guardPage(page, name, context) {
       while (replies.size) await Promise.allSettled(replies);
     };
     try {
-      await driverStep(`${name}: drain route callbacks`, drain(), 10_000);
+      try {
+        await driverStep(`${name}: drain route callbacks`, drain(), 10_000);
+      } catch (error) {
+        if (!failure) throw error;
+        console.error("smoke cleanup:", error);
+      }
       if (failure) throw failure;
     } finally {
       // A callback can start another command while the drain is in progress.
@@ -326,8 +296,14 @@ function guardPage(page, name, context) {
     // A single steady navigation can include a retry and WebKit gate cleanup
     // (90 s). The Chromium probe wraps two such calls in its own 160 s bound.
     const pairedFrame = method === "waitForEvent" && args[0] === "framenavigated" && args[1]?.timeout === 0;
-    const ms = method === "route" || method === "unroute" ? 5000
+    // Allow the browser its full observation window before declaring a driver stall.
+    const options = method === "waitForFunction" ? args[2]
+      : method === "waitForNavigation" || method === "reload" ? args[0]
+      : method.startsWith("waitFor") || method === "goto" ? args[1] : undefined;
+    const budget = options?.timeout ?? 0;
+    const fallback = method === "route" || method === "unroute" ? 5000
       : method === "goto" || method === "reload" || pairedFrame ? 95_000 : 30_000;
+    const ms = Math.max(fallback, budget + 1000);
     const { promise, reject } = Promise.withResolvers();
     pending.add(reject);
     // A handler that tolerates an expected browser rejection must not turn
@@ -772,4 +748,4 @@ export async function runSmoke(run) {
   process.exit(failures.length ? 1 : 0);
 }
 
-export { base, swapped, shadowing, engine, seen, skip, check, watchBusy, busyEnded, precommits, entriesWhileRecordingAddresses, within, steps, pollFor, cleanUp };
+export { driverStep, withCleanup, base, swapped, shadowing, engine, seen, skip, check, watchBusy, busyEnded, precommits, entriesWhileRecordingAddresses, within, steps, pollFor, cleanUp };

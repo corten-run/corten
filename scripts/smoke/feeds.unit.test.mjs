@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import { test } from "node:test";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { withPage } from "./helpers.mjs";
+import timers, { setImmediate as nextTurn } from "node:timers/promises";
 import { errors as playwrightErrors } from "@playwright/test";
 import { checkFeedOutcome, closeResetServer, feedRecovery, observe, recordRetryFetch, stopRetryFetch } from "./feeds.mjs";
 
@@ -141,3 +143,85 @@ for (const stalled of [false, true]) test(`feed recovery refuses a late subscrip
   await lateStart();
   assert.ok(globalThis.window.__feeds.refused.stop.signal.aborted);
 });
+
+for (const timeout of [45_000, 60_000]) {
+  test("a feed can become live near the end of its " + timeout + " ms window", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const page = { waitForFunction: (_, __, options) => new Promise((resolve) => setTimeout(resolve, options.timeout - 1)) };
+    const browser = { newContext: async () => ({ newPage: async () => page, async close() {} }) };
+    const result = withPage(browser, "feed", (p) =>
+      observe("feed live", p.waitForFunction(() => true, null, { timeout }), timeout)).catch((e) => e);
+    await nextTurn();
+    t.mock.timers.tick(31_000);
+    assert.equal(await Promise.race([result, nextTurn("waiting")]), "waiting");
+    t.mock.timers.tick(timeout - 31_000);
+    assert.equal(await Promise.race([result, nextTurn("pending")]), true);
+  });
+}
+
+for (const fault of ["unroute", "shutdown", "successful cleanup"]) {
+  test("reset and steady verdicts wait for " + fault, async (t) => {
+    const lines = [];
+    t.mock.method(console, "log", (line) => lines.push(line));
+    const failure = new Error(fault);
+    const finished = new Error("next subscription");
+    const server = new EventEmitter();
+    server.listen = () => server.emit("listening");
+    server.address = () => ({ port: 1 });
+    server.close = (done) => done(fault === "shutdown" ? failure : undefined);
+    server.closeAllConnections = () => {};
+    let request;
+    t.mock.method(http, "createServer", (handle) => { request = handle; return server; });
+    // Drive the recovery sequence without sleeping through its intentional waits.
+    const delay = t.mock.method(timers, "setTimeout", async () => {});
+    syncBuiltinESMExports();
+    t.after(() => { delay.mock.restore(); syncBuiltinESMExports(); });
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const routes = new Map();
+    const errors = [];
+    const page = {
+      async route(match, handler) { routes.set(match, handler); },
+      async unroute(match) {
+        routes.delete(match);
+        if (fault === "unroute" && match === "**/feed/reset") throw failure;
+      },
+      async waitForFunction(_, [name, n]) {
+        if (name === "steady" && n === 8) {
+          // The fourth snapshot follows the bad patch at the sixth open.
+          t.mock.timers.tick(1000);
+          await routes.get("**/feed/steady")({ async fulfill() {} });
+        }
+      },
+      async evaluate(fn, input) {
+        if (!input) return [];
+        if (typeof input === "string") {
+          if (input !== "steady") return { sources: [], asked: [] };
+          if (String(fn).includes(".patches")) return [];
+          return { sources: Array(9).fill({ by: 1, next: 1 }), asked: Array(9).fill(0) };
+        }
+        const { name } = input;
+        const snapshot = () => routes.get("**/feed/" + name)({ async fulfill() {} });
+        const open = () => request({ url: "/" + name }, { writeHead() {}, write() {}, end() {} });
+        if (name === "throwing") throw finished;
+        if (name === "refused") for (let i = 0; i < 3; i++) await snapshot();
+        if (name === "reset") {
+          await snapshot();
+          open();
+          t.mock.timers.tick(1500);
+          await snapshot();
+        }
+        if (name === "steady") {
+          for (let i = 0; i < 9; i++) open();
+          for (let i = 0; i < 3; i++) await snapshot();
+          errors.push("feed /feed/steady sent a bad patch");
+        }
+      },
+    };
+    const expected = fault === "successful cleanup" ? finished : failure;
+    await assert.rejects(feedRecovery(page, errors, { value: false }), (error) => error === expected);
+    const verdicts = lines.filter((line) => /a sync on a stream|a quiet stream earns/.test(line));
+    assert.equal(verdicts.length, 2);
+    for (const line of verdicts) assert.match(line, expected === finished ? /^ok / : new RegExp("^FAIL .*" + fault));
+    assert.equal(routes.size, 0);
+  });
+}

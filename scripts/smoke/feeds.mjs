@@ -2,7 +2,7 @@ import http from "node:http";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { errors as playwrightErrors } from "@playwright/test";
-import { withPage, base, engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup } from "./helpers.mjs";
+import { withPage, base, engine, skip, check, cleanUp, driverStep, deliverFixture, watchRoute, withCleanup, reportChecksAfter } from "./helpers.mjs";
 
 /** @param {string} name @param {Promise<unknown>} wait @param {number} timeout */
 export const observe = (name, wait, timeout) => driverStep(name, wait.then(() => true, (cause) => {
@@ -326,7 +326,7 @@ async function recoveryCases(page, errors, located, feeds) {
           res.end('event: sync\ndata: {"reason":"cursor-expired"}\n\n');
         }, 1500);
     });
-    await withCleanup(async () => {
+    await reportChecksAfter((record) => withCleanup(async () => {
       const listening = once(resetServer, "listening");
       resetServer.listen(0, "127.0.0.1");
       await driverStep("feed reset: listen for live requests", listening);
@@ -335,7 +335,7 @@ async function recoveryCases(page, errors, located, feeds) {
       for (const end = Date.now() + 5000; feed.snapshots.length < 2 && Date.now() < end; ) await delay(50);
       await stopFeed("reset");
       const resetGap = feed.snapshots.length === 2 && syncsSent.length ? feed.snapshots[1] - syncsSent[0] : NaN;
-      check(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
+      record(resetName, feed.snapshots.length === 2 && resetGap < 500, `${feed.snapshots.length} snapshots, the second ${resetGap} ms after the sync was sent`);
 
       located.value = true;
       const loggedAt = errors.length;
@@ -360,7 +360,7 @@ async function recoveryCases(page, errors, located, feeds) {
       const logged = errors.length === loggedAt + 1 && (reported.includes("feed /feed/steady sent a bad patch") ||
         (engine === "firefox" && /^Error at \S+\/corten\.js$/.test(reported)));
       if (logged) errors.splice(loggedAt, 1);
-      check(steadyName, steadyLive && steady.snapshots.length === 4 && steadyOpens === 9 &&
+      record(steadyName, steadyLive && steady.snapshots.length === 4 && steadyOpens === 9 &&
         logged && badWait >= 900 && drops.every((i) => trace.asked[i] === 0) &&
         drops.every((i) => trace.sources[i + 1]?.by === trace.sources[i]?.next) &&
         (await feedPatches("steady")).length === 0,
@@ -373,7 +373,7 @@ async function recoveryCases(page, errors, located, feeds) {
         clearTimeout(syncTimer);
         return closeResetServer(resetServer);
       },
-    ));
+    )));
   }
 
   const callbackStart = errors.length;

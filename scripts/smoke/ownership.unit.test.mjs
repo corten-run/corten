@@ -13,6 +13,7 @@ import { styles } from "./styles.mjs";
 import { queuedPage } from "./submit-queue.mjs";
 import { svgNavigation } from "./svg-nav.mjs";
 import { trustedTypes } from "./trusted-types.mjs";
+import { openOwnedContext, openPage } from "./helpers.mjs";
 import { idleFeedDisconnect } from "./feeds.mjs";
 
 const dataSaver = (browser) => prefetch(false, {}, [], browser, [], null, "no swaps");
@@ -214,4 +215,30 @@ test("the live region fixture's supplied reporter waits for its page to close", 
     newPage: async () => page, async close() { closed = true; },
   }) }, (_, ok) => results.push({ ok, closed })), (e) => e === error);
   assert.deepEqual(results, [{ ok: false, closed: true }]);
+});
+
+test("a guarded shared prefetch cannot report success after a caught continue deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  const page = {
+    async route(pattern, handler) {
+      if (pattern === "**/news?q=0") void handler({ continue: () => never });
+    },
+    async unroute() {},
+    async evaluate(fn) { return fn.name === "precommits" ? false : "page -"; },
+    async waitForFunction() {}, async waitForRequest() {}, async waitForEvent() {}, async waitForTimeout() {},
+    async getAttribute() {}, async hover() {}, async click() {},
+  };
+  const owner = await openOwnedContext({ newContext: async () => ({ newPage: async () => page, async close() {} }) }, "shared");
+  const shared = await openPage(owner.context, "shared");
+  const result = prefetch(true, shared, []).catch((e) => e);
+  await nextTurn();
+  t.mock.timers.tick(5000);
+  const error = await Promise.race([result, nextTurn("pending")]);
+  await assert.rejects(owner.close(), /continue .*timed out/);
+  assert.match(String(error), /continue .*timed out/);
+  const verdicts = lines.filter((line) => line.includes("a prefetch dropped before it answers is aborted"));
+  assert.equal(verdicts.length, 1);
+  assert.match(verdicts[0], /^FAIL .*continue .*timed out/);
 });

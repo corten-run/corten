@@ -1,3 +1,4 @@
+import { readHttp } from "./http.mjs";
 import { driverStep, base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
 
 export async function componentLifecycle(page, live, prices, feedSources, signsIn) {
@@ -91,7 +92,8 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // The feed has the whole market; the page, the stocks on the list.
   const latest = async () => {
     const ids = await page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.getAttribute("data-key")));
-    const snap = await (await fetch(`${base}/feed/stocks`, { headers: { accept: "application/json" } })).json();
+    const snap = await readHttp("component lifecycle: read stock snapshot", async (signal) =>
+      (await fetch(`${base}/feed/stocks`, { signal, headers: { accept: "application/json" } })).json());
     /** @param {number} bp */
     const trend = (bp) => (bp > 0 ? "up" : bp < 0 ? "down" : "flat");
     return JSON.stringify(

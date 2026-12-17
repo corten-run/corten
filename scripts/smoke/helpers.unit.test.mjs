@@ -291,6 +291,29 @@ for (const late of ["evaluate", "fulfill"]) {
   });
 }
 
+test("a throwing route stays primary when a second callback never drains", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const diagnostics = [];
+  t.mock.method(console, "error", (...args) => diagnostics.push(args.join(" ")));
+  const primary = new Error("primary route error");
+  let respond, closed = false;
+  const page = { async route(_, handler) { respond = handler; } };
+  const browser = { newContext: async () => ({ newPage: async () => page, async close() { closed = true; } }) };
+  const result = withPage(browser, "competing callbacks", async (p) => {
+    await p.route("**/case", async (route) => {
+      if (route.first) throw primary;
+      await stuck();
+    });
+    void respond({ first: true });
+    void respond({});
+  }).catch((e) => e);
+  await nextTurn();
+  t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([result, nextTurn("pending")]), primary);
+  assert.match(diagnostics.join("\n"), /competing callbacks: drain route callbacks timed out/);
+  assert.equal(closed, true);
+});
+
 for (const method of ["route", "unroute"]) {
   test("shorter cleanup cancels the outstanding " + method + " timer", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -1,3 +1,4 @@
+import { readHttp } from "./http.mjs";
 import { errors as playwrightErrors } from "@playwright/test";
 import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
@@ -445,7 +446,8 @@ export async function uploads(page, live, errors, signsIn) {
     )
     .then((handle) => driverStep("uploads: pictureUrl: jsonValue", handle.jsonValue()), () => null);
   check("an uploaded picture is read as it arrives and shown in the header and on the page", uploaded === "Saved card.png as your picture." && /^\/pictures\/[0-9a-f]{32}$/.test(pictureUrl ?? ""), `${uploaded}, ${pictureUrl}`);
-  const served = await fetch(new URL(pictureUrl ?? "/pictures/none", base));
+  const served = await readHttp("uploads: read picture headers", (signal) =>
+    fetch(new URL(pictureUrl ?? "/pictures/none", base), { signal }));
   check(
     "a picture is served as its type, at a URL every cache keeps",
     served.headers.get("content-type") === "image/png" && served.headers.get("cache-control") === "public, max-age=31536000, immutable",
