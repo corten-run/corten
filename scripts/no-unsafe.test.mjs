@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { check } from "./no-unsafe.mjs";
+import { fileURLToPath } from "node:url";
+import { check, metadataOf } from "./no-unsafe.mjs";
 
 /** @typedef {import("./no-unsafe.mjs").Metadata} Metadata */
 
@@ -133,10 +134,42 @@ test("the workspace's lints in any form but [workspace.lints.rust] then unsafe_c
     WORKSPACE.replace("[workspace.lints.rust]\n", "").replace("unsafe_code", "workspace . lints . rust . unsafe_code"),
     WORKSPACE + '\n[workspace.lints.rust.unsafe_code]\nlevel = "allow"\n',
     WORKSPACE.replace("[workspace.lints.rust]", 'x = """\n[workspace.lints.rust]'),
+    WORKSPACE + 'unsafe-code = { level = "allow", priority = 1 }\n',
+    WORKSPACE.replace('unsafe_code = "deny"\n', 'unsafe_code = "deny"\nUnsafe_Code = "allow"\n'),
   ];
   for (const text of forms) {
     assert.deepEqual(problems({ "Cargo.toml": text }), [
       'Cargo.toml: not [workspace.lints.rust] then unsafe_code = "deny" on the next line, the one form this check reads',
     ], JSON.stringify(text));
   }
+});
+
+test("a target of a kind the check does not know fails, in any member", () => {
+  const later = edited((packages) =>
+    packages.map((p) => (p.name === "watchlist" ? { ...p, targets: [...p.targets, { kind: ["wasm-component"], name: "w", src_path: "/repo/examples/watchlist/src/w.rs" }] } : p)),
+  );
+  assert.deepEqual(problems({}, later), ["examples/watchlist/Cargo.toml: watchlist's target w is of a kind this check does not know (wasm-component)"]);
+});
+
+test("the recorded metadata is still what cargo metadata gives for this workspace", (t) => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const live = metadataOf(root);
+  if (live.failure?.startsWith("cargo is not installed")) {
+    t.skip("cargo is not installed, so the fixture is not compared with the live workspace");
+    return;
+  }
+  assert.equal(live.failure, null);
+  const live_ = /** @type {Metadata} */ (live.metadata);
+  /** Each member's name and its non-test targets, paths from the root. @param {Metadata} m @param {(p: string) => string} at */
+  const shape = (m, at) =>
+    m.packages
+      .filter(({ id }) => m.workspace_members.includes(id))
+      .map((p) => ({
+        name: p.name,
+        manifest: at(p.manifest_path),
+        targets: p.targets.filter(({ kind }) => !kind.includes("test")).map((x) => ({ kind: x.kind, name: x.name, src: at(x.src_path) })),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  const fromRoot = (/** @type {string} */ base) => (/** @type {string} */ path) => path.slice(base.length).replaceAll("\\", "/").replace(/^\//, "");
+  assert.deepEqual(shape(RECORDED, fromRoot(RECORDED.workspace_root)), shape(live_, fromRoot(live_.workspace_root)));
 });

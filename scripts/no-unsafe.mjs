@@ -4,15 +4,18 @@
 // does not report lints, so those two are read from the manifests, strictly: one form passes and
 // any other fails. Every library, proc-macro, binary and build-script root of a member under
 // `crates/` has `#![forbid(unsafe_code)]` on a line of its own, which nothing in it can override.
-// What it does not understand is a failure, never a skip. Run by npm run check, and by the Rust
-// checks in CI, which have cargo; it fails where cargo is missing.
-import { execFileSync } from "node:child_process";
+// What it does not understand is a failure, never a skip: a target of a kind it does not know, or
+// a warning from Cargo about lints or a manifest key it did not use. Run by npm run check (in CI,
+// the smoke job's benchmark-checks group); it fails where cargo is missing.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The kinds of target whose root file is a crate root of shipped code. */
 const ROOT_KINDS = new Set(["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin", "custom-build"]);
+/** The kinds of target that are not shipped code: any kind in neither set fails. */
+const OTHER_KINDS = new Set(["test", "example", "bench"]);
 
 /**
  * A manifest's lines that say something: not blank and not a whole-line comment, trimmed, or
@@ -59,7 +62,7 @@ export function check(metadata, read) {
   /** A path Cargo gives, from the workspace's root, with `/`. @param {string} path */
   const local = (path) => relative(metadata.workspace_root, path).split(sep).join("/").replaceAll("\\", "/");
   const workspace = read("Cargo.toml");
-  if (workspace === null || !strictly(workspace, "[workspace.lints.rust]", 'unsafe_code = "deny"', /workspace\.lints|unsafe_code/)) {
+  if (workspace === null || !strictly(workspace, "[workspace.lints.rust]", 'unsafe_code = "deny"', /workspace\.lints|unsafe[-_]code/i)) {
     found.push('Cargo.toml: not [workspace.lints.rust] then unsafe_code = "deny" on the next line, the one form this check reads');
   }
   const ids = new Set(metadata.workspace_members);
@@ -67,8 +70,12 @@ export function check(metadata, read) {
   if (members.length !== ids.size) found.push("cargo metadata: a workspace member has no package");
   const shipped = members.filter(({ manifest_path }) => local(manifest_path).startsWith("crates/"));
   if (shipped.length === 0) found.push("cargo metadata: no member under crates/, so no shipped crate is checked");
-  for (const { name, manifest_path } of members) {
+  for (const { name, manifest_path, targets } of members) {
     const manifest = local(manifest_path);
+    for (const target of targets) {
+      const unknown = target.kind.filter((k) => !ROOT_KINDS.has(k) && !OTHER_KINDS.has(k));
+      if (unknown.length) found.push(`${manifest}: ${name}'s target ${target.name} is of a kind this check does not know (${unknown.join(", ")})`);
+    }
     const text = read(manifest);
     if (text === null || !strictly(text, "[lints]", "workspace = true", /lints/)) {
       found.push(`${manifest}: not [lints] then workspace = true on the next line, the one form this check reads, so ${name} may not take the workspace's unsafe_code lint`);
@@ -88,17 +95,32 @@ export function check(metadata, read) {
   return { problems: found, members: members.length, roots };
 }
 
+/**
+ * `cargo metadata --format-version 1 --no-deps` of the workspace at `root`: what it printed, or
+ * why it cannot be used (cargo missing or failing, or warning about lints or an unused manifest
+ * key), and the other warnings it printed.
+ * @param {string} root @returns {{ metadata: Metadata | null, failure: string | null, warnings: string[] }}
+ */
+export function metadataOf(root) {
+  const run = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+  if (/** @type {NodeJS.ErrnoException | undefined} */ (run.error)?.code === "ENOENT") {
+    return { metadata: null, failure: "cargo is not installed; this check reads the workspace with cargo metadata, so it cannot pass without it", warnings: [] };
+  }
+  const warnings = run.stderr.split("\n").filter((line) => /^warning:/.test(line));
+  if (run.error || run.status !== 0) return { metadata: null, failure: `cargo metadata failed: ${run.error ?? run.stderr.trim()}`, warnings };
+  const bad = warnings.filter((line) => /lint|unused manifest key|unused key/i.test(line));
+  if (bad.length) return { metadata: null, failure: `cargo metadata warned about lints or a manifest key it did not use:\n${bad.join("\n")}`, warnings };
+  return { metadata: /** @type {Metadata} */ (JSON.parse(run.stdout)), failure: null, warnings };
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  let json;
-  try {
-    json = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 << 20 });
-  } catch (error) {
-    const missing = /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT";
-    console.error(missing ? "no-unsafe: cargo is not installed; this check reads the workspace with cargo metadata, so it cannot pass without it" : `no-unsafe: cargo metadata failed: ${String(/** @type {{ stderr?: unknown }} */ (error).stderr ?? error)}`);
+  const { metadata, failure, warnings } = metadataOf(root);
+  for (const warning of warnings) console.error(`no-unsafe: cargo metadata: ${warning}`);
+  if (metadata === null) {
+    console.error(`no-unsafe: ${failure}`);
     process.exit(1);
   }
-  const metadata = /** @type {Metadata} */ (JSON.parse(json));
   const { problems, members, roots } = check(metadata, (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null));
   if (problems.length) {
     console.error(problems.join("\n"));

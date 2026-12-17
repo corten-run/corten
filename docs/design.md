@@ -16163,11 +16163,13 @@ rules something out.
     `scripts/no-unsafe.mjs` (`npm run check`, which needs cargo) checks this. It takes the members
     and each target's root file from `cargo metadata --no-deps`, and fails when a root of a member
     under `crates/` lacks the `forbid` on a line of its own, when such a member has no such root,
-    or when no member is under `crates/`. Cargo does not report lints, so it reads two manifests'
-    lints itself and passes only one form of each: the root's `[workspace.lints.rust]` header with
-    `unsafe_code = "deny"` on the next line, and each member's `[lints]` header with
-    `workspace = true` on the next line, with no other line naming them and no multi-line string.
-    It does not parse Rust, so a `forbid` line inside a block comment or raw string would pass; the
+    when no member is under `crates/`, when a workspace member has no package, when a target is of
+    a kind it does not know, or when `cargo metadata` prints a warning about lints or an unused
+    manifest key. Cargo does not report lints, so it reads two manifests' lints itself and passes
+    one form of each: the root's `[workspace.lints.rust]` header with `unsafe_code = "deny"` on the
+    next line, and each member's `[lints]` header with `workspace = true` on the next line, with
+    no other line naming them (`unsafe-code` included) and no multi-line string. It does not parse
+    Rust, so a `forbid` line inside a comment or string literal would pass; the
     workspace `deny` still applies there. A dependency may use `unsafe` behind its API. The lint
     does not see `unsafe` that another crate's macro expands into the code using it, so it checks
     neither a dependency's macros in Corten nor Corten's in an app. Several of Corten's do write

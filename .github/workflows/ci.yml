@@ -668,6 +668,10 @@ jobs:
             exit 1
           fi
           echo "CORTEN_BENCH_SIZE_BASE=$base" >> "$GITHUB_ENV"
+      # scripts/no-unsafe.mjs reads the workspace with cargo metadata.
+      - name: Rust for npm run check
+        if: contains(env.PARTS, ' npm-check ')
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: npm run check
         if: contains(env.PARTS, ' npm-check ')
         run: npm run check
