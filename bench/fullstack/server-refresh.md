@@ -41,8 +41,11 @@ By code reading, not exercised: the app's live price feed is a `GET`-only stream
 Handler (`app/live/prices/route.ts`) with no `HEAD` export, which is the denial-of-service
 path the fix closes. Its Server Action (`app/items/[id]/actions.ts`) returns a message and
 never redirects; the matched build's Proxy (`proxy.matched.ts`) only sets a CSP nonce and
-matches no query; the config sets no `distDir`, `images` or remote patterns; and the app
-uses no `next/image` or `next/font`; its `<Link>` targets are same-origin paths
+matches no query; the config sets no `distDir`, `images` or remote patterns, and the app
+uses no `next/font`. The default `/_next/image` endpoint is served whether or not the app
+uses `next/image`, but the TIFF fix matters only where a same-origin route serves
+attacker-controlled image bytes: `public/` holds only CSS and the handlers return JSON or
+the price stream's `data:` lines. Its `<Link>` targets are same-origin paths
 built from upstream record IDs. Earlier
 results keep their measured inputs; this is not a speed comparison.
 
