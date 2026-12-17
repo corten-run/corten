@@ -172,6 +172,52 @@ export async function typedThrough(browser, name, news, leave, backs = 1) {
   });
 }
 
+/** @param {boolean} swaps @param {import("@playwright/test").Browser} browser @param {string} noSwaps */
+export async function backToLink(swaps, browser, noSwaps) {
+  for (const changed of [false, true]) {
+    const name = changed ? "Back does not focus another link in the same place"
+      : "Back restores focus and scroll, and Tab goes on to the next story";
+    if (!swaps) {
+      skip(name, noSwaps);
+      continue;
+    }
+    await withPage(browser, name, async (page) => {
+      await driverStep(`${name}: open News`, page.goto(`${base}/news`));
+      const sector = "#stories > li:nth-child(2) p a";
+      // Make this the first Tab stop. On Back the server draws the ordinary list again.
+      const href = await driverStep(`${name}: prepare the sector link`, page.$eval(sector, (el, changed) => {
+        const link = /** @type {HTMLAnchorElement} */ (el);
+        link.tabIndex = 1;
+        if (changed) link.href = "/alerts";
+        return link.href;
+      }, changed));
+      await driverStep(`${name}: Tab to the sector`, page.keyboard.press("Tab"));
+      const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((sector) => {
+        if (document.activeElement !== document.querySelector(sector)) throw Error("Tab missed the sector link");
+        scrollTo(0, 100);
+        return scrollY;
+      }, sector));
+      await driverStep(`${name}: follow the link`, page.keyboard.press("Enter"));
+      await driverStep(`${name}: wait for the destination`, page.waitForFunction(
+        (href) => location.href === href && !navigation.transition && !document.querySelector("main[aria-busy]"), href));
+      await driverStep(`${name}: go back`, page.goBack());
+      await driverStep(`${name}: wait for News`, page.waitForFunction(
+        () => location.pathname === "/news" && !location.search && !navigation.transition && !!document.querySelector("#stories")));
+      const back = await driverStep(`${name}: read focus and scroll`, page.evaluate((sector) => ({
+        focused: document.activeElement === document.querySelector(sector),
+        body: document.activeElement === document.body,
+        href: /** @type {HTMLAnchorElement} */ (document.querySelector(sector)).href,
+        y: scrollY,
+      }), sector));
+      if (changed) return check(name, back.href !== href && back.body, JSON.stringify(back));
+      await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+      const next = await driverStep(`${name}: read the next Tab stop`, page.evaluate(
+        () => document.activeElement === document.querySelector("#stories > li:nth-child(3) h3 a")));
+      check(name, back.href === href && back.focused && before > 0 && back.y === before && next, JSON.stringify({ before, back, next }));
+    });
+  }
+}
+
 export async function history(swaps, browser, noSwaps, errors) {
   await detachedScreens(browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the

@@ -3036,6 +3036,12 @@ function posts(event) {
  */
 const sourceIn = (event, selector) => event.sourceElement instanceof Element && !!closestOf(event.sourceElement, selector);
 
+// Remember the link, not the node or its detached page. A replacement history entry
+// (even one with the same key) does not inherit the old entry's link.
+/** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
+const followed = new WeakMap();
+const pageLinks = () => document.querySelectorAll("main a[href]");
+
 /**
  * The element a page's `#fragment` names, found as HTML finds the one a full load scrolls to: an
  * id, else an `<a name>`, as written, then percent-decoded. Decoded as HTML does, never throwing: a
@@ -3098,10 +3104,25 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   // change): the page changes under the user, who stays where they were reading, on the control
   // they used. Kept across a redirect the server answers with.
   const place = again || sourceIn(event, "[data-keep-place]") ? placeOf(document.activeElement) : event.info?.[KEEP_PLACE];
+  const entry = navigation?.currentEntry;
+  if (entry && event.navigationType === "push") {
+    const link = event.sourceElement;
+    if (place === undefined && link instanceof HTMLAnchorElement && link === document.activeElement && entry.key === drawnFor) {
+      followed.set(entry, { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href });
+    } else followed.delete(entry);
+  }
   if (place === undefined) {
-    // Back and forward: the browser puts the user back where they were on that entry.
+    // Leave scroll restoration to the browser. A different result in the same slot
+    // must not receive focus, nor should we override a focus move during the visit.
     if (event.navigationType === "traverse") {
-      event.intercept({ handler: () => visit(url, event.signal, redirected, false, undefined, undefined, written, through) });
+      event.intercept({ handler: async () => {
+        await visit(url, event.signal, redirected, false, undefined, undefined, written, through);
+        const back = navigation?.currentEntry;
+        const saved = back && followed.get(back);
+        if (!saved || event.signal.aborted || back.key !== drawnFor || document.activeElement !== document.body) return;
+        const link = pageLinks()[saved.nth];
+        if (link instanceof HTMLAnchorElement && link.href === saved.href) focusOn(link);
+      } });
       return;
     }
     // A new page starts at its `#id`, else at the top, by the browser's own scroll to the fragment
