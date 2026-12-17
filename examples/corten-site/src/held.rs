@@ -14,7 +14,6 @@ const DEPLOY_GUIDE: &str = include_str!("../../../docs/guide/deploy.md");
 const LIVE_GUIDE: &str = include_str!("../../../docs/guide/live-data.md");
 const REQUESTS_GUIDE: &str = include_str!("../../../docs/guide/requests-and-forms.md");
 const SCRIPTS_GUIDE: &str = include_str!("../../../docs/guide/scripts.md");
-const VIEWS_GUIDE: &str = include_str!("../../../docs/guide/views.md");
 const ARCHITECTURE: &str = include_str!("../../../docs/architecture.md");
 const LIB: &str = include_str!("lib.rs");
 const WORLD: &str = include_str!("world.rs");
