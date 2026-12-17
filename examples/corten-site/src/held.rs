@@ -366,7 +366,12 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (STEEL, "Fetch Metadata", DESIGN, "Fetch Metadata"),
     (APART, "Rust's type system", README, "compile-time guarantees"),
     (APART, "JSDoc types, checked by TypeScript", SCRIPTS_GUIDE, "JSDoc"),
-    (SURFACE, "HTML links and forms", VIEWS_GUIDE, "links and forms work without JavaScript"),
+    (
+        SURFACE,
+        "HTML links and forms",
+        VIEWS_GUIDE,
+        "Every page's first render comes from the server, and links and forms work without JavaScript",
+    ),
     (SURFACE, "Content-Security-Policy", APP_GUIDE, "Content-Security-Policy"),
     (SURFACE, "ES modules", SCRIPTS_GUIDE, "ES modules"),
     (SURFACE, "Content Security Policy", APP_GUIDE, "Content-Security-Policy"),
