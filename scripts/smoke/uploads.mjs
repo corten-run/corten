@@ -1,3 +1,4 @@
+import { errors as playwrightErrors } from "@playwright/test";
 import { reportChecksAfter, base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
@@ -140,25 +141,25 @@ export async function uploadReplies(page, errors, png) {
    * is read once the answer has loaded, it is not busy and 300 ms more have passed.
    * @param {boolean} [quiet]
    */
-  const uploadEnded = (quiet = false) =>
-    page
-      .waitForFunction(
-        (quiet) => {
-          const w = /** @type {any} */ (window);
-          const busy = document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null;
-          return (quiet ? w.__xhrStatus.length > 0 : w.__uploadError !== null) && busy === null;
-        },
-        quiet,
-        { timeout: 8000 },
-      )
-      .then(() => quiet && page.waitForTimeout(300), () => {})
-      .then(() =>
-        page.evaluate(() => {
-          const w = /** @type {any} */ (window);
-          const files = /** @type {HTMLInputElement | null} */ (document.querySelector("main input[type=file]"))?.files?.length ?? null;
-          return { error: w.__uploadError, busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, loaded: w.__xhrStatus.join(), files };
-        }),
-      );
+  const uploadEnded = async (quiet = false) => {
+    await driverStep("account upload replies: wait for completion", page.waitForFunction(
+      (quiet) => {
+        const w = /** @type {any} */ (window);
+        const busy = document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null;
+        return (quiet ? w.__xhrStatus.length > 0 : w.__uploadError !== null) && busy === null;
+      },
+      quiet,
+      { timeout: 8000 },
+    ).catch((error) => {
+      if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
+    }), 9000);
+    if (quiet) await driverStep("account upload replies: observe the quiet response", page.waitForTimeout(300));
+    return page.evaluate(() => {
+      const w = /** @type {any} */ (window);
+      const files = /** @type {HTMLInputElement | null} */ (document.querySelector("main input[type=file]"))?.files?.length ?? null;
+      return { error: w.__uploadError, busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, loaded: w.__xhrStatus.join(), files };
+    });
+  };
   /** Why the last answer could not be given, when the engine refused it (empty when it was given). */
   let unfulfilled = "";
   /**
@@ -442,8 +443,7 @@ export async function uploads(page, live, errors, signsIn) {
       null,
       { timeout: 5000 },
     )
-    .then((handle) => driverStep("uploads: pictureUrl: jsonValue", handle.jsonValue()))
-    .catch(() => null);
+    .then((handle) => driverStep("uploads: pictureUrl: jsonValue", handle.jsonValue()), () => null);
   check("an uploaded picture is read as it arrives and shown in the header and on the page", uploaded === "Saved card.png as your picture." && /^\/pictures\/[0-9a-f]{32}$/.test(pictureUrl ?? ""), `${uploaded}, ${pictureUrl}`);
   const served = await fetch(new URL(pictureUrl ?? "/pictures/none", base));
   check(
@@ -508,10 +508,12 @@ export async function uploads(page, live, errors, signsIn) {
   // Chromium sends it slowly (2 MB/s up), so the bar is seen part way; the other engines have no
   // throttle a script can set, and send it at localhost's speed.
   const throttle = engine === "chromium" ? await driverStep("uploads: throttle: newCDPSession", page.context().newCDPSession(page), 30_000) : null;
-  await driverStep("uploads: throttle: send", throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: 2 << 20 }), 30_000);
-  const progressRequest = page.waitForRequest((req) => req.method() === "POST" && (req.headers()["content-type"] ?? "").startsWith("multipart/form-data"), { timeout: 10000 });
-  const progressed = await upload({ name: "slow.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(600 << 10, 7) });
-  const progressHeaders = await progressRequest.then((req) => driverStep("uploads: progressHeaders: allHeaders", req.allHeaders())).catch(() => /** @type {Record<string, string>} */ ({}));
+  const { progressed, progressHeaders } = await withUploadThrottle(throttle, async () => {
+    const progressRequest = page.waitForRequest((req) => req.method() === "POST" && (req.headers()["content-type"] ?? "").startsWith("multipart/form-data"), { timeout: 10000 });
+    const progressed = await upload({ name: "slow.jpg", mimeType: "image/jpeg", buffer: Buffer.alloc(600 << 10, 7) });
+    const progressHeaders = await progressRequest.then((req) => driverStep("uploads: progressHeaders: allHeaders", req.allHeaders()), () => /** @type {Record<string, string>} */ ({}));
+    return { progressed, progressHeaders };
+  });
   // Sent by XMLHttpRequest, it says what a fetch submit says: a form submit, from a runtime that
   // draws a write's own page whole.
   check(
@@ -519,8 +521,6 @@ export async function uploads(page, live, errors, signsIn) {
     progressHeaders.corten === "action" && progressHeaders.prefer === "corten-draws=whole",
     JSON.stringify({ corten: progressHeaders.corten ?? null, prefer: progressHeaders.prefer ?? null }),
   );
-  await driverStep("uploads: throttle: send", throttle?.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }), 30_000);
-  await driverStep("uploads: throttle: detach", throttle?.detach(), 30_000);
   /** @type {{ loaded: number, total: number, computable: boolean, busy: string | null, shown: boolean }[]} */
   const events = await page.evaluate(() => /** @type {any} */ (window).__progress);
   /** @type {(string | null)[]} */
@@ -666,9 +666,8 @@ export async function uploads(page, live, errors, signsIn) {
     await olderModule.click("main form[enctype] button");
     const olderAnswer = await olderModule
       .waitForFunction(() => document.querySelector("#avatar-result")?.textContent, null, { timeout: 8000 })
-      .then((handle) => driverStep("uploads: olderAnswer: jsonValue", handle.jsonValue()))
-      .catch(() => "");
-    const olderModuleHeaders = await olderRequest.then((req) => driverStep("uploads: olderModuleHeaders: allHeaders", req.allHeaders())).catch(() => /** @type {Record<string, string>} */ ({}));
+      .then((handle) => driverStep("uploads: olderAnswer: jsonValue", handle.jsonValue()), () => "");
+    const olderModuleHeaders = await olderRequest.then((req) => driverStep("uploads: olderModuleHeaders: allHeaders", req.allHeaders()), () => /** @type {Record<string, string>} */ ({}));
     return { olderServed, olderAnswer, olderModuleHeaders };
   });
   check(
@@ -805,4 +804,20 @@ export async function uploads(page, live, errors, signsIn) {
   // browser logs those as failed resources.
   const unplanned = errors.filter((e, i) => !(e.includes("415") || (i >= errorsBefore && (e.includes("422") || e.includes("413")))));
   check("no console errors after the injected forms", unplanned.length === 0, unplanned.join(" | "));
+}
+
+/** @template T @param {import("@playwright/test").CDPSession | null} throttle @param {() => Promise<T>} run */
+export async function withUploadThrottle(throttle, run) {
+  if (!throttle) return run();
+  /** @param {number} uploadThroughput */
+  const set = (uploadThroughput) => driverStep("uploads: throttle: send", throttle.send("Network.emulateNetworkConditions", {
+    offline: false, latency: 0, downloadThroughput: -1, uploadThroughput,
+  }), 30_000);
+  return withCleanup(async () => {
+    await set(2 << 20);
+    return run();
+  }, () => cleanUp(
+    () => set(-1),
+    () => driverStep("uploads: throttle: detach", throttle.detach(), 30_000),
+  ));
 }

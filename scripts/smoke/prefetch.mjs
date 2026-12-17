@@ -1,4 +1,4 @@
-import { withContext, openPage, base, skip, check, driverStep, precommits, reportChecksAfter, withPage } from "./helpers.mjs";
+import { withContext, openPage, base, skip, check, driverStep, precommits, reportChecksAfter, withPage, withRoutes } from "./helpers.mjs";
 
 /** @param {import("@playwright/test").Browser} browser */
 export function abandonedPrefetch(browser, before = true) {
@@ -231,26 +231,27 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
       /** @type {() => void} */
       let releaseHeld = () => {};
       const heldReleased = new Promise((resolve) => (releaseHeld = () => resolve(undefined)));
-      await page.route(heldPage, async (route) => {
-        await heldReleased;
-        await route.continue().catch(() => {});
-      });
-      navRequests.length = 0;
-      await page.click('header a.hovered[href="/news?p=held"]');
-      await driverStep("prefetch: page: move", page.mouse.move(0, 0), 30_000);
-      await page.hover('header a.hovered[href="/news?p=held"]');
-      // The page's own timer, set after the hover's dwell timer, ends after the dwell would have
-      // fetched; only then is the answer let through.
-      await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
-      const heldSearch = await page.evaluate(() => location.search);
-      releaseHeld();
-      await page.waitForFunction(() => location.search === "?p=held");
-      check(
-        "a link followed during its hover's dwell is fetched once, with no prefetch of its page",
-        heldSearch !== "?p=held" && navRequests.length === 1,
-        `${heldSearch === "?p=held" ? "the address changed before the dwell ended: not tested; " : ""}${navRequests.map((u) => u.replace(base, "")).join(" ") || "none"}`,
-      );
-      await page.unroute(heldPage);
+      await withRoutes(page, "prefetch", async (routes) => {
+        await routes.install(heldPage, async (route) => {
+          await heldReleased;
+          await route.continue().catch(() => {});
+        });
+        navRequests.length = 0;
+        await page.click('header a.hovered[href="/news?p=held"]');
+        await driverStep("prefetch: page: move", page.mouse.move(0, 0), 30_000);
+        await page.hover('header a.hovered[href="/news?p=held"]');
+        // The page's own timer, set after the hover's dwell timer, ends after the dwell would have
+        // fetched; only then is the answer let through.
+        await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+        const heldSearch = await page.evaluate(() => location.search);
+        releaseHeld();
+        await page.waitForFunction(() => location.search === "?p=held");
+        check(
+          "a link followed during its hover's dwell is fetched once, with no prefetch of its page",
+          heldSearch !== "?p=held" && navRequests.length === 1,
+          `${heldSearch === "?p=held" ? "the address changed before the dwell ended: not tested; " : ""}${navRequests.map((u) => u.replace(base, "")).join(" ") || "none"}`,
+        );
+      }, releaseHeld);
     } else {
       skip("a link followed during its hover's dwell is fetched once, with no prefetch of its page", "no precommitHandler: the address changes at the click");
     }
@@ -261,24 +262,25 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     /** @type {() => void} */
     let release = () => {};
     const held = new Promise((resolve) => (release = () => resolve(undefined)));
-    await page.route("**/news?q=0", async (route) => {
-      await held;
-      await route.continue().catch(() => {});
-    });
-    const aborted = page.waitForEvent("requestfailed", { predicate: (r) => r.url().endsWith("/news?q=0"), timeout: 5000 }).then(
-      () => true,
-      () => false,
-    );
-    await page.evaluate(() =>
-      document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html(Array.from({ length: 9 }, (_, i) => `<a class="hovered" href="/news?q=${i}">${i}</a>`).join(" "))),
-    );
-    for (let i = 0; i < 9; i += 1) {
-      await page.hover(`header a.hovered[href="/news?q=${i}"]`);
-      await page.waitForTimeout(150);
-    }
-    check("a prefetch dropped before it answers is aborted", await aborted);
-    release();
-    await page.unroute("**/news?q=0");
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?q=0", async (route) => {
+        await held;
+        await route.continue().catch(() => {});
+      });
+      const aborted = page.waitForEvent("requestfailed", { predicate: (r) => r.url().endsWith("/news?q=0"), timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      await page.evaluate(() =>
+        document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html(Array.from({ length: 9 }, (_, i) => `<a class="hovered" href="/news?q=${i}">${i}</a>`).join(" "))),
+      );
+      for (let i = 0; i < 9; i += 1) {
+        await page.hover(`header a.hovered[href="/news?q=${i}"]`);
+        await page.waitForTimeout(150);
+      }
+      check("a prefetch dropped before it answers is aborted", await aborted);
+      release();
+    }, release);
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
     await abandonedPrefetch(browser);
     await abandonedPrefetch(browser, false);
@@ -287,71 +289,74 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     // page too costly to fetch on a hover; the click it is used for is a swap.
     /** @type {string[]} */
     const purposes = [];
-    await page.route("**/news?r=1", async (route) => {
-      purposes.push(route.request().headers()["purpose"] ?? "");
-      await route.continue().catch(() => {});
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=1", async (route) => {
+        purposes.push(route.request().headers()["purpose"] ?? "");
+        await route.continue().catch(() => {});
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=1">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=1"]');
+      for (let waited = 0; purposes.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 6));
+      await page.click('header a.hovered[href="/news?r=1"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=1");
+      const swappedAfterPrefetch = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6);
+      check(
+        "a hover's prefetch says so (purpose: prefetch), and the click uses it",
+        purposes.join() === "prefetch" && swappedAfterPrefetch,
+        `${purposes.join()} ${swappedAfterPrefetch}`,
+      );
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=1">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=1"]');
-    for (let waited = 0; purposes.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 6));
-    await page.click('header a.hovered[href="/news?r=1"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=1");
-    const swappedAfterPrefetch = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6);
-    check(
-      "a hover's prefetch says so (purpose: prefetch), and the click uses it",
-      purposes.join() === "prefetch" && swappedAfterPrefetch,
-      `${purposes.join()} ${swappedAfterPrefetch}`,
-    );
-    await page.unroute("**/news?r=1");
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
 
     // A prefetch answered with something that is not a page (a proxy's 204) is not handed to the
     // click: it fetches the page again and swaps it in, rather than load the document in full.
     /** @type {string[]} */
     const asked = [];
-    await page.route("**/news?r=2", async (route) => {
-      const purpose = route.request().headers()["purpose"] ?? "";
-      asked.push(purpose || "click");
-      if (purpose === "prefetch") return route.fulfill({ status: 204 });
-      await route.continue().catch(() => {});
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=2", async (route) => {
+        const purpose = route.request().headers()["purpose"] ?? "";
+        asked.push(purpose || "click");
+        if (purpose === "prefetch") return route.fulfill({ status: 204 });
+        await route.continue().catch(() => {});
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=2">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=2"]');
+      for (let waited = 0; asked.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      // Hovered again within the prefetch's 10 s, the refused answer is not asked for again.
+      await page.hover('header a[href="/news"]');
+      await page.waitForTimeout(150);
+      await page.hover('header a.hovered[href="/news?r=2"]');
+      await page.waitForTimeout(300);
+      const askedOnce = asked.join();
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 7));
+      await page.click('header a.hovered[href="/news?r=2"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=2");
+      const swappedAfterNotAPage = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 7);
+      check(
+        "a prefetch answered with no page is not asked for again on a hover, is fetched again on the click, and swapped in",
+        askedOnce === "prefetch" && asked.join() === "prefetch,click" && swappedAfterNotAPage,
+        `${askedOnce} then ${asked.join()} ${swappedAfterNotAPage}`,
+      );
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=2">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=2"]');
-    for (let waited = 0; asked.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    // Hovered again within the prefetch's 10 s, the refused answer is not asked for again.
-    await page.hover('header a[href="/news"]');
-    await page.waitForTimeout(150);
-    await page.hover('header a.hovered[href="/news?r=2"]');
-    await page.waitForTimeout(300);
-    const askedOnce = asked.join();
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 7));
-    await page.click('header a.hovered[href="/news?r=2"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=2");
-    const swappedAfterNotAPage = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 7);
-    check(
-      "a prefetch answered with no page is not asked for again on a hover, is fetched again on the click, and swapped in",
-      askedOnce === "prefetch" && asked.join() === "prefetch,click" && swappedAfterNotAPage,
-      `${askedOnce} then ${asked.join()} ${swappedAfterNotAPage}`,
-    );
-    await page.unroute("**/news?r=2");
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
 
     // A prefetch answered with Corten's own redirect (`corten-location`, a route to a place on a
     // page or another origin) is the visit: the click follows it with no further request.
     /** @type {string[]} */
     const sent = [];
-    await page.route("**/news?r=3", async (route) => {
-      sent.push(route.request().headers()["purpose"] || "click");
-      return route.fulfill({ status: 204, headers: { "corten-location": "/news?r=4" } });
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=3", async (route) => {
+        sent.push(route.request().headers()["purpose"] || "click");
+        return route.fulfill({ status: 204, headers: { "corten-location": "/news?r=4" } });
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=3">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=3"]');
+      for (let waited = 0; sent.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      await page.click('header a.hovered[href="/news?r=3"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=4");
+      check("a prefetch answered with Corten's redirect is followed on the click with no further request", sent.join() === "prefetch", sent.join());
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=3">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=3"]');
-    for (let waited = 0; sent.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    await page.click('header a.hovered[href="/news?r=3"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=4");
-    check("a prefetch answered with Corten's redirect is followed on the click with no further request", sent.join() === "prefetch", sent.join());
-    await page.unroute("**/news?r=3");
 
     // A tap prefetches its link at touchstart, with no dwell: a link nothing hovered is asked for
     // before the tap's click, and the visit uses that answer, so the page sends one request, the
@@ -389,20 +394,21 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     // showing it unstyled. A fresh document, so the stylesheet is not already in it.
     await page.goto(base);
     let failStyle = true;
-    await page.route("**/sections/**", (route) => {
-      if (!failStyle) return route.continue();
-      failStyle = false;
-      return route.abort("internetdisconnected");
-    });
     const logged = errors.length;
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
-    await page.click('header a[href="/news"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && document.readyState === "complete");
-    check(
-      "a section stylesheet that fails to load makes the page load in full",
-      !failStyle && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined)) && (await noteBorder()) === "4px",
-    );
-    await page.unroute("**/sections/**");
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/sections/**", (route) => {
+        if (!failStyle) return route.continue();
+        failStyle = false;
+        return route.abort("internetdisconnected");
+      });
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
+      await page.click('header a[href="/news"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && document.readyState === "complete");
+      check(
+        "a section stylesheet that fails to load makes the page load in full",
+        !failStyle && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined)) && (await noteBorder()) === "4px",
+      );
+    });
     // The browser logs the stylesheet it could not load.
     errors.splice(logged, errors.length, ...errors.slice(logged).filter((e) => !/Failed to load resource|ERR_INTERNET_DISCONNECTED/.test(e)));
   } else {

@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { driverStep, withPage, check, skip } from "./helpers.mjs";
+import { driverStep, reportChecksAfter, withPage, check, skip } from "./helpers.mjs";
 
-/** @param {import("@playwright/test").Browser} browser @param {typeof check} [report] @param {Buffer} [bundle] */
-export async function svgNavigation(browser, report = check, bundle) {
+/** @param {import("@playwright/test").Browser} browser @param {typeof check} [output] @param {Buffer} [bundle] */
+export async function svgNavigation(browser, output = check, bundle) {
   const origin = "http://127.0.0.1";
   const runtime = bundle ?? await readFile(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
   const shell = `<title>SVG navigation</title><meta name="corten-shell" content="fixture"><script type="module" src="${origin}/runtime.js"></script>`;
@@ -30,7 +30,7 @@ export async function svgNavigation(browser, report = check, bundle) {
   const modes = [];
   /** @type {string[]} */
   const errors = [];
-  await withPage(browser, "SVG navigation", async (page) => {
+  await reportChecksAfter((report) => withPage(browser, "SVG navigation", async (page) => {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.route("**/*", (route) => {
       const request = route.request();
@@ -286,5 +286,5 @@ export async function svgNavigation(browser, report = check, bundle) {
         JSON.stringify(other[`${kind}-mark`].afterRanking) === '["step",null]' &&
         !errors.length, JSON.stringify({ withMark, withoutMark, other: other[`${kind}-mark`], errors }));
     }
-  });
+  }), output);
 }

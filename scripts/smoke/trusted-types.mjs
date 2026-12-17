@@ -49,10 +49,16 @@ export async function trustedTypes(page, browser) {
           /** @type {HTMLElement} */ (document.querySelector("main")).append(form);
           // The answer came (200) and was not drawn; a fetch that failed would say status 0.
           const refused = new Promise((resolve) => form.addEventListener("corten:error", (e) => resolve(/** @type {CustomEvent} */ (e).detail.status), { once: true }));
-          button.click();
-          const said = await Promise.race([refused, new Promise((resolve) => setTimeout(() => resolve("none"), 5000))]);
-          form.remove();
-          return [said, message()].join(" / ");
+          /** @type {ReturnType<typeof setTimeout> | undefined} */
+          let timer;
+          try {
+            button.click();
+            const said = await Promise.race([refused, new Promise((resolve) => (timer = setTimeout(() => resolve("none"), 5000)))]);
+            return [said, message()].join(" / ");
+          } finally {
+            clearTimeout(timer);
+            form.remove();
+          }
         };
         const cross = await submit(`${other}/watch`);
         const fetch = window.fetch;

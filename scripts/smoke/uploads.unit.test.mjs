@@ -1,3 +1,4 @@
+import { errors as playwrightErrors } from "@playwright/test";
 import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -70,7 +71,7 @@ for (const fault of ["replacement fails", "route removal stalls", "none"]) {
   });
 }
 
-for (const fault of ["503 then 0", "restore stalls", "observer install stalls", "abort press fails", "redirect setup fails", "status unroute stalls", "status reply stalls", "none"]) {
+for (const fault of ["quiet wait stalls", "quiet browser timeout", "503 then 0", "restore stalls", "observer install stalls", "abort press fails", "redirect setup fails", "status unroute stalls", "status reply stalls", "none"]) {
   test("account upload replies clean up their own routes: " + fault, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const output = [];
@@ -82,6 +83,7 @@ for (const fault of ["503 then 0", "restore stalls", "observer install stalls", 
     let loads = 0;
     let removed = 0;
     let restored = 0;
+    const quietWaits = [];
     let matcher;
     let status;
     const form = new EventTarget();
@@ -138,22 +140,27 @@ for (const fault of ["503 then 0", "restore stalls", "observer install stalls", 
           },
         });
       },
-      async waitForTimeout() {},
-      async waitForFunction() {},
+      async waitForTimeout(ms) { if (ms === 300) quietWaits.push(loads); },
+      async waitForFunction() {
+        if (loads === 3 && fault === "quiet wait stalls") await new Promise(() => {});
+        if (loads === 3 && fault === "quiet browser timeout") throw new playwrightErrors.TimeoutError("quiet");
+      },
     };
     const result = uploadReplies(page, [], Buffer.from("png")).then(() => "resolved", (error) => error);
     if (fault.endsWith("stalls")) {
       await nextTurn();
       assert.equal(output.filter((line) => line.startsWith("ok")).length, 0);
-      t.mock.timers.tick(5000);
+      t.mock.timers.tick(fault === "quiet wait stalls" ? 9000 : 5000);
       const outcome = await Promise.race([result, nextTurn("pending")]);
       const step = fault === "status unroute stalls" ? "remove route" : "fulfill";
-      assert.equal(outcome?.message, fault === "observer install stalls"
+      assert.equal(outcome?.message, fault === "quiet wait stalls" ? "account upload replies: wait for completion timed out after 9000 ms"
+        : fault === "observer install stalls"
         ? "account upload replies: install page observers timed out after 5000 ms"
         : fault === "restore stalls" ? "account upload replies: restore page observers timed out after 5000 ms"
         : `upload error 204: ${step} timed out after 5000 ms`);
     } else {
-      assert.equal(await result, fault === "none" || fault === "503 then 0" ? "resolved" : refused);
+      assert.equal(await result, fault === "none" || fault === "503 then 0" || fault === "quiet browser timeout" ? "resolved" : refused);
+      if (fault === "quiet browser timeout") assert.deepEqual(quietWaits, [3, 4]);
       if (fault === "503 then 0") assert.match(output[0], /^FAIL .*network fails.*\(503\)/);
     }
     if (fault.endsWith("stalls")) assert.ok(!output.some((line) => line.startsWith("ok")));
@@ -161,6 +168,8 @@ for (const fault of ["503 then 0", "restore stalls", "observer install stalls", 
     assert.equal(loads, removed);
     assert.equal(restored, 1);
     assert.deepEqual(sent, {
+      "quiet wait stalls": ["abort", "/account", 204],
+      "quiet browser timeout": ["abort", "/account", 204, 205, 304, 600],
       "503 then 0": ["abort", "/account", 204, 205, 304, 600],
       "restore stalls": ["abort", "/account", 204, 205, 304, 600],
       "observer install stalls": [],
@@ -266,3 +275,20 @@ for (const fault of ["leave fails", "upload route stalls", "upload close stalls"
     assert.equal(output.filter((line) => line.startsWith("ok")).length, inFirst ? 0 : fault === "none" ? 2 : 1);
   });
 }
+
+test("the upload throttle resets and detaches even when upload and reset both fail", async (t) => {
+  const { withUploadThrottle } = await import("./uploads.mjs");
+  const error = new Error("upload failed");
+  const events = [];
+  const log = t.mock.method(console, "error", () => {});
+  const throttle = {
+    async send(_, options) {
+      events.push(options.uploadThroughput);
+      if (options.uploadThroughput === -1) throw new Error("reset failed");
+    },
+    async detach() { events.push("detach"); },
+  };
+  await assert.rejects(withUploadThrottle(throttle, async () => { throw error; }), (e) => e === error);
+  assert.deepEqual(events, [2 << 20, -1, "detach"]);
+  assert.match(String(log.mock.calls[0].arguments[1]), /reset failed/);
+});

@@ -1,9 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { driverStep, withPage, engine, check } from "./helpers.mjs";
+import { driverStep, reportChecksAfter, withPage, engine, check, withCleanup, withRoutes } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
-export async function liveRegionControls(browser, report = check) {
-  await withPage(browser, "live region controls", async (page) => {
+export async function liveRegionControls(browser, output = check) {
+  await reportChecksAfter((report) => withPage(browser, "live region controls", async (page) => {
     for (const [name, ancestor, region, afterRole, expected, afterText = "After"] of [
       ["an already rendered status accepts a replacement message", "", 'role="status"', "status", true],
       ["a role added with the message does not count as a live region", "", "", "status", false],
@@ -146,12 +146,10 @@ export async function liveRegionControls(browser, report = check) {
       const locator = locate(selector, options);
       locator.evaluateHandle = async (capture, arg) => {
         const stale = await driverStep("liveRegionControls: stale: elementHandle", locator.elementHandle(), 30_000);
-        try {
+        return withCleanup(async () => {
           await duringCapture();
           return await driverStep("liveRegionControls: stale: evaluateHandle", stale.evaluateHandle(capture, arg), 30_000);
-        } finally {
-          await driverStep("liveRegionControls: stale: dispose", stale.dispose());
-        }
+        }, () => driverStep("liveRegionControls: stale: dispose", stale.dispose()));
       };
       return locator;
     };
@@ -207,7 +205,7 @@ export async function liveRegionControls(browser, report = check) {
       report(removeFirst ? "data-remove before a message patch leaves it exposed" : "data-remove after a message patch does not retroactively expose it",
         applied && observed === removeFirst);
     }
-  });
+  }), output);
 }
 
 function replaceMessage(page, id, text) {
@@ -294,68 +292,71 @@ export async function streamRecovery(page) {
   // <corten-live> shows its connection: connecting, live once open, reconnecting (with when it
   // dropped) when the stream breaks, closed when the server answers it with no stream.
   let flaky = 0;
-  await page.route("**/live/flaky", (route) =>
-    (flaky += 1) === 1
-      ? route.fulfill({ status: 200, contentType: "text/event-stream", body: 'retry: 300\nevent: patch\ndata: <p id="flaky">One</p>\n\n' })
-      : route.fulfill({ status: 204, body: "" }),
-  );
-  await page.evaluate(() => {
-    const w = /** @type {any} */ (window);
-    w.__liveStates = [];
-    w.__statusEvents = [];
-    // Each change also dispatches a bubbling corten-status, which a handler takes with on:corten-status.
-    document.addEventListener("corten-status", (event) => {
-      const live = /** @type {Element} */ (event.target);
-      if (live.id === "flaky-live") w.__statusEvents.push(`${live.getAttribute("status")}${live.hasAttribute("stale-since") ? "+stale" : ""}`);
+  await withRoutes(page, "stream recovery", async (routes) => {
+    await routes.install("**/live/flaky", (route) =>
+      (flaky += 1) === 1
+        ? route.fulfill({ status: 200, contentType: "text/event-stream", body: 'retry: 300\nevent: patch\ndata: <p id="flaky">One</p>\n\n' })
+        : route.fulfill({ status: 204, body: "" }),
+    );
+    await page.evaluate(() => {
+      const w = /** @type {any} */ (window);
+      w.__liveStates = [];
+      w.__statusEvents = [];
+      // Each change also dispatches a bubbling corten-status, which a handler takes with on:corten-status.
+      document.addEventListener("corten-status", (event) => {
+        const live = /** @type {Element} */ (event.target);
+        if (live.id === "flaky-live") w.__statusEvents.push(`${live.getAttribute("status")}${live.hasAttribute("stale-since") ? "+stale" : ""}`);
+      });
+      document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="flaky-live" src="/live/flaky"><p id="flaky">Waiting</p></corten-live>'));
+      const el = /** @type {Element} */ (document.querySelector("#flaky-live"));
+      const record = () => w.__liveStates.push(`${el.getAttribute("status")}${el.hasAttribute("stale-since") ? "+stale" : ""}`);
+      record();
+      new MutationObserver(record).observe(el, { attributes: true, attributeFilter: ["status"] });
     });
-    document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="flaky-live" src="/live/flaky"><p id="flaky">Waiting</p></corten-live>'));
-    const el = /** @type {Element} */ (document.querySelector("#flaky-live"));
-    const record = () => w.__liveStates.push(`${el.getAttribute("status")}${el.hasAttribute("stale-since") ? "+stale" : ""}`);
-    record();
-    new MutationObserver(record).observe(el, { attributes: true, attributeFilter: ["status"] });
+    await page.waitForFunction(() => document.querySelector("#flaky-live")?.getAttribute("status") === "closed", null, { timeout: 5000 });
+    const liveStates = await page.evaluate(() => (/** @type {any} */ (window)).__liveStates.join(" "));
+    const staleSince = await page.getAttribute("#flaky-live", "stale-since");
+    check(
+      "<corten-live> shows connecting, live, reconnecting since it dropped, then closed",
+      liveStates === "connecting live reconnecting+stale closed+stale" && !Number.isNaN(Date.parse(staleSince ?? "")) && (await page.textContent("#flaky")) === "One",
+      `${liveStates}; stale since ${staleSince}`,
+    );
+    const statusEvents = await page.evaluate(() => (/** @type {any} */ (window)).__statusEvents.join(" "));
+    check("each status change dispatches a bubbling corten-status", statusEvents === liveStates, `${statusEvents} against ${liveStates}`);
+    await page.evaluate(() => document.querySelector("#flaky-live")?.remove());
   });
-  await page.waitForFunction(() => document.querySelector("#flaky-live")?.getAttribute("status") === "closed", null, { timeout: 5000 });
-  const liveStates = await page.evaluate(() => (/** @type {any} */ (window)).__liveStates.join(" "));
-  const staleSince = await page.getAttribute("#flaky-live", "stale-since");
-  check(
-    "<corten-live> shows connecting, live, reconnecting since it dropped, then closed",
-    liveStates === "connecting live reconnecting+stale closed+stale" && !Number.isNaN(Date.parse(staleSince ?? "")) && (await page.textContent("#flaky")) === "One",
-    `${liveStates}; stale since ${staleSince}`,
-  );
-  const statusEvents = await page.evaluate(() => (/** @type {any} */ (window)).__statusEvents.join(" "));
-  check("each status change dispatches a bubbling corten-status", statusEvents === liveStates, `${statusEvents} against ${liveStates}`);
-  await page.evaluate(() => document.querySelector("#flaky-live")?.remove());
-  await page.unroute("**/live/flaky");
 
   // A <corten-live since> sends the page's cursor on its first connection; a fragment's id is the
   // cursor a reconnect sends back as Last-Event-ID, so the stream resumes there.
   /** @type {{ since: string | null, last: string | null }[]} */
   const resumes = [];
-  await page.route("**/live/resume*", async (route) => {
-    const req = route.request();
-    resumes.push({ since: new URL(req.url()).searchParams.get("since"), last: (await driverStep("streamRecovery: req: allHeaders", req.allHeaders()))["last-event-id"] ?? null });
-    // The first answer ends without `end`, as a server that shuts down does: the browser reconnects.
-    const body =
-      resumes.length === 1
-        ? 'retry: 100\n\nevent: patch\nid: c8\ndata: <p id="resume">At 8</p>\n\n'
-        : 'event: patch\nid: c9\ndata: <p id="resume">At 9</p>\n\nevent: end\ndata: end\n\n';
-    return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body });
+  await withRoutes(page, "stream recovery", async (routes) => {
+    await routes.install("**/live/resume*", async (route) => {
+      const req = route.request();
+      resumes.push({ since: new URL(req.url()).searchParams.get("since"), last: (await driverStep("streamRecovery: req: allHeaders", req.allHeaders()))["last-event-id"] ?? null });
+      // The first answer ends without `end`, as a server that shuts down does: the browser reconnects.
+      const body =
+        resumes.length === 1
+          ? 'retry: 100\n\nevent: patch\nid: c8\ndata: <p id="resume">At 8</p>\n\n'
+          : 'event: patch\nid: c9\ndata: <p id="resume">At 9</p>\n\nevent: end\ndata: end\n\n';
+      return route.fulfill({ status: 200, headers: { "content-type": "text/event-stream" }, body });
+    });
+    await page.evaluate(() =>
+      document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="resume-live" src="/live/resume" since="c7"><p id="resume">At 7</p></corten-live>')),
+    );
+    await page.waitForFunction(() => document.querySelector("#resume")?.textContent === "At 9", null, { timeout: 8000 });
+    // Chromium adds Last-Event-ID below what Playwright's routing sees (a real server gets it, the
+    // same as from the other two), so there the check is that the stream reconnected and went on.
+    const headerSeen = engine !== "chromium";
+    check(
+      "<corten-live since> starts from the page's cursor and resumes from the last fragment's",
+      (await page.textContent("#resume")) === "At 9" &&
+        resumes.length === 2 &&
+        resumes[0].since === "c7" &&
+        resumes[0].last === null &&
+        (!headerSeen || resumes[1].last === "c8"),
+      JSON.stringify(resumes),
+    );
+    await page.evaluate(() => document.querySelector("#resume-live")?.remove());
   });
-  await page.evaluate(() =>
-    document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<corten-live id="resume-live" src="/live/resume" since="c7"><p id="resume">At 7</p></corten-live>')),
-  );
-  await page.waitForFunction(() => document.querySelector("#resume")?.textContent === "At 9", null, { timeout: 8000 });
-  // Chromium adds Last-Event-ID below what Playwright's routing sees (a real server gets it, the
-  // same as from the other two), so there the check is that the stream reconnected and went on.
-  const headerSeen = engine !== "chromium";
-  check(
-    "<corten-live since> starts from the page's cursor and resumes from the last fragment's",
-    (await page.textContent("#resume")) === "At 9" &&
-      resumes.length === 2 &&
-      resumes[0].since === "c7" &&
-      resumes[0].last === null &&
-      (!headerSeen || resumes[1].last === "c8"),
-    JSON.stringify(resumes),
-  );
-  await page.evaluate(() => document.querySelector("#resume-live")?.remove());
 }

@@ -65,7 +65,7 @@ export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSw
   let seen = { posted: "", gaveUp: "", failedAfter: "" };
   page.on("request", onPost);
   page.on("requestfailed", onGaveUp);
-  try {
+  await withCleanup(async () => {
     try {
       await page.evaluate(() => {
         const w = /** @type {any} */ (window);
@@ -96,11 +96,11 @@ export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSw
     // Time in which a send the navigation must not let through would be seen.
     await page.waitForTimeout(1600);
     seen = { posted: posted.join(), gaveUp: gaveUp.join(), failedAfter: failedAfter.join() };
-  } finally {
+  }, async () => {
     page.off("request", onPost);
     page.off("requestfailed", onGaveUp);
-    await page.evaluate(() => /** @type {any} */ (window).__watchPressCount?.abort()).catch(() => {});
-  }
+    await page.evaluate(() => /** @type {any} */ (window).__watchPressCount?.abort());
+  });
   check(
     "navigating away abandons a pending submit and the one that waited",
     presses === 2 && first !== null && first !== "NRTH" && abandoned.length === 1 && seen.posted === first && gaveUpInTime && seen.gaveUp === first && seen.failedAfter === "",

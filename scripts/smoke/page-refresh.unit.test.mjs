@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { failedAlertsRead } from "./page-refresh.mjs";
+import { failedAlertsRead, pageRefresh } from "./page-refresh.mjs";
 
-for (const fault of ["registration stalls", "navigation fails", "reply stalls", "unroute stalls", "late console error", "none"]) {
+for (const fault of ["registration stalls", "navigation fails", "reply stalls", "unroute stalls", "late console error", "5021", "5021 and unroute stalls", "none"]) {
   test("the failed Alerts read releases its own fixture: " + fault, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const refused = new Error("Alerts navigation refused");
@@ -26,7 +26,8 @@ for (const fault of ["registration stalls", "navigation fails", "reply stalls", 
         assert.equal(routes.delete(handler), true);
         calls.push("unroute");
         if (fault === "late console error") errors.push("unrelated exception");
-        if (fault === "unroute stalls") await new Promise(() => {});
+        if (fault.startsWith("5021")) errors.push("Unhandled error: invalid item 5021");
+        if (fault.endsWith("unroute stalls")) await new Promise(() => {});
       },
       async goto() { if (fault === "navigation fails") throw refused; },
       async waitForTimeout() {},
@@ -40,7 +41,7 @@ for (const fault of ["registration stalls", "navigation fails", "reply stalls", 
           assert.equal(status, 502);
           calls.push("502");
           if (fault === "reply stalls") await new Promise(() => {});
-          errors.push("502 Bad gateway");
+          errors.push("Failed to load resource: the server responded with a status of 502 (Bad Gateway)");
         },
       });
     }, async () => "Saving...").then(() => "resolved", (error) => error);
@@ -57,9 +58,48 @@ for (const fault of ["registration stalls", "navigation fails", "reply stalls", 
     }
     assert.deepEqual([...routes], [other]);
     assert.deepEqual(calls, fault === "reply stalls" ? ["502", "abort", "unroute"]
-      : fault === "none" || fault === "late console error" || fault === "unroute stalls" ? ["502", "unroute"] : ["unroute"]);
+      : fault.startsWith("5021") || fault === "none" || fault === "late console error" || fault === "unroute stalls" ? ["502", "unroute"] : ["unroute"]);
     if (fault === "late console error") assert.match(output[0], /^FAIL .*unrelated exception/);
-    assert.deepEqual(errors, ["from another case"]);
+    if (fault === "5021") assert.match(output[0], /^FAIL .*invalid item 5021/);
+    assert.deepEqual(errors, fault === "5021 and unroute stalls"
+      ? ["from another case", "Unhandled error: invalid item 5021"] : ["from another case"]);
     assert.equal(output.some((line) => line.startsWith("ok")), fault === "none");
   });
 }
+
+test("the initial alerts part cannot report success before its route is removed", async (t) => {
+  const output = [];
+  t.mock.method(console, "log", (line) => output.push(line));
+  const failure = new Error("initial route removal failed");
+  let listener, url;
+  const page = {
+    on(_, handler) { listener = handler; },
+    off(_, handler) { assert.equal(listener, handler); listener = null; },
+    async route() {},
+    async unroute() { throw failure; },
+    async goto(target, options) {
+      url = target;
+      const request = { url: () => url, method: () => "GET", headers: () => options, isNavigationRequest: () => true, frame: () => ({ parentFrame: () => null }) };
+      listener(request);
+      return { request: () => request };
+    },
+    url: () => url,
+    async evaluate(fn) {
+      if (!url) return "/alerts?saved=1";
+      return String(fn).includes("return history.length") ? 1 : { marker: 8, entries: 1, above: "123.45" };
+    },
+    async evaluateHandle() { return { async evaluate() { return "Saving..."; }, async dispose() {} }; },
+    async fill() {}, async textContent() { return "Saved."; },
+    async waitForFunction() {
+      listener({ url: () => url, method: () => "GET", headers: () => ({ corten: "action" }) });
+      return {
+        async jsonValue() { return { status: "Saving...", tags: [url], pageTagGone: true, sameSlot: true }; },
+        async dispose() {},
+      };
+    },
+  };
+  await assert.rejects(pageRefresh(page, false, "", [], false), (e) => e === failure);
+  assert.equal(listener, null);
+  assert.equal(output.length, 4);
+  for (const line of output) assert.match(line, /^FAIL .*initial route removal failed/);
+});

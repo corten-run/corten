@@ -1,5 +1,5 @@
 import { errors as playwrightErrors } from "@playwright/test";
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, deliverFixture, driverStep, watchRoute, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
+import { expectedBadGateway, base, shadowing, skip, check, within, steps, pollFor, cleanUp, deliverFixture, driverStep, watchRoute, withRoutes, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -369,90 +369,77 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const { parts, whole, onPart } = fixture;
       page.on("request", onPart);
       let before, regionStayed;
-      let failed = false;
-      try {
-        await step(() => page.route(url, fixture.saving));
-        await step(() => fixture.goto(page));
-        const region = await step(() => liveRegion(page, "alert-status"));
-        regionStayed = region.stayed;
-        before = await step(() => page.evaluateHandle(captureAlertsDraw));
-        await step(() => page.fill("input[name=above]", "123.45"));
-        const entries = await step(() => page.evaluate(() => {
-          (/** @type {any} */ (window)).__marker = 8;
-          return history.length;
-        }));
-        fixture.first.resolve();
-        const tagged = await step(async () => {
-          const draw = await page.waitForFunction((read) => read(), before, { timeout: 6000 });
-          try {
-            return await draw.jsonValue();
-          } finally {
-            await draw.dispose();
-          }
-        });
-        check(
-          "a page part's answer that asks again takes the place of the tag that asked",
-          parts[0] === url && askingInPlace(tagged, url),
-          `${JSON.stringify(tagged)} after ${parts[0]}`,
-        );
-        fixture.next.resolve();
-        await step(savedSoon);
-        const regionKept = await step(() => {
-          regionStayed = undefined;
-          return region.stayed();
-        });
-        check("reading an alert's status again replaces only the live region's message", regionKept);
-        const terminal = await step(saved);
-        check(
-          "a page's part waiting for a write is read again after a full load, not the page",
-          region.text === "Saving..." && terminal === "Saved." && fixture.stopped() && page.url() === url,
-          `${region.text} -> ${terminal} after ${parts.length} part and ${whole.size} page reads`,
-        );
-        const kept = await step(() => page.evaluate(() => ({
-          marker: (/** @type {any} */ (window)).__marker,
-          entries: history.length,
-          above: /** @type {HTMLInputElement | null} */ (document.querySelector("input[name=above]"))?.value,
-        })));
-        check("reading a page's part keeps the document, its history entry and the form", kept.marker === 8 && kept.entries === entries && kept.above === "123.45", JSON.stringify(kept));
-      } catch (error) {
-        failed = true;
-        page.off("request", onPart);
-        throw error;
-      } finally {
-        await cleanUp(
+      await withCleanup(async () => {
+        await reportChecksAfter((check) => withCleanup(async () => {
+          await step(() => page.route(url, fixture.saving));
+          await step(() => fixture.goto(page));
+          const region = await step(() => liveRegion(page, "alert-status"));
+          regionStayed = region.stayed;
+          before = await step(() => page.evaluateHandle(captureAlertsDraw));
+          await step(() => page.fill("input[name=above]", "123.45"));
+          const entries = await step(() => page.evaluate(() => {
+            (/** @type {any} */ (window)).__marker = 8;
+            return history.length;
+          }));
+          fixture.first.resolve();
+          const tagged = await step(async () => {
+            const draw = await page.waitForFunction((read) => read(), before, { timeout: 6000 });
+            return withCleanup(
+              () => driverStep("alerts draw: read observation", draw.jsonValue()),
+              () => driverStep("alerts draw: release observation", draw.dispose()),
+            );
+          });
+          check(
+            "a page part's answer that asks again takes the place of the tag that asked",
+            parts[0] === url && askingInPlace(tagged, url),
+            `${JSON.stringify(tagged)} after ${parts[0]}`,
+          );
+          fixture.next.resolve();
+          await step(savedSoon);
+          const regionKept = await step(() => {
+            regionStayed = undefined;
+            return region.stayed();
+          });
+          check("reading an alert's status again replaces only the live region's message", regionKept);
+          const terminal = await step(saved);
+          check(
+            "a page's part waiting for a write is read again after a full load, not the page",
+            region.text === "Saving..." && terminal === "Saved." && fixture.stopped() && page.url() === url,
+            `${region.text} -> ${terminal} after ${parts.length} part and ${whole.size} page reads`,
+          );
+          const kept = await step(() => page.evaluate(() => ({
+            marker: (/** @type {any} */ (window)).__marker,
+            entries: history.length,
+            above: /** @type {HTMLInputElement | null} */ (document.querySelector("input[name=above]"))?.value,
+          })));
+          check("reading a page's part keeps the document, its history entry and the form", kept.marker === 8 && kept.entries === entries && kept.above === "123.45", JSON.stringify(kept));
+        }, () => cleanUp(
           () => fixture.close(page),
           () => regionStayed && within(3000, "release the alerts live-region check", regionStayed()),
           () => before && within(3000, "release the original alerts DOM handle", before.dispose()),
-        ).catch((error) => {
-          if (!failed) {
-            page.off("request", onPart);
-            throw error;
-          }
-          console.error("Alerts cleanup also failed:", error);
-        });
-      }
-      await page.waitForTimeout(2200);
-      check("a page's part stops once its patch no longer asks", fixture.stopped(), `expected two reads of ${url}; got ${JSON.stringify(parts)} and ${whole.size} page reads`);
-      if (swaps) {
-        const from = parts.length;
-        await go(await pending());
-        await savedSoon();
-        check(
-          "a page's part reached by the runtime's navigation is read again, not the page",
-          (await saved()) === "Saved." && parts.length > from && whole.size === 1,
-          `${await saved()} after ${parts.length - from} part reads, ${whole.size} page loads (the navigation's)`,
-        );
-        // Away before the read: the runtime's navigation leaves the page, and its part is not read.
-        await go(await pending());
-        const left = parts.length;
-        await page.click('header a[href="/news"]');
-        await page.waitForFunction(() => document.title === "News | Watchlist");
+        )));
         await page.waitForTimeout(2200);
-        check("navigating away stops a page's part reads", parts.length === left, `${parts.length - left} more reads`);
-      } else {
-        for (const name of ["a page's part reached by the runtime's navigation is read again, not the page", "navigating away stops a page's part reads"]) skip(name, noSwaps);
-      }
-      page.off("request", onPart);
+        check("a page's part stops once its patch no longer asks", fixture.stopped(), `expected two reads of ${url}; got ${JSON.stringify(parts)} and ${whole.size} page reads`);
+        if (swaps) {
+          const from = parts.length;
+          await go(await pending());
+          await savedSoon();
+          check(
+            "a page's part reached by the runtime's navigation is read again, not the page",
+            (await saved()) === "Saved." && parts.length > from && whole.size === 1,
+            `${await saved()} after ${parts.length - from} part reads, ${whole.size} page loads (the navigation's)`,
+          );
+          // Away before the read: the runtime's navigation leaves the page, and its part is not read.
+          await go(await pending());
+          const left = parts.length;
+          await page.click('header a[href="/news"]');
+          await page.waitForFunction(() => document.title === "News | Watchlist");
+          await page.waitForTimeout(2200);
+          check("navigating away stops a page's part reads", parts.length === left, `${parts.length - left} more reads`);
+        } else {
+          for (const name of ["a page's part reached by the runtime's navigation is read again, not the page", "navigating away stops a page's part reads"]) skip(name, noSwaps);
+        }
+      }, async () => { page.off("request", onPart); });
     }
   }
 
@@ -466,9 +453,9 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   /** @type {string[]} */
   const reads = [];
   const onSaved = (/** @type {import("@playwright/test").Request} */ r) => r.url().includes("/alerts") && reads.push(r.url());
-  await withCleanup(async () => {
+  await withRoutes(page, "whole alerts read", async (routes) => {
     page.on("request", onSaved);
-    await driverStep("whole alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", wholeOnly));
+    await routes.install("**/alerts?saved=*", wholeOnly);
     await page.goto(await pending());
     const waiting = await saved();
     await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
@@ -600,6 +587,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
       const onFailed = (/** @type {import("@playwright/test").Request} */ r) => void (r === heldRead && shut && !failedShut && (failedShut = mutating ? "after" : "before"));
       const onFinished = (/** @type {import("@playwright/test").Request} */ r) =>
         void (expected && isRead(r) && bare(r.url()) === expected && answered.push(driverStep("pageRefresh: onFinished: response", r.response()).then((res) => res?.status() ?? 0, () => 0)));
+      const slowRead = watchRoute(page, "slow alerts read", alerts, slow);
       /** Where the case stopped, if it did. */
       let stopped = "";
       let waiting = "";
@@ -622,7 +610,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
             served = { status: got.status, headers: Object.fromEntries(got.headers.filter(([header]) => !/^content-(encoding|length)$/i.test(header))), body };
             await page.goto("about:blank");
             recording = true;
-            await driverStep("slow alerts read: install route", page.route(alerts, slow));
+            await slowRead.install();
             await page.goto(address);
             await page.evaluate(() => ((/** @type {any} */ (window)).__replayed = 7));
             waiting = (await saved()) ?? "";
@@ -667,7 +655,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
           shut = false;
           release();
           try {
-            await driverStep("slow alerts read: remove route", page.unroute(alerts, slow));
+            await slowRead.remove();
           } catch (error) {
             if (stopped) record(name, false, stopped);
             throw error;
@@ -726,10 +714,7 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     } else {
       for (const name of ["a page reached by the runtime's navigation reads itself again in place", "each read replaces the history entry", "navigating away stops the reads"]) skip(name, noSwaps);
     }
-  }, () => cleanUp(
-    () => page.off("request", onSaved),
-    () => driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly)),
-  ));
+  }, () => page.off("request", onSaved));
 
   // A data-patch write answered in place while its read catches up (ReadAgain::from): the
   // status line is patched, then read again from its route (`corten: action`) until the write
@@ -880,7 +865,6 @@ export async function failedAlertsRead(page, errors, again, submit, saved) {
     route.request().headers()["corten"] === "action"
       ? deliverFixture(`${name}: fulfill the 502`, route, { status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" })
       : driverStep(`${name}: fall back for other requests`, route.fallback()));
-  let logged = [];
   const observed = await withCleanup(async () => {
     await fixture.install();
     await page.goto(`${base}/alerts`);
@@ -893,13 +877,13 @@ export async function failedAlertsRead(page, errors, again, submit, saved) {
     const later = again.length - failedAt;
     return { first, later, text: first === 1 && later === 0 ? await saved() : null };
   }, async () => {
-    try {
-      await fixture.remove();
-    } finally {
-      // Include errors delivered during removal, except the browser's own failed resource.
-      logged = errors.splice(errorsBefore).filter((e) => !e.includes("502"));
-    }
+    await withCleanup(fixture.remove, async () => {
+      const unexpected = errors.slice(errorsBefore).filter((e) => !expectedBadGateway(e));
+      // On any failure the shared log still owns diagnostics not yet reported.
+      errors.splice(errorsBefore, Infinity, ...unexpected);
+    });
   });
+  const logged = errors.splice(errorsBefore);
   check(
     "a read the server fails stops the reads, without a console error",
     observed.first === 1 && observed.later === 0 && observed.text === "Saving..." && logged.length === 0,

@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
-import { withCleanup, withPage, check, pollFor, skip } from "./helpers.mjs";
+import { withCleanup, withRoutes, reportChecksAfter, withPage, check, pollFor, skip } from "./helpers.mjs";
 
 /** A waiting press belongs to the page where it was made, not whichever form has its id later. */
-export async function queuedPage(/** @type {import("@playwright/test").Browser} */ browser, report = check) {
+export async function queuedPage(/** @type {import("@playwright/test").Browser} */ browser, output = check) {
   const origin = "http://127.0.0.1";
   const runtime = await readFile(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
   const form = (/** @type {string} */ side, value = side) => `<form id="save" data-patch method="post" action="/save-${side}"><input name="n" value="${value}"><button>Save</button></form>`;
@@ -42,7 +42,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
     const hold = new Promise((resolve) => (answerFirst = () => resolve(undefined)));
     let releaseVisit = () => {};
     const holdVisit = new Promise((resolve) => (releaseVisit = () => resolve(undefined)));
-    await withPage(browser, name, (p) => withCleanup(async () => {
+    await reportChecksAfter((report) => withPage(browser, name, (p) => withCleanup(async () => {
       await p.route(`${origin}/**`, async (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -252,7 +252,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
     }, async () => {
       answerFirst();
       releaseVisit();
-    }));
+    })), output);
   }
 }
 
@@ -286,14 +286,11 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
       return /** @type {number} */ (w.__submits);
     });
   /** Stops `countSubmits`'s and `queueCase`'s listeners in the page, for a case that ended before it read them. */
-  const stopCounting = () =>
-    page
-      .evaluate(() => {
-        const w = /** @type {any} */ (window);
-        w.__submitCount?.abort();
-        w.__queueCase?.abort();
-      })
-      .catch(() => {});
+  const stopCounting = () => page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__submitCount?.abort();
+    w.__queueCase?.abort();
+  });
   /** A request's fields, from its address or its body. @param {import("@playwright/test").Request} request */
   const fieldsOf = (request) => (request.method() === "GET" ? new URL(request.url()).searchParams : new URLSearchParams(request.postData() ?? ""));
   // The latest submit wins, but a pending write is not abandoned (the server may have applied
@@ -316,7 +313,7 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
   // included.
   page.on("request", onWrite);
   page.on("response", onAnswer);
-  try {
+  await withCleanup(async () => {
     let releaseWatch = () => {};
     holdWatch.value = new Promise((resolve) => (releaseWatch = () => resolve(undefined)));
     try {
@@ -340,11 +337,11 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
     // Time in which a send the queue must not make would be seen.
     await page.waitForTimeout(300);
     written = writes.join();
-  } finally {
+  }, async () => {
     page.off("request", onWrite);
     page.off("response", onAnswer);
     await stopCounting();
-  }
+  });
   check(
     "a newer submit waits for a pending write, which is answered, and then goes out",
     watched && busyWhileWriting === "true" && watchPresses === 4 && abandoned.length === 0 && written === "sent PNTR,answered PNTR,sent VTGO,answered VTGO",
@@ -381,8 +378,8 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
   // throws included.
   const queueLogged = errors.length;
   page.on("requestfailed", queueGaveUp);
-  try {
-    await page.route("**/queue*", async (route) => {
+  await withRoutes(page, "queued submits", async (routes) => {
+    await routes.install("**/queue*", async (route) => {
       const request = route.request();
       const fields = fieldsOf(request);
       const sent = queueSent.push(`${request.method()} ${fields.get("n")}${fields.has("submit") ? ` ${fields.get("submit")}` : ""}${fields.has("b") ? ` ${fields.get("b")}` : ""}`);
@@ -731,13 +728,12 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
         `${ended ? "" : "not answered and settled within 6 s; "}${queueSent.join()}; error: ${error}; n while the other was out: ${whileOther}; left ${JSON.stringify(after)}`,
       );
     }
-  } finally {
+  }, async () => {
     queuePressed = Promise.resolve();
     queueSecondHeld = Promise.resolve();
     page.off("requestfailed", queueGaveUp);
     await stopCounting();
-    await page.unroute("**/queue*");
-  }
+  });
   await page.evaluate(() => document.getElementById("queue-box")?.remove());
   // The browser logs the 503, 500 and 409 the smoke answered; nothing else is expected.
   errors.splice(queueLogged, errors.length, ...errors.slice(queueLogged).filter((e) => !/Failed to load resource/.test(e)));
@@ -751,13 +747,14 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
   let fileSends = 0;
   /** @type {Promise<void>} */
   let filePressed = Promise.resolve();
-  await page.route("**/queue-file", async (route) => {
+  /** @param {import("@playwright/test").Route} route */
+  const answerFile = async (route) => {
     const n = (fileSends += 1);
     await filePressed;
     await route
       .fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body: `<p id="queue-file-out">saved ${n}</p>` })
       .catch(() => {});
-  });
+  };
   /** Sets the form's file to one named card.png, of `text`, last modified at `time`. @param {[string, number]} file */
   const pickFile = (file) =>
     page.evaluate(([text, time]) => {
@@ -810,13 +807,13 @@ export async function submitQueue(holdWatch, page, abandoned, errors, zero) {
   /** @type {Awaited<ReturnType<typeof fileCase>>[]} */
   let fileCases = [];
   // The route and the page's submit count go however the cases end.
-  try {
+  await withRoutes(page, "queued file submits", async (routes) => {
+    await routes.install("**/queue-file", answerFile);
     for (const second of /** @type {([string, number] | null)[]} */ ([null, ["another picture", 1], ["secnd", 2]])) fileCases.push(await fileCase(second));
-  } finally {
+  }, async () => {
     filePressed = Promise.resolve();
     await stopCounting();
-    await page.unroute("**/queue-file");
-  }
+  });
   const [sameFile, otherSize, otherTime] = fileCases;
   await page.evaluate(() => document.getElementById("queue-file-box")?.remove());
   check(

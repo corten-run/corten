@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { base, skip, check, steps, within, driverStep, withCleanup, withPage, reportChecksAfter } from "./helpers.mjs";
+import { holdReply, base, skip, check, steps, within, driverStep, withCleanup, withPage, reportChecksAfter } from "./helpers.mjs";
 
 const writeModuleName = () => `smoke_write_${randomUUID().replaceAll("-", "")}`;
 const needsWriteModule = (body, name) => body.replace("</main>", `<span hidden data-on="connect:${name}.ready()"></span></main>`);
@@ -37,6 +37,10 @@ export async function withHeldWriteModule(page, name, run) {
     held.resolve(undefined);
     await driverStep("write module: remove the hold", page.unroute(match, handle));
   });
+}
+
+export function writeReached(done) {
+  return within(5000, "write did not reach its held answer within 5 s", done).catch(() => false);
 }
 
 export async function pageWrites(page, browser) {
@@ -140,7 +144,10 @@ export async function pageWrites(page, browser) {
         seen.written ||= write;
         if (write && seen.fail) return route.abort("failed");
         if (write) await seen.hold(writes);
-        await route.fulfill({ status: write && seen.status ? seen.status : res.status(), headers, body }).catch(() => {});
+        await route.fulfill({ status: write && seen.status ? seen.status : res.status(), headers, body }).catch((error) => {
+          // A superseded navigation may be gone. A live request still needs its answer.
+          if (!req.failure()) throw error;
+        });
         if (write) seen.answers += 1;
       },
     ));
@@ -275,9 +282,7 @@ export async function pageWrites(page, browser) {
     const counted = (/** @type {string} */ body, /** @type {number} */ writes) => body.replace(">Watchlist</span>", `>Count ${writes}</span>`);
     await withPage(browser, "writes overlapping a navigation", async (own) => {
       const seen = await writtenPage(own, counted);
-      /** @type {() => void} */
-      let answerFirst = () => {};
-      const first = new Promise((resolve) => (answerFirst = () => resolve(undefined)));
+      const { promise: first, release: answerFirst } = holdReply(own);
       /** @type {() => void} */
       let reached = () => {};
       const done = new Promise((resolve) => (reached = () => resolve(true)));
@@ -293,7 +298,7 @@ export async function pageWrites(page, browser) {
             () => false,
           );
       await own.click("main form button");
-      const written = await Promise.race([done, new Promise((resolve) => setTimeout(() => resolve(false), 5000))]);
+      const written = await writeReached(done);
       await own.click("#second-go");
       const drewSecond = await brandIs("Count 2");
       answerFirst();
@@ -323,16 +328,14 @@ export async function pageWrites(page, browser) {
   else {
     await withPage(browser, "write link during a held answer", async (own) => {
       const seen = await writtenPage(own, brand);
-      /** @type {() => void} */
-      let release = () => {};
-      const held = new Promise((resolve) => (release = () => resolve(undefined)));
+      const { promise: held, release } = holdReply(own);
       /** @type {() => void} */
       let reached = () => {};
       const done = new Promise((resolve) => (reached = () => resolve(true)));
       seen.hold = () => (reached(), held);
       await own.click("main form button");
       // The server has done the write; its answer is held.
-      const written = await Promise.race([done, new Promise((resolve) => setTimeout(() => resolve(false), 5000))]);
+      const written = await writeReached(done);
       await own.click('main a[href="/smoke/quoted"]');
       const arrived = await own
         .waitForFunction(() => location.pathname === "/smoke/quoted" && !document.querySelector("main form") && !document.querySelector("main[aria-busy]"), null, {
@@ -511,9 +514,7 @@ export async function pageWrites(page, browser) {
     const { before, edit } = patchedAndWhole(2);
     await withPage(browser, "refused write draws its own page", async (own) => {
       const seen = await writtenPage(own, edit, before);
-      /** @type {() => void} */
-      let answerFirst = () => {};
-      const first = new Promise((resolve) => (answerFirst = () => resolve(undefined)));
+      const { promise: first, release: answerFirst } = holdReply(own);
       seen.hold = (writes) => (writes === 1 ? first : undefined);
       await secondForm(own);
       await own.click("main form button");
@@ -539,9 +540,7 @@ export async function pageWrites(page, browser) {
     const { before, edit } = patchedAndWhole(2);
     await withPage(browser, "refused write reads the next page whole", async (own) => {
       const seen = await writtenPage(own, edit, before);
-      /** @type {() => void} */
-      let answerSecond = () => {};
-      const second = new Promise((resolve) => (answerSecond = () => resolve(undefined)));
+      const { promise: second, release: answerSecond } = holdReply(own);
       seen.hold = (writes) => (writes === 2 ? second : undefined);
       await secondForm(own);
       await own.click("main form button");
@@ -702,9 +701,7 @@ export async function pageWrites(page, browser) {
         undefined,
         "/smoke/written/again",
       );
-      /** @type {() => void} */
-      let release = () => {};
-      const held = new Promise((resolve) => (release = () => resolve(undefined)));
+      const { promise: held, release } = holdReply(own);
       await driverStep("held poll stylesheet: install route **/assets/smoke-held-poll.css", own.route("**/assets/smoke-held-poll.css", async (route) => {
         await held;
         await route.fulfill({ contentType: "text/css", body: "" }).catch(() => {});

@@ -282,8 +282,11 @@ test("Patch-order observations are reported even when removal of their route fai
   };
   await assert.rejects(openWatchlist(browser), (error) => error === refused);
   const verdicts = log.mock.calls.map((call) => call.arguments[0]).filter((line) => line.startsWith("FAIL"));
-  assert.equal(verdicts.length, 4);
-  assert.match(verdicts[2], /component is aborted.*"heard":2.*could not remove patch-order route/);
+  assert.equal(log.mock.calls.some((call) => call.arguments[0].startsWith("ok")), false);
+  assert.equal(verdicts.length, 6);
+  assert.match(verdicts[0], /scoped document.*could not remove patch-order route/);
+  assert.match(verdicts[1], /abort sees.*could not remove patch-order route/);
+  assert.match(verdicts[4], /component is aborted.*"heard":2.*could not remove patch-order route/);
   assert.deepEqual(closed, ["scoped", "main"]);
 });
 

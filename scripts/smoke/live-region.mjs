@@ -1,4 +1,4 @@
-import { driverStep } from "./helpers.mjs";
+import { driverStep, withCleanup } from "./helpers.mjs";
 
 /** Check that a patch replaces a plain-text message inside its already exposed live region.
  * @param {import("@playwright/test").Page} page
@@ -87,18 +87,21 @@ export async function liveRegion(page, id) {
     return { text, after };
   }, id), 30_000);
 
+  const dispose = () => driverStep("liveRegion: dispose captured message", before.dispose());
   /** @param {number} [timeout] For a spontaneous update, wait for a replacement with different text. */
-  async function after(timeout) {
-    try {
-      return await driverStep("after: before: evaluate", before.evaluate(({ after }, timeout) => after(timeout), timeout), 30_000);
-    } finally {
-      await driverStep("after: before: dispose", before.dispose());
-    }
-  }
-  return {
-    text: await driverStep("liveRegion: before: evaluate", before.evaluate(({ text }) => text), 30_000),
-    stayed: async () => (await after()) !== null,
-    /** @param {number} timeout */
-    changed: (timeout) => after(timeout),
-  };
+  const after = (timeout) => withCleanup(
+    () => driverStep("liveRegion: evaluate replacement", before.evaluate(({ after }, timeout) => after(timeout), timeout), 30_000),
+    dispose,
+  );
+  let handedOff = false;
+  return withCleanup(async () => {
+    const text = await driverStep("liveRegion: before: evaluate", before.evaluate(({ text }) => text), 30_000);
+    handedOff = true;
+    return {
+      text,
+      stayed: async () => (await after()) !== null,
+      /** @param {number} timeout */
+      changed: (timeout) => after(timeout),
+    };
+  }, async () => { if (!handedOff) await dispose(); });
 }

@@ -84,6 +84,7 @@ for (const [name, fault] of [
   ["history autocomplete off", "install route"],
   ["history autocomplete off", "remove route"],
   ["history file field", "install init script"],
+  ["history shadowed form", "keyboard.type"],
 ]) {
   test(name + ": stalled " + fault, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -109,6 +110,8 @@ for (const [name, fault] of [
               async route(...args) { installed = args; await act("install route"); },
               async unroute(...args) { assert.deepEqual(args, installed); await act("remove route"); },
               async addInitScript() { await act("install init script"); },
+              async reload() {}, async setInputFiles() {}, async focus() {},
+              keyboard: { async press() {}, type: () => act("keyboard.type") },
               on() {}, async goto() {}, async click() {}, async requestGC() {}, async check() {},
               async waitForFunction(fn) {
                 if (fault === "Alerts not ready" && opened === 3 && fn.toString().includes("#alert-form")) throw new Error(fault);
@@ -122,7 +125,7 @@ for (const [name, fault] of [
     };
     const result = history(true, browser, "", []).catch((error) => error);
     await nextTurn();
-    const ms = fault === "close context" ? 30_000 : 5000;
+    const ms = fault === "close context" || fault === "keyboard.type" ? 30_000 : 5000;
     t.mock.timers.tick(ms);
     const outcome = await Promise.race([result, nextTurn("pending")]);
     if (fault === "Alerts not ready") {

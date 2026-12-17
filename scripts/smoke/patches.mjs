@@ -1,4 +1,4 @@
-import { driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
+import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
 
 export async function appendPatches(browser, swaps, noSwaps) {
   // Load more (view::Append): the answer adds only the new rows; the ones the page has stay. In a
@@ -130,8 +130,7 @@ export async function appendPatches(browser, swaps, noSwaps) {
       );
       // A link whose prefetched answer is held is clicked, then another navigation replaces its
       // own: the link is not left busy waiting for the answer no one will use.
-      let letPrefetch = () => {};
-      const prefetchHeld = new Promise((resolve) => (letPrefetch = () => resolve(undefined)));
+      const { promise: prefetchHeld, release: letPrefetch } = holdReply(more);
       /** @param {URL} url */
       const home = (url) => url.pathname === "/";
       await more.route(home, async (route) => {
@@ -342,10 +341,9 @@ export async function retainedPatchState(page, browser, errors) {
       if (dialog.open) dialog.close();
       dialog.showModal();
     });
-    /** @type {() => void} */
-    let release = () => {};
+    const { promise: dialogHeld, release } = holdReply(sheet);
     await sheet.route(sheetAnswer, async (route) => {
-      await new Promise((resolve) => (release = () => resolve(undefined)));
+      await dialogHeld;
       await route.continue();
     });
     const inside = await answered(async () => {
@@ -375,10 +373,9 @@ export async function retainedPatchState(page, browser, errors) {
         const form = dialog.querySelector("form");
         if (form) form.id = "smoke-again";
       });
-      /** @type {() => void} */
-      let let_go = () => {};
+      const { promise: answerHeld, release: let_go } = holdReply(sheet);
       await sheet.route(sheetAnswer, async (route) => {
-        await new Promise((resolve) => (let_go = () => resolve(undefined)));
+        await answerHeld;
         if (body) await route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body });
         else await route.continue();
       });
@@ -452,10 +449,9 @@ export async function retainedPatchState(page, browser, errors) {
         dialog.querySelector("input")?.focus();
         /** @type {any} */ (window).__wrapped = dialog;
       });
-      /** @type {() => void} */
-      let let_go = () => {};
+      const { promise: answerHeld, release: let_go } = holdReply(sheet);
       await sheet.route(wrapAnswer, async (route) => {
-        await new Promise((resolve) => (let_go = () => resolve(undefined)));
+        await answerHeld;
         await route.fulfill({
           status: 200,
           headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" },
@@ -496,8 +492,7 @@ export async function retainedPatchState(page, browser, errors) {
     // outside the dialog, which the user closed meanwhile: where it was pressed is inside, so the
     // waiting submit's answer keeps the dialog closed.
     const queueAnswer = (/** @type {URL} */ url) => url.pathname === "/smoke/sheet/queued";
-    /** @type {() => void} */
-    let write_back = () => {};
+    const { promise: queuedWrite, release: write_back } = holdReply(sheet);
     let asked = false;
     await sheet.route(queueAnswer, async (route) => {
       const patch = (/** @type {string} */ body) => route.fulfill({ status: 200, headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" }, body });
@@ -505,7 +500,7 @@ export async function retainedPatchState(page, browser, errors) {
         asked = true;
         return patch('<dialog id="smoke-queued" open><p>Asked</p></dialog>');
       }
-      await new Promise((resolve) => (write_back = () => resolve(undefined)));
+      await queuedWrite;
       return patch('<span id="smoke-queue-in"></span><div id="smoke-queue-spot"><button form="smoke-queue" name="act" value="ask">Ask</button></div>');
     });
     await sheet.evaluate(() =>
