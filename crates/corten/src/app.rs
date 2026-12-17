@@ -4522,6 +4522,15 @@ impl PlannedRead {
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
     pub(crate) const READ: u8 = 16;
+    /// What the write plan makes of a name ([`PlannedWrite::accepts_noted`]), beside the read's
+    /// classes, which it ignores: one the write declines too, outside both lists, and not a
+    /// write's type, framing or `Origin`, which only the read declines.
+    pub(crate) const WRITE_DECLINES: u8 = 32;
+    /// Set by Corten's connection beside the names' classes for an `Accept-Encoding` line other
+    /// than `identity`, as it reads the line: an offer of a coding, which the write declines, as
+    /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
+    /// neither plan reads the offer again to decline it.
+    pub(crate) const CODED: u8 = 64;
 
     /// `names`: what the connection found of the request's field names as it read its head, or
     /// 0 for a request it did not read, whose names the plan reads itself.
@@ -4534,7 +4543,7 @@ impl PlannedRead {
         } else {
             // The note is of this request's names: nothing between the head's read and here
             // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
-            debug_assert_eq!(names, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
+            debug_assert_eq!(names & !Self::CODED, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
@@ -4559,7 +4568,7 @@ impl PlannedRead {
             }
             valued |= class;
         }
-        valued == 0 || Self::accepts_valued(headers, valued)
+        valued & Self::VALUED == 0 || Self::accepts_valued(headers, valued)
     }
 
     /// The one list of the names a plan admits. An API does not negotiate a page mode or locale,
@@ -4590,10 +4599,12 @@ impl PlannedRead {
             header::ACCEPT_ENCODING => Self::ENCODING,
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
+            // A write's own fields, which only a read declines.
+            header::CONTENT_TYPE | header::CONTENT_LENGTH | header::TRANSFER_ENCODING | header::ORIGIN => Self::DECLINES,
             // The usual refusals, by the standard name's tag without spelling the name.
-            header::ORIGIN | header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES,
+            header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES | Self::WRITE_DECLINES,
             _ if Self::accepts_other(name) => 0,
-            _ => Self::DECLINES,
+            _ => Self::DECLINES | Self::WRITE_DECLINES,
         }
     }
 
@@ -4732,12 +4743,24 @@ impl WorkerPlans {
 impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
+    /// `names` is what Corten's connection noted of the request's field names as it read the head
+    /// ([`crate::h1::names`]), whose fields the router has already checked with
+    /// [`Self::accepts_noted`] before it took the plan (`Endpoint::plans`), or 0 for a request
+    /// that connection did not read, whose fields are read here.
     #[inline(always)]
-    pub(crate) fn admits(&self, req: &Request) -> Option<bool> {
+    pub(crate) fn admits(&self, req: &Request, names: u8) -> Option<bool> {
         let headers = req.headers();
+        // The note is of this request's names: nothing between the head's read and here changes
+        // its fields (docs/design.md#choice-fixed-stages, Revisit when).
+        debug_assert!(
+            names == 0
+                || names & !PlannedRead::CODED
+                    == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
+        );
+        debug_assert!(names == 0 || Self::accepts_noted(headers, names));
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
-            && Self::accepts_fields(headers)
+            && (names != 0 || Self::accepts_fields(headers))
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.read.host.asked(req) == crate::security::Asked::Here;
@@ -4774,7 +4797,7 @@ impl PlannedWrite {
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
     #[inline(always)]
-    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+    pub(crate) fn accepts_fields(headers: &http::HeaderMap) -> bool {
         let mut valued = 0;
         for name in headers.keys() {
             match *name {
@@ -4800,6 +4823,17 @@ impl PlannedWrite {
             }
         }
         valued == 0 || PlannedRead::accepts_valued(headers, valued)
+    }
+
+    /// [`Self::accepts_fields`] from what Corten's connection noted as it read the head (`names`,
+    /// not 0, [`PlannedRead::names`] and [`PlannedRead::CODED`]), so a declined write takes the
+    /// stages before the plan is asked, without reading a name or the coding offer: only the
+    /// values of `Accept` and `Connection` are read, when the request has them.
+    #[inline(always)]
+    pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
+        const VALUED: u8 = PlannedRead::ACCEPT | PlannedRead::CONNECTION;
+        names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
+            && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(

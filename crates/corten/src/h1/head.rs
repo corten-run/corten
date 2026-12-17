@@ -295,10 +295,10 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// for names it has no constant for. The [archived header-name observations] cover ordinary
 /// reads, not the extra names below.
 ///
-/// Every plan declines `Expect` and the six names on writes, ranges and switches for which
+/// Every read plan declines `Expect` and the six names on writes, ranges and switches for which
 /// Request Cost shows a conversion cost: `Origin`, `Range`, `If-Match`, `Upgrade`,
-/// `Sec-WebSocket-Key` and `Sec-WebSocket-Version`. The same byte match gives the name and
-/// its class. All other names and spellings are `http`'s to read or refuse. A Go front end's
+/// `Sec-WebSocket-Key` and `Sec-WebSocket-Version`, and the write plan all of them but `Origin`.
+/// The same byte match gives the name and its class. All other names and spellings are `http`'s to read or refuse. A Go front end's
 /// `Sec-Websocket-Key`, for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
@@ -307,6 +307,8 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
     // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
     // notes the names whose values the plan reads.
     const OUT: u8 = PlannedRead::DECLINES;
+    // One the write plan declines as well: all but a write's type, framing and `Origin`.
+    const WRITE_OUT: u8 = PlannedRead::WRITE_DECLINES;
     let taken = match name {
         b"host" | b"Host" => header::HOST,
         b"user-agent" | b"User-Agent" => header::USER_AGENT,
@@ -333,31 +335,31 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
             header::ORIGIN
         }
         b"range" | b"Range" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::RANGE
         }
         b"if-match" | b"If-Match" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::IF_MATCH
         }
         b"upgrade" | b"Upgrade" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::UPGRADE
         }
         b"sec-websocket-key" | b"Sec-WebSocket-Key" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::SEC_WEBSOCKET_KEY
         }
         b"sec-websocket-version" | b"Sec-WebSocket-Version" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::SEC_WEBSOCKET_VERSION
         }
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::UPGRADE_INSECURE_REQUESTS
         }
         b"if-none-match" | b"If-None-Match" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::IF_NONE_MATCH
         }
         b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
@@ -369,27 +371,27 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
         b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
         b"purpose" | b"Purpose" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             const { HeaderName::from_static("purpose") }
         }
         b"corten" | b"Corten" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             const { HeaderName::from_static("corten") }
         }
         b"expect" | b"Expect" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::EXPECT
         }
         _ => {
             let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
-            *names |= PlannedRead::names(&taken) & OUT;
+            *names |= PlannedRead::names(&taken) & (OUT | WRITE_OUT);
             return Ok(taken);
         }
     };
     // Every arm is the name `http` makes of the same bytes, declined where the plan's list
     // declines it, which each debug test holds.
     debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
-    debug_assert!(PlannedRead::names(&taken) & OUT == 0 || *names & OUT != 0, "{name:?}");
+    debug_assert_eq!(PlannedRead::names(&taken) & (OUT | WRITE_OUT) & !*names, 0, "{name:?}");
     Ok(taken)
 }
 
@@ -473,7 +475,13 @@ pub(crate) fn build(
             }
             // The names whose values a planned read reads, as its list says.
             header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
-            header::ACCEPT_ENCODING => names |= PlannedRead::names(&header::ACCEPT_ENCODING),
+            header::ACCEPT_ENCODING => {
+                names |= PlannedRead::names(&header::ACCEPT_ENCODING);
+                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
+                if !value.as_bytes().eq_ignore_ascii_case(b"identity") {
+                    names |= PlannedRead::CODED;
+                }
+            }
             header::CONNECTION => {
                 names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.

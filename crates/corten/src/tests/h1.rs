@@ -1120,6 +1120,95 @@ async fn planned_text_write_wire_matches_the_layered_service() {
     eager.stop().await;
 }
 
+/// The write plan's cross shapes, a `Json<T>` reader answering text and a `String` or `Bytes`
+/// reader answering `Json<T>`, against the same app behind an outer layer, which takes the stages:
+/// every reply equal but `Date`, its body the expected one, the handler run as often, and the plan
+/// taken only where its fields, host and same-origin checks admit the write.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_cross_write_wire_matches_the_layered_service() {
+    use super::api::planned_cross_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    use crate::h1::head::PLANNED_WRITES;
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(planned_cross_write_app(planned.clone()), true).await;
+    let eager = Served::start(
+        planned_cross_write_app(staged.clone())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let json = "Content-Type: application/json\r\n";
+    let browser = "Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Encoding: identity\r\n";
+    let forbidden = r#"{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}"#;
+    for (route, answer, reads_json) in
+        [("json-text", "sum 27", true), ("string-json", "\"7:20\"", false), ("bytes-json", "\"7:2\"", false)]
+    {
+        let fixed =
+            |fields: &str| format!("POST /api/{route}/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: 2\r\n\r\n20");
+        // Label, request, status, the answer's body (`None`: the stages' own, compared below),
+        // whether the plan takes it, and whether the handler runs.
+        let cases = [
+            ("JSON type", fixed(json), 200, Some(answer), true, true),
+            ("browser fetch", fixed(&format!("{json}{browser}")), 200, Some(answer), true, true),
+            ("cookie", fixed(&format!("{json}Cookie: a=b\r\n")), 200, Some(answer), true, true),
+            (
+                "text type",
+                fixed("Content-Type: text/plain\r\n"),
+                if reads_json { 415 } else { 200 },
+                (!reads_json).then_some(answer),
+                true,
+                !reads_json,
+            ),
+            (
+                "cross-site origin",
+                fixed(&format!("{json}Origin: https://elsewhere.test\r\n")),
+                403,
+                Some(forbidden),
+                false,
+                false,
+            ),
+            ("coding offer", fixed(&format!("{json}Accept-Encoding: gzip, deflate\r\n")), 200, Some(answer), false, true),
+            ("unknown field", fixed(&format!("{json}X-Api-Key: probe\r\n")), 200, Some(answer), false, true),
+            (
+                "trace fields",
+                fixed(&format!("X-Request-Id: 1\r\nTraceparent: 00-1-2-01\r\n{json}")),
+                200,
+                Some(answer),
+                false,
+                true,
+            ),
+        ];
+        for (label, request, status, body, plan, runs) in cases {
+            let label = format!("{route}, {label}");
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                let refusals = PLANNED_REFUSALS.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                let planned_here = ran && plan;
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
+                assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && status == 403), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                if let Some(body) = body {
+                    assert_eq!(&reply[reply.find("\r\n\r\n").unwrap() + 4..], body, "{label}: {reply:?}");
+                }
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
 /// Bodies the handler never reads or refuses (one over the limit, a refused parameter, a body that
 /// is not UTF-8) leave the connection kept and the next request whole after a planned text write,
 /// as after the stages.
@@ -8542,7 +8631,11 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
         // What the connection notes for its service's call with the request.
         let names = made.names;
         assert_ne!(names & PlannedRead::READ, 0, "{head}");
-        (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
+        // An `Accept-Encoding` value's mark beside them (`PlannedRead::CODED`).
+        (
+            names & !PlannedRead::CODED,
+            made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)),
+        )
     };
     let declined = [
         "Proxy-Authorization",
@@ -8586,6 +8679,51 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     }
     for name in admitted {
         assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
+    }
+}
+
+/// What the connection notes of a write's names declines it exactly where the write plan's own
+/// scan of its fields does (`PlannedWrite::accepts_fields`), so a write the router sends to the
+/// stages from the note before asking the plan is one the plan would have sent there: a write's
+/// type, framing and `Origin` are admitted, a coding offer only as `identity`.
+#[test]
+fn a_heads_note_declines_a_write_where_the_write_plans_scan_does() {
+    use crate::app::PlannedWrite;
+    let fields: [(&[&str], bool); 24] = [
+        (&[], true),
+        (&["Origin: http://localhost"], true),
+        (&["User-Agent: curl/8.23.0", "Accept: */*"], true),
+        (&["Accept: application/json"], true),
+        (&["Accept: text/html"], false),
+        (&["Accept-Encoding: identity"], true),
+        (&["ACCEPT-ENCODING: IDENTITY"], true),
+        (&["Accept-Encoding: gzip, deflate"], false),
+        (&["Accept-Encoding: identity", "Accept-Encoding: br"], false),
+        (&["Connection: keep-alive"], true),
+        (&["Connection: upgrade"], false),
+        (&["Cookie: a=b", "Authorization: Bearer x", "Referer: http://localhost/"], true),
+        (&["Sec-Fetch-Mode: cors", "Priority: u=1", "X-Forwarded-For: x"], true),
+        (&["X-Request-Id: 1", "Traceparent: 00-1-2-01"], false),
+        (&["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"], false),
+        (&["x-api-key: probe"], false),
+        (&["Expect: 100-continue"], false),
+        (&["If-None-Match: \"a\""], false),
+        (&["If-Match: \"a\""], false),
+        (&["Range: bytes=0-1"], false),
+        (&["Upgrade: h2c"], false),
+        (&["Forwarded: for=x"], false),
+        (&["Proxy-Authorization: x"], false),
+        (&["Purpose: prefetch"], false),
+    ];
+    for (more, admitted) in fields {
+        let head = format!(
+            "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n{}\r\n",
+            more.iter().map(|field| format!("{field}\r\n")).collect::<String>()
+        );
+        let made = built(&head).expect(&head);
+        let headers = &made.parts.headers;
+        assert_eq!(PlannedWrite::accepts_fields(headers), admitted, "{more:?}");
+        assert_eq!(PlannedWrite::accepts_noted(headers, made.names), admitted, "{more:?}");
     }
 }
 

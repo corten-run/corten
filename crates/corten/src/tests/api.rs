@@ -2115,13 +2115,12 @@ async fn planned_text_write_takes_string_and_bytes_readers() {
     }
 }
 
-/// Each of Corten's whole-body readers takes the write plan with each buffered answer: a `Json<T>`
-/// reader answering text, and a `String` or `Bytes` reader answering `Json<T>` (the other two shapes
-/// have tests of their own), each with the plan for its answer's type, the stages' answer, and only
-/// on the native router.
+/// The write plan's cross shapes: `/api/json-text/{id}` reads a `Json<i64>` and answers text,
+/// `/api/string-json/{id}` and `/api/bytes-json/{id}` read the body as `String` and `Bytes` and
+/// answer `Json<String>`, each counting its runs.
 #[cfg(feature = "json")]
-#[tokio::test(flavor = "current_thread")]
-async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
+pub(super) fn planned_cross_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> App {
+    use std::sync::atomic::Ordering::SeqCst;
     #[derive(crate::Route)]
     #[route("/api/json-text/{id}")]
     struct JsonText {
@@ -2137,23 +2136,36 @@ async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
     struct BytesJson {
         id: u32,
     }
-    let app = || {
-        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
-            api.route::<JsonText>(crate::route::post(
-                |crate::Params(at): crate::Params<JsonText>, crate::Json(n): crate::Json<i64>| async move {
-                    format!("sum {}", i64::from(at.id) + n)
-                },
-            ))
-            .route::<StringJson>(crate::route::post(|crate::Params(at): crate::Params<StringJson>, body: String| async move {
-                crate::Json(format!("{}:{body}", at.id))
-            }))
-            .route::<BytesJson>(crate::route::post(
-                |crate::Params(at): crate::Params<BytesJson>, body: crate::http::Bytes| async move {
-                    crate::Json(format!("{}:{}", at.id, body.len()))
-                },
-            ))
-        })
-    };
+    let (second, third) = (runs.clone(), runs.clone());
+    App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+        api.route::<JsonText>(crate::route::post(
+            move |crate::Params(at): crate::Params<JsonText>, crate::Json(n): crate::Json<i64>| async move {
+                runs.fetch_add(1, SeqCst);
+                format!("sum {}", i64::from(at.id) + n)
+            },
+        ))
+        .route::<StringJson>(crate::route::post(move |crate::Params(at): crate::Params<StringJson>, body: String| async move {
+            second.fetch_add(1, SeqCst);
+            crate::Json(format!("{}:{body}", at.id))
+        }))
+        .route::<BytesJson>(crate::route::post(
+            move |crate::Params(at): crate::Params<BytesJson>, body: crate::http::Bytes| async move {
+                third.fetch_add(1, SeqCst);
+                crate::Json(format!("{}:{}", at.id, body.len()))
+            },
+        ))
+    })
+}
+
+/// Each of Corten's whole-body readers takes the write plan with each buffered answer: a `Json<T>`
+/// reader answering text, and a `String` or `Bytes` reader answering `Json<T>` (the other two shapes
+/// have tests of their own), each with the plan for its answer's type, the stages' answer, and only
+/// on the native router. `planned_cross_write_wire_matches_the_layered_service` compares them on
+/// the wire.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
+    let app = || planned_cross_write_app(Default::default());
     let write = |path: &str| {
         Request::builder()
             .method("POST")

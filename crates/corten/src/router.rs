@@ -64,9 +64,11 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         Err(None)
     }
 
-    /// Whether this route has a plan [`Endpoint::planned`] may select, so the router asks the
-    /// stages for a planned answer ([`Stages::planned`]) only then.
-    fn plans(&self) -> bool {
+    /// Whether this route has a plan [`Endpoint::planned`] may select for `req`, so the router
+    /// asks the stages for a planned answer ([`Stages::planned`]) only then. A plan that can tell
+    /// from what the connection noted of the names that it declines says so here, and the
+    /// request takes the stages with this route at no more cost than a route with no plan.
+    fn plans(&self, _: &Request) -> bool {
         false
     }
 
@@ -1161,7 +1163,7 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
         }
     }
 
-    fn plans(&self) -> bool {
+    fn plans(&self, _: &Request) -> bool {
         true
     }
 
@@ -1191,19 +1193,22 @@ where
         self.ordinary.call(req)
     }
 
-    // A coding the stages would choose declines the write before its fields are read: the write
-    // plan never compresses. The connection's note of the names is a read's (`PlannedRead::names`),
-    // which declines a write's own framing and `Origin`, so the write reads its fields itself.
-    fn planned(&self, req: &Request, _: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
-        match (!coded).then(|| self.plan.admits(req)).flatten() {
+    // A coding the stages would choose declines the write: the write plan never compresses. On
+    // Corten's connection that offer, like every field off the write's list, has already declined
+    // in `plans`, and the fields it admitted are not read again.
+    fn planned(&self, req: &Request, names: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+        match (!coded).then(|| self.plan.admits(req, names)).flatten() {
             Some(true) => Ok(&self.planned),
             Some(false) => Ok(&self.refused),
             None => Err(Some(&self.ordinary)),
         }
     }
 
-    fn plans(&self) -> bool {
-        true
+    // A write the plan declines by its fields takes the stages with this route, which calls the
+    // ordinary handler, before the stages read the coding offer for the plan.
+    fn plans(&self, req: &Request) -> bool {
+        let names = crate::h1::names();
+        names == 0 || crate::app::PlannedWrite::accepts_noted(req.headers(), names)
     }
 
     fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {
@@ -1447,7 +1452,7 @@ impl Dispatch {
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
-            Some(stages) if plans && route.plans() => match stages.planned(&req, route) {
+            Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
                 Ok((answer, offer)) => answer(req, offer),
                 Err((route, offered)) => stages.clone().run_offered(req, route, offered),
             },
@@ -1926,7 +1931,7 @@ mod tests {
         let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
         let get = entry.pick(&Method::GET, dispatch);
         let stages = entry.stages.as_ref().unwrap();
-        assert!(entry.plans && get.plans());
+        assert!(entry.plans && get.plans(&http::Request::new(Body::empty())));
         for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
