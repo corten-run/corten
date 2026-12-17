@@ -78,9 +78,84 @@ dependencies. This gives a bad release time to be noticed and yanked, not a guar
 versions are safe. It does not reject versions already in `Cargo.lock`, cover versions without a
 registry publish time, or apply to an install from the registry (`cargo install corten-cli`);
 `cargo install --path` and an app inside the checkout do read it. A new resolution fails when no
-version old enough meets a requirement. For an urgent fix, set
-`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for that resolution only, and review the lockfile
-diff. Cargo 1.89 ignores the setting; Cargo 1.99.1 ignores it with a warning.
+version old enough meets a requirement. Cargo 1.89 ignores the setting; Cargo 1.99.1 ignores it
+with a warning.
+
+<a id="waiting-period"></a>**Waiting period.** A refresh in any ecosystem takes only versions
+published at least three days earlier, and, for ecosystems checked by hand, its pull request gives
+each new version's publish time. Cargo enforces this through `.cargo/config.toml`. npm, PyPI, NuGet,
+Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
+Actions are checked by hand. Unpinned OS packages installed at build time and the `stable` toolchain
+installs are not covered. The wait gives a compromised or broken release time to be noticed and
+pulled; it does not show that an older version is safe. A security fix under the conditions below is
+the standing exception. An upstream fix with no advisory, for data loss or a broken installation,
+waits too unless the maintainer authorized to make the merge decision approves skipping the wait in
+its pull request. It then meets items 3, 4 and 6 below, with the upstream release notes in place of
+the advisory, and its title and description say it skips the wait without an advisory.
+
+<a id="security-fixes"></a>**Security fixes.** A version that fixes a published vulnerability
+skips the wait when all of these hold:
+
+1. An advisory from a source the package's publisher cannot write alone names the vulnerability
+   and the fixed version: a GitHub-reviewed entry in the GitHub Advisory Database, a RustSec
+   advisory, or an entry in the ecosystem's own advisory database (PyPA, Go vulndb, RubySec). A
+   repository advisory, CVE or release note from the project alone does not count until one of
+   those has published it.
+2. You take the fixed version the advisory names, or a later release in the same line that is
+   itself past the wait, not simply the newest release.
+3. The release checks out against its source. It is tagged in the project's own repository and,
+   where the registry records a publisher or provenance, was published by an account that published
+   earlier releases. The diff of the package as published (not only the repository) from the version
+   you leave holds the fix and release bookkeeping only. The tag and publisher checks catch a new
+   publisher, not a hijacked account; the diff review is what catches that. A new install or build
+   script, a new dependency or a change the advisory does not explain sends the release back to the
+   full wait, and the pull request says why. A runtime or base image (Node, Debian, OTP) whose
+   security release bundles other changes qualifies instead as an image from the vendor's official
+   namespace, pinned by digest, whose release notes name the advisory.
+4. Only what the fix needs moves. For Cargo, set `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for
+   the one command `cargo update -p <crate> --precise <version>`; elsewhere, use the ecosystem's
+   exact-version update. Read the whole lockfile diff. Other packages move only where the fixed
+   version requires it, each to a version past the wait and named in the pull request; anything
+   else that moves waits for an ordinary refresh.
+5. The pull request title says it is a security fix. The description links the advisory, records
+   the checks in item 3, and says which of Corten's code reaches the vulnerable path, or that none
+   does.
+6. The independent reviewer repeats the checks in item 3.
+
+Start the fix the day the repository learns of the advisory (an alert, a scan or a report), and
+merge it as soon as its review and checks pass. A move confined to the workspace `Cargo.lock` is a
+[compatible lock refresh](#compatible-lock-refreshes) and is counted. A raised requirement is
+outside that exception and is counted or measured by the kinds in [Pull requests](#pull-requests)
+item 2, like any change. A miss can merge under [accepting a correctness
+cost](#accepting-a-correctness-cost), including its recorded decision. When the vulnerable code is
+reachable through a published Corten crate, also raise that crate's minimum version requirement past
+the vulnerable releases and ship it as an [urgent patch](RELEASING.md#urgent-patches). An app's own
+`cargo update` already picks up the fix; the raised requirement keeps a vulnerable version from
+staying in an app's lock when it updates Corten. If the fixed version needs a newer compiler,
+[Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
+in a new major line, say so in Corten's security advisory and track the move. Benchmark apps,
+examples and tools take the fix by the same rule and need no release.
+
+<a id="compromised-releases"></a>**Compromised releases.** When a version in any of the
+repository's locks, pins or images is reported malicious, or pulled because its publisher was
+compromised:
+
+1. Go back to the newest release published before the compromise began, or remove the dependency,
+   in one pull request that merges as soon as its review and checks pass. That release is past the
+   wait.
+2. Find every CI run and image build that installed it since it entered a lock, and tell the
+   maintainers which secrets those environments could read, so they can rotate them. Ask
+   contributors and agents who built in that window to report it; the repository cannot find
+   local builds itself.
+3. Delete what was built from it: built images, and every CI cache saved while it was in a lock,
+   not only entries that name it.
+4. If a published Corten release shipped it (a release binary, or the `Cargo.lock` packaged with
+   `corten-cli`), publish a [security advisory](SECURITY.md) and a patch release built without it,
+   delete the affected binaries from their GitHub release and say so in its notes, and yank the
+   affected `corten-cli` version on crates.io. If the site was deployed from a lock that held it,
+   replace its machine through the Site machine workflow and rotate its deploy key. Raise a
+   requirement only when a later clean release exists and the registry still serves the bad one.
+5. Record the timeline, what ran it and what was rotated in an issue once the fix has merged.
 
 A workspace `Cargo.lock` refresh also moves the standalone Corten benchmark locks
 (`bench/catalog/corten`, `bench/marketplace/corten`, `bench/live/apps/corten` and `bench/nodelay/app`),
