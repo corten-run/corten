@@ -401,7 +401,20 @@ pub(crate) fn number_data() -> Vec<&'static str> {
     data.extend(DRAWN.iter().flat_map(|&(operation, title)| [operation, title]));
     data.extend([FLOOR, SHIPPED, PER_CPU.0, PER_CPU.1, PER_MIB.0, PER_MIB.1, PEAK.0, PEAK.1, PAINT.0, PAINT.1]);
     data.extend([MOVED.0, MOVED.1, DESKTOP.0, DESKTOP.1, SCRIPT.0, SCRIPT.1]);
-    data.extend(NAMED.iter().flat_map(|&(_, app, result)| [app, result]));
+    data.extend([
+        AXUM_PER_CPU.1,
+        AXUM_PER_CPU.2,
+        AXUM_PER_MIB.1,
+        AXUM_PER_MIB.2,
+        DROGON_PER_MIB.1,
+        DROGON_PER_MIB.2,
+        PHOENIX_MOVED.1,
+        PHOENIX_MOVED.2,
+        ASTRO_SCRIPT.1,
+        ASTRO_SCRIPT.2,
+        LEPTOS_SCRIPT.1,
+        LEPTOS_SCRIPT.2,
+    ]);
     data.extend(MEASURED_AT.iter().flat_map(|&(commit, version, round)| [commit, version, round]));
     data.extend(APPS);
     data
