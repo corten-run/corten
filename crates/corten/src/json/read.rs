@@ -4,7 +4,10 @@
 //! anything else (an escaped key, a duplicate or missing field, a struct sent as an array, nesting
 //! deeper than 100, a number it does not parse itself) it gives up, and [`from_str`] runs serde_json
 //! on the same text. So the value, and every error, is serde_json's. A value it skips is
-//! validated as serde_json validates one, so it never accepts text serde_json rejects.
+//! validated as serde_json validates one, so it never accepts text serde_json rejects. A whole
+//! `serde_json::Value` (alone, or in an `Option` or `Box`) is not walked: serde_json reads the
+//! rest of the text at once, to its own recursion limit, so one 101 to 127 levels deep is taken
+//! there and not given up on.
 //!
 //! An escaped key is left to serde_json on purpose: decoding it here made reading the item API's
 //! compact responses 2.4% dearer (callgrind, `read_cost` in `examples/card-market`) for keys a
@@ -1208,6 +1211,10 @@ mod tests {
             r#"{"a":"\x"}"#.into(),
             "[".into(),
             r#"{"a":1,"a":2}"#.into(),
+            // Lone surrogates, leading and trailing, and a pair.
+            r#"["\ud800"]"#.into(),
+            r#"{"a":"\udc00"}"#.into(),
+            r#"{"a":"\ud83d\ude00"}"#.into(),
         ];
         texts.extend([99, 100, 101, 127, 128, 129, 300].map(deep));
         for text in &texts {
@@ -1217,6 +1224,12 @@ mod tests {
             assert_eq!(same::<Box<Value>>(text), !rejected, "{text:.40}");
             same::<Vec<Value>>(&format!("[{text}]"));
             same::<BTreeMap<String, Value>>(&format!(r#"{{"v":{text}}}"#));
+        }
+        // Bytes that are not UTF-8, in a string and outside one: serde_json's error.
+        for bytes in [&b"[\"\xff\"]"[..], b"{\"a\":\"\xc3\"}", b"[1,\xff]"] {
+            let ours = from_slice::<Value>(bytes).map_err(|e| e.to_string());
+            assert!(ours.is_err(), "{bytes:?}");
+            assert_eq!(ours, serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string()), "{bytes:?}");
         }
     }
 

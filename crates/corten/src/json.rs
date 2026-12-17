@@ -2214,7 +2214,9 @@ mod tests {
                 }
             }
         }
-        // The whole `Value` is read by serde_json once, not after the reader has walked it.
+        // The reader takes a whole `Value` serde_json accepts, and leaves one it refuses (too deep, or
+        // with trailing text) to the fallback. These hold with the walk or without it; the Request
+        // Cost `json-value` row counts that the value is read once.
         let body = r#"{"a":[1,{"b":"c"}]}"#;
         assert!(super::read::fast::<serde_json::Value>(body).is_some());
         assert!(super::read::fast::<serde_json::Value>(&deep(129)).is_none());
