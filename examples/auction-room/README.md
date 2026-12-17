@@ -14,6 +14,12 @@ lost to a reload.
 Read it when several signed-in people act on the same thing in real time, or when your app keeps
 its data in a database.
 
+[Live auction-room](https://auction-room.corten.run/)
+
+The live demo's bids are public and it starts again every hour on the hour, its lots open again
+and closing 4 to 30 minutes later, so between those closes and the next hour there is nothing to
+bid on. It has no `HOUSE_KEY`, so visitors cannot sign in as the house.
+
 ## Run it
 
 From this directory:

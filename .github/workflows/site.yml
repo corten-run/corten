@@ -1,8 +1,9 @@
-# Ships examples/corten-site to the machine that serves it (examples/corten-site/deploy/README.md):
-# tests the site, builds the release binary, copies it over SSH, points `current` at it and
-# restarts the service, then asks the site for its page, its commit and its live stream. A site
-# that does not answer as this commit is put back on the release before. Does nothing until the
-# repository variable SITE_HOST names a machine.
+# Ships the site and its six live examples to the machine that serves them
+# (examples/corten-site/deploy/README.md): tests the site, builds every binary of one release,
+# copies them over SSH, points `current` at it and restarts the services, then asks the site for
+# its page, its commit and its live stream, and each example the machine serves whether it is
+# ready. A release where any of them does not answer so is put back on the release before. Does
+# nothing until the repository variable SITE_HOST names a machine.
 name: Site
 
 on:
@@ -10,6 +11,12 @@ on:
     branches: [main]
     paths:
       - examples/corten-site/**
+      - examples/watchlist/**
+      - examples/card-market/**
+      - examples/seller-desk/**
+      - examples/deck-builder/**
+      - examples/ui-gallery/**
+      - examples/auction-room/**
       # A change to what a machine is made from is the Site machine workflow's: it makes the new
       # machine and runs this one when that machine answers. Shipped from here as well, a release
       # would go to a machine about to be removed, or to one still setting itself up. The guide
@@ -19,7 +26,9 @@ on:
       - "!examples/corten-site/deploy/infra/**"
       - "!examples/corten-site/deploy/provision.sh"
       - "!examples/corten-site/deploy/nginx.conf"
-      - "!examples/corten-site/deploy/corten-site.service"
+      - "!examples/corten-site/deploy/corten-*.service"
+      - "!examples/corten-site/deploy/corten-*.timer"
+      - "!examples/corten-site/deploy/examples.slice"
       - "!examples/corten-site/deploy/README.md"
       - crates/**
       - Cargo.toml
@@ -83,8 +92,14 @@ jobs:
       # CI tests a pull request before it merges; this tests the commit that is about to be served.
       - name: The site's tests
         run: cargo test --locked -p corten-site
-      - name: Build the release the site will say it is
+      # Built on its own, so the served site has the features of Corten its tests were run with:
+      # built with the examples, cargo would build it with the features any of them turn on.
+      - name: Build the site
         run: CORTEN_SITE_HEAT="${GITHUB_SHA::7}" cargo build --release --locked -p corten-site
+      - name: Build the examples
+        run: >-
+          cargo build --release --locked -p watchlist -p card-market -p seller-desk -p deck-builder
+          -p ui-gallery -p auction-room
       - name: The deploy key, and the machine's own host key
         env:
           SITE_SSH_KEY: ${{ secrets.SITE_SSH_KEY }}
@@ -109,27 +124,41 @@ jobs:
           ssh="ssh $options deploy@$SITE_HOST"
           # deploy/release.sh runs on the machine, sent with each deploy.
           machine() { $ssh sh -s -- "$@" < examples/corten-site/deploy/release.sh; }
+          binaries=(corten-site watchlist card-market seller-desk deck-builder ui-gallery auction-room)
+          sums=()
+          for binary in "${binaries[@]}"; do
+            sums+=("$binary:$(sha256sum "target/release/$binary" | cut -d' ' -f1)")
+          done
           before=$($ssh 'readlink /opt/corten-site/current 2>/dev/null || true')
           # Nothing on the machine has changed until `serve`: a failure up to there leaves the
           # site as it was.
           $ssh "mkdir -p $release"
-          scp $options target/release/corten-site "deploy@$SITE_HOST:$release/corten-site.new"
-          machine install "$release" "$(sha256sum target/release/corten-site | cut -d' ' -f1)"
+          for binary in "${binaries[@]}"; do
+            scp $options "target/release/$binary" "deploy@$SITE_HOST:$release/$binary.new"
+          done
+          machine install "$release" "${sums[@]}"
           # The page as HTML names the commit it was built from, its JSON does too, and its live
           # stream sends a reading every second. Each answer is read whole before it is searched.
           page() { got=$(curl -fsS --max-time 5 "$site/") && printf '%s' "$got" | grep -q "built from $1"; }
           json() { got=$(curl -fsS --max-time 5 -H 'accept: application/json' "$site/") && printf '%s' "$got" | grep -q "\"heat\":\"$1\""; }
           stream() { curl -sS -N --max-time 5 "$site/live/works" 2>/dev/null | grep -q '^event: patch'; }
+          # Each example the machine serves (it has an environment file there) says it is ready, at
+          # its own name through nginx, asked on the machine itself (release.sh `ready`): from
+          # here, a missing DNS record, or anyone holding an example's requests in flight at
+          # nginx's limit, would put back every deploy. Every one was restarted from this release
+          # by `serve`.
+          ready() { machine ready 2>/dev/null; }
           if machine serve "$release"; then
             for try in $(seq 1 20); do
-              if page "$commit" && json "$commit" && stream; then
+              if page "$commit" && json "$commit" && stream && ready; then
                 echo "$site/ is serving $commit"
                 machine prune || echo "the older releases were not removed; the next deploy tries again"
                 exit 0
               fi
               sleep 1
             done
-            echo "the site did not come up as $commit"
+            echo "the site did not come up as $commit with each example it serves ready"
+            machine ready || true
           else
             echo "the machine did not take $release"
           fi

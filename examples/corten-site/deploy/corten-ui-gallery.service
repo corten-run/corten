@@ -1,0 +1,54 @@
+# The ui-gallery example as a service, beside the site and below it (deploy/README.md, "The live
+# examples"). provision.sh installs this as /etc/systemd/system/corten-ui-gallery.service and
+# enables it when its name is among the examples.
+[Unit]
+Description=Corten ui-gallery example
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+# A release from before the examples has no binary for it: the service is then not started,
+# rather than restarted every second, and the next deploy starts it.
+ConditionFileIsExecutable=/opt/corten-site/current/ui-gallery
+
+[Service]
+ExecStart=/opt/corten-site/current/ui-gallery
+# HOST, PORT, HOSTS and PROXIES (provision.sh).
+EnvironmentFile=/etc/corten-ui-gallery.env
+StateDirectory=corten-ui-gallery
+WorkingDirectory=/var/lib/corten-ui-gallery
+Restart=always
+RestartSec=1
+TimeoutStopSec=20
+LimitNOFILE=4096
+# The six share one slice, whose limits are what they may take from the site together; each
+# is held to a part of that, and the kernel ends an example before the site when memory runs
+# out.
+Slice=examples.slice
+MemoryMax=128M
+CPUQuota=20%
+OOMScoreAdjust=500
+
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
