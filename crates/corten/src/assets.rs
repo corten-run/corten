@@ -1176,10 +1176,13 @@ impl Assets {
             } else {
                 etag
             };
-            #[allow(unused_mut)]
-            let mut res = (StatusCode::NOT_MODIFIED, [(header::ETAG, etag), (header::CACHE_CONTROL, cache)]).into_response();
+            let mut res = StatusCode::NOT_MODIFIED.into_response();
+            let headers = res.headers_mut();
+            crate::response::room_for_app_headers(headers);
+            headers.insert(header::ETAG, etag);
+            headers.insert(header::CACHE_CONTROL, cache);
             #[cfg(feature = "compress-rust")]
-            crate::compress::encoded_headers(res.headers_mut(), file.content_type, None);
+            crate::compress::encoded_headers(headers, file.content_type, None);
             return res;
         }
         // A range of the file as it is stored, to a GET sent it unencoded (a video seeking): an
@@ -1559,7 +1562,22 @@ fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
 }
 
 fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) -> Option<&'a HeaderValue> {
-    let value = ranged.then(|| headers.get(header::RANGE)).flatten()?;
+    if !ranged {
+        return None;
+    }
+    // Read both names together on short requests. Keep first-line semantics for repeats.
+    if headers.keys_len() <= crate::response::COMPACT_HEADERS && headers.len() == headers.keys_len() {
+        let mut range = None;
+        for (name, value) in headers {
+            match *name {
+                header::RANGE => range = Some(value),
+                header::IF_RANGE if value != etag => return None,
+                _ => {}
+            }
+        }
+        return range;
+    }
+    let value = headers.get(header::RANGE)?;
     headers.get(header::IF_RANGE).is_none_or(|tag| tag == etag).then_some(value)
 }
 
@@ -2550,6 +2568,34 @@ mod tests {
         assert_eq!(content_type("intro.mp4"), "video/mp4");
         assert_eq!(content_type("intro.WEBM"), "video/webm");
         assert_eq!(content_type("captions/en.vtt"), "text/vtt; charset=utf-8");
+    }
+
+    #[test]
+    fn range_selection_uses_the_first_line_of_each_name_in_either_order() {
+        let tag = HeaderValue::from_static("\"current\"");
+        let stale = HeaderValue::from_static("\"stale\"");
+        let span = HeaderValue::from_static("bytes=2-5");
+        for extra in [0, crate::response::COMPACT_HEADERS] {
+            for first in [&tag, &stale] {
+                for reversed in [false, true] {
+                    let mut headers = HeaderMap::new();
+                    for n in 0..extra {
+                        headers.insert(header::HeaderName::try_from(format!("x-test-{n}")).unwrap(), tag.clone());
+                    }
+                    let mut fields = [(header::RANGE, span.clone()), (header::IF_RANGE, first.clone())];
+                    if reversed {
+                        fields.reverse();
+                    }
+                    headers.extend(fields);
+                    let expected = (first == tag).then_some(&span);
+                    assert_eq!(range_header(&headers, &tag, true), expected);
+                    assert_eq!(range_header(&headers, &tag, false), None);
+                    headers.append(header::IF_RANGE, if first == tag { stale.clone() } else { tag.clone() });
+                    headers.append(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+                    assert_eq!(range_header(&headers, &tag, true), expected);
+                }
+            }
+        }
     }
 
     /// One range of bytes, as RFC 9110 writes it; a range past the end is unsatisfiable, and what

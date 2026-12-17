@@ -254,7 +254,8 @@ impl Upgrade {
             Some(original) if original.key == *key => original.accept().clone(),
             _ => accept_value(key),
         };
-        let mut headers = HeaderMap::with_capacity(3);
+        // Leave room for the policy and cache lines App adds to the handshake.
+        let mut headers = crate::h1::head::answer_headers();
         headers.insert(header::SEC_WEBSOCKET_ACCEPT, accepted);
         // In the order the 101 has always had its lines: accept, connection, upgrade.
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
