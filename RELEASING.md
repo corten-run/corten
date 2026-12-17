@@ -316,8 +316,11 @@ substitute for checking the public outputs.
    Dockerfile's install line runs as written, since it names the release just published: the
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
-4. Record the candidate SHA, run, version and verification results in the release-preparation
-   pull request. Treat a missing or failing output as incomplete and use the recovery below.
+4. Run the [Site drift workflow](.github/workflows/site-drift.yml) (or run its
+   `scripts/site-drift.sh` comparison by hand) and confirm the live site names the new version
+   as its current release and serves the release commit or a later commit. Record the candidate
+   SHA, run, version and live-site result in the release-preparation pull request. Treat a missing
+   or failing output as incomplete and use the recovery below.
 
 ## Recover a failed release
 

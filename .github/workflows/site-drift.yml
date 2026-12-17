@@ -1,0 +1,38 @@
+name: Site drift
+
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_run:
+    workflows: [Site, Site machine, Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-drift
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # Site machine also checks pull requests; only its main/dispatch completions should inspect
+    # production. Release's tag push is included because its workflow_run event is not a PR.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      SITE_HOST: ${{ vars.SITE_HOST }}
+      SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: main
+      - name: Compare the live site with main and the latest release
+        run: bash scripts/site-drift.sh
