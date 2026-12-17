@@ -77,7 +77,8 @@ sed 's/^/restrict /' "$key" |
     runuser -u deploy -- sh -c 'umask 077
         cat > /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys'
 install -d -o deploy -g deploy /opt/corten-site
-runuser -u deploy -- install -d /opt/corten-site/releases
+# mkdir follows an existing releases symlink, so a repeated run cannot change its target's mode.
+runuser -u deploy -- mkdir -p /opt/corten-site/releases
 
 # The deploy restarts the service and nothing else.
 cat > /etc/sudoers.d/corten-site <<'EOF'

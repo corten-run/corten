@@ -90,6 +90,9 @@ AuthorizedKeysFile $t/keys-$1
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 UsePAM no
+# OpenSSH 10's source penalties turn repeated fixture refusals into a delayed refusal, while the
+# cases below exercise the relay's own retry and error handling.
+PerSourcePenalties no
 EOF
     /usr/sbin/sshd -f "$t/sshd-$1" -E "$t/$1.log"
     waits "the $1 machine's sshd to start" test -s "$t/$1.pid"
