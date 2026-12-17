@@ -6,7 +6,7 @@
 //! copied into the response as it is, so only the values are written per request. A request for
 //! the item page's view model as JSON costs half the instructions it did through serde_json
 //! (see the changelog). The response is written into a `Vec` the body takes as it is, sized from
-//! what the type wrote before on the same thread, up to 64 KiB ([`to_vec`]).
+//! what the type wrote before on the same thread ([`to_vec`]).
 //!
 //! ```
 //! use corten::prelude::*;
@@ -368,11 +368,12 @@ pub fn to_vec<T: ToJson + ?Sized>(value: &T) -> Vec<u8> {
     out
 }
 
-/// The most a type's JSON starts at, whatever it wrote before. The body keeps the vector's
-/// capacity until the answer is sent, so this bounds what one small answer can hold after a large
-/// one. Every JSON answer the benchmarks read is under it with its eighth to spare (HttpArena's
-/// largest, 24 KiB, starts at 27 KiB), and it is the output space the gzip coder keeps
-/// (`compress.rs`); a larger answer grows from it.
+/// The most a type's JSON starts at after smaller answers. The body keeps the vector's capacity
+/// until the answer is sent, so this bounds what one small answer can hold after a large one. The
+/// JSON answers the benchmarks read are under it with their eighth to spare (HttpArena's `json`
+/// answers are 2 to 24 KiB, so the largest starts at 27 KiB), and it is the output space the gzip
+/// coder keeps (`compress.rs`). A larger answer grows from it, and the next large one starts at its
+/// own size ([`next_size`]).
 const MOST_START: usize = 64 << 10;
 
 /// The capacity `T`'s JSON starts at on this thread: 128 bytes for a type without a size.
@@ -388,14 +389,19 @@ pub(crate) fn wrote<T: ToJson + ?Sized>(len: usize) {
 }
 
 /// The size to start at after one of `last` wrote `len` bytes. Up at once to what it needed and an
-/// eighth more, so a type whose values differ is sized for its larger ones; down a thirty-second of
-/// the way while it stays within four times what was written, so such a mix (HttpArena's JSON
-/// answers differ by twice) does not shrink and grow again; and down at once past that, so one
-/// large answer leaves at most one over-sized one after it. Never above [`MOST_START`].
+/// eighth more, so a type whose values differ is sized for its larger ones, but past [`MOST_START`]
+/// only from it: a large answer after smaller ones leaves the ceiling, and only a second in a row
+/// the size it needs. Down a thirty-second of the way while the size is within four times what was
+/// written, so a mix within that does not shrink and grow again (HttpArena's `json-comp` answers,
+/// 4,190 to 8,397 bytes, differ by twice; its `json` answers, 2 to 24 KiB, by up to twelve times,
+/// and those far apart are sized down at once). Down at once past four times, to no more than the
+/// ceiling, so one large answer leaves at most one over-sized answer after it.
 fn next_size(last: usize, len: usize) -> usize {
-    let want = (len + len / 8).min(MOST_START);
-    if want >= last || last > 4 * len {
-        want
+    let want = len.saturating_add(len / 8);
+    if want >= last {
+        if want > MOST_START && last < MOST_START { MOST_START } else { want }
+    } else if last / 4 > len {
+        want.min(MOST_START)
     } else {
         last - (last - want) / 32
     }
@@ -2160,7 +2166,7 @@ mod tests {
         assert_eq!(to_vec(&note(102)).capacity(), 128);
     }
 
-    /// Answers that take turns at 4,190 and 8,397 bytes (HttpArena's smallest and largest JSON)
+    /// Answers that take turns at 4,190 and 8,397 bytes (HttpArena's `json-comp` answers)
     /// all start where the larger fits, the size moving between 9,299 and 9,446 bytes: never
     /// shrunk below the larger nor grown again.
     #[test]
@@ -2173,6 +2179,33 @@ mod tests {
         }
         assert!(starts.chunks(2).all(|turn| turn == [9_446, 9_299]), "{starts:?}");
         assert_eq!(note_size(), 9_446);
+    }
+
+    /// A large answer after small ones starts at the ceiling, and a second in a row at its own size,
+    /// so steady answers past 64 KiB start where they fit, as they did before the ceiling.
+    #[test]
+    fn steady_answers_past_the_ceiling_start_at_their_own_size() {
+        for (len, start) in [(300_000, 337_500), (1 << 20, 1_179_648)] {
+            to_vec(&note(100));
+            assert_eq!(to_vec(&note(len)).len(), len);
+            assert_eq!(note_size(), 65_536);
+            to_vec(&note(len));
+            assert_eq!(note_size(), start);
+            assert_eq!(to_vec(&note(len)).capacity(), start);
+            assert_eq!(to_vec(&note(len)).capacity(), start);
+        }
+    }
+
+    /// A size comes down at once only past four times what was written: after 20,000 bytes (a size
+    /// of 22,500), 5,624 bytes starts the next at its own need and 5,625 only a thirty-second lower.
+    #[test]
+    fn a_size_comes_down_at_once_only_past_four_times_what_was_written() {
+        to_vec(&note(20_000));
+        to_vec(&note(5_624));
+        assert_eq!(note_size(), 5_624 + 703);
+        to_vec(&note(20_000));
+        to_vec(&note(5_625));
+        assert_eq!(note_size(), 22_500 - (22_500 - 6_328) / 32);
     }
 
     /// One thread's answers do not size another's, either way.
