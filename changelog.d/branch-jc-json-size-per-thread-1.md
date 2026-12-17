@@ -1,2 +1,2 @@
-- `Json` answers and `json::to_vec` size their buffer from what the type wrote before on the same worker thread, not one size every thread shares, and a lone answer over 64 KiB starts the next at no more than 64 KiB, so small answers after a huge one no longer reserve its size.
+- `Json` answers and `json::to_vec` size their buffer from what the type wrote before on the same worker thread, not one size every thread shares. One large answer leaves the next small one at no more than 64 KiB, or the size of the answers before it if larger; only after two large answers in a row does it start at theirs.
   [#3428 Keep each JSON type's size per worker thread, not in one shared atomic](https://github.com/corten-run/corten/pull/3428)

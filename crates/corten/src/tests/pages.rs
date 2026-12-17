@@ -708,7 +708,6 @@ struct Recorded {
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn a_screen_answered_as_json_records_its_datas_size() {
-    use crate::json::ToJson;
     let router = app(
         Table::new().route(
             "/",
@@ -719,11 +718,11 @@ async fn a_screen_answered_as_json_records_its_datas_size() {
         ),
         None,
     );
-    assert_eq!(Recorded::__json_size().unwrap().get(), 0);
+    assert_eq!(crate::json::start_size::<Recorded>(), 128);
     let (status, _, body) = call_with(router, "GET", "/", None, Some("application/json")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.len(), r#"{"title":"T","data":}"#.len() + 1_011);
-    assert_eq!(Recorded::__json_size().unwrap().get(), 1_011 + 1_011 / 8);
+    assert_eq!(crate::json::start_size::<Recorded>(), 1_011 + 1_011 / 8);
 }
 
 #[tokio::test]

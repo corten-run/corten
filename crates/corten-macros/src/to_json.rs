@@ -130,7 +130,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
             }
             fn __json_size() -> ::core::option::Option<&'static ::corten::json::SizeHint> {
                 ::std::thread_local! {
-                    static SIZE: ::core::cell::Cell<usize> = const { ::core::cell::Cell::new(0) };
+                    static SIZE: ::core::cell::Cell<::corten::json::Written> = const { ::core::cell::Cell::new(::corten::json::Written::NEW) };
                 }
                 ::core::option::Option::Some(&SIZE)
             }
