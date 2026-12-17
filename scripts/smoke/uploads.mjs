@@ -1,4 +1,4 @@
-import { base, engine, skip, check, steps, within, driverStep, withContext, openPage } from "./helpers.mjs";
+import { base, engine, skip, check, steps, within, cleanUp, deliverFixture, driverStep, withContext, withCleanup, watchRoute, openPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 export async function patchUploads(errors, page, part) {
@@ -7,54 +7,60 @@ export async function patchUploads(errors, page, part) {
   let uploadTaken = ' class="taken"';
   /** @type {Promise<void>} */
   let uploadHeld = Promise.resolve();
-  await driverStep("patch upload: install route **/upload-test", page.route("**/upload-test", async (route) => {
-    const body = part(uploadStatus === 422 ? ' class="refused"' : uploadTaken);
+  const interception = watchRoute(page, "patch upload", "**/upload-test", async (route) => {
+    const status = uploadStatus;
+    const body = part(status === 422 ? ' class="refused"' : uploadTaken);
     await uploadHeld;
-    await route.fulfill({ status: uploadStatus, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body }).catch(() => {});
-  }));
-  await page.setInputFiles("#upload [name=photo]", { name: "card.png", mimeType: "image/png", buffer: Buffer.from("png") });
-  const chosenFiles = () => page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => f.name).join());
-  await page.click("#upload button");
-  await page.waitForSelector("#upload-part.refused", { timeout: 4000 }).catch(() => {});
-  const refusedFiles = await chosenFiles();
-  const markedInvalid = await page.getAttribute("#upload [name=photo]", "aria-invalid");
-  await page.evaluate(async (html) => {
-    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
-    await patch(__html(html));
-  }, part(' class="live"'));
-  const liveFiles = await chosenFiles();
-  uploadStatus = 200;
-  await page.click("#upload button");
-  await page.waitForSelector("#upload-part.taken", { timeout: 4000 }).catch(() => {});
-  const takenFiles = await chosenFiles();
-  // A file is told by its name, size and time, as a pending submit's key tells it: another file of
-  // the same name chosen while the answer that takes the first is on its way is the user's new
-  // choice and stays, where the same file chosen again goes with the answer.
-  /** Sets the input's file to card.png of `text`, last modified at 1. @param {string} text */
-  const pickPhoto = (text) =>
-    page.evaluate((text) => {
-      const files = new DataTransfer();
-      files.items.add(new File([text], "card.png", { type: "image/png", lastModified: 1 }));
-      /** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files = files.files;
-    }, text);
-  /** Sends card.png, picks `then` while the answer is held, and gives the file left after it. @param {string} then @param {string} marker */
-  const pickedWhileOut = async (then, marker) => {
-    uploadTaken = ` class="${marker}"`;
-    /** @type {() => void} */
-    let answer = () => {};
-    uploadHeld = new Promise((resolve) => (answer = resolve));
-    await pickPhoto("png");
+    await deliverFixture("patch upload: deliver reply", route, { status, headers: { "corten-patch": "1", "content-type": "text/html; charset=utf-8" }, body });
+  });
+  const { refusedFiles, markedInvalid, liveFiles, takenFiles, otherKept, sameTaken } = await withCleanup(async () => {
+    await interception.install();
+    await page.setInputFiles("#upload [name=photo]", { name: "card.png", mimeType: "image/png", buffer: Buffer.from("png") });
+    const chosenFiles = () => page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => f.name).join());
     await page.click("#upload button");
-    await pickPhoto(then);
-    answer();
-    await page.waitForSelector(`#upload-part.${marker}`, { timeout: 4000 }).catch(() => {});
-    return page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => `${f.name} ${f.size}`).join());
-  };
-  const otherKept = await pickedWhileOut("another png", "taken-other");
-  const sameTaken = await pickedWhileOut("png", "taken-same");
-  uploadHeld = Promise.resolve();
-  await driverStep("patch upload: remove route **/upload-test", page.unroute("**/upload-test"));
-  await page.evaluate(() => document.querySelector("#upload")?.remove());
+    await page.waitForSelector("#upload-part.refused", { timeout: 4000 }).catch(() => {});
+    const refusedFiles = await chosenFiles();
+    const markedInvalid = await page.getAttribute("#upload [name=photo]", "aria-invalid");
+    await page.evaluate(async (html) => {
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
+      await patch(__html(html));
+    }, part(' class="live"'));
+    const liveFiles = await chosenFiles();
+    uploadStatus = 200;
+    await page.click("#upload button");
+    await page.waitForSelector("#upload-part.taken", { timeout: 4000 }).catch(() => {});
+    const takenFiles = await chosenFiles();
+    // A file is told by its name, size and time: another file of the same name chosen while the
+    // answer is on its way stays, where the same file chosen again goes with the answer.
+    /** Sets card.png to `text`, last modified at 1. @param {string} text */
+    const pickPhoto = (text) =>
+      page.evaluate((text) => {
+        const files = new DataTransfer();
+        files.items.add(new File([text], "card.png", { type: "image/png", lastModified: 1 }));
+        /** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files = files.files;
+      }, text);
+    /** Picks `then` while the first file's reply is held. @param {string} then @param {string} marker */
+    const pickedWhileOut = async (then, marker) => {
+      uploadTaken = ` class="${marker}"`;
+      const { promise, resolve: answer } = Promise.withResolvers();
+      uploadHeld = promise;
+      try {
+        await pickPhoto("png");
+        await page.click("#upload button");
+        await pickPhoto(then);
+      } finally {
+        answer(undefined);
+      }
+      await page.waitForSelector(`#upload-part.${marker}`, { timeout: 4000 }).catch(() => {});
+      return page.evaluate(() => Array.from(/** @type {HTMLInputElement} */ (document.querySelector("#upload [name=photo]")).files ?? [], (f) => `${f.name} ${f.size}`).join());
+    };
+    const otherKept = await pickedWhileOut("another png", "taken-other");
+    const sameTaken = await pickedWhileOut("png", "taken-same");
+    return { refusedFiles, markedInvalid, liveFiles, takenFiles, otherKept, sameTaken };
+  }, () => cleanUp(
+    interception.remove,
+    () => driverStep("patch upload: remove form fixture", page.evaluate(() => document.querySelector("#upload")?.remove())),
+  ));
   // The refusal is a 422 on purpose; the browser logs that as a failed resource.
   errors.splice(errorsBeforeUpload, Infinity, ...errors.slice(errorsBeforeUpload).filter((e) => !e.includes("422")));
   check(
@@ -67,6 +73,287 @@ export async function patchUploads(errors, page, part) {
     otherKept === "card.png 11" && sameTaken === "",
     JSON.stringify({ otherKept, sameTaken }),
   );
+}
+
+/**
+ * A route handler for the picture's uploads, the account page's own form posting back to it:
+ * `answer` takes each POST, and the page itself (a GET) loads from the server as it would.
+ * @param {(route: import("playwright").Route) => unknown} answer
+ */
+const uploadPosts = (answer) => (/** @type {import("playwright").Route} */ route) => (route.request().method() === "POST" ? answer(route) : route.fallback());
+/** The account page's address, whatever its query: its posts go to it with do=picture or do=name. @param {URL} url */
+const atAccount = (url) => url.pathname === "/account";
+
+export async function uploadReplies(page, errors, png) {
+  /** @template T @param {string} name @param {(route: import("playwright").Route) => Promise<void>} answer @param {() => Promise<T>} observe */
+  const withReply = (name, answer, observe) => {
+    const interception = watchRoute(page, name, atAccount, (route) =>
+      route.request().method() === "POST" ? answer(route) : driverStep(`${name}: forward read`, route.fallback()));
+    return withCleanup(async () => {
+      await interception.install();
+      return observe();
+    }, interception.remove);
+  };
+  // An upload answered with a status that takes no body (204, 205, 304) is made a Response with
+  // none, as fetch's is: one made with the answer's empty body would throw. A status a Response
+  // cannot have (600 or more) is the failure a network error is, corten:error with status 0, and
+  // the form is not left busy (#1229). Each case records the status the page's XMLHttpRequest
+  // loaded with, so an engine that turns such an answer into a network error is told apart.
+  const watchUpload = (formOnly = false) =>
+    driverStep("account upload replies: install page observers", page.evaluate((formOnly) => {
+      const w = /** @type {any} */ (window);
+      w.__uploadWatch?.abort();
+      w.__uploadWatch = new AbortController();
+      w.__uploadError = null;
+      w.__xhrStatus = [];
+      // Kept for the tab too, since a redirect may load the page in full.
+      sessionStorage.removeItem("smoke-upload-error");
+      const target = formOnly ? document.querySelector("main form[enctype]") : document;
+      target?.addEventListener(
+        "corten:error",
+        (e) => {
+          w.__uploadError = /** @type {CustomEvent} */ (e).detail.status;
+          sessionStorage.setItem("smoke-upload-error", String(w.__uploadError));
+        },
+        { signal: w.__uploadWatch.signal },
+      );
+      if (w.__xhrWatched) return;
+      w.__xhrWatched = true;
+      const send = (w.__xhrSend = XMLHttpRequest.prototype.send);
+      XMLHttpRequest.prototype.send = function (/** @type {any} */ body) {
+        this.addEventListener("load", () => w.__xhrStatus.push(this.status));
+        return send.call(this, body);
+      };
+    }, formOnly));
+  /**
+   * The form's corten:error once it is not busy, or after 8 s whatever it is, with the statuses
+   * loaded and the files left in its input. `quiet`: an answer that dispatches none, so the form
+   * is read once the answer has loaded, it is not busy and 300 ms more have passed.
+   * @param {boolean} [quiet]
+   */
+  const uploadEnded = (quiet = false) =>
+    page
+      .waitForFunction(
+        (quiet) => {
+          const w = /** @type {any} */ (window);
+          const busy = document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null;
+          return (quiet ? w.__xhrStatus.length > 0 : w.__uploadError !== null) && busy === null;
+        },
+        quiet,
+        { timeout: 8000 },
+      )
+      .then(() => quiet && page.waitForTimeout(300), () => {})
+      .then(() =>
+        page.evaluate(() => {
+          const w = /** @type {any} */ (window);
+          const files = /** @type {HTMLInputElement | null} */ (document.querySelector("main input[type=file]"))?.files?.length ?? null;
+          return { error: w.__uploadError, busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, loaded: w.__xhrStatus.join(), files };
+        }),
+      );
+  /** Why the last answer could not be given, when the engine refused it (empty when it was given). */
+  let unfulfilled = "";
+  /**
+   * Answers the upload with `status`; an engine that refuses the status has the request failed at
+   * once, rather than left waiting, and the reason is kept for the skip.
+   * @param {import("@playwright/test").Route} route @param {number} status
+   */
+  const answerUpload = async (route, status) => {
+    const answered = await driverStep(`upload error ${status}: fulfill`, route.fulfill({ status }).then(() => true, (/** @type {Error} */ e) => {
+      unfulfilled = e.message.split("\n")[0];
+      return false;
+    }));
+    if (!answered) await driverStep(`upload error ${status}: abort refused reply`, route.abort().catch(() => {}));
+  };
+  const pressUpload = async () => {
+    unfulfilled = "";
+    await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+    await page.click("main form[enctype] button");
+  };
+  await withCleanup(async () => {
+    await watchUpload(true);
+    const failed = await withReply("aborted upload", (route) => driverStep("aborted upload: abort request", route.abort()), async () => {
+      await pressUpload();
+      return uploadEnded();
+    });
+    check("an upload the network fails dispatches corten:error with status 0", failed.error === 0, String(failed.error));
+    // Corten's own 204, the redirect a write's handler answers with (`corten-location`), back to
+    // this page: the page the form is on is drawn again, and nothing failed.
+    await watchUpload();
+    const { redirectedIn, afterRedirect } = await withReply("upload to the same address", (route) => deliverFixture("upload to the same address: deliver redirect", route, { status: 204, headers: { "corten-location": "/account" } }), async () => {
+      await page.evaluate(() => document.querySelector("main form[enctype]")?.setAttribute("data-smoke-old", ""));
+      await pressUpload();
+      const redirectedIn = await page
+        .waitForFunction(() => {
+          const form = document.querySelector("main form[enctype]");
+          return !!form && !form.hasAttribute("data-smoke-old") && document.readyState === "complete";
+        }, null, { timeout: 8000 })
+        .then(() => true, () => false);
+      // The redirect may load the page in full, which starts the page's records again but not the
+      // tab's: the error is read from the tab's session storage.
+      const afterRedirect = await page.evaluate(() => {
+        const w = /** @type {any} */ (window);
+        return { error: sessionStorage.getItem("smoke-upload-error"), loaded: w.__xhrStatus?.join() ?? "a full load", busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, path: location.pathname };
+      });
+      return { redirectedIn, afterRedirect };
+    });
+    check(
+      "an upload answered with Corten's 204 redirect goes there, with no corten:error and the form not busy",
+      redirectedIn && afterRedirect.error === null && afterRedirect.busy === null && afterRedirect.path === "/account",
+      `${redirectedIn ? "" : "the page was not drawn again in 8 s; "}${JSON.stringify(afterRedirect)}`,
+    );
+    // A bare 204 or 205, with none of Corten's headers, took the write and has nothing to draw
+    // (#1258): no corten:error, and a 205 resets the form, so the file chosen is cleared. A bare 304
+    // is an answer the runtime does not draw: corten:error with that status, not the 0 of a Response
+    // that could not be made. A 304 is skipped where it cannot be given or XMLHttpRequest does not
+    // load it.
+    for (const status of [204, 205, 304]) {
+      const quiet = status !== 304;
+      const bareName = quiet
+        ? `an upload answered with a bare ${status} dispatches no corten:error${status === 205 ? ", the form is reset" : ""}, and the form is not busy`
+        : `an upload answered with a bare ${status} dispatches corten:error with status ${status}, and the form is not busy`;
+      // Playwright refuses a 304 there as a redirect, and the upload after the one it refused went
+      // unanswered for 8 s in a run that tried it.
+      if (status === 304 && engine === "webkit") {
+        skip(bareName, "Playwright cannot fulfill a 304 in WebKit (Cannot fulfill with redirect status: 304)");
+        continue;
+      }
+      await watchUpload();
+      const bare = await withReply(`upload error ${status}`, (route) => answerUpload(route, status), async () => {
+        await pressUpload();
+        return uploadEnded(quiet);
+      });
+      if (status === 304 && bare.loaded !== "304") skip(bareName, `the engine's XMLHttpRequest did not load a 304: ${unfulfilled || `loaded ${bare.loaded || "nothing"}, corten:error ${bare.error}`}`);
+      else check(bareName, bare.error === (quiet ? null : status) && bare.busy === null && bare.loaded === String(status) && (status !== 205 || bare.files === 0), JSON.stringify(bare));
+    }
+    // A status of 600 or more, which a browser may log as a failed resource.
+    const beyondLogged = errors.length;
+    await watchUpload();
+    const beyond = await withReply("upload status 600", (route) => answerUpload(route, 600), async () => {
+      await pressUpload();
+      return uploadEnded();
+    });
+    errors.splice(beyondLogged, errors.length, ...errors.slice(beyondLogged).filter((e) => !/status of 600\b/.test(e)));
+    const beyondName = "an upload answered with a status of 600 dispatches corten:error with status 0, and the form is not busy";
+    if (beyond.loaded !== "600") skip(beyondName, `the engine did not hand XMLHttpRequest a status of 600: ${unfulfilled || `loaded ${beyond.loaded || "nothing"}, corten:error ${beyond.error}`}`);
+    else check(beyondName, beyond.error === 0 && beyond.busy === null, JSON.stringify(beyond));
+    // The page's XMLHttpRequest and corten:error go back to what they were for the checks after.
+  }, () => driverStep("account upload replies: restore page observers", page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__uploadWatch?.abort();
+    if (w.__xhrWatched) XMLHttpRequest.prototype.send = w.__xhrSend;
+    w.__xhrWatched = false;
+    sessionStorage.removeItem("smoke-upload-error");
+  })));
+}
+
+export async function abandonedUploads(page, png) {
+  const browser = /** @type {import("playwright").Browser} */ (page.context().browser());
+  // A navigation abandons an upload still waiting for its answer: no progress reaches the form after
+  // it, nor its answer the page. In a context of its own (with the session's cookie), closed after,
+  // since a request Playwright held and answered after the page let it go leaves the context's
+  // next request to the same path unanswered.
+  const { wasBusy, held, beforeLeaving, afterLeaving, leftFor, formLeft } = await withContext(browser, "leave a waiting upload", async (leaveContext) => {
+    const name = "leave a waiting upload";
+    const cookies = await driverStep(`${name}: read session cookies`, page.context().cookies());
+    await driverStep(`${name}: install session cookies`, leaveContext.addCookies(cookies));
+    const leave = await openPage(leaveContext, "leave a waiting upload");
+    await leave.goto(`${base}/account`);
+    await leave.evaluate(() => {
+      /** @type {any} */ (window).__progress = 0;
+      document.querySelector("main form[enctype]")?.addEventListener("corten:progress", () => (/** @type {any} */ (window).__progress += 1));
+    });
+    /** @type {import("playwright").Route[]} */
+    const heldUploads = [];
+    const interception = watchRoute(leave, name, atAccount, async (route) => {
+      if (route.request().method() === "POST") heldUploads.push(route);
+      else await driverStep(`${name}: forward read`, route.fallback());
+    });
+    return withCleanup(async () => {
+      await interception.install();
+      await leave.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+      await leave.click("main form[enctype] button");
+      const wasBusy = await leave
+        .waitForFunction(() => document.querySelector("main form[enctype]")?.getAttribute("aria-busy") === "true", null, { timeout: 4000 })
+        .then(() => true)
+        .catch(() => false);
+      const beforeLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
+      await leave.click('header a[href="/"]');
+      await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 }).catch(() => {});
+      // The held upload then answers, sending the page elsewhere: an upload still listened to would
+      // take the page there.
+      for (const route of heldUploads) {
+        await driverStep(`${name}: settle the held upload`, route.fulfill({ status: 204, headers: { "corten-location": "/news" } }).catch(() => {}));
+      }
+      await leave.waitForTimeout(500);
+      const afterLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
+      const leftFor = await leave.evaluate(() => location.pathname);
+      const formLeft = !!(await leave.$("main form[enctype]"));
+      return { wasBusy, held: heldUploads.length, beforeLeaving, afterLeaving, leftFor, formLeft };
+    }, interception.remove);
+  });
+  check(
+    "a navigation abandons a waiting upload, its progress and its answer",
+    wasBusy && held === 1 && afterLeaving === beforeLeaving && leftFor === "/" && !formLeft,
+    `busy ${wasBusy}, ${held} held, ${beforeLeaving} then ${afterLeaving} events, at ${leftFor}`,
+  );
+  // A navigation while the upload module is still loading: the upload is never sent, as a fetch
+  // is never sent with an aborted signal, and its answer cannot take the page.
+  // In a context of its own (with the session's cookie), closed after, so nothing it holds reaches
+  // the pages after it.
+  const { moduleHeld, sentUploads, landed } = await withContext(browser, "leave an upload while its module loads", async (raceContext) => {
+    const name = "leave an upload while its module loads";
+    const cookies = await driverStep(`${name}: read session cookies`, page.context().cookies());
+    await driverStep(`${name}: install session cookies`, raceContext.addCookies(cookies));
+    const race = await openPage(raceContext, "leave an upload while its module loads");
+    /** @type {import("playwright").Route[]} */
+    const heldModules = [];
+    const interception = watchRoute(race, name, "**/corten-upload*", async (route) => {
+      heldModules.push(route);
+    });
+    let sentUploads = 0;
+    /** @param {import("playwright").Request} request */
+    const countUpload = (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/account") sentUploads += 1;
+    };
+    race.on("request", countUpload);
+    return withCleanup(async () => {
+      await interception.install();
+      // The form is put on a page that did not load the module (as a script or a patch may add one),
+      // so its first submit waits for the module to load.
+      const account = await driverStep(`${name}: fetch the account form`, race.request.get(`${base}/account`, { timeout: 5000 }));
+      const accountPage = await withCleanup(
+        () => driverStep(`${name}: read the account form`, account.text()),
+        () => driverStep(`${name}: dispose of the account response`, account.dispose()),
+      );
+      const pictureForm = /<form[^>]*enctype="multipart\/form-data"[\s\S]*?<\/form>/.exec(accountPage)?.[0] ?? "";
+      await race.goto(`${base}/`);
+      await race.evaluate((html) => {
+        const holder = document.createElement("div");
+        holder.id = "smoke-upload-race";
+        holder.innerHTML = /** @type {any} */ (/** @type {any} */ (window).__html(html));
+        document.querySelector("main")?.append(holder);
+      }, pictureForm);
+      await race.waitForTimeout(100);
+      await race.setInputFiles("#smoke-upload-race input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
+      await race.click("#smoke-upload-race button");
+      await race.waitForTimeout(200);
+      await race.click('header a[href="/news"]');
+      await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 }).catch(() => {});
+      const moduleHeld = heldModules.length;
+      // Answered from a request of the test's own, so the held request ends here whatever the page did.
+      for (const route of heldModules) {
+        const module = await driverStep(`${name}: fetch the held module`, race.request.get(route.request().url(), { timeout: 5000 }));
+        await withCleanup(
+          () => driverStep(`${name}: settle the held module`, route.fulfill({ response: module }).catch(() => {})),
+          () => driverStep(`${name}: dispose of the module response`, module.dispose()),
+        );
+      }
+      await race.waitForTimeout(500);
+      const landed = await race.evaluate(() => location.pathname);
+      return { moduleHeld, sentUploads, landed };
+    }, () => cleanUp(() => race.off("request", countUpload), interception.remove));
+  });
+  check("an upload left while its module loads is never sent", moduleHeld > 0 && sentUploads === 0 && landed === "/news", `${moduleHeld} module requests held, ${sentUploads} uploads sent, at ${landed}`);
 }
 
 export async function uploads(page, live, errors, signsIn) {
@@ -119,14 +406,6 @@ export async function uploads(page, live, errors, signsIn) {
     await page.context().addCookies([{ name: "session", value: token, url: base }]);
   }
   await page.goto(`${base}/account`);
-  /**
-   * A route handler for the picture's uploads, the account page's own form posting back to it:
-   * `answer` takes each POST, and the page itself (a GET) loads from the server as it would.
-   * @param {(route: import("playwright").Route) => unknown} answer
-   */
-  const uploads = (answer) => (/** @type {import("playwright").Route} */ route) => (route.request().method() === "POST" ? answer(route) : route.fallback());
-  /** The account page's address, whatever its query: its posts go to it with do=picture or do=name. @param {URL} url */
-  const atAccount = (url) => url.pathname === "/account";
   /** Uploads one file with the account page's form and gives the status line's text. @param {{ name: string, mimeType: string, buffer: Buffer }} file */
   const upload = async (file) => {
     await page.evaluate(() => {
@@ -264,157 +543,7 @@ export async function uploads(page, live, errors, signsIn) {
   // A network failure reaches the form as corten:error, as a fetch's does. The browser logs the
   // request it fails on purpose (Chromium's net::ERR_FAILED), and the one a navigation abandons.
   const failedOnPurpose = errors.length;
-  await driverStep("aborted upload: install route", page.route(atAccount, uploads((route) => route.abort())));
-  const uploadFailed = page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        document.querySelector("main form[enctype]")?.addEventListener("corten:error", (e) => resolve(/** @type {CustomEvent} */ (e).detail.status), { once: true });
-        setTimeout(() => resolve("none"), 8000);
-      }),
-  );
-  await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-  await page.click("main form[enctype] button");
-  check("an upload the network fails dispatches corten:error with status 0", (await uploadFailed) === 0, String(await uploadFailed));
-  await driverStep("aborted upload: remove route", page.unroute(atAccount));
-  // An upload answered with a status that takes no body (204, 205, 304) is made a Response with
-  // none, as fetch's is: one made with the answer's empty body would throw. A status a Response
-  // cannot have (600 or more) is the failure a network error is, corten:error with status 0, and
-  // the form is not left busy (#1229). Each case records the status the page's XMLHttpRequest
-  // loaded with, so an engine that turns such an answer into a network error is told apart.
-  const watchUpload = () =>
-    page.evaluate(() => {
-      const w = /** @type {any} */ (window);
-      w.__uploadWatch?.abort();
-      w.__uploadWatch = new AbortController();
-      w.__uploadError = null;
-      w.__xhrStatus = [];
-      // Kept for the tab too, since a redirect may load the page in full.
-      sessionStorage.removeItem("smoke-upload-error");
-      document.addEventListener(
-        "corten:error",
-        (e) => {
-          w.__uploadError = /** @type {CustomEvent} */ (e).detail.status;
-          sessionStorage.setItem("smoke-upload-error", String(w.__uploadError));
-        },
-        { signal: w.__uploadWatch.signal },
-      );
-      if (w.__xhrWatched) return;
-      w.__xhrWatched = true;
-      const send = (w.__xhrSend = XMLHttpRequest.prototype.send);
-      XMLHttpRequest.prototype.send = function (/** @type {any} */ body) {
-        this.addEventListener("load", () => w.__xhrStatus.push(this.status));
-        return send.call(this, body);
-      };
-    });
-  /**
-   * The form's corten:error once it is not busy, or after 8 s whatever it is, with the statuses
-   * loaded and the files left in its input. `quiet`: an answer that dispatches none, so the form
-   * is read once the answer has loaded, it is not busy and 300 ms more have passed.
-   * @param {boolean} [quiet]
-   */
-  const uploadEnded = (quiet = false) =>
-    page
-      .waitForFunction(
-        (quiet) => {
-          const w = /** @type {any} */ (window);
-          const busy = document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null;
-          return (quiet ? w.__xhrStatus.length > 0 : w.__uploadError !== null) && busy === null;
-        },
-        quiet,
-        { timeout: 8000 },
-      )
-      .then(() => quiet && page.waitForTimeout(300), () => {})
-      .then(() =>
-        page.evaluate(() => {
-          const w = /** @type {any} */ (window);
-          const files = /** @type {HTMLInputElement | null} */ (document.querySelector("main input[type=file]"))?.files?.length ?? null;
-          return { error: w.__uploadError, busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, loaded: w.__xhrStatus.join(), files };
-        }),
-      );
-  /** Why the last answer could not be given, when the engine refused it (empty when it was given). */
-  let unfulfilled = "";
-  /**
-   * Answers the upload with `status`; an engine that refuses the status has the request failed at
-   * once, rather than left waiting, and the reason is kept for the skip.
-   * @param {import("@playwright/test").Route} route @param {number} status
-   */
-  const answerUpload = (route, status) =>
-    route.fulfill({ status }).catch((/** @type {Error} */ e) => {
-      unfulfilled = e.message.split("\n")[0];
-      return route.abort().catch(() => {});
-    });
-  const pressUpload = async () => {
-    unfulfilled = "";
-    await page.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-    await page.click("main form[enctype] button");
-  };
-  // Corten's own 204, the redirect a write's handler answers with (`corten-location`), back to
-  // this page: the page the form is on is drawn again, and nothing failed.
-  await watchUpload();
-  await driverStep("upload to the same address: install route", page.route(atAccount, uploads((route) => route.fulfill({ status: 204, headers: { "corten-location": "/account" } }))));
-  await page.evaluate(() => document.querySelector("main form[enctype]")?.setAttribute("data-smoke-old", ""));
-  await pressUpload();
-  const redirectedIn = await page
-    .waitForFunction(() => {
-      const form = document.querySelector("main form[enctype]");
-      return !!form && !form.hasAttribute("data-smoke-old") && document.readyState === "complete";
-    }, null, { timeout: 8000 })
-    .then(() => true, () => false);
-  // The redirect may load the page in full, which starts the page's records again but not the
-  // tab's: the error is read from the tab's session storage.
-  const afterRedirect = await page.evaluate(() => {
-    const w = /** @type {any} */ (window);
-    return { error: sessionStorage.getItem("smoke-upload-error"), loaded: w.__xhrStatus?.join() ?? "a full load", busy: document.querySelector("main form[enctype]")?.getAttribute("aria-busy") ?? null, path: location.pathname };
-  });
-  await driverStep("upload to the same address: remove route", page.unroute(atAccount));
-  check(
-    "an upload answered with Corten's 204 redirect goes there, with no corten:error and the form not busy",
-    redirectedIn && afterRedirect.error === null && afterRedirect.busy === null && afterRedirect.path === "/account",
-    `${redirectedIn ? "" : "the page was not drawn again in 8 s; "}${JSON.stringify(afterRedirect)}`,
-  );
-  // A bare 204 or 205, with none of Corten's headers, took the write and has nothing to draw
-  // (#1258): no corten:error, and a 205 resets the form, so the file chosen is cleared. A bare 304
-  // is an answer the runtime does not draw: corten:error with that status, not the 0 of a Response
-  // that could not be made. A 304 is skipped where it cannot be given or XMLHttpRequest does not
-  // load it.
-  for (const status of [204, 205, 304]) {
-    const quiet = status !== 304;
-    const bareName = quiet
-      ? `an upload answered with a bare ${status} dispatches no corten:error${status === 205 ? ", the form is reset" : ""}, and the form is not busy`
-      : `an upload answered with a bare ${status} dispatches corten:error with status ${status}, and the form is not busy`;
-    // Playwright refuses a 304 there as a redirect, and the upload after the one it refused went
-    // unanswered for 8 s in a run that tried it.
-    if (status === 304 && engine === "webkit") {
-      skip(bareName, "Playwright cannot fulfill a 304 in WebKit (Cannot fulfill with redirect status: 304)");
-      continue;
-    }
-    await watchUpload();
-    await driverStep(`upload error ${status}: install route`, page.route(atAccount, uploads((route) => answerUpload(route, status))));
-    await pressUpload();
-    const bare = await uploadEnded(quiet);
-    await driverStep(`upload error ${status}: remove route`, page.unroute(atAccount));
-    if (status === 304 && bare.loaded !== "304") skip(bareName, `the engine's XMLHttpRequest did not load a 304: ${unfulfilled || `loaded ${bare.loaded || "nothing"}, corten:error ${bare.error}`}`);
-    else check(bareName, bare.error === (quiet ? null : status) && bare.busy === null && bare.loaded === String(status) && (status !== 205 || bare.files === 0), JSON.stringify(bare));
-  }
-  // A status of 600 or more, which a browser may log as a failed resource.
-  const beyondLogged = errors.length;
-  await watchUpload();
-  await driverStep("upload status 600: install route", page.route(atAccount, uploads((route) => answerUpload(route, 600))));
-  await pressUpload();
-  const beyond = await uploadEnded();
-  await driverStep("upload status 600: remove route", page.unroute(atAccount));
-  errors.splice(beyondLogged, errors.length, ...errors.slice(beyondLogged).filter((e) => !/status of 600\b/.test(e)));
-  const beyondName = "an upload answered with a status of 600 dispatches corten:error with status 0, and the form is not busy";
-  if (beyond.loaded !== "600") skip(beyondName, `the engine did not hand XMLHttpRequest a status of 600: ${unfulfilled || `loaded ${beyond.loaded || "nothing"}, corten:error ${beyond.error}`}`);
-  else check(beyondName, beyond.error === 0 && beyond.busy === null, JSON.stringify(beyond));
-  // The page's XMLHttpRequest and corten:error go back to what they were for the checks after.
-  await page.evaluate(() => {
-    const w = /** @type {any} */ (window);
-    w.__uploadWatch?.abort();
-    if (w.__xhrWatched) XMLHttpRequest.prototype.send = w.__xhrSend;
-    w.__xhrWatched = false;
-    sessionStorage.removeItem("smoke-upload-error");
-  });
+  await uploadReplies(page, errors, png);
   const browser = /** @type {import("playwright").Browser} */ (page.context().browser());
   // A followed redirect on the progress path: the answer the upload module hands the runtime has
   // the redirect's URL (`responseURL`), as fetch's has, which the runtime reads to know the answer
@@ -426,7 +555,7 @@ export async function uploads(page, live, errors, signsIn) {
     const answered = await withContext(browser, "upload redirect", async (redirectContext) => {
       await redirectContext.addCookies(await page.context().cookies());
       const redirected = await openPage(redirectContext, "upload redirect");
-      await driverStep("upload redirect: install route", redirected.route(atAccount, uploads((route) => route.fulfill({ status: 303, headers: { location: "/news" } }))));
+      await driverStep("upload redirect: install route", redirected.route(atAccount, uploadPosts((route) => route.fulfill({ status: 303, headers: { location: "/news" } }))));
       await redirected.goto(`${base}/account`);
       return redirected.evaluate(async () => {
         const url = performance
@@ -458,7 +587,7 @@ export async function uploads(page, live, errors, signsIn) {
     let olderSent = null;
     await driverStep("older upload caller: install route", olderCaller.route(
       atAccount,
-      uploads((route) => {
+      uploadPosts((route) => {
         olderSent = route.request().headers();
         return route.fulfill({ status: 200, contentType: "text/html", body: "<p>answered</p>" });
       }),
@@ -538,98 +667,7 @@ export async function uploads(page, live, errors, signsIn) {
     olderServed > 0 && String(olderAnswer).startsWith("That file is not a picture") && olderModuleHeaders.corten === "action" && olderModuleHeaders.prefer === undefined,
     JSON.stringify({ served: olderServed, answer: olderAnswer, corten: olderModuleHeaders.corten ?? null, prefer: olderModuleHeaders.prefer ?? null }),
   );
-  // A navigation abandons an upload still waiting for its answer: no progress reaches the form after
-  // it, nor its answer the page. In a context of its own (with the session's cookie), closed after,
-  // since a request Playwright held and answered after the page let it go leaves the context's
-  // next request to the same path unanswered.
-  const { wasBusy, held, beforeLeaving, afterLeaving, leftFor, formLeft } = await withContext(browser, "leave a waiting upload", async (leaveContext) => {
-    await leaveContext.addCookies(await page.context().cookies());
-    const leave = await openPage(leaveContext, "leave a waiting upload");
-    await leave.goto(`${base}/account`);
-    await leave.evaluate(() => {
-      /** @type {any} */ (window).__progress = 0;
-      document.querySelector("main form[enctype]")?.addEventListener("corten:progress", () => (/** @type {any} */ (window).__progress += 1));
-    });
-    /** @type {import("playwright").Route[]} */
-    const heldUploads = [];
-    await driverStep("leave a waiting upload: install route", leave.route(
-      atAccount,
-      uploads((route) => {
-        heldUploads.push(route);
-      }),
-    ));
-    await leave.setInputFiles("main input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-    await leave.click("main form[enctype] button");
-    const wasBusy = await leave
-      .waitForFunction(() => document.querySelector("main form[enctype]")?.getAttribute("aria-busy") === "true", null, { timeout: 4000 })
-      .then(() => true)
-      .catch(() => false);
-    const beforeLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
-    await leave.click('header a[href="/"]');
-    await leave.waitForFunction(() => !document.querySelector("main form[enctype]"), null, { timeout: 5000 }).catch(() => {});
-    // The held upload then answers, sending the page elsewhere: an upload still listened to would
-    // take the page there.
-    for (const route of heldUploads) await route.fulfill({ status: 204, headers: { "corten-location": "/news" } }).catch(() => {});
-    await leave.waitForTimeout(500);
-    const afterLeaving = await leave.evaluate(() => /** @type {any} */ (window).__progress);
-    const leftFor = await leave.evaluate(() => location.pathname);
-    const formLeft = !!(await leave.$("main form[enctype]"));
-    return { wasBusy, held: heldUploads.length, beforeLeaving, afterLeaving, leftFor, formLeft };
-  });
-  check(
-    "a navigation abandons a waiting upload, its progress and its answer",
-    wasBusy && held === 1 && afterLeaving === beforeLeaving && leftFor === "/" && !formLeft,
-    `busy ${wasBusy}, ${held} held, ${beforeLeaving} then ${afterLeaving} events, at ${leftFor}`,
-  );
-  // A navigation while the upload module is still loading: the upload is never sent, as a fetch
-  // is never sent with an aborted signal, and its answer cannot take the page.
-  // In a context of its own (with the session's cookie), closed after, so nothing it holds reaches
-  // the pages after it.
-  const { moduleHeld, sentUploads, landed } = await withContext(browser, "leave an upload while its module loads", async (raceContext) => {
-    await raceContext.addCookies(await page.context().cookies());
-    const race = await openPage(raceContext, "leave an upload while its module loads");
-    /** @type {import("playwright").Route[]} */
-    const heldModules = [];
-    await driverStep("leave an upload while its module loads: install route **/corten-upload*", race.route("**/corten-upload*", (route) => {
-      heldModules.push(route);
-    }));
-    let sentUploads = 0;
-    /** @param {import("playwright").Request} request */
-    const countUpload = (request) => {
-      if (request.method() === "POST" && new URL(request.url()).pathname === "/account") sentUploads += 1;
-    };
-    race.on("request", countUpload);
-    // The form is put on a page that did not load the module (as a script or a patch may add one),
-    // so its first submit waits for the module to load.
-    const accountPage = await (await race.request.get(`${base}/account`)).text();
-    const pictureForm = /<form[^>]*enctype="multipart\/form-data"[\s\S]*?<\/form>/.exec(accountPage)?.[0] ?? "";
-    await race.goto(`${base}/`);
-    await race.evaluate((html) => {
-      const holder = document.createElement("div");
-      holder.id = "smoke-upload-race";
-      holder.innerHTML = /** @type {any} */ (/** @type {any} */ (window).__html(html));
-      document.querySelector("main")?.append(holder);
-    }, pictureForm);
-    await race.waitForTimeout(100);
-    await race.setInputFiles("#smoke-upload-race input[type=file]", [{ name: "card.png", mimeType: "image/png", buffer: png }]);
-    await race.click("#smoke-upload-race button");
-    await race.waitForTimeout(200);
-    await race.click('header a[href="/news"]');
-    await race.waitForFunction(() => location.pathname === "/news" && !document.querySelector("#smoke-upload-race"), null, { timeout: 5000 }).catch(() => {});
-    const moduleHeld = heldModules.length;
-    // Answered from a request of the test's own, so the held request ends here whatever the page did.
-    for (const route of heldModules) {
-      const module = await race.request.get(route.request().url());
-      await route.fulfill({ response: module }).catch(() => {});
-    }
-    await race.waitForTimeout(500);
-    race.off("request", countUpload);
-    const landed = await race.evaluate(() => location.pathname);
-    // Keep intercepting until the observation ends, then remove the exact pattern.
-    await driverStep("leave an upload while its module loads: remove route **/corten-upload*", race.unroute("**/corten-upload*"));
-    return { moduleHeld, sentUploads, landed };
-  });
-  check("an upload left while its module loads is never sent", moduleHeld > 0 && sentUploads === 0 && landed === "/news", `${moduleHeld} module requests held, ${sentUploads} uploads sent, at ${landed}`);
+  await abandonedUploads(page, png);
   await page.goto(`${base}/account`);
   // A multipart form with no progress handler and a control named getAttribute is still sent (by
   // fetch): the submit's check for a progress handler reads the form through Element's methods.

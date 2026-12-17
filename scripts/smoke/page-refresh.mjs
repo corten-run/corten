@@ -1,5 +1,5 @@
 import { errors as playwrightErrors } from "@playwright/test";
-import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, driverStep, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
+import { base, shadowing, skip, check, within, steps, pollFor, cleanUp, deliverFixture, driverStep, watchRoute, withCleanup, reportChecksAfter, withPage } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /** Capture the document's slot before allowing the read. A new message element means the
@@ -731,14 +731,14 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     () => driverStep("whole alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", wholeOnly)),
   ));
 
-  {
-    // A data-patch write answered in place while its read catches up (ReadAgain::from): the
-    // status line is patched, then read again from its route (`corten: action`) until the write
-    // is in, with no navigation; the button keeps focus, and a navigation away stops the reads.
-    /** @type {string[]} */
-    const again = [];
-    const onAgain = (/** @type {import("@playwright/test").Request} */ r) =>
-      r.method() === "GET" && r.url().includes("/alerts?saved=") && r.headers()["corten"] === "action" && again.push(r.url());
+  // A data-patch write answered in place while its read catches up (ReadAgain::from): the
+  // status line is patched, then read again from its route (`corten: action`) until the write
+  // is in, with no navigation; the button keeps focus, and a navigation away stops the reads.
+  /** @type {string[]} */
+  const again = [];
+  const onAgain = (/** @type {import("@playwright/test").Request} */ r) =>
+    r.method() === "GET" && r.url().includes("/alerts?saved=") && r.headers()["corten"] === "action" && again.push(r.url());
+  await withCleanup(async () => {
     page.on("request", onAgain);
     const save = 'form[action="/alerts"] button';
     const submit = async () => {
@@ -857,29 +857,8 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
     const away = again.length;
     await page.waitForTimeout(2200);
     check("navigating away stops a patch's reads", again.length === away, `${again.length - away} more reads`);
-    // A read the server fails (its error page, not a patch) stops the reads without a console
-    // error: the server logged the failure, and the part stays as it was.
-    const errorsBefore = errors.length;
-    const failRead = (/** @type {import("@playwright/test").Route} */ route) =>
-      route.request().headers()["corten"] === "action" ? route.fulfill({ status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" }) : route.fallback();
-    await driverStep("failed alerts read: install route **/alerts?saved=*", page.route("**/alerts?saved=*", failRead));
-    await page.goto(`${base}/alerts`);
-    const readsBefore = again.length;
-    await submit();
-    for (let i = 0; i < 40 && again.length === readsBefore; i++) await page.waitForTimeout(100);
-    const failedAt = again.length;
-    await page.waitForTimeout(2200);
-    // The browser itself reports the 502 as a failed resource; Corten adds nothing.
-    const logged = errors.slice(errorsBefore).filter((e) => !e.includes("502"));
-    check(
-      "a read the server fails stops the reads, without a console error",
-      failedAt === readsBefore + 1 && again.length === failedAt && (await saved()) === "Saving..." && logged.length === 0,
-      `${failedAt - readsBefore} then ${again.length - failedAt} reads, ${logged.join(" | ")}`,
-    );
-    errors.splice(errorsBefore);
-    await driverStep("failed alerts read: remove route **/alerts?saved=*", page.unroute("**/alerts?saved=*", failRead));
-    page.off("request", onAgain);
-  }
+    await failedAlertsRead(page, errors, again, submit, saved);
+  }, async () => { page.off("request", onAgain); });
 
   // data-reload: the link loads the whole document instead of swapping <main>.
   await page.evaluate(() => {
@@ -889,4 +868,38 @@ export async function pageRefresh(page, swaps, noSwaps, errors, signsIn) {
   await page.click("#reload-link");
   await page.waitForFunction(() => document.title === "Stocks | Watchlist");
   check("data-reload loads the whole document", await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined));
+}
+
+/** A failed server read stops the reads and leaves the last part in place.
+ * @param {import("@playwright/test").Page} page @param {string[]} errors @param {string[]} again
+ * @param {() => Promise<void>} submit @param {() => Promise<string | null>} saved */
+export async function failedAlertsRead(page, errors, again, submit, saved) {
+  const errorsBefore = errors.length;
+  const name = "failed alerts read";
+  const fixture = watchRoute(page, name, "**/alerts?saved=*", (route) =>
+    route.request().headers()["corten"] === "action"
+      ? deliverFixture(`${name}: fulfill the 502`, route, { status: 502, contentType: "text/html", body: "<p>Bad gateway</p>" })
+      : driverStep(`${name}: fall back for other requests`, route.fallback()));
+  await reportChecksAfter((record) => withCleanup(async () => {
+    await fixture.install();
+    await page.goto(`${base}/alerts`);
+    const readsBefore = again.length;
+    await submit();
+    for (let i = 0; i < 40 && again.length === readsBefore; i++) await page.waitForTimeout(100);
+    const failedAt = again.length;
+    await page.waitForTimeout(2200);
+    // The browser itself reports the 502 as a failed resource; Corten adds nothing.
+    const logged = errors.slice(errorsBefore).filter((e) => !e.includes("502"));
+    record(
+      "a read the server fails stops the reads, without a console error",
+      failedAt === readsBefore + 1 && again.length === failedAt && (await saved()) === "Saving..." && logged.length === 0,
+      `${failedAt - readsBefore} then ${again.length - failedAt} reads, ${logged.join(" | ")}`,
+    );
+  }, async () => {
+    try {
+      await fixture.remove();
+    } finally {
+      errors.splice(errorsBefore);
+    }
+  }));
 }

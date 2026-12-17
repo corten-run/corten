@@ -1,4 +1,4 @@
-import { base, check, withPage } from "./helpers.mjs";
+import { base, check, reportChecksAfter, withPage } from "./helpers.mjs";
 
 export async function handlerEncoding(page) {
   // `data-on` is single-quoted, so the JSON of a handler's arguments (here the feed's address and
@@ -15,8 +15,7 @@ export async function handlerEncoding(page) {
 }
 
 export async function opaqueHandlerScope(browser) {
-  const page = await browser.newPage();
-  try {
+  await reportChecksAfter((check) => withPage(browser, "shared handler scope", async (page) => {
     const parents = page.locator('[data-scope="shared-refs-page"]');
     const parent = parents.nth(1);
     const child = parent.locator('[data-scope="part-boundary"]');
@@ -59,9 +58,7 @@ export async function opaqueHandlerScope(browser) {
     await activate("navigation", "Original 2");
     await parent.getByRole("button", { name: "Replace part" }).click();
     await activate("patch_or", "Replacement 2");
-  } finally {
-    await page.close();
-  }
+  }));
 }
 
 export async function handlerArguments(browser) {
@@ -69,7 +66,7 @@ export async function handlerArguments(browser) {
   // (`&#39;` in the single-quoted attribute), quotes, `&` and `<` in them, and so are the text and
   // the booleans elements give their refs (`ref={said.with(..)}`, `data-ref-value`, JSON read with
   // `JSON.parse`), in the page's order.
-  await withPage(browser, "Quoted arguments", async (quoted) => {
+  await reportChecksAfter((check) => withPage(browser, "Quoted arguments", async (quoted) => {
     await quoted.goto(`${base}/smoke/quoted`);
     const got = await quoted
       .waitForFunction(() => document.getElementById("quoted")?.textContent || null, undefined, { timeout: 5000 })
@@ -92,12 +89,12 @@ export async function handlerArguments(browser) {
         served.includes(`<li data-ref="held" data-ref-value='true'>`),
       `${got} ${/<li data-ref="said"[^>]*>/.exec(served)?.[0] ?? "no ref value"}`,
     );
-  });
+  }));
 
   // Two elements with one data-on text and a JSON array argument, [0]: the handler adds to the
   // array it gets. The first is pressed twice, then the second once; sharing the array would
   // show the first's two additions in the second.
-  await withPage(browser, "Pushed arguments", async (page) => {
+  await reportChecksAfter((check) => withPage(browser, "Pushed arguments", async (page) => {
     await page.goto(`${base}/smoke/pushed`);
     const first = page.locator('[data-push="first"]');
     const second = page.locator('[data-push="second"]');
@@ -112,10 +109,9 @@ export async function handlerArguments(browser) {
     }
     const pushed = `${await first.textContent()} ${await second.textContent()}`;
     check("two elements with the same data-on text and a JSON array argument each get their own array", sameText && pushed === "[0,1,2] [0,1]", `${pushed} (same text: ${sameText})`);
-  });
+  }));
 
-  {
-    const scoped = await browser.newPage();
+  await reportChecksAfter((check) => withPage(browser, "nested handler scope", async (scoped) => {
     await scoped.goto(`${base}/smoke/scope`);
     const probes = scoped.locator("[data-scope-probe]");
     const names = await probes.evaluateAll((items) => items.map((p) => p.getAttribute("data-scope-probe")).join(","));
@@ -132,14 +128,12 @@ export async function handlerArguments(browser) {
       );
       check(`the ${root} inner scope styles only its owned paragraphs`, matched === expected, matched);
     }
-    await scoped.close();
-  }
+  }));
   // A handler given a form's fields (`js::fill(f.weight, ..)`) gets their controls when it runs,
   // found by name in its own form: a select, an input, a textarea, a checkbox, a radio group's
   // inputs and a row's field (`parcels[1].weight`), which a component with no refs draws. A call
   // whose form has no such control, or one of another kind, runs nothing and says which.
-  {
-    const shipped = await browser.newPage();
+  await reportChecksAfter((check) => withPage(browser, "handler form controls", async (shipped) => {
     /** @type {string[]} */
     const shipErrors = [];
     shipped.on("pageerror", (e) => shipErrors.push(e.message));
@@ -293,6 +287,5 @@ export async function handlerArguments(browser) {
       return `${fresh.value},${old.value}`;
     });
     check("a handler given a field gets the control its form has when it runs, not one a patch replaced, nor an element whose id is its name", replaced === "9,2", replaced);
-    await shipped.close();
-  }
+  }));
 }
