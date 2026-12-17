@@ -1,19 +1,26 @@
 //! gzip at one fast level, in safe Rust: the coder for a body compressed per request
 //! ([`super::fast_gzip`]).
 //!
-//! It follows libdeflate's level 1 (`deflate_compress_fastest` in libdeflate 1.27, MIT licence,
-//! whose notice is below) closely enough to write the same bytes:
+//! It began as a port of libdeflate's level 1 (`deflate_compress_fastest` in libdeflate 1.27, MIT
+//! licence, whose notice is below) and keeps its block format choices, but finds matches more
+//! cheaply, so its bytes are its own; what holds them to deflate is that every answer the tests
+//! make is decoded again by flate2:
 //!
-//! 1. Matches come from a hash table of 2^15 buckets that each keep the last two positions whose
-//!    next four bytes hash there; the parse is greedy (the longest of the two, or a literal) and a
-//!    match of 32 bytes is taken without looking at the second. Matches are at least four bytes
-//!    long and at most 32,767 back.
+//! 1. Matches come from a hash table that keeps, in each bucket, the last two positions whose next
+//!    four bytes hash there. A body uses as many buckets as it has bytes, from 2^9 to 2^15, so a
+//!    short one touches a part of the table its size. The longest of the two is taken, and a match
+//!    of 32 bytes without looking at the second; a match of 12 bytes or fewer is given up for a
+//!    longer one at the next byte (one step of lazy matching). The positions a match covers are
+//!    not put in the table, but for the next one and the one two bytes before its end. Matches are
+//!    at least four bytes long and at most 32,767 back.
 //! 2. A block ends after 65,535 bytes (or at the end, when less than 70,535 remain) or 8,192
 //!    matches; there is no other block splitting.
 //! 3. Each block is written as whichever of dynamic Huffman, the fixed code or stored costs the
 //!    fewest bits, counted exactly before it is written; dynamic codes are built from the block's
 //!    counts and held to 14 bits (litlen), 15 (offsets) and 7 (the precode).
 //! 4. Bodies of 51 bytes or fewer are stored.
+//!
+//! For one body the bytes are always the same, whatever the coder wrote before.
 //!
 //! Where libdeflate keeps 16-bit positions and clears its table for every call, this table
 //! holds 32-bit positions that keep counting across calls (each call starts a window past the
@@ -46,6 +53,8 @@ const BUCKETS: usize = 1 << HASH_BITS;
 const REQUIRED_BYTES: usize = 5;
 const MAX_MATCH: usize = 258;
 const NICE_MATCH: usize = 32;
+/// A match this long or shorter is given up for a longer one at the next byte.
+const LAZY_MAX: usize = 12;
 const SOFT_MAX_BLOCK: usize = 65_535;
 const MIN_BLOCK: usize = 5_000;
 const SEQ_STORE: usize = 8_192;
@@ -271,7 +280,8 @@ impl Gzip {
         self.base += len as u32 + WINDOW;
 
         let mut bits = Bits { pos: start, buf: 0, count: 0 };
-        let (mut max_len, mut nice_len, mut next_hash) = (MAX_MATCH, NICE_MATCH, 0);
+        let (mut max_len, mut nice_len) = (MAX_MATCH, NICE_MATCH);
+        let shift = 32 - table_bits(len);
         let mut at = 0;
         loop {
             let block_start = at;
@@ -294,13 +304,37 @@ impl Gzip {
                     }
                     nice_len = nice_len.min(max_len);
                 }
-                let (found, offset) = longest_match(&mut self.table, base, data, at, max_len, nice_len, &mut next_hash);
+                let (mut found, mut offset) = longest_match(&mut self.table, shift, base, data, at, max_len, nice_len);
                 if found != 0 {
+                    // One step of lazy matching: a short match is given up for a longer one that
+                    // starts at the next byte, which is then a literal. A longer match has the
+                    // next position put in the table, as the peek would have.
+                    if found <= LAZY_MAX {
+                        let rest = len - at - 1;
+                        if rest >= REQUIRED_BYTES {
+                            let next_max = rest.min(MAX_MATCH);
+                            let (next, next_offset) =
+                                longest_match(&mut self.table, shift, base, data, at + 1, next_max, nice_len.min(next_max));
+                            if next > found {
+                                self.litlen_freqs[data[at] as usize] += 1;
+                                literals += 1;
+                                at += 1;
+                                (found, offset) = (next, next_offset);
+                            }
+                        }
+                    } else {
+                        insert(&mut self.table, shift, base, data, at + 1);
+                    }
                     self.litlen_freqs[FIRST_LEN_SYM + LENGTH_SLOT[found] as usize] += 1;
                     self.offset_freqs[offset_slot(offset)] += 1;
                     self.seqs.push(Seq { literals, len: found as u16, offset: offset as u16 });
                     literals = 0;
-                    skip_bytes(&mut self.table, base, data, at + 1, found - 1, &mut next_hash);
+                    // The positions inside a match are not put in the table but for the one two
+                    // bytes before its end, so a repeat that overlaps the match's tail is found.
+                    let tail = at + found - 2;
+                    if tail + 4 <= len {
+                        insert(&mut self.table, shift, base, data, tail);
+                    }
                     at += found;
                 } else {
                     self.litlen_freqs[data[at] as usize] += 1;
@@ -519,11 +553,30 @@ fn load32(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(data[at..at + 4].try_into().expect("four bytes"))
 }
 
+/// The bucket of four bytes in a table of `2^(32 - shift)` buckets.
 #[inline(always)]
-fn hash(seq: u32) -> usize {
-    (seq.wrapping_mul(0x1E35_A7BD) >> (32 - HASH_BITS)) as usize
+fn hash(seq: u32, shift: u32) -> usize {
+    (seq.wrapping_mul(0x1E35_A7BD) >> shift) as usize & (BUCKETS - 1)
 }
 
+/// How many bits of hash a body of `len` bytes uses: the smallest table of at least as many
+/// buckets as it has bytes, from 2^9 to [`BUCKETS`]. A short body then touches a part of the table
+/// its size, not all of it.
+fn table_bits(len: usize) -> u32 {
+    let mut bits = 9;
+    while bits < HASH_BITS && (1 << bits) < len {
+        bits += 1;
+    }
+    bits
+}
+
+/// Puts position `at` first in the bucket of its four bytes.
+#[inline(always)]
+fn insert(table: &mut [[u32; 2]; BUCKETS], shift: u32, base: u32, data: &[u8], at: usize) {
+    let entries = &mut table[hash(load32(data, at), shift)];
+    entries[1] = entries[0];
+    entries[0] = base + at as u32;
+}
 /// How many bytes from `at` repeat those from `from` (`from < at`), from `len` up to `max_len`.
 #[inline(always)]
 fn extend(data: &[u8], at: usize, from: usize, len: usize, max_len: usize) -> usize {
@@ -541,32 +594,22 @@ fn extend(data: &[u8], at: usize, from: usize, len: usize, max_len: usize) -> us
 }
 
 /// The longer of the two matches the bucket of the bytes at `at` holds (0 for none) and its
-/// offset, with `at` put first in that bucket. `next_hash` is the bucket of the bytes at
-/// `at + 1`, so `max_len` must leave five bytes from `at`.
+/// offset, with `at` put first in that bucket. `max_len` must leave five bytes from `at`.
 #[inline(always)]
 fn longest_match(
     table: &mut [[u32; 2]; BUCKETS],
+    shift: u32,
     base: u32,
     data: &[u8],
     at: usize,
     max_len: usize,
     nice_len: usize,
-    next_hash: &mut usize,
 ) -> (usize, usize) {
     let cur = base + at as u32;
     // Positions at or below this are a whole window back, or an earlier call's.
     let cutoff = cur - WINDOW;
-    let bucket = *next_hash % BUCKETS;
-    // This position's four bytes and the next one's, from one load where eight bytes are left.
-    let (seq, next) = match data.get(at..at + 8) {
-        Some(word) => {
-            let word = u64::from_le_bytes(word.try_into().expect("eight bytes"));
-            (word as u32, (word >> 8) as u32)
-        }
-        None => (load32(data, at), load32(data, at + 1)),
-    };
-    *next_hash = hash(next);
-    let entries = &mut table[bucket];
+    let seq = load32(data, at);
+    let entries = &mut table[hash(seq, shift)];
     let first = entries[0];
     entries[0] = cur;
     if first <= cutoff {
@@ -603,26 +646,6 @@ fn longest_match(
     }
     (best_len, at - best)
 }
-
-/// Puts the `count` positions from `at` in their buckets (a match covered them). Skipped near
-/// the end, where no later match is looked for.
-#[inline(always)]
-fn skip_bytes(table: &mut [[u32; 2]; BUCKETS], base: u32, data: &[u8], at: usize, count: usize, next_hash: &mut usize) {
-    if count + REQUIRED_BYTES > data.len() - at {
-        return;
-    }
-    let (mut bucket, mut cur) = (*next_hash % BUCKETS, base + at as u32);
-    // The four bytes at each of the `count` positions after `at`, all checked here at once.
-    for next in data[at + 1..at + count + 4].windows(4) {
-        let entries = &mut table[bucket];
-        entries[1] = entries[0];
-        entries[0] = cur;
-        cur += 1;
-        bucket = hash(u32::from_le_bytes([next[0], next[1], next[2], next[3]]));
-    }
-    *next_hash = bucket;
-}
-
 impl Header {
     /// The run-length items for the block's two codes and the precode that writes them.
     fn prepare(&mut self, codes: &Codes) {
@@ -881,6 +904,51 @@ mod tests {
 
     fn text(len: usize) -> Vec<u8> {
         (0u32..).flat_map(|i| format!("<li id=\"r{i}\">row {}</li>", i % 1013).into_bytes()).take(len).collect()
+    }
+
+    /// Bodies of many kinds and lengths from a fixed seed, one after another on one coder, each
+    /// decoded again by flate2: lengths around every table size (2^9 to 2^15 bytes), short and
+    /// long ones, of noise, runs, a small alphabet and copies of earlier bytes at every distance
+    /// in the window. Every tenth is also made on a new coder, which must write the same bytes.
+    #[test]
+    fn seeded_bodies_of_every_kind_round_trip() {
+        let mut state = 0x0DEF_1A7E_5EED_0001u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut coder = Gzip::new();
+        for case in 0..3_000 {
+            let size = match case % 3 {
+                0 => (next() % 600) as usize,
+                1 => ((1usize << (9 + next() % 8)) + (next() % 64) as usize).saturating_sub(32),
+                _ => (next() % 70_000) as usize,
+            };
+            let mut body = Vec::with_capacity(size);
+            while body.len() < size {
+                let piece = (next() % 300) as usize + 1;
+                match next() % 4 {
+                    0 => body.extend((0..piece).map(|_| next() as u8)),
+                    1 => body.extend(std::iter::repeat_n(next() as u8, piece)),
+                    2 if !body.is_empty() => {
+                        let back = (next() % body.len().min(33_000) as u64) as usize + 1;
+                        let from = body.len() - back;
+                        for k in 0..piece {
+                            body.push(body[from + k % back]);
+                        }
+                    }
+                    _ => body.extend((0..piece).map(|_| b"abcd{}\":,01"[(next() % 11) as usize])),
+                }
+            }
+            body.truncate(size);
+            let answer = coder.encode(&body).unwrap().to_vec();
+            assert_eq!(gunzip(&answer), body, "case {case}, {size} bytes");
+            if case % 10 == 0 {
+                assert_eq!(Gzip::new().encode(&body).unwrap(), &answer[..], "case {case}, {size} bytes, on a new coder");
+            }
+        }
     }
 
     /// Positions start again, with the table cleared, before a call's would pass `u32::MAX`:
