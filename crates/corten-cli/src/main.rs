@@ -12,6 +12,8 @@
 //! - `corten fmt` runs `cargo fmt` and lays out the markup in `html!`, which rustfmt leaves alone.
 //! - `corten ui` sets up the UI kit and copies its components into the app.
 
+#![forbid(unsafe_code)]
+
 mod dev;
 mod fmt;
 mod json;

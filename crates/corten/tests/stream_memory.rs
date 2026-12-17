@@ -5,6 +5,8 @@
 //! threads add nothing. The level and the reservation repeat `compress.rs`'s
 //! `GZIP_STREAM_LEVEL` and `GZIP_STREAM_BYTES`; a change to either changes both.
 #![cfg(feature = "compress-rust")]
+// Test-only counting allocator: `GlobalAlloc` has no safe form.
+#![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

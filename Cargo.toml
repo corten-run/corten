@@ -23,9 +23,9 @@ corten-feed = { version = "=0.5.0", path = "crates/corten-feed" }
 corten-protocol = { version = "=0.5.0", path = "crates/corten-protocol" }
 
 # Corten's own code has no `unsafe` (docs/design.md, Rule 11). Every member takes these with
-# `[lints] workspace = true`.
+# `[lints] workspace = true`; each shipped crate's root also forbids it, which nothing overrides.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [profile.release]
 opt-level = 3

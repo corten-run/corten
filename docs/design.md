@@ -16155,10 +16155,20 @@ rules something out.
     extends one where it cannot say something). A format only Corten's own
     server and runtime read (the `data-on` wire format) needs no standard, but stays internal:
     nothing outside the framework may depend on it.
-11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Every workspace crate and example takes
-    `unsafe_code = "forbid"` from the workspace lints, tests and build scripts included. A
-    dependency may use `unsafe` behind its API. An app that forbids `unsafe_code` can use
-    `corten-macros`: the examples build under the same lint.
+11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Each shipped crate's root
+    (`crates/*/src`, `lib.rs` or `main.rs`) has `#![forbid(unsafe_code)]`, which nothing in it can
+    override. Every workspace member, its tests, examples and build scripts included, takes
+    `unsafe_code = "deny"` from the workspace lints; an integration test may allow it, at the top
+    of its file with a comment saying why, only for a counting `GlobalAlloc`, which has no safe
+    form. A dependency may use `unsafe` behind its API. The lint does not see `unsafe` that another
+    crate's macro expands into the code using it, so it checks neither a dependency's macros in
+    Corten nor Corten's in an app. One of Corten's does write it: `#[derive(Id)]`, `#[event]` and a
+    `#[component]` with its own stylesheet, script or view each write a never-read
+    `#[unsafe(export_name = ..)]` static named `corten__`, what it guards and the name, with any
+    character but an ASCII letter or digit written `_` (`corten__two_ids_are__row`; a library's also
+    ends in its version), so that two items with one name in a program fail to compile or link
+    (`guards` in `crates/corten-macros/src/id.rs`). An app that forbids `unsafe_code` builds with
+    it, as the examples do.
 
 ## Limits
 
