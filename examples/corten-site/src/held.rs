@@ -387,13 +387,13 @@ const HELD: &[(&str, &str, &str, &str)] = &[
         SURFACE,
         "This page came with a policy that forbids every script, and your browser is enforcing it. The plate behind the page is flat and the live numbers do not move. The links and forms still work.",
         APP_GUIDE,
-        "a page whose policy forbids every script",
+        "a CSP that allows no inline script of Corten's",
     ),
     (
         SURFACE,
         "The link below reloads this page under a policy that forbids every script, enforced by your browser.",
         APP_GUIDE,
-        "a page whose policy forbids every script",
+        "a CSP that allows no inline script of Corten's",
     ),
     (
         SURFACE,
