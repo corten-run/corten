@@ -95,7 +95,12 @@ against its build, use [Verify a prebuilt binary](docs/guide/getting-started.md#
 
 A form posts a name. With JavaScript, `greet` sends only the greeting and leaves the form
 untouched. Without JavaScript, the same handler returns the whole page. This block is compiled
-as a doctest, so it stays in step with the API.
+as a doctest, so it stays in step with the API. It is the smallest example that shows Corten's
+progressive enhancement model; the full API is in the guides.
+
+For a production-shaped tour, run [`watchlist`](examples/watchlist), then
+[`card-market`](examples/card-market) to see live data, typed browser behavior, security
+defaults, localization and JSON routes in a complete app.
 
 ```rust,no_run,edition2024
 use corten::prelude::*;
@@ -451,14 +456,17 @@ So the deadline timer that cost 640 ns per request was reworked rather than kept
 convenience, and a nicer API that slows every page loses. Every pull request is reviewed against
 these values, in this order, before it merges ([CONTRIBUTING.md](CONTRIBUTING.md#review)).
 
+## Help
+
+Start with [Getting started](docs/guide/getting-started.md) and the focused guides above. For a
+bug or a question that the documentation does not answer, use the repository's
+[issues](https://github.com/corten-run/corten/issues) and include a small reproduction when you
+can. Report security vulnerabilities privately as [SECURITY.md](SECURITY.md) describes.
+
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the layout, the
 checks and how a change is reviewed against the [values](#values).
-
-## Security
-
-Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## License
 
