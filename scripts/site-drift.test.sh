@@ -95,9 +95,9 @@ run_case() {
 
 run_case 'newer heat on main is accepted' 0 "$newer_heat" 0.5.0 'the live site is current' v0.5.0 HEAD
 run_case 'older heat is flagged' 1 "$older_heat" 0.5.0 'site heat is behind'
-run_case 'patch release version is accepted without main ancestry' 0 "$expected_heat" 0.3.2 'the live site is current' v0.3.2 HEAD
-run_case 'served release ahead is accepted' 0 "$expected_heat" 0.3.3 'the live site is current' v0.3.2 HEAD
-run_case 'served release behind with current heat is not dispatched' 1 "$expected_heat" 0.3.1 'no Site dispatch was made' v0.3.2 HEAD
+run_case 'patch release version is accepted without main ancestry' 0 "$expected_heat" 0.3.2 'the live site is current' v0.3.2
+run_case 'served release ahead is accepted' 0 "$expected_heat" 0.3.3 'the live site is current' v0.3.2
+run_case 'served release behind with current heat is not dispatched' 1 "$expected_heat" 0.3.1 'no Site dispatch was made' v0.3.2
 patch_expected_commit=$(git -C "$repo_root" log -1 --first-parent --format=%H v0.4.0 -- "${pathspecs[@]}")
 patch_expected_heat=${patch_expected_commit:0:7}
 run_case 'release behind with current heat names the missing changelog' 1 "$patch_expected_heat" 0.4.0 "main's CHANGELOG.md has no section for the latest release" v0.5.0 v0.4.0
