@@ -16160,17 +16160,19 @@ rules something out.
     `#![forbid(unsafe_code)]`, which nothing in it can override. Every workspace member, its tests,
     examples and build scripts included, takes `unsafe_code = "deny"` from the workspace lints; an
     integration test may allow it only on a counting `GlobalAlloc` impl, which has no safe form,
-    with a comment saying so. A dependency may use `unsafe` behind its API. The lint does not see
-    `unsafe` that another crate's macro expands into the code using it, so it checks neither a
-    dependency's macros in Corten nor Corten's in an app. Several of Corten's do write it:
-    `#[derive(Id)]`, `#[event]`, `script!` and a `#[component]` with its own stylesheet, script or
-    view call
+    with a comment saying so. `scripts/no-unsafe.mjs` (`npm run check`) fails when a member does
+    not take the workspace lints or a crate root or build script lacks the `forbid`. A dependency
+    may use `unsafe` behind its API. The lint does not see `unsafe` that another crate's macro
+    expands into the code using it, so it checks neither a dependency's macros in Corten nor
+    Corten's in an app. Several of Corten's do write it: `#[derive(Id)]`, `#[event]`, `script!` and
+    a `#[component]` with its own stylesheet, script or view call
     [`guards`](../crates/corten-macros/src/id.rs), a link-time check that two items with one name
-    in a program fail to build. It writes a never-read `#[unsafe(export_name = ..)]` static and a
-    global symbol in `global_asm!`, both named from the item's name with every character but an
-    ASCII letter or digit written `_`. They carry a `corten__` prefix, but nothing rules out a
-    clash with a symbol of that name from outside Corten. An app that forbids `unsafe_code` builds
-    with them, as `corten-ui` and `corten`'s own tests do.
+    in a program fail to build. It writes a never-read `#[unsafe(export_name = ..)]` static and,
+    only on the architectures `guards` lists, a global symbol in `global_asm!`, each named after
+    what it guards (see `guards`). They carry a `corten__` prefix, but nothing rules out a clash
+    with a symbol of that name from outside Corten. A `cdylib` that uses these macros exports the
+    static in its dynamic symbol table. An app that forbids `unsafe_code` builds with them, as
+    `corten-ui` and `corten`'s own tests do.
 
 ## Limits
 
