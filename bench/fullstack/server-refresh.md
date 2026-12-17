@@ -15,8 +15,8 @@ fixed 1.2 release for [EEF-CVE-2026-147458](https://osv.dev/vulnerability/EEF-CV
 client `sticky` join parameter survives `push_navigate/2`) and
 [EEF-CVE-2026-134907](https://osv.dev/vulnerability/EEF-CVE-2026-134907)
 (quadratic upload entry registration). Hex lists the same requirements for
-1.2.16 and 1.2.17 and the apps' `~> 1.2.16` requirements allow it, so only the
-`phoenix_live_view` lock entry changes. The published package matches the
+1.2.16 and 1.2.17, so only the `phoenix_live_view` lock entry changes, and both
+`mix.exs` floors rise to `~> 1.2.17` so a lock refresh cannot fall back. The published package matches the
 `v1.2.17` tag and was published by the same GitHub Actions workflow as 1.2.16,
 with no new dependency or build step. It also carries bug fixes the advisories
 do not explain (HTML formatter, tag parser, component cleanup, client DOM
