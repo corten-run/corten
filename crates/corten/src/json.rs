@@ -1250,7 +1250,7 @@ macro_rules! serde_json_values {
                 __private::serde(self, out)
             }
 
-            fn __json_size() -> Option<&'static JsonSize> {
+            fn __json_size() -> Option<&'static SizeHint> {
                 std::thread_local! {
                     static SIZE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
                 }
