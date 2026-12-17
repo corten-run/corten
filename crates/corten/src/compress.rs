@@ -916,7 +916,7 @@ pub(crate) fn finish(
         return res;
     }
     let headers = res.headers();
-    let essence = headers.get(header::CONTENT_TYPE).map_or("", response_type);
+    let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
         return stream(res, accepts.streamed(), pending.as_deref());
     }

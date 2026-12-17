@@ -243,7 +243,15 @@ impl Mode {
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
-        let (asked, accept) = Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT));
+        // A short request often names neither field. Check the names once in that
+        // case, and leave the first-line rule to the usual lookups otherwise.
+        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+            && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
+        {
+            Mode::said(None, || None)
+        } else {
+            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
+        };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
         let html = || accept.starts_with("text/html") || accept.contains("text/html");

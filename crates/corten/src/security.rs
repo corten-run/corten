@@ -1952,7 +1952,7 @@ impl Applied {
         if swap && (headers.contains_key(crate::page::PAGE_HEADER) || headers.contains_key(crate::page::PATCH_HEADER)) {
             return;
         }
-        if !headers.get(header::CONTENT_TYPE).is_some_and(|kind| html(kind.as_bytes())) {
+        if !crate::response::content_type(headers).is_some_and(|kind| html(kind.as_bytes())) {
             // The service worker's script is held to its CSP too, and takes its endpoints from
             // its own answer.
             if let Some(reporting) = &self.reporting {
