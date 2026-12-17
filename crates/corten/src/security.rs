@@ -3009,6 +3009,21 @@ impl HostCheck {
             names => asked(req, || host_lines(req.headers()), names),
         }
     }
+
+    /// Whether `req` has a `Host` line and asks for a host the app answers here, what a planned
+    /// read or write admits: [`Self::asked`] with the line it finds, not looked up again to see
+    /// that there is one. Its target may name the host instead, but HTTP/1.1 still needs the line,
+    /// and a request [`Self::asked`] answers as the app's without one (HTTP/1.0, or one Corten's
+    /// server did not read) stays the stages' to answer.
+    #[inline(always)]
+    pub(crate) fn here_with_line(&self, req: &Request) -> bool {
+        let (host, more) = host_lines(req.headers());
+        host.is_some()
+            && match self.0.as_deref() {
+                None => asked(req, || (host, more), None),
+                names => asked(req, || (host, more), names),
+            } == Asked::Here
+    }
 }
 
 /// The `form-action` sources of the app's policy and of each area's that adds to it (innermost

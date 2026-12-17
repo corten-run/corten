@@ -526,16 +526,18 @@ impl Inbox {
 
 std::thread_local! {
     /// While its connection calls its service with a request: what the planned read and write
-    /// make of the request's field names, and whether an `Accept-Encoding` line offers a coding
-    /// ([`names`]). Only [`Forget::note`] sets it.
+    /// make of the request's field names, whether an `Accept-Encoding` line offers a coding and
+    /// whether an `Origin` or `Sec-Fetch-Site` line is there for the same-origin check ([`names`]).
+    /// Only [`Forget::note`] sets it.
     static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// What the planned read and write make of the field names of the request this thread's
 /// connection is calling its service with, as [`head::build`] classed them while it read the head
 /// (`crate::app::PlannedRead::names`, with `PlannedRead::READ` set, the write's own
-/// `PlannedRead::WRITE_DECLINES` beside the read's classes, and `PlannedRead::CODED` for an
-/// `Accept-Encoding` line other than `identity`), so neither plan reads them again: 0 for a
+/// `PlannedRead::WRITE_DECLINES` beside the read's classes, `PlannedRead::CODED` for an
+/// `Accept-Encoding` line other than `identity` and `PlannedRead::SITED` for an `Origin` or
+/// `Sec-Fetch-Site` line), so neither plan reads them again: 0 for a
 /// request this connection did not read, or once the call has ended.
 #[inline(always)]
 pub(crate) fn names() -> u8 {

@@ -4531,6 +4531,11 @@ impl PlannedRead {
     /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
     /// neither plan reads the offer again to decline it.
     pub(crate) const CODED: u8 = 64;
+    /// Set by Corten's connection beside the names' classes for an `Origin` or `Sec-Fetch-Site`
+    /// line, as it reads the name: what the write's same-origin check reads. A mark, as
+    /// [`Self::CODED`] is, that neither plan's list classes a name by, so [`Self::names`] never
+    /// gives it. A write without it has nothing for the check to read, which then admits it.
+    pub(crate) const SITED: u8 = 128;
 
     /// `names`: what the connection found of the request's field names as it read its head, or
     /// 0 for a request it did not read, whose names the plan reads itself.
@@ -4543,13 +4548,12 @@ impl PlannedRead {
         } else {
             // The note is of this request's names: nothing between the head's read and here
             // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
-            debug_assert_eq!(names & !Self::CODED, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
+            debug_assert_eq!(names & !(Self::CODED | Self::SITED), headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
             // The ordinary host check also rejects repeated Host lines.
-            && headers.contains_key(header::HOST)
-            && self.host.asked(req) == crate::security::Asked::Here
+            && self.host.here_with_line(req)
     }
 
     const VALUED: u8 = Self::ACCEPT | Self::CONNECTION | Self::ENCODING;
@@ -4754,18 +4758,23 @@ impl PlannedWrite {
         // its fields (docs/design.md#choice-fixed-stages, Revisit when).
         debug_assert!(
             names == 0
-                || names & !PlannedRead::CODED
+                || names & !(PlannedRead::CODED | PlannedRead::SITED)
                     == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
         );
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
             && (names != 0 || Self::accepts_fields(headers))
             // The ordinary host check also rejects repeated Host lines.
-            && headers.contains_key(header::HOST)
-            && self.read.host.asked(req) == crate::security::Asked::Here;
+            && self.read.host.here_with_line(req);
         // The stages' same-origin check (`Applied::refuse`), with the same origins, after the
-        // host check and before any of the app's code runs.
-        planned.then(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
+        // host check and before any of the app's code runs. A write whose head Corten's
+        // connection read without an `Origin` or `Sec-Fetch-Site` line gives it nothing to read:
+        // it admits the write, so neither is looked up.
+        planned.then(|| {
+            let unsited = names != 0 && names & PlannedRead::SITED == 0;
+            debug_assert!(!unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers));
+            unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+        })
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
@@ -5050,10 +5059,14 @@ where
             return Err((route, crate::router::UNREAD));
         }
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
-        // an API `Layer::secure` still reads it for the page's tag).
-        let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
+        // an API `Layer::secure` still reads it for the page's tag). Nor is one read that Corten's
+        // connection found no coding in as it read the head (`PlannedRead::CODED`, set for every
+        // `Accept-Encoding` line but `identity`): its answer is identity whatever the stages
+        // negotiate, and a declined plan leaves the offer to them unread.
+        let names = crate::h1::names();
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
         let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
-        match route.planned(req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
+        match route.planned(req, names, <Offer<PLANNED> as Offered>::coded(offered)) {
             Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
             Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
         }
