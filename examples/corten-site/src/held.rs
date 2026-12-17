@@ -8,6 +8,7 @@ const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
+const LIVE_RESULTS: &str = include_str!("../../../bench/results/live-delivery/report.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
 const DEPLOY_GUIDE: &str = include_str!("../../../docs/guide/deploy.md");
 const LIVE_GUIDE: &str = include_str!("../../../docs/guide/live-data.md");
@@ -516,8 +517,8 @@ const HELD: &[(&str, &str, &str, &str)] = &[
     (
         CERT,
         "The live groups ran once at each fan-out level, so their small gaps are not conclusive. Every column of every report is one link away, the ones where Corten trails included.",
-        RESULTS,
-        "one run at each fan-out level",
+        LIVE_RESULTS,
+        "One repeat per fan-out level",
     ),
     (
         CERT,
