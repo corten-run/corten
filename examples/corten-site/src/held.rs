@@ -43,7 +43,12 @@ const PROSE_SOURCES: [(&str, &str); 7] = [
     ("world.rs", WORLD),
 ];
 
-const BUILT_ON_SOURCES: [(&str, &str); 3] = [("apart.rs", APART), ("seam.rs", SEAM), ("steel.rs", STEEL)];
+const BUILT_ON_SOURCES: [(&str, &str); 4] = [
+    ("apart.rs", APART),
+    ("seam.rs", SEAM),
+    ("steel.rs", STEEL),
+    ("surface.rs", SURFACE),
+];
 
 /// There are no factual exceptions today. Keep this explicit so a non-factual sentence added
 /// later has to name its reason instead of silently widening the marker rule.
