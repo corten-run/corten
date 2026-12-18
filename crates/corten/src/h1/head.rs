@@ -505,27 +505,47 @@ impl Fields {
     }
 
     /// Puts the lines in `headers`, as [`build`] puts a head's lines in its request's map, and
-    /// lets the head's bytes go. A value `HeaderValue` refuses, which the parser has already
-    /// refused, is not put in. Out of line: the router's and `build`'s for a head a plan declines.
+    /// lets the head's bytes go. Out of line: the router's and `build`'s for a head a plan
+    /// declines.
+    ///
+    /// The lines were not checked as `HeaderValue`s as they were read: `httparse` admits a value
+    /// exactly where `HeaderValue` does, byte for byte, which
+    /// `a_field_value_is_admitted_by_the_parser_as_by_the_header_value` checks for every byte. A
+    /// value `HeaderValue` refused all the same is `Refusal::Bad`, the answer [`build`] gives it
+    /// in the map, and the lines after it are not put in; [`Fields::filled`] is the router's, which
+    /// can no longer refuse.
     #[inline(never)]
-    pub(crate) fn fill(&mut self, headers: &mut HeaderMap) {
+    pub(crate) fn fill(&mut self, headers: &mut HeaderMap) -> Result<(), Refusal> {
         let last = self.lines.last().map_or(0, |&(_, _, end)| end);
         let filled = fill(headers, &mut self.head, self.room, last, self.lines.drain(..));
-        debug_assert!(filled.is_ok(), "the parser let through only what a header value holds");
         self.clear();
+        filled
+    }
+
+    /// [`Fields::fill`] where the request is past refusing: a value `HeaderValue` refuses there
+    /// is a parser that let through what it did not before, and the request goes no further
+    /// rather than on without the line, as a host check or a same-origin check would read it.
+    #[inline(never)]
+    pub(crate) fn filled(&mut self, headers: &mut HeaderMap) {
+        if self.fill(headers).is_err() {
+            unadmitted();
+        }
     }
 
     /// The first line named `name`'s value, as the map would give it (`HeaderMap::get`): what the
     /// write plan's same-origin check reads of the head (`crate::security::write_allowed_lines`).
+    /// A value `HeaderValue` refuses goes no further, as in [`Fields::filled`].
     pub(crate) fn first(&self, name: &HeaderName) -> Option<HeaderValue> {
         let &(_, start, end) = self.lines.iter().find(|(each, ..)| each == name)?;
-        let value = HeaderValue::from_maybe_shared(self.head.slice(start..end));
-        debug_assert!(value.is_ok(), "the parser let through only what a header value holds");
-        value.ok()
+        match HeaderValue::from_maybe_shared(self.head.slice(start..end)) {
+            Ok(value) => Some(value),
+            Err(_) => unadmitted(),
+        }
     }
 
     /// Puts the `Content-Type` lines alone in `headers`, the one field a planned write's reader
-    /// reads (`Json<T>`), and nothing else.
+    /// reads (`Json<T>`), and nothing else. A value `HeaderValue` refuses goes no further, as in
+    /// [`Fields::filled`].
     pub(crate) fn fill_type(&self, headers: &mut HeaderMap) {
         if !self.typed {
             return;
@@ -536,11 +556,20 @@ impl Fields {
                     Ok(value) => {
                         headers.append(header::CONTENT_TYPE, value);
                     }
-                    Err(_) => debug_assert!(false, "the parser let through only what a header value holds"),
+                    Err(_) => unadmitted(),
                 }
             }
         }
     }
+}
+
+/// A held line's value that `HeaderValue` refuses, where the request can no longer be refused
+/// ([`Fields::filled`]): the parser and `HeaderValue` admit the same bytes, so this is a change
+/// in one of them, which ends the request loudly rather than giving it on without the line.
+#[cold]
+#[inline(never)]
+fn unadmitted() -> ! {
+    panic!("httparse admitted a field value HeaderValue refuses; the two must admit the same bytes")
 }
 
 /// Puts `lines`, a head's lines whose values are in `head`, in `headers` in their order, after
@@ -744,7 +773,7 @@ fn build<const DEFER: bool>(
             if !deferring {
                 fields.head = std::mem::take(&mut bytes);
                 fields.room = indices.len();
-                fields.fill(&mut headers);
+                fields.fill(&mut headers)?;
             }
             deferring
         }
@@ -1714,7 +1743,8 @@ mod tests {
     /// The bytes `httparse` lets through in a field value are the bytes `HeaderValue` admits:
     /// each byte alone, and in a value long enough for the parser's vector search. So the value
     /// made of a line `build` left outside its map ([`Fields::fill`]) is the one it would have
-    /// made, and a head is refused for the same bytes either way.
+    /// made, and a head is refused for the same bytes either way: no held value reaches
+    /// `unadmitted`.
     #[test]
     fn a_field_value_is_admitted_by_the_parser_as_by_the_header_value() {
         for byte in 0..=u8::MAX {
@@ -1802,7 +1832,7 @@ mod tests {
             if waited.held {
                 assert!(waited.parts.headers.is_empty(), "{label}");
                 assert_eq!(fields.names().count(), made.parts.headers.len(), "{label}");
-                fields.fill(&mut waited.parts.headers);
+                fields.filled(&mut waited.parts.headers);
                 assert!(fields.names().next().is_none(), "{label}");
             } else {
                 assert!(fields.names().next().is_none(), "{label}: the lines went in the map");

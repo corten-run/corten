@@ -438,6 +438,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("malformed Host", get, "Host: localhost:wrong\r\n", "", 0),
         ("disallowed Host", get, "Host: elsewhere.test\r\n", "", 0),
         ("absolute target", "GET http://localhost/api/slow HTTP/1.1", host, "", 1),
+        ("absolute target elsewhere", "GET http://elsewhere.test/api/slow HTTP/1.1", host, "", 0),
         ("authority target", "CONNECT localhost:443 HTTP/1.1", host, "", 0),
         ("different method", "POST /api/slow HTTP/1.1", host, "", 0),
         ("length", get, "Host: localhost\r\nContent-Length: 0\r\n", "", 0),
@@ -493,22 +494,46 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ),
         ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
+    // Heads the native connection holds outside their map behind a read the plan answered
+    // (`crate::h1::head::Fields`), and whether they go in the map: those the plan's host check
+    // refuses, which the stages answer, and the heads it answers, `HEAD` among them.
+    let held = |label: &str| match label {
+        "admitted GET" | "admitted HEAD" | "absolute target" | "HEAD with read fields" => Some(false),
+        "duplicate Host"
+        | "malformed Host"
+        | "disallowed Host"
+        | "absolute target elsewhere"
+        | "disallowed Host with admitted fields" => Some(true),
+        _ => None,
+    };
+    let first = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
     for (label, line, fields, body, planned) in
         cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
     {
         let request = format!("{line}\r\n{fields}\r\n{body}");
-        let mut replies = Vec::new();
-        for (server, count) in [(&native, planned), (&eager, 0)] {
-            let before = PLANNED_WRITES.get();
-            let mut client = TcpStream::connect(server.addr).await.unwrap();
-            client.write_all(request.as_bytes()).await.unwrap();
-            client.shutdown().await.unwrap();
-            let (reply, closed) = read(&mut client, SOON).await;
-            assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
-            assert_eq!(PLANNED_WRITES.get() - before, count, "{label}");
-            replies.push(undated(reply.as_bytes()));
+        // Each alone, and behind a read the plan answers on the same connection.
+        for behind in [false, true] {
+            let sent = if behind { format!("{first}{request}") } else { request.clone() };
+            let mut replies = Vec::new();
+            for (server, count) in [(&native, planned + usize::from(behind)), (&eager, 0)] {
+                let before = PLANNED_WRITES.get();
+                let (deferred, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(sent.as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
+                assert_eq!(PLANNED_WRITES.get() - before, count, "{label}, behind: {behind}");
+                let counted = (crate::h1::DEFERRED_HEADS.get() - deferred, crate::h1::FILLED_HEADS.get() - filled);
+                if let (Some(fills), true) = (held(label), behind && count != 0) {
+                    assert_eq!(counted, (1, usize::from(fills)), "{label}, behind: {behind}");
+                } else if !behind || count == 0 {
+                    assert_eq!(counted, (0, 0), "{label}, behind: {behind}");
+                }
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}, behind: {behind}");
         }
-        assert_eq!(replies[0], replies[1], "{label}");
     }
     native.stop().await;
     eager.stop().await;
@@ -987,6 +1012,28 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ),
         ("disallowed Host", fixed(post, json, "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
         ("absolute target elsewhere", fixed("POST http://elsewhere.test/api/write/7", json, "20"), 421, false, false),
+        (
+            "two hosts",
+            fixed(post, json, "20").replace("Host: localhost\r\n", "Host: localhost\r\nHost: localhost\r\n"),
+            400,
+            false,
+            false,
+        ),
+        // The check reads the first `Origin` line, from the map or from the held lines.
+        (
+            "two origins, its own first",
+            fixed(post, &format!("{json}Origin: http://localhost\r\nOrigin: https://elsewhere.test\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        (
+            "two origins, another's first",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nOrigin: http://localhost\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
         (
             "cross-site with authorization",
             fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nAuthorization: Bearer test\r\n"), "20"),

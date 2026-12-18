@@ -594,9 +594,15 @@ std::thread_local! {
     /// its lines in its map reads one byte.
     static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A plan answered the request this thread's connection called its service with last
-    /// ([`planned`]): set by the router, read and cleared by the connection after its call. One
-    /// a connection of hyper's left set has the next head here held where it need not be, which
-    /// costs nothing but the look.
+    /// ([`planned`]): set by the router, read and cleared by the connection after its call, where
+    /// its service plans (`Conn::defers`). A connection that does not read it can leave it set: a
+    /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), one of a service
+    /// that defers nothing (a layered router's), hyper's, or an HTTP/2 one. The next connection
+    /// here that reads it then holds its next head's lines outside its map where it need not, at
+    /// most one head for each such answer. That head costs the fill ([`fill`]) where no plan
+    /// answers it, and saves the map where one does; whatever reads the request reads the same map
+    /// either way. Not cleared before each call, which would cost every planned connection a store
+    /// for what is a cost-only miss.
     static PLANNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -640,7 +646,7 @@ fn fill_held(headers: &mut HeaderMap) {
     #[cfg(test)]
     FILLED_HEADS.set(FILLED_HEADS.get() + 1);
     OUTSIDE.set(false);
-    FIELDS.with_borrow_mut(|fields| fields.fill(headers));
+    FIELDS.with_borrow_mut(|fields| fields.filled(headers));
 }
 
 #[cfg(test)]
@@ -3222,8 +3228,9 @@ mod tests {
 
     /// The note of a head's names lasts while the service is called with its request, and goes
     /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
-    /// admit the names of a request the thread serves next, nor the field lines of its head
-    /// ([`FIELDS`]) for that request to be given.
+    /// admit the names of a request the thread serves next, nor the field lines of a held head
+    /// ([`FIELDS`]) for that request to be given. The head here is held, as one behind a request
+    /// a plan answered is.
     #[tokio::test]
     async fn a_service_that_panics_leaves_no_note_of_the_names() {
         struct Panics;
@@ -3236,19 +3243,27 @@ mod tests {
                 Poll::Ready(Ok(()))
             }
 
-            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
-                // This assertion's panic unwinds as the service's does; their payloads tell them apart.
+            fn call(&mut self, req: http::Request<Body>) -> Self::Future {
+                // These assertions' panics unwind as the service's does; their payloads tell them apart.
                 assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
+                assert!(req.headers().is_empty() && deferred(), "the head's lines are held outside its map");
+                assert_eq!(FIELDS.with_borrow(head::Fields::len), 2, "the head's lines are held outside its map");
                 panic!("the service panics");
             }
         }
         let (io, _client) = tokio::io::duplex(64);
         let mut conn = Conn::new(io, 64 * 1024, None, true);
-        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        // Behind a request a plan answered, on a connection whose service plans reads: the head's
+        // lines are held in `FIELDS` for the call.
+        conn.defers = head::READS_PLANNED;
+        conn.planned = true;
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
-        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted for the call");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted and held for the call");
         assert_eq!(NAMES.get(), 0);
+        assert!(!deferred(), "no lines are left for the next request to be given");
+        assert_eq!(FIELDS.with_borrow(head::Fields::len), 0, "the held lines went with the call");
     }
 
     #[test]
