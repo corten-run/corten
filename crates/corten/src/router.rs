@@ -1453,9 +1453,7 @@ impl Dispatch {
     /// so to a router with no plan.
     #[inline(always)]
     fn fill(&self, req: &mut Request) {
-        if self.plans != 0 {
-            crate::h1::fill(req.headers_mut());
-        }
+        crate::h1::fill(req.headers_mut());
     }
 
     /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan

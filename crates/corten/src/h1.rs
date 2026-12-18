@@ -729,10 +729,11 @@ struct Conn<I> {
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
     /// its map ([`FIELDS`], `Readiness::defers`).
     defers: u8,
-    /// A plan answered the last request ([`planned`]): a connection holds a head's lines outside
-    /// its map only behind one a plan answered, so a client whose requests no plan answers, or
-    /// whose heads a plan declines, has its lines put in the map as they are read.
-    planned: bool,
+    /// `defers` where a plan answered the last request ([`planned`]), and 0 where none did: a
+    /// connection holds a head's lines outside its map only behind one a plan answered, so a
+    /// client whose requests no plan answers, or whose heads a plan declines, has its lines put in
+    /// the map as they are read.
+    next: u8,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -942,7 +943,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             http11: true,
             tunnels: false,
             defers: 0,
-            planned: false,
+            next: 0,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -1079,7 +1080,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // A service that answers some requests with a plan is given a head a plan may answer
         // with its field lines outside its map, which it fills where anything else reads it
         // ([`FIELDS`]).
-        let declines = if self.planned { head::declines(&scanned, self.indices.len(), self.defers) } else { 0 };
+        let declines = if self.next != 0 { head::declines(&scanned, self.indices.len(), self.next) } else { 0 };
         let built = if declines != 0 {
             FIELDS.with_borrow_mut(|fields| {
                 head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
@@ -1112,7 +1113,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
         if self.defers != 0 {
-            self.planned = PLANNED.replace(false);
+            self.next = if PLANNED.replace(false) { self.defers } else { 0 };
         }
         Ok(Some((asked, answering)))
     }
