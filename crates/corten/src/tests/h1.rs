@@ -775,7 +775,7 @@ async fn planned_json_writes_connection_close_when_draining() {
 /// (`crate::h1::head::Fields`). A planned read answers it without putting them there; a route off
 /// the plan, and a read the plan declines on a value, are given every line in the map, in the
 /// order a head whose lines went in as they were read gives them. A head with a line both plans
-/// decline on goes in the map as it is read.
+/// decline on goes in the map as it is read, as does a `POST` in an app that plans none.
 #[cfg(feature = "json")]
 #[tokio::test(flavor = "current_thread")]
 async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
@@ -798,8 +798,8 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     let counts = || (DEFERRED_HEADS.get(), FILLED_HEADS.get());
     let body = |reply: &str| reply.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).unwrap_or_default();
     let lines = ["User-Agent: x", "Host: localhost", "Accept-Language: en", "X-Forwarded-For: 192.0.2.7", "Accept-Language: fr"];
-    let head = |target: &str, more: &[&str]| {
-        let mut head = format!("GET {target} HTTP/1.1\r\n");
+    let head = |line: &str, more: &[&str]| {
+        let mut head = format!("{line} HTTP/1.1\r\n");
         for line in lines.iter().chain(more).chain(&["Connection: close"]) {
             head.push_str(line);
             head.push_str("\r\n");
@@ -813,10 +813,11 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     }
     let made: String = made.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect();
     for (label, request, deferred, filled, status, answer) in [
-        ("a planned read", head("/api/read/7", &[]), 1, 0, 200, "7".to_owned()),
-        ("a route off the plan", head("/api/lines", &[]), 1, 1, 200, made.clone()),
-        ("a read the plan declines on a value", head("/api/read/7", &["Accept: text/html"]), 1, 1, 200, "7".to_owned()),
-        ("a line both plans decline on", head("/api/read/7", &["X-Api-Key: k"]), 0, 0, 200, "7".to_owned()),
+        ("a planned read", head("GET /api/read/7", &[]), 1, 0, 200, "7".to_owned()),
+        ("a route off the plan", head("GET /api/lines", &[]), 1, 1, 200, made.clone()),
+        ("a read the plan declines on a value", head("GET /api/read/7", &["Accept: text/html"]), 1, 1, 200, "7".to_owned()),
+        ("a line both plans decline on", head("GET /api/read/7", &["X-Api-Key: k"]), 0, 0, 200, "7".to_owned()),
+        ("a write where no write is planned", head("POST /api/read/7", &["Content-Length: 0"]), 0, 0, 405, String::new()),
     ] {
         let before = counts();
         let reply = served.closed(request).await;

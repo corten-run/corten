@@ -3178,7 +3178,8 @@ mod tests {
 
     /// The note of a head's names lasts while the service is called with its request, and goes
     /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
-    /// admit the names of a request the thread serves next.
+    /// admit the names of a request the thread serves next, nor the field lines of its head
+    /// ([`FIELDS`]) for that request to be given.
     #[tokio::test]
     async fn a_service_that_panics_leaves_no_note_of_the_names() {
         struct Panics;
