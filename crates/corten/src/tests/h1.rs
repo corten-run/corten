@@ -3028,6 +3028,49 @@ async fn http_1_final_informational_answer_logs_its_wire_status() {
     }
 }
 
+/// A planned read that panics or passes its deadline is logged with its method and path, as the
+/// same read through hyper's connection is: the plan moves the request's URI into the log's
+/// target rather than copying it.
+#[cfg(all(feature = "json", feature = "log"))]
+#[tokio::test]
+async fn a_planned_read_s_panic_and_deadline_are_logged_with_its_path() {
+    use crate::h1::head::PLANNED_WRITES;
+    #[derive(crate::Route)]
+    #[route("/api/logged/{id}")]
+    struct Logged {
+        id: u32,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.deadline(Duration::from_millis(50)).route::<Logged>(crate::route::get(
+                |crate::Params(at): crate::Params<Logged>| async move {
+                    match at.id {
+                        0 => std::future::pending().await,
+                        1 => panic!("a logged read failed"),
+                        id => crate::Json(id),
+                    }
+                },
+            ))
+        })
+    };
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for own in BOTH {
+        let served = Served::start(app(), own).await;
+        let before = PLANNED_WRITES.get();
+        let ok = served.closed(format!("GET /api/logged/7?x=1 HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+        assert_eq!(statuses(&ok), [200], "own: {own}: {ok}");
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(own), "own: {own}: the read is planned on Corten's connection");
+        for (id, status, says) in [(1, 500, "panicked: a logged read failed"), (0, 503, "passed its 50ms deadline")] {
+            let got = served.closed(format!("GET /api/logged/{id}?x=1 HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+            assert_eq!(statuses(&got), [status], "own: {own}, {id}: {got}");
+            let logs = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+            assert!(logs.contains(&format!("corten: GET /api/logged/{id} {says}")), "own: {own}, {id}: {logs}");
+        }
+        served.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn http_1_0_does_not_send_a_switch_or_an_interim_answer() {
     let (own, hyper) = (Served::start(App::new(routes()), true).await, Served::start(App::new(routes()), false).await);
