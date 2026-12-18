@@ -1,0 +1,1253 @@
+{
+ "name": "json-value-size-2",
+ "part": "gated",
+ "workload": "valueone",
+ "dry": null,
+ "K": 53,
+ "declaredK": "ordinary-shuffled",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026121721,
+ "rank": 33,
+ "lowerRank": 21,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    14,
+    13,
+    13,
+    13
+   ],
+   "pageQuarters": [
+    14,
+    12,
+    14,
+    13
+   ],
+   "pages": [
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    5
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    16,
+    13,
+    12,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    14
+   ],
+   "pages": [
+    5,
+    5,
+    5,
+    6,
+    5,
+    6,
+    5,
+    5,
+    5,
+    6
+   ],
+   "min": 832,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592
+  ],
+  "distinctDiffs": 53,
+  "diffQuarters": [
+   14,
+   13,
+   13,
+   13
+  ]
+ },
+ "fixedK": "ordinary-shuffled",
+ "margin": 0.02,
+ "linkOrder": "shuffled",
+ "linkSeeds": [
+  [
+   320,
+   3539976150
+  ],
+  [
+   15120,
+   1917435955
+  ],
+  [
+   25824,
+   3266085233
+  ],
+  [
+   40624,
+   10875229
+  ],
+  [
+   10304,
+   380949864
+  ],
+  [
+   21008,
+   2319053648
+  ],
+  [
+   35808,
+   3071039832
+  ],
+  [
+   5552,
+   110010065
+  ],
+  [
+   20288,
+   516202200
+  ],
+  [
+   30992,
+   3592972768
+  ],
+  [
+   736,
+   3854748850
+  ],
+  [
+   15536,
+   502095682
+  ],
+  [
+   26176,
+   2722569188
+  ],
+  [
+   36880,
+   2032959533
+  ],
+  [
+   10720,
+   2635382085
+  ],
+  [
+   21424,
+   1635984609
+  ],
+  [
+   36160,
+   2571697046
+  ],
+  [
+   5904,
+   1042900921
+  ],
+  [
+   16608,
+   4154458438
+  ],
+  [
+   31408,
+   242797059
+  ],
+  [
+   1088,
+   3624034930
+  ],
+  [
+   15888,
+   1099188422
+  ],
+  [
+   26592,
+   3780194214
+  ],
+  [
+   37296,
+   3528100929
+  ],
+  [
+   11072,
+   3321484425
+  ],
+  [
+   21776,
+   725058219
+  ],
+  [
+   36576,
+   2044509364
+  ],
+  [
+   6320,
+   2022611281
+  ],
+  [
+   16960,
+   3111215535
+  ],
+  [
+   31760,
+   3115717914
+  ],
+  [
+   1504,
+   3758021415
+  ],
+  [
+   16304,
+   545708839
+  ],
+  [
+   26944,
+   2553583472
+  ],
+  [
+   37648,
+   421128590
+  ],
+  [
+   11488,
+   2802790006
+  ],
+  [
+   22192,
+   820022482
+  ],
+  [
+   32832,
+   3116434912
+  ],
+  [
+   6672,
+   4154844297
+  ],
+  [
+   17376,
+   1005859997
+  ],
+  [
+   32176,
+   3143389791
+  ],
+  [
+   1856,
+   3099851686
+  ],
+  [
+   12560,
+   3023233691
+  ],
+  [
+   27360,
+   157105838
+  ],
+  [
+   38064,
+   644339529
+  ],
+  [
+   11840,
+   3343413572
+  ],
+  [
+   22544,
+   369538213
+  ],
+  [
+   33248,
+   2192298400
+  ],
+  [
+   7088,
+   3517823059
+  ],
+  [
+   17728,
+   2812026339
+  ],
+  [
+   32528,
+   2209097761
+  ],
+  [
+   2272,
+   2079474414
+  ],
+  [
+   12976,
+   190218218
+  ],
+  [
+   27712,
+   605949751
+  ],
+  [
+   22848,
+   94820047
+  ],
+  [
+   12160,
+   2009971699
+  ],
+  [
+   38336,
+   215031082
+  ],
+  [
+   27648,
+   714023855
+  ],
+  [
+   12880,
+   1506268469
+  ],
+  [
+   2192,
+   3648775080
+  ],
+  [
+   32464,
+   3855876503
+  ],
+  [
+   17680,
+   3915334656
+  ],
+  [
+   7008,
+   187556747
+  ],
+  [
+   33184,
+   647069185
+  ],
+  [
+   22496,
+   453013655
+  ],
+  [
+   11808,
+   1057770141
+  ],
+  [
+   38000,
+   93092755
+  ],
+  [
+   27312,
+   3504620017
+  ],
+  [
+   12528,
+   1767656220
+  ],
+  [
+   1840,
+   1734571821
+  ],
+  [
+   32064,
+   2615009568
+  ],
+  [
+   17280,
+   2452792350
+  ],
+  [
+   6592,
+   2978220216
+  ],
+  [
+   32768,
+   159180621
+  ],
+  [
+   22096,
+   2542861572
+  ],
+  [
+   11408,
+   3074844991
+  ],
+  [
+   37584,
+   403580355
+  ],
+  [
+   26896,
+   1415839582
+  ],
+  [
+   16224,
+   3906430507
+  ],
+  [
+   1440,
+   3957729922
+  ],
+  [
+   31712,
+   1851277995
+  ],
+  [
+   16928,
+   2530007701
+  ],
+  [
+   6256,
+   3247888337
+  ],
+  [
+   36528,
+   2711165421
+  ],
+  [
+   20528,
+   1765487794
+  ],
+  [
+   12080,
+   3882677014
+  ],
+  [
+   39424,
+   521001269
+  ],
+  [
+   27008,
+   96464358
+  ],
+  [
+   14400,
+   1493278947
+  ],
+  [
+   832,
+   3265718965
+  ],
+  [
+   29200,
+   1870663325
+  ],
+  [
+   16656,
+   163997317
+  ],
+  [
+   7248,
+   3431454912
+  ],
+  [
+   35664,
+   2109235780
+  ],
+  [
+   23072,
+   2059080674
+  ],
+  [
+   9504,
+   961968119
+  ],
+  [
+   37920,
+   1404529466
+  ],
+  [
+   25440,
+   3010903011
+  ],
+  [
+   12848,
+   129646432
+  ],
+  [
+   3376,
+   4085456958
+  ],
+  [
+   31856,
+   3630435764
+  ],
+  [
+   19312,
+   3209766468
+  ],
+  [
+   5696,
+   2823594715
+  ],
+  [
+   34240,
+   567268205
+  ],
+  [
+   21632,
+   3796563639
+  ],
+  [
+   16256,
+   3743458429
+  ],
+  [
+   40592,
+   4109634438
+  ]
+ ],
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-valueone",
+  "change-valueone"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-valueone",
+   "i": 12
+  },
+  {
+   "seq": 2,
+   "comparison": "change-valueone",
+   "i": 12
+  },
+  {
+   "seq": 3,
+   "comparison": "change-valueone",
+   "i": 35
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-valueone",
+   "i": 35
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-valueone",
+   "i": 14
+  },
+  {
+   "seq": 6,
+   "comparison": "change-valueone",
+   "i": 14
+  },
+  {
+   "seq": 7,
+   "comparison": "change-valueone",
+   "i": 6
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-valueone",
+   "i": 6
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-valueone",
+   "i": 37
+  },
+  {
+   "seq": 10,
+   "comparison": "change-valueone",
+   "i": 37
+  },
+  {
+   "seq": 11,
+   "comparison": "change-valueone",
+   "i": 9
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-valueone",
+   "i": 9
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-valueone",
+   "i": 27
+  },
+  {
+   "seq": 14,
+   "comparison": "change-valueone",
+   "i": 27
+  },
+  {
+   "seq": 15,
+   "comparison": "change-valueone",
+   "i": 48
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-valueone",
+   "i": 48
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-valueone",
+   "i": 32
+  },
+  {
+   "seq": 18,
+   "comparison": "change-valueone",
+   "i": 32
+  },
+  {
+   "seq": 19,
+   "comparison": "change-valueone",
+   "i": 5
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-valueone",
+   "i": 5
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-valueone",
+   "i": 21
+  },
+  {
+   "seq": 22,
+   "comparison": "change-valueone",
+   "i": 21
+  },
+  {
+   "seq": 23,
+   "comparison": "change-valueone",
+   "i": 52
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-valueone",
+   "i": 52
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-valueone",
+   "i": 42
+  },
+  {
+   "seq": 26,
+   "comparison": "change-valueone",
+   "i": 42
+  },
+  {
+   "seq": 27,
+   "comparison": "change-valueone",
+   "i": 11
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-valueone",
+   "i": 11
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-valueone",
+   "i": 30
+  },
+  {
+   "seq": 30,
+   "comparison": "change-valueone",
+   "i": 30
+  },
+  {
+   "seq": 31,
+   "comparison": "change-valueone",
+   "i": 34
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-valueone",
+   "i": 34
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-valueone",
+   "i": 16
+  },
+  {
+   "seq": 34,
+   "comparison": "change-valueone",
+   "i": 16
+  },
+  {
+   "seq": 35,
+   "comparison": "change-valueone",
+   "i": 2
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-valueone",
+   "i": 2
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-valueone",
+   "i": 20
+  },
+  {
+   "seq": 38,
+   "comparison": "change-valueone",
+   "i": 20
+  },
+  {
+   "seq": 39,
+   "comparison": "change-valueone",
+   "i": 33
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-valueone",
+   "i": 33
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-valueone",
+   "i": 53
+  },
+  {
+   "seq": 42,
+   "comparison": "change-valueone",
+   "i": 53
+  },
+  {
+   "seq": 43,
+   "comparison": "change-valueone",
+   "i": 45
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-valueone",
+   "i": 45
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-valueone",
+   "i": 38
+  },
+  {
+   "seq": 46,
+   "comparison": "change-valueone",
+   "i": 38
+  },
+  {
+   "seq": 47,
+   "comparison": "change-valueone",
+   "i": 10
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-valueone",
+   "i": 10
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-valueone",
+   "i": 40
+  },
+  {
+   "seq": 50,
+   "comparison": "change-valueone",
+   "i": 40
+  },
+  {
+   "seq": 51,
+   "comparison": "change-valueone",
+   "i": 17
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-valueone",
+   "i": 17
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-valueone",
+   "i": 47
+  },
+  {
+   "seq": 54,
+   "comparison": "change-valueone",
+   "i": 47
+  },
+  {
+   "seq": 55,
+   "comparison": "change-valueone",
+   "i": 44
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-valueone",
+   "i": 44
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-valueone",
+   "i": 19
+  },
+  {
+   "seq": 58,
+   "comparison": "change-valueone",
+   "i": 19
+  },
+  {
+   "seq": 59,
+   "comparison": "change-valueone",
+   "i": 22
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-valueone",
+   "i": 22
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-valueone",
+   "i": 28
+  },
+  {
+   "seq": 62,
+   "comparison": "change-valueone",
+   "i": 28
+  },
+  {
+   "seq": 63,
+   "comparison": "change-valueone",
+   "i": 51
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-valueone",
+   "i": 51
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-valueone",
+   "i": 13
+  },
+  {
+   "seq": 66,
+   "comparison": "change-valueone",
+   "i": 13
+  },
+  {
+   "seq": 67,
+   "comparison": "change-valueone",
+   "i": 1
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-valueone",
+   "i": 1
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-valueone",
+   "i": 31
+  },
+  {
+   "seq": 70,
+   "comparison": "change-valueone",
+   "i": 31
+  },
+  {
+   "seq": 71,
+   "comparison": "change-valueone",
+   "i": 41
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-valueone",
+   "i": 41
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-valueone",
+   "i": 24
+  },
+  {
+   "seq": 74,
+   "comparison": "change-valueone",
+   "i": 24
+  },
+  {
+   "seq": 75,
+   "comparison": "change-valueone",
+   "i": 29
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-valueone",
+   "i": 29
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-valueone",
+   "i": 25
+  },
+  {
+   "seq": 78,
+   "comparison": "change-valueone",
+   "i": 25
+  },
+  {
+   "seq": 79,
+   "comparison": "change-valueone",
+   "i": 46
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-valueone",
+   "i": 46
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-valueone",
+   "i": 39
+  },
+  {
+   "seq": 82,
+   "comparison": "change-valueone",
+   "i": 39
+  },
+  {
+   "seq": 83,
+   "comparison": "change-valueone",
+   "i": 7
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-valueone",
+   "i": 7
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-valueone",
+   "i": 3
+  },
+  {
+   "seq": 86,
+   "comparison": "change-valueone",
+   "i": 3
+  },
+  {
+   "seq": 87,
+   "comparison": "change-valueone",
+   "i": 49
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-valueone",
+   "i": 49
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-valueone",
+   "i": 50
+  },
+  {
+   "seq": 90,
+   "comparison": "change-valueone",
+   "i": 50
+  },
+  {
+   "seq": 91,
+   "comparison": "change-valueone",
+   "i": 26
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-valueone",
+   "i": 26
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-valueone",
+   "i": 4
+  },
+  {
+   "seq": 94,
+   "comparison": "change-valueone",
+   "i": 4
+  },
+  {
+   "seq": 95,
+   "comparison": "change-valueone",
+   "i": 43
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-valueone",
+   "i": 43
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-valueone",
+   "i": 36
+  },
+  {
+   "seq": 98,
+   "comparison": "change-valueone",
+   "i": 36
+  },
+  {
+   "seq": 99,
+   "comparison": "change-valueone",
+   "i": 8
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-valueone",
+   "i": 8
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-valueone",
+   "i": 23
+  },
+  {
+   "seq": 102,
+   "comparison": "change-valueone",
+   "i": 23
+  },
+  {
+   "seq": 103,
+   "comparison": "change-valueone",
+   "i": 15
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-valueone",
+   "i": 15
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-valueone",
+   "i": 18
+  },
+  {
+   "seq": 106,
+   "comparison": "change-valueone",
+   "i": 18
+  }
+ ],
+ "base": "06c473435b0e12ed6289a3312b7d4f66af574ff4",
+ "head": "7177c1fa50b67708b56184a4ed46592501b5a1c0",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /api/value, a static serde_json::Value of 50 rows (about 4 KB) served identity through the API stages on one worker: a sized vector against one grown from 128 bytes.",
+ "plan": "5d468a368332bc009bd88e82c0388d4db542f8b93f45a9c6a09913a2aea3e6e6",
+ "inputs": "f52b4451c11eb25032ef56f598c6a86d526ac0f5d78fd4007dd972044e5303b4",
+ "sized": null,
+ "request": {
+  "path": "/api/value",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

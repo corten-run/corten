@@ -1,0 +1,20 @@
+05:30:26 START setup
+05:31:06 PRE json-size-per-thread-2 rowsmix
+05:33:57 PRE-VERIFIED rowsmix
+05:33:57 SEQ rowsmix base e94e1a0c0d9c2549795daf224ab95a58457836a33e47c210fbccc057e4b9d8ec 1286469 bytes 300 answers
+05:33:57 SEQ rowsmix head e94e1a0c0d9c2549795daf224ab95a58457836a33e47c210fbccc057e4b9d8ec 1286469 bytes 300 answers
+05:33:57 PRE json-size-value-2 valuemix
+05:36:43 PRE-VERIFIED valuemix
+05:36:43 SEQ valuemix base 7cd6417b5b069be90aa2205427fb7c87dabf82d99a97e64853e59864b8169481 1286469 bytes 300 answers
+05:36:43 SEQ valuemix head 7cd6417b5b069be90aa2205427fb7c87dabf82d99a97e64853e59864b8169481 1286469 bytes 300 answers
+05:36:44 READY
+05:38:09 GO 2e09362e11652f345cadb6b74d12fbeae3da38b9
+05:38:11 PLAN valueone
+05:38:11 BUILD valueone
+05:41:52 RUN valueone
+07:06:57 RUN-ENDED complete: every comparison complete; results/report.md valueone
+07:06:57 PLAN valuemix
+07:06:57 BUILD valuemix
+07:10:37 RUN valuemix
+08:35:38 RUN-ENDED complete: every comparison complete; results/report.md valuemix
+08:35:38 END complete
