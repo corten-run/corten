@@ -3007,13 +3007,13 @@ impl WorkerPool {
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
                 Box::new(move || {
-                    // `corten::time::sleep` queues its waits on this worker's own timer.
+                    // `corten::time::sleep` queues its waits on this worker's own timer, which
+                    // starts at the worker's first wait.
                     crate::time::on_worker_thread();
                     match build(n) {
                         Ok(runtime) => {
                             if ready.send(Ok(runtime.handle().clone())).is_ok() {
                                 runtime.block_on(async {
-                                    crate::time::start_worker();
                                     let _ = stop.wait_for(|&stop| stop).await;
                                 });
                             }

@@ -88,6 +88,83 @@ async fn off_a_worker_an_interval_ticks_as_tokios_does_however_it_follows_a_late
     every.tick().await;
     assert_eq!(start.elapsed(), Duration::from_secs(10));
 }
+
+/// When each tick was due and came, from the start, for an interval of 10 s started again now
+/// and then 4 s on: `reset_immediately` and `reset_after`.
+macro_rules! restarted {
+    ($interval:ident, $start:ident) => {{
+        let mut ticks = Vec::new();
+        let due = $interval.tick().await;
+        ticks.push(((due - $start).as_secs(), $start.elapsed().as_secs()));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        $interval.reset_immediately();
+        for _ in 0..2 {
+            let due = $interval.tick().await;
+            ticks.push(((due - $start).as_secs(), $start.elapsed().as_secs()));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        $interval.reset_after(Duration::from_secs(4));
+        for _ in 0..2 {
+            let due = $interval.tick().await;
+            ticks.push(((due - $start).as_secs(), $start.elapsed().as_secs()));
+        }
+        ticks
+    }};
+}
+
+#[tokio::test(start_paused = true)]
+async fn off_a_worker_an_interval_started_again_ticks_as_tokios_does() {
+    let period = Duration::from_secs(10);
+    let start = Instant::now();
+    let mut ours = interval_at(start, period);
+    let ours = restarted!(ours, start);
+    let start = Instant::now();
+    let mut theirs = tokio::time::interval_at(start, period);
+    let theirs = restarted!(theirs, start);
+    assert_eq!(ours, theirs);
+    // Ticks at 0, then at once at 3 and a period on at 13, then 4 s after 14 and a period on.
+    assert_eq!(ours, [(0, 0), (3, 3), (13, 13), (18, 18), (28, 28)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn off_a_worker_a_timeout_hands_out_its_future_and_takes_one_to_make_as_tokios_does() {
+    use std::future::IntoFuture;
+    // Not a future, but makes one: `timeout` takes it as Tokio's does.
+    struct Seven;
+    impl IntoFuture for Seven {
+        type Output = u32;
+        type IntoFuture = std::future::Ready<u32>;
+        fn into_future(self) -> Self::IntoFuture {
+            std::future::ready(7)
+        }
+    }
+    struct Never;
+    impl IntoFuture for Never {
+        type Output = u32;
+        type IntoFuture = std::future::Pending<u32>;
+        fn into_future(self) -> Self::IntoFuture {
+            std::future::pending()
+        }
+    }
+    let minute = Duration::from_secs(60);
+    assert_eq!(timeout(minute, Seven).await, Ok(7));
+    assert_eq!(tokio::time::timeout(minute, Seven).await.ok(), Some(7));
+    let start = Instant::now();
+    assert!(crate::time::timeout_at(start + minute, Never).await.is_err());
+    assert!(tokio::time::timeout_at(start + 2 * minute, Never).await.is_err());
+    assert_eq!(start.elapsed(), 2 * minute, "each ended at its deadline");
+
+    // The future it runs, moved sooner through `get_mut`: it ends then, within the timeout.
+    let start = Instant::now();
+    let mut ours = timeout(minute, Box::pin(tokio::time::sleep(Duration::from_secs(3600))));
+    let mut theirs = tokio::time::timeout(minute, Box::pin(tokio::time::sleep(Duration::from_secs(3600))));
+    ours.get_mut().as_mut().reset(start + Duration::from_secs(5));
+    theirs.get_mut().as_mut().reset(start + Duration::from_secs(5));
+    assert_eq!(ours.get_ref().deadline(), theirs.get_ref().deadline());
+    let (ours, theirs) = tokio::join!(ours, theirs);
+    assert_eq!((ours.is_ok(), theirs.is_ok()), (true, true));
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+}
 /// A wake counter for polling a wait by hand.
 #[cfg(target_os = "linux")]
 #[derive(Default)]
@@ -461,18 +538,17 @@ fn on_a_worker_a_timeout_ends_a_future_that_spends_the_tasks_whole_budget_at_eac
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_handler_on_a_served_per_core_worker_waits_in_the_queue_the_worker_started() {
+async fn a_handler_on_a_served_per_core_worker_waits_in_the_workers_queue() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let routes = crate::router::Table::new().route(
         "/wait",
         crate::router::get(|| async {
-            let started = crate::time::started_here();
             let start = Instant::now();
             sleep(Duration::from_millis(20)).await;
             let waited = start.elapsed() >= Duration::from_millis(20);
             let (queued, left) = crate::time::queued_here();
             let name = std::thread::current().name().unwrap_or_default().to_owned();
-            format!("{name} {started} {queued} {left} {waited}")
+            format!("{name} {} {queued} {left} {waited}", crate::time::started_here())
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -492,9 +568,70 @@ async fn a_handler_on_a_served_per_core_worker_waits_in_the_queue_the_worker_sta
     let body: Vec<&str> = answer.rsplit("\r\n\r\n").next().unwrap().split(' ').collect();
     let [name, started, queued, left, waited] = body[..] else { panic!("{answer}") };
     assert!(name.starts_with("corten-core-"), "served on a per-core worker: {answer}");
-    // The worker's runtime started its queue before the handler's first wait.
     assert_eq!((started, left, waited), ("true", "0", "true"), "{answer}");
     assert!(queued.parse::<u64>().unwrap() >= 1, "the wait was queued on the worker: {answer}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_per_core_worker_starts_its_queue_at_its_first_wait() {
+    // A pool of its own, as `serve` starts one, so no other test has waited on its worker.
+    let pool = crate::app::WorkerPool::start(1, |_| crate::app::WorkerPool::runtime()).unwrap();
+    let worker = pool.handles[0].clone();
+    let idle = worker.spawn(async {
+        tokio::task::yield_now().await;
+        (crate::time::started_here(), crate::time::queued_here())
+    });
+    // A worker that has not waited has no queue, and so no timer or backstop task.
+    assert_eq!(idle.await.unwrap(), (false, (0, 0)));
+    let waited = worker.spawn(async {
+        let before = crate::time::started_here();
+        let start = Instant::now();
+        sleep(Duration::from_millis(20)).await;
+        (before, crate::time::started_here(), crate::time::queued_here(), start.elapsed())
+    });
+    let (before, after, queued, waited) = tokio::time::timeout(LATE, waited).await.unwrap().unwrap();
+    assert_eq!((before, after, queued), (false, true, (1, 0)), "the first wait started the queue it waited in");
+    assert!(waited >= Duration::from_millis(20) && waited < LATE, "{waited:?}");
+    drop(pool);
+}
+
+/// Waits on a worker whose timer never goes off: only its park hooks can end them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_due_wait_ends_at_the_workers_next_park_without_its_timer() {
+    let ended = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            crate::time::quiet_timer_here();
+            let mut wait = tokio::spawn(sleep(Duration::from_millis(5)));
+            tokio::task::yield_now().await;
+            assert_eq!(crate::time::queued_here().1, 1, "the wait is queued");
+            // The deadline passes while the worker runs; then it has nothing to run and parks, and
+            // its park hook ends the wait.
+            std::thread::sleep(Duration::from_millis(10));
+            tokio::time::timeout(LATE, &mut wait).await.is_ok()
+        })
+    });
+    assert!(ended, "the park hook ended the due wait");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_due_wait_ends_when_the_worker_wakes_without_its_timer() {
+    let ended = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            crate::time::quiet_timer_here();
+            let wait = tokio::spawn(sleep(Duration::from_millis(5)));
+            tokio::task::yield_now().await;
+            // The worker parks before the deadline, and Tokio's timer wakes it after: its unpark
+            // hook ends the wait, whose task runs before this one is polled again after a yield,
+            // which does not run the hooks.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
+            wait.is_finished()
+        })
+    });
+    assert!(ended, "the unpark hook ended the due wait");
 }
 
 #[cfg(target_os = "linux")]

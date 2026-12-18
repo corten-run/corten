@@ -13,7 +13,8 @@
 //! the next one, and a runtime with nothing to run sleeps whole milliseconds counted from the one
 //! it went idle in, so a wait ends about a millisecond late, and on a busy runtime all the waits
 //! due in one millisecond end at once and then run one after another. A worker keeps its waits in
-//! a queue and ends the due ones each time it is about to wait for I/O and each time it wakes;
+//! a queue, started at its first wait, and ends the due ones each time it is about to wait for I/O
+//! and each time it wakes;
 //! while it is idle a kernel timer (a Linux `timerfd` its I/O driver reads with its sockets) ends
 //! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, rounded up to the next
 //! 0.05 ms step every worker shares, so waits due within one step end in one wake. A wait ends
@@ -21,9 +22,11 @@
 //! checks its I/O, and so its timer, between runs of up to 61 tasks, so there a wait can end later,
 //! by as long as those tasks take.
 //!
-//! A wait never ends before its deadline. Off a worker these are Tokio's, so a test that pauses
-//! Tokio's clock, which runs off a worker, sees them follow it; what they do on a worker whose
-//! runtime's clock is paused is not checked. A wait polled away from the worker it was made on is
+//! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
+//! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
+//! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, so a
+//! wait there can end before the paused clock reaches its deadline; no test covers that. A wait
+//! polled away from the worker it was made on is
 //! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
 //! runtime, it panics, as a Tokio wait made there would.
 use std::future::{Future, IntoFuture};
@@ -412,11 +415,6 @@ pub(crate) fn worker_hooks(builder: &mut tokio::runtime::Builder) -> &mut tokio:
     builder
 }
 
-/// Starts a per-core worker's queue of waits, in its runtime, before its first wait.
-pub(crate) fn start_worker() {
-    worker::start();
-}
-
 /// When this thread's worker timer is set to go off.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn armed_here() -> Option<std::time::Instant> {
@@ -439,6 +437,12 @@ pub(crate) fn queued_here() -> (u64, usize) {
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn started_here() -> bool {
     worker::started_here()
+}
+
+/// Keeps this thread's worker timer from going off from now on: only the park hooks end its waits.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn quiet_timer_here() {
+    worker::quiet_timer_here();
 }
 
 /// How many times this thread's worker timer has been set.
@@ -474,8 +478,6 @@ mod worker {
     }
 
     pub(super) fn mark() {}
-
-    pub(super) fn start() {}
 }
 
 #[cfg(target_os = "linux")]
@@ -503,6 +505,12 @@ mod worker {
         static QUEUED: Cell<u64> = const { Cell::new(0) };
         static SETS: Cell<u64> = const { Cell::new(0) };
         static FAIL_SET: Cell<bool> = const { Cell::new(false) };
+        static QUIET: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn quiet_timer_here() {
+        QUIET.set(true);
     }
 
     #[cfg(test)]
@@ -560,18 +568,8 @@ mod worker {
         ON_WORKER.set(true);
     }
 
-    /// Starts this worker's queue now, in its runtime, rather than at its first wait.
-    pub(super) fn start() {
-        if !ON_WORKER.get() {
-            return;
-        }
-        QUEUE.with(|queue| {
-            if let Ok(mut queue) = queue.try_borrow_mut() {
-                start_in(&mut queue);
-            }
-        });
-    }
-
+    /// This worker's queue, started at its first wait: a worker that never waits has no queue,
+    /// `timerfd` or backstop task, and its park hooks find nothing to look at.
     fn start_in(queue: &mut Option<Queue>) -> Option<&mut Queue> {
         if queue.is_none() {
             // Polled on the worker's thread but outside its runtime (another executor's
@@ -777,8 +775,12 @@ mod worker {
 
     impl Queue {
         fn start() -> io::Result<Queue> {
-            // Deprecated in Tokio 1.53.3 for a type whose descriptor can change under it; an
-            // `OwnedFd` cannot. Its replacement, `register_with_interest`, is not in 1.53.0.
+            // Deprecated since Tokio 1.53.3 (tokio-rs/tokio#8587): for a `T` whose descriptor can be
+            // closed or replaced while it is registered. Its replacements, `register` and
+            // `register_with_interest`, are `unsafe`, which Corten's code does not have, and are not
+            // in 1.53.0; no safe constructor is left (read in 1.54.2). Here the `OwnedFd` is never
+            // replaced, taken back or closed before the `AsyncFd` drops: it is behind an `Arc`, and
+            // only `get_ref` reads it, which keeps the contract `register_with_interest` asks for.
             #[allow(deprecated)]
             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
             let id = QUEUES.fetch_add(1, Relaxed);
@@ -1066,6 +1068,10 @@ mod worker {
         #[cfg(test)]
         if FAIL_SET.get() {
             return Err(io::ErrorKind::Other.into());
+        }
+        #[cfg(test)]
+        if QUIET.get() {
+            return Ok(());
         }
         let value = Itimerspec {
             it_interval: Timespec { tv_sec: 0, tv_nsec: 0 },
