@@ -515,7 +515,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         for behind in [false, true] {
             let sent = if behind { format!("{first}{request}") } else { request.clone() };
             let mut replies = Vec::new();
-            for (server, count) in [(&native, planned + usize::from(behind)), (&eager, 0)] {
+            for (server, count, own) in [(&native, planned + usize::from(behind), true), (&eager, 0, false)] {
                 let before = PLANNED_WRITES.get();
                 let (deferred, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
                 let mut client = TcpStream::connect(server.addr).await.unwrap();
@@ -525,10 +525,14 @@ async fn planned_json_wire_heads_match_the_layered_service() {
                 assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
                 assert_eq!(PLANNED_WRITES.get() - before, count, "{label}, behind: {behind}");
                 let counted = (crate::h1::DEFERRED_HEADS.get() - deferred, crate::h1::FILLED_HEADS.get() - filled);
-                if let (Some(fills), true) = (held(label), behind && count != 0) {
-                    assert_eq!(counted, (1, usize::from(fills)), "{label}, behind: {behind}");
-                } else if !behind || count == 0 {
-                    assert_eq!(counted, (0, 0), "{label}, behind: {behind}");
+                // The layered service plans nothing its connection sees, so it holds no head.
+                match (own, held(label)) {
+                    (false, _) => assert_eq!(counted, (0, 0), "{label}, behind: {behind}"),
+                    (true, Some(fills)) if behind => {
+                        assert_eq!(counted, (1, usize::from(fills)), "{label}, behind: {behind}");
+                    }
+                    (true, Some(_)) => assert_eq!(counted, (0, 0), "{label}, behind: {behind}"),
+                    (true, None) => {}
                 }
                 replies.push(undated(reply.as_bytes()));
             }
