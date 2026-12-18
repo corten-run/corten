@@ -3205,8 +3205,11 @@ Under the prefix:
    string between each pair of values instead of writing every key, quote and comma, into a `Vec`
    the body keeps. The `Vec` starts at what the type wrote before on the same thread and an eighth
    more: up at once after a larger answer, a thirty-second of the way down after a smaller one, and
-   all the way down after one under about 28% (9/32) of the larger answer it was sized for, so a
-   smaller answer above that can start at up to four times its length. Past 64 KiB it starts only
+   all the way down when the smaller answer's written length is less than `size / 4` (integer
+   division; with a larger answer of length `L`, whose hint is `L + floor(L / 8)`, that is about
+   9/32 of `L`, subject to both roundings), so a smaller answer above that can start at up to four
+   times its length. Instantiations of one generic response type share one hint on a thread. Past
+   64 KiB it starts only
    as far as both of the last two answers needed: one large answer leaves the next at no more than
    64 KiB, or than what the answer before it needed if that was more, and steady large answers
    start at their size from the third on. The cost is a small answer after two or more large ones,

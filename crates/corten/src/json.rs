@@ -403,7 +403,8 @@ pub trait ToJson {
         String::from_utf8(to_vec(self)).expect("ToJson writes UTF-8")
     }
 
-    /// The size this type's JSON is written at on this thread, for the derive (one per type).
+    /// The size this type's JSON is written at on this thread, for the derive: one per derived
+    /// type definition and thread, with a generic definition's instantiations sharing one.
     /// Not a public API.
     #[doc(hidden)]
     fn __json_size() -> Option<&'static SizeHint> {
@@ -1412,8 +1413,9 @@ pub mod __private {
     }
 
     /// The size a type's JSON is written at on one thread, which [`to_vec`](super::to_vec) sizes
-    /// the next vector from: one per type and thread, so threads that answer at once do not all
-    /// write one place for every answer.
+    /// the next vector from: one per derived type definition and thread, with instantiations of a
+    /// generic definition sharing one; threads that answer at once do not all write one place for
+    /// every answer.
     #[doc(hidden)]
     pub type SizeHint = std::thread::LocalKey<std::cell::Cell<Written>>;
 
@@ -2170,6 +2172,9 @@ mod tests {
     #[derive(ToJson)]
     struct Note(String);
 
+    #[derive(ToJson)]
+    struct Wrapper<T>(T);
+
     /// A string `len` bytes long as JSON, quotes included.
     fn note(len: usize) -> Note {
         Note("x".repeat(len - 2))
@@ -2236,6 +2241,28 @@ mod tests {
         to_vec(&note(20_000));
         to_vec(&note(5_625));
         assert_eq!(note_size(), 22_500 - (22_500 - 6_328) / 32);
+    }
+
+    /// A non-divisible size uses integer division for the straight-down boundary: 101 / 4 is 25,
+    /// so 24 bytes goes straight to its need while 25 bytes takes the thirty-second step.
+    #[test]
+    fn a_non_divisible_size_uses_the_integer_division_boundary() {
+        let size = __private::Written { size: 101, last: 0, both: 0, shared: false };
+        assert_eq!(size.after(24).size, 27);
+        assert_eq!(size.after(25).size, 99);
+    }
+
+    /// Generic instantiations intentionally share the derive's one thread-local size cell.
+    #[test]
+    fn generic_instantiations_share_one_size_hint_on_a_thread() {
+        let string = Wrapper::<String>::__json_size().unwrap() as *const _;
+        let byte = Wrapper::<u8>::__json_size().unwrap() as *const _;
+        assert_eq!(string, byte);
+
+        to_vec(&Wrapper::<String>("x".repeat(98)));
+        assert_eq!(start_size::<Wrapper<u8>>(), 112);
+        to_vec(&Wrapper::<u8>(7));
+        assert_eq!(start_size::<Wrapper<String>>(), 1);
     }
 
     /// Two large answers in a row are trusted: the small answer after them starts at their size
