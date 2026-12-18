@@ -1468,8 +1468,9 @@ millisecond late, and on a busy worker the waits due in the same millisecond all
 then run one after another. A worker ends its due waits each time it is about to wait for I/O and
 each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the
 earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
-waits due within one step end in one wake. A wait ends within about 0.15 ms of its deadline on an
-idle worker, and never early. A busy worker runs no park hooks and checks its I/O, and so its
+waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
+after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
+never ends early. A busy worker runs no park hooks and checks its I/O, and so its
 timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks
 take.
 
@@ -1488,12 +1489,14 @@ that has never waited has no queue, timer or task of its own: its hooks find not
 On two workers that never waited, serving a short answer, the hooks' cost was within the same
 +2% margin (+0.18% cycles a request, a placement reading).
 
-Two more costs come with a worker's waits. A wait made on a worker and polled, before it has ended,
+More costs come with a worker's waits. A wait made on a worker and polled, before it has ended,
 on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
-anywhere: poll such a wait on a Tokio runtime, or make it there. And a wait made again on each
-message, such as an idle deadline restarted whenever a message arrives, leaves the worker's queue
-each time; when it was the soonest wait there, the worker sets its timer again at its next park,
-one more system call (`timerfd_settime`) for that message.
+anywhere: poll such a wait on a Tokio runtime, or make it there. A wait a task on a worker waits
+on, reset from another thread (one shared behind a lock), wakes that task once when the worker
+lets go of it and again at its new deadline, where Tokio's wakes it only at the deadline. And a
+wait made again on each message, such as an idle deadline restarted whenever a message arrives,
+leaves the worker's queue each time; when it was the soonest wait there, the worker sets its timer
+again at its next park, one more system call (`timerfd_settime`) for that message.
 
 `tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
 It is still the one for what `corten::time` does not have: pausing and advancing a test's clock
