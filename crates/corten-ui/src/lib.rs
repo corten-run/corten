@@ -128,8 +128,8 @@
 //! `.field button:disabled`. Each component's docs list its parts. Each component's root is a
 //! `div` (`[data-scope=ui-number-field]`) that holds its parts; the wrapper lays it out, as the
 //! flex container itself or with `display: contents` so the parts join the wrapper's layout
-//! (`order` places an adornment between them). Popups (`[popover]`) are in the top layer, and the script makes the control
-//! that opens each one its anchor; the design system places it with CSS anchor positioning,
+//! (`order` places an adornment between them). Popups (`[popover]`) are in the top layer, and the opener
+//! is each popup's implicit anchor; the design system places it with CSS anchor positioning,
 //! which the browser keeps in place on scroll and resize without script:
 //! `inset: auto; position-area: block-end span-inline-end; position-try-fallbacks: flip-block;
 //! min-width: anchor-size(width)`. Parts are hidden with the `hidden` attribute, and Corten's

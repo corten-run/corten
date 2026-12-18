@@ -1,0 +1,1 @@
+- `MenuButton` and `ComboBox` now use the opener as the popup's implicit anchor. App authors styling against `--<id>` anchor names should switch to the implicit anchor.
