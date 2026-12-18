@@ -1,0 +1,62 @@
+{
+  "plan": 2,
+  "name": "worker-timer-nowait",
+  "base": "f357a37284313b0172a3bbf9cb13e8a58453e564",
+  "head": "4de78e63f0e2fea953f506e08fc568abd3509368",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged, the kit's short text answer with no wait, on two per-core workers of one App::per_core(): the multiworker probe unchanged. Neither side waits with corten::time. Head's workers run its park and unpark hooks at every park and wake, each a look at a thread-local queue slot that stays empty, since the queue, its timerfd and its backstop task start only at a worker's first corten::time wait (kind 1, the no-wait control for the change's park hooks). Ordinary class: no deliberate wait, pipelining or compression.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121802,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
