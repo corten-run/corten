@@ -603,13 +603,25 @@ fn a_due_wait_ends_at_the_workers_next_park_without_its_timer() {
     let ended = on_a_worker(|| {
         worker_runtime().block_on(async {
             crate::time::quiet_timer_here();
-            let mut wait = tokio::spawn(sleep(Duration::from_millis(5)));
+            let wait = tokio::spawn(sleep(Duration::from_millis(5)));
             tokio::task::yield_now().await;
             assert_eq!(crate::time::queued_here().1, 1, "the wait is queued");
+            // No Tokio timer is set, so the worker's park ends only by its hooks or by this wake
+            // from another thread, seconds on. Should the wake end it, this task is polled before
+            // the wait's, and the wake wins.
+            let (wake, woken) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(LATE);
+                let _ = wake.send(());
+            });
             // The deadline passes while the worker runs; then it has nothing to run and parks, and
             // its park hook ends the wait.
             std::thread::sleep(Duration::from_millis(10));
-            tokio::time::timeout(LATE, &mut wait).await.is_ok()
+            tokio::select! {
+                biased;
+                _ = wait => true,
+                _ = woken => false,
+            }
         })
     });
     assert!(ended, "the park hook ended the due wait");
