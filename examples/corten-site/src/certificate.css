@@ -162,18 +162,6 @@
   font-weight: 400;
 }
 
-.results .result {
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* On a narrow page a long result wraps under itself. */
-@media (max-width: 62rem) {
-  .results .result {
-    white-space: normal;
-  }
-}
-
 /* A shadow at the right edge while there is more table that way. */
 .scroll {
   overflow-x: auto;
@@ -190,70 +178,6 @@
   line-height: 1.55;
 }
 
-/* The chart: one bar an app, its length the app's share of the slowest. */
-.bars {
-  display: grid;
-  gap: 3px;
-}
-
-.bar {
-  display: grid;
-  grid-template-columns: 11.5rem minmax(0, 1fr) 5rem;
-  align-items: center;
-  gap: 0.75rem;
-  font-size: 0.875rem;
-}
-
-.app {
-  overflow-wrap: anywhere;
-  line-height: 1.2;
-}
-
-.track {
-  display: block;
-  height: 0.8rem;
-}
-
-.fill {
-  display: block;
-  width: var(--share);
-  height: 100%;
-  background: var(--charcoal);
-}
-
-.ms {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.bar.ours {
-  color: var(--rust);
-  font-weight: 700;
-}
-
-.bar.ours .fill {
-  background: var(--rust);
-}
-
-/* A bar's length is its number, so it is still drawn where the system picks the colors. */
-@media (forced-colors: active) {
-  .fill {
-    background: CanvasText;
-  }
-
-  .bar.ours .fill {
-    background: Highlight;
-  }
-}
-
-@media (max-width: 36rem) {
-  .bar {
-    grid-template-columns: 7.5rem minmax(0, 1fr) 4.2rem;
-    gap: 0.5rem;
-    font-size: 0.78rem;
-  }
-}
-
 /* What a part says, before its numbers. */
 .lede {
   max-width: 60rem;
@@ -262,96 +186,9 @@
   line-height: 1.5;
 }
 
-.lede b,
-.phone b {
+.lede b {
   color: var(--rust-deep);
   font-weight: 700;
-}
-
-/* The server's round: an app a row, its pages a second a bar. */
-.served {
-  min-width: 50rem;
-}
-
-.served th:first-child {
-  width: 12.5rem;
-}
-
-.served tbody th,
-.served tbody td {
-  padding-top: 0.4rem;
-  padding-bottom: 0.4rem;
-}
-
-.served thead th:nth-child(n + 3),
-.served td.result {
-  width: 9.5rem;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 400;
-  white-space: normal;
-}
-
-.rate {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 6.5rem;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.count {
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-
-.row.ours th,
-.row.ours td {
-  background: color-mix(in srgb, var(--rust) 12%, transparent);
-  color: var(--rust-deep);
-  font-weight: 700;
-}
-
-.row.ours .fill {
-  background: var(--rust);
-}
-
-/* The browser's round: a measure a panel, the same five apps in each. */
-.panels {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(1.25rem, 3vw, 2.5rem);
-}
-
-.measure {
-  min-height: 2.1em;
-  margin-bottom: 0.7rem;
-  font-family: var(--display);
-  font-stretch: 75%;
-  font-size: 1.35rem;
-  line-height: 1.05;
-  text-transform: uppercase;
-}
-
-.panel .bar {
-  grid-template-columns: 5.2rem minmax(0, 1fr) 4.4rem;
-}
-
-.phone {
-  max-width: 60rem;
-  margin-top: 1.5rem;
-  font-size: 1.0625rem;
-  line-height: 1.5;
-}
-
-.behind {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.behind .lede {
-  margin-bottom: 0;
-  font-size: 0.9375rem;
 }
 
 /* Where Corten trails in the latest runs: two paragraphs, the second the last of the part. */
@@ -402,48 +239,5 @@
   .groups tbody th,
   .groups tbody td {
     font-size: 0.8125rem;
-  }
-}
-
-@media (max-width: 62rem) {
-  .panels {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 36rem) {
-  .served {
-    min-width: 44rem;
-  }
-
-  .served thead th:nth-child(n + 3),
-  .served td.result {
-    width: 6.5rem;
-  }
-
-  /* The number first, so it is read beside the app without scrolling to it. */
-  .rate {
-    grid-template-columns: 4.6rem minmax(0, 1fr);
-  }
-
-  .count {
-    order: -1;
-    text-align: left;
-  }
-
-  .served th:first-child {
-    position: sticky;
-    left: 0;
-    z-index: 1;
-    width: 8.5rem;
-    background: var(--bone);
-    box-shadow: 1px 0 0 color-mix(in srgb, var(--ink) 16%, transparent);
-    font-size: 0.8125rem;
-  }
-}
-
-@media (forced-colors: active) {
-  .row.ours .fill {
-    background: Highlight;
   }
 }
