@@ -4,6 +4,9 @@
 use crate::cert;
 
 const README: &str = include_str!("../../../README.md");
+const SELLER_DESK: &str = include_str!("../../seller-desk/README.md");
+const DECK_BUILDER: &str = include_str!("../../deck-builder/README.md");
+const EXAMPLES: &str = include_str!("examples.rs");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const CATALOG_REPORT: &str = include_str!("../../../bench/results/catalog-page/report.md");
@@ -25,11 +28,13 @@ const PAGE_SOURCES: [(&str, &str); 11] = [
     ("cert.rs", CERT),
     ("apart.rs", include_str!("apart.rs")),
     ("cuts.rs", include_str!("cuts.rs")),
-    ("examples.rs", include_str!("examples.rs")),
+    ("examples.rs", EXAMPLES),
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 11] = [
+const HELD: [(&str, &str, &str, &str); 13] = [
+    (EXAMPLES, "a grid of 500 cards", SELLER_DESK, "a grid of 500 cards"),
+    (EXAMPLES, "collection of 240 cards", DECK_BUILDER, "collection of 240 cards"),
     (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
     (AFTER, "Performance at the user's end", README, "2. Performance at the user's end."),
     (AFTER, "Developer convenience", README, "4. Developer convenience."),

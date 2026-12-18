@@ -26,25 +26,25 @@ const EXAMPLES: [Example; 6] = [
     },
     Example {
         name: "seller-desk",
-        description: "It is the client-heavy example: everything the grid does in the browser is a function its markup calls, with no client framework.",
+        description: "A seller's inventory screen: a grid of 500 cards with selection, shift-click ranges, select all, filter, sort, inline price edits.",
         live: links::seller_desk_live,
         source: links::seller_desk,
     },
     Example {
         name: "deck-builder",
-        description: "It is the example of a rich client screen: everything a change does on the page happens in the browser with no round trip, and the deck rules stay on the server.",
+        description: "A deck builder: a player's collection of 240 cards on one side, the deck they build from it on the other.",
         live: links::deck_builder_live,
         source: links::deck_builder,
     },
     Example {
         name: "ui-gallery",
-        description: "Every part is drawn by the UI kit (`corten ui`), from the kit's own files, so the page is what an app that ran `corten ui add --all` gets.",
+        description: "A seller's draft listing for one card, built from every corten-ui component.",
         live: links::ui_gallery_live,
         source: links::ui_gallery,
     },
     Example {
         name: "auction-room",
-        description: "A live card auction.",
+        description: "A live card auction. People sign in and bid on the same lots at once; everyone watching a lot sees its price, its latest bids and the time left change as they happen.",
         live: links::auction_room_live,
         source: links::auction_room,
     },
@@ -79,6 +79,33 @@ mod tests {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
+    /// Markdown as it reads: `[text](target)` becomes its text and backticks go.
+    fn plain(markdown: &str) -> String {
+        let mut out = String::new();
+        let mut rest = markdown;
+        while let Some(open) = rest.find('[') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find("](").and_then(|close| after[close + 2..].find(')').map(|end| (close, close + 2 + end))) {
+                Some((close, end)) => {
+                    out.push_str(&after[..close]);
+                    rest = &after[end + 1..];
+                }
+                None => {
+                    out.push('[');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out.replace('`', "")
+    }
+
+    #[test]
+    fn a_link_reads_as_its_text() {
+        assert_eq!(plain("built from every [`corten-ui`](../../crates/corten-ui) component"), "built from every corten-ui component");
+    }
+
     #[test]
     fn descriptions_are_in_their_readmes() {
         let readmes = [
@@ -90,7 +117,10 @@ mod tests {
             include_str!("../../../examples/auction-room/README.md"),
         ];
         for (example, readme) in EXAMPLES.iter().zip(readmes) {
-            assert!(flat(readme).contains(&flat(example.description)), "{} description is not in its README", example.name);
+            // The README as read: a link is its text and code is its words. A description may end
+            // its fragment of the README with a full stop.
+            let said = flat(example.description.trim_end_matches('.'));
+            assert!(flat(&plain(readme)).contains(&said), "{} description is not in its README", example.name);
         }
     }
 }
