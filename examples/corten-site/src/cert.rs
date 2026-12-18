@@ -88,31 +88,88 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                 <img src={req.asset(Static::LOCKUP_SVG)} alt="Corten" width="170" height="40" class={Mark}>
                 <div>
                     <h2 class={Title}>"Mill test certificate"</h2>
-                    <p class={Standard}>"The latest run of each workload group, with its conditions and report. Historical tables remain in " <a href={links::performance()}>"docs/performance.md"</a> "."</p>
+                    <p class={Standard}>
+                        "The latest run of each workload group, with its conditions and report. Historical tables remain in "
+                        <a href={links::performance()}>"docs/performance.md"</a> "."
+                    </p>
                 </div>
                 <dl class={Heat}>
-                    <div><dt>"Current release"</dt><dd>match *RELEASE { Some((version, date)) => { "corten-run " {version} ", " {date} } None => <a href={links::changelog()}>"the changelog"</a>, }</dd></div>
-                    <div><dt>"Measured at"</dt><dd>for (commit, date, groups) in runs() { <span class={Tested}>{commit} " (main, " {date} ", " {groups} if groups == 1 { " group)" } else { " groups)" }</span> }</dd></div>
-                    <div><dt>"This sheet"</dt><dd>"built from " {crate::HEAT} if crate::DIRTY { ", with changes not yet committed" }</dd></div>
-                    <div><dt>"Method"</dt><dd><a href={links::results()} class={Tested}>"bench/results"</a><a href={links::performance()} class={Tested}>"docs/performance.md"</a></dd></div>
+                    <div>
+                        <dt>"Current release"</dt>
+                        <dd>
+                            match *RELEASE {
+                                Some((version, date)) => { "corten-run " {version} ", " {date} }
+                                None => <a href={links::changelog()}>"the changelog"</a>,
+                            }
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>"Measured at"</dt>
+                        <dd>
+                            for (commit, date, groups) in runs() {
+                                <span class={Tested}>
+                                    {commit} " (main, " {date} ", " {groups}
+                                    if groups == 1 { " group)" } else { " groups)" }
+                                </span>
+                            }
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>"This sheet"</dt>
+                        <dd>
+                            "built from " {crate::HEAT}
+                            if crate::DIRTY { ", with changes not yet committed" }
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>"Method"</dt>
+                        <dd>
+                            <a href={links::results()} class={Tested}>"bench/results"</a>
+                            <a href={links::performance()} class={Tested}>"docs/performance.md"</a>
+                        </dd>
+                    </div>
                 </dl>
             </header>
             <section class={Part}>
                 <h3 class={Heading}>"The workload groups, each against other frameworks"</h3>
-                <p class={Lede}>"Each group runs the same workload on one host. Its report is an observation at the shown commit and host, not a ranking between runs; a failed or incomplete result is not a zero."</p>
+                <p class={Lede}>
+                    "Each group runs the same workload on one host. Its report is an observation at the shown commit and host, not a ranking between runs; a failed or incomplete result is not a zero."
+                </p>
                 <div class={Scroll} tabindex="0" role="region" aria-label="Workload groups, latest runs">
                     <table class={(Results, Groups)} aria-label="Workload groups, latest runs">
-                        <thead><tr><th scope="col">"Group, and when and where it ran"</th><th scope="col">"Corten's result"</th></tr></thead>
+                        <thead>
+                            <tr>
+                                <th scope="col">"Group, and when and where it ran"</th>
+                                <th scope="col">"Corten's result"</th>
+                            </tr>
+                        </thead>
                         <tbody>
-                            for group in &GROUPS { let run = group.run; <tr><th scope="row"><a href={links::report(group.workload)}>{group.name}</a><span class={Measured}>{run.measures}</span><span class={Ran}>{run.date} ", " {run.host}</span></th><td>{group.corten}</td></tr> }
+                            for group in &GROUPS {
+                                let run = group.run;
+                                <tr>
+                                    <th scope="row">
+                                        <a href={links::report(group.workload)}>{group.name}</a>
+                                        <span class={Measured}>{run.measures}</span>
+                                        <span class={Ran}>{run.date} ", " {run.host}</span>
+                                    </th>
+                                    <td>{group.corten}</td>
+                                </tr>
+                            }
                         </tbody>
                     </table>
                 </div>
-                <p class={Conditions}>"Figures are measured on the stated DigitalOcean host and commit. The " <a href={links::results()}>"results index"</a> " and " <a href={links::performance()}>"method"</a> " give the full record."</p>
+                <p class={Conditions}>
+                    "Figures are measured on the stated DigitalOcean host and commit. The "
+                    <a href={links::results()}>"results index"</a> " and " <a href={links::performance()}>"method"</a>
+                    " give the full record."
+                </p>
             </section>
             <section class={(Part, Trails)}>
                 <h3 class={Heading}>"Where Corten trails"</h3>
-                <p class={Lede}>for (_, said, _) in TRAILING { {said} " " } "The reports contain every compared column; live groups ran once at each fan-out level, so small gaps are not conclusive."</p>
+                <p class={Lede}>
+                    for (_, said, _) in TRAILING { {said} " " }
+                    "The reports contain every compared column; live groups ran once at each fan-out level, so small gaps are not conclusive."
+                </p>
             </section>
         </article>
     }
