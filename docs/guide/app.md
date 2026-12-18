@@ -1480,7 +1480,9 @@ Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. A
 connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
 +1.9% and +2.2%, and the p99 at 8,000 rose 18%, since a wait due behind a long run of tasks ends
 after it. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
-less, within the measurement's spread (measured on Linux, ten rounds;
+less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
+cycles on two workers at 64 connections, the same wait took 1.4% fewer cycles a request than
+Tokio's timer, with more user time and less kernel time (a placement reading;
 [design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake.
 
 Two more costs come with a worker's waits. A wait made on a worker and polled, before it has ended,

@@ -16247,6 +16247,17 @@ rules something out.
     `timerfd` was not tried: it calls the kernel through libc, where rustix's `time` feature alone
     calls it directly on the targets above.
 
+    Read under the placement kit ([Choice 72](#choice-placement-runs)) on `e368f29f9e` against
+    main `f357a37284`, class `delay-shuffled` (K = 82), on an 8-vCPU cloud VM (Intel Xeon Platinum
+    8168): the arena's async request (a 10 ms wait) on two per-core workers, base waiting with
+    `tokio::time::sleep` and head with `corten::time::sleep`, read -1.43% in user plus kernel cycles
+    a request with its bound at -0.69%, meeting the +2% margin, and the same-run A/A resolved
+    (bounds +1.99% as recorded and +0.06% with labels swapped). Head's user instructions a request
+    rose 8.55% and its user cycles 5.23%, and its kernel cycles fell 3.98%. The screens above read
+    the container's whole CPU time at the arena's connection counts, with its load generator on the
+    same VM; the kit reads the server's own cycles at 64 connections, so the two do not contradict
+    each other, and the screens' misses stand at those loads.
+
     The 64-vCPU screens' results, round by round, with the scripts that took and read them, are
     kept under the tag `evidence/worker-timer` (`worker-timer/`), as
     [Choice 77](#choice-deadline-timer) keeps its own. The experiment builds `278e54401b` and
@@ -16255,17 +16266,20 @@ rules something out.
     [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)
     and not kept under a tag. The timer-thread program (`wakes`) and its output, with the placement
     plan this form is read under, are kept under the tag `evidence/worker-timer-plans`
-    (`worker-timer-plans/`).
+    (`worker-timer-plans/`), and that plan's run under `evidence/worker-timer-run`
+    (`worker-timer-plans/worker-timer/run/`).
 
-    Stands on: measured (the 8-vCPU screens and the 64-vCPU screens and stock-harness A/B above,
-    closed-loop loopback, not a deploy, and the counted kit, which runs no per-core worker); platform
+    Stands on: measured (the placement reading, the 8-vCPU screens and the 64-vCPU screens and
+    stock-harness A/B above, closed-loop loopback, not a deploy, and the counted kit, which runs no
+    per-core worker); platform
     (Tokio's millisecond timer, its park hooks and that `park` still polls its driver when
     `on_thread_park` left work, from 1.53, the crate's minimum since this Choice; `timerfd` on Linux, Tokio's
     `AsyncFd`; rustix 1.1.6's safe `timerfd_create` and `timerfd_settime`, which keep
     [Rule 11](#rule-no-unsafe)'s `forbid(unsafe_code)` on the crate); value (a wait the app asks for
-    ends when it asked, Values 1, with one way to wait, Values 5, against the CPU a request above,
-    over the +2% margin where an app waits and the workers have CPU to spare, which an app that waits
-    pays and one that does not wait does not, Values 1 and 6).
+    ends when it asked, Values 1, with one way to wait, Values 5, against the CPU a request above:
+    within the +2% margin in the placement reading, over it in the arena's screens where an app
+    waits and the workers have CPU to spare, which an app that waits pays and one that does not wait
+    does not, Values 1 and 6).
 
     Revisit when: a released Tokio has a builder-set timer resolution under a millisecond and parks
     until the exact deadline (`Builder::timer_resolution` with mio's `epoll_pwait2`; then this
@@ -16275,7 +16289,8 @@ rules something out.
     connections above) matters to an app more than the mean; or the workers' I/O driver changes
     (io_uring) so the `timerfd` is no longer read with the sockets.
 
-    Last checked: 2026-12-18, the timer-thread program's runs; 2026-12-18, Tokio 1.47.0, 1.50.0,
+    Last checked: 2026-12-18, the placement reading of `e368f29f9e`; 2026-12-18, the
+    timer-thread program's runs, kept at `ddee8708ce`; 2026-12-18, Tokio 1.47.0, 1.50.0,
     1.51.1, 1.51.3, 1.51.4, 1.52.3, 1.52.4 and 1.53.0's `current_thread` park read for the driver
     skip; 2026-12-18, the 8-vCPU screens of this form, of the connection's timers in the
     queue and of `8389cb846d`'s form against main `f357a37284`, rustix 1.1.6 (`Cargo.lock`) read
