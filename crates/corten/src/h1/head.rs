@@ -1640,6 +1640,111 @@ fn date(out: &mut Vec<u8>) {
 mod tests {
     use super::*;
 
+    /// The bytes `httparse` lets through in a field value are the bytes `HeaderValue` admits:
+    /// each byte alone, and in a value long enough for the parser's vector search. So the value
+    /// made of a line `build` left outside its map ([`Fields::fill`]) is the one it would have
+    /// made, and a head is refused for the same bytes either way.
+    #[test]
+    fn a_field_value_is_admitted_by_the_parser_as_by_the_header_value() {
+        for byte in 0..=u8::MAX {
+            for around in [1, 40] {
+                let mut value = vec![b'a'; around];
+                value.push(byte);
+                value.extend(std::iter::repeat_n(b'a', around));
+                let head = [b"GET / HTTP/1.1\r\nX-Value: ".as_slice(), &value, b"\r\n\r\n"].concat();
+                let parsed = matches!(scan(&head, 64 * 1024, &mut Vec::new()), Ok(Some(_)));
+                assert_eq!(parsed, HeaderValue::from_bytes(&value).is_ok(), "byte {byte:#04x}, {around} on each side");
+            }
+        }
+    }
+
+    /// A head `build` leaves its lines outside its map for ([`Fields`]) fills, when anything
+    /// reads it, the map it makes of the same head without: the same lines in the same order, with
+    /// the same room, and the same request, framing and names; a head it refuses is refused with
+    /// the same answer. Each head is left outside or put in the map as the list says: a line a
+    /// plan declines on puts the lines before it in the map, at the head's last line and before.
+    #[test]
+    fn a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made() {
+        const ANY: &str = "Host: localhost\r\n";
+        let cases: &[(&str, String, Option<bool>)] = &[
+            ("a host alone", format!("GET /a?b=1 HTTP/1.1\r\n{ANY}\r\n"), Some(true)),
+            (
+                "admitted names",
+                "GET /a HTTP/1.1\r\nUser-Agent: x\r\nHost: localhost:8080\r\nAccept-Language: en\r\nAccept: */*\r\nConnection: keep-alive\r\nPriority: u=1\r\nX-Forwarded-For: 192.0.2.7\r\nAccept-Language: fr\r\n\r\n".into(),
+                Some(true),
+            ),
+            ("an empty last value", format!("GET / HTTP/1.1\r\n{ANY}Referer:\r\n\r\n"), Some(true)),
+            ("a close", format!("GET / HTTP/1.1\r\n{ANY}Connection: close\r\n\r\n"), Some(true)),
+            ("two hosts", format!("GET / HTTP/1.1\r\n{ANY}{ANY}\r\n"), Some(true)),
+            ("a head", format!("HEAD / HTTP/1.1\r\n{ANY}Cookie: a=b\r\n\r\n"), Some(true)),
+            ("a coding offer", format!("GET / HTTP/1.1\r\n{ANY}Accept-Encoding: gzip\r\nUser-Agent: x\r\n\r\n"), Some(false)),
+            ("a declined name last", format!("GET / HTTP/1.1\r\nUser-Agent: x\r\n{ANY}X-Api-Key: k\r\n\r\n"), Some(false)),
+            ("a declined name between", format!("GET / HTTP/1.1\r\n{ANY}X-Api-Key: k\r\nUser-Agent: x\r\n\r\n"), Some(false)),
+            ("a read's type", format!("GET / HTTP/1.1\r\n{ANY}Content-Type: a/b\r\n\r\n"), Some(false)),
+            ("no host", "GET / HTTP/1.1\r\nUser-Agent: x\r\nAccept: */*\r\n\r\n".into(), Some(false)),
+            ("an upgrade", format!("GET / HTTP/1.1\r\n{ANY}Connection: upgrade\r\nUpgrade: websocket\r\n\r\n"), Some(false)),
+            ("HTTP/1.0", format!("GET / HTTP/1.0\r\n{ANY}\r\n"), Some(false)),
+            ("another method", format!("PUT / HTTP/1.1\r\n{ANY}Content-Length: 2\r\n\r\n"), Some(false)),
+            ("a write", format!("POST /w HTTP/1.1\r\n{ANY}Content-Type: application/json\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's type last", format!("POST /w HTTP/1.1\r\nContent-Length: 2\r\n{ANY}Content-Type: text/plain\r\n\r\n"), Some(true)),
+            ("a chunked write", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\n\r\n"), Some(true)),
+            ("a write's equal lengths", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's length last", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nUser-Agent: x\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's origin", format!("POST /w HTTP/1.1\r\n{ANY}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), Some(false)),
+            ("a write's fetch site", format!("POST /w HTTP/1.1\r\n{ANY}Sec-Fetch-Site: none\r\n\r\n"), Some(false)),
+            ("a write that waits", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"), Some(false)),
+            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(false)),
+            ("a write's identity offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: identity\r\n\r\n"), Some(true)),
+            ("both framings", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
+            ("framing behind a coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n"), None),
+            ("another coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: gzip, chunked\r\n\r\n"), None),
+            ("a coding with a parameter", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked;q=1\r\n\r\n"), None),
+            ("two codings", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
+            ("unequal lengths", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nContent-Length: 3\r\n\r\n"), None),
+            ("a length past the largest", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 18446744073709551615\r\n\r\n"), None),
+            ("a length that is no number", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2a\r\n\r\n"), None),
+        ];
+        for (label, head, outside) in cases {
+            let bytes = Bytes::from(head.clone());
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
+            let mut said = None;
+            let made = build(bytes.clone(), scanned, &indices, &mut None, &mut said, None);
+            let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
+            let (mut fields, mut left) = (Fields::new(), None);
+            let waited = build(bytes.clone(), scanned, &indices, &mut None, &mut left, Some(&mut fields));
+            let (made, waited) = match (made, waited, outside) {
+                (Err(made), Err(waited), None) => {
+                    assert_eq!(made, waited, "{label}");
+                    continue;
+                }
+                (Ok(made), Ok(waited), Some(outside)) => {
+                    assert_eq!(fields.held, *outside, "{label}");
+                    (made, waited)
+                }
+                (made, waited, _) => panic!("{label}: {:?} and {:?}", made.err(), waited.err()),
+            };
+            let mut waited = waited;
+            if fields.held {
+                assert!(waited.parts.headers.is_empty(), "{label}");
+                assert_eq!(fields.names().count(), made.parts.headers.len(), "{label}");
+                fields.fill(&mut waited.parts.headers);
+                assert!(!fields.held, "{label}");
+            }
+            let each = |head: &Head| {
+                head.parts.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>()
+            };
+            assert_eq!(each(&waited), each(&made), "{label}");
+            assert_eq!(waited.parts.headers.capacity(), made.parts.headers.capacity(), "{label}");
+            assert_eq!(
+                (&waited.parts.method, &waited.parts.uri, waited.parts.version, waited.keep_alive, waited.names, waited.offer),
+                (&made.parts.method, &made.parts.uri, made.parts.version, made.keep_alive, made.names, made.offer),
+                "{label}"
+            );
+            assert_eq!(left, said, "{label}");
+        }
+    }
+
     #[test]
     fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
         for (fields, skipped) in [
@@ -1653,7 +1758,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let head = build(bytes, scanned, &indices, &mut None, &mut None, None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
@@ -1684,7 +1789,7 @@ mod tests {
             let bytes = read.split_to(scanned.len).freeze();
             let within = bytes.as_ptr_range();
             let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
-            let made = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let made = build(bytes, scanned, &indices, &mut None, &mut None, None).unwrap();
             let path = made.parts.uri.path_and_query().unwrap().as_str();
             assert!(path == target && within(path.as_bytes()), "{head:?}");
             let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
@@ -1714,7 +1819,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(bytes, scanned, &indices, &mut None, &mut None);
+            let result = build(bytes, scanned, &indices, &mut None, &mut None, None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1789,7 +1894,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            build(bytes.clone(), scanned, &indices, &mut None, &mut None, None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1807,7 +1912,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
+                    build(sent.clone(), scanned, &indices, &mut None, &mut None, None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1833,7 +1938,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(head, scanned, &indices, &mut None, &mut body).map(|head| {
+            build(head, scanned, &indices, &mut None, &mut body, None).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)

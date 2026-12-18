@@ -771,6 +771,62 @@ async fn planned_json_writes_connection_close_when_draining() {
     assert_eq!(replies[0], replies[1]);
 }
 
+/// A head a plan may answer reaches the router with its lines outside its map
+/// (`crate::h1::head::Fields`). A planned read answers it without putting them there; a route off
+/// the plan, and a read the plan declines on a value, are given every line in the map, in the
+/// order a head whose lines went in as they were read gives them. A head with a line both plans
+/// decline on goes in the map as it is read.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/lines")]
+    struct Lines;
+    let app = App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+        api.route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move { crate::Json(at.id) }))
+            .route::<Lines>(crate::route::get(|headers: http::HeaderMap| async move {
+                headers.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect::<String>()
+            }))
+    });
+    let served = Served::start(app, true).await;
+    let counts = || (DEFERRED_HEADS.get(), FILLED_HEADS.get());
+    let body = |reply: &str| reply.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).unwrap_or_default();
+    let lines = ["User-Agent: x", "Host: localhost", "Accept-Language: en", "X-Forwarded-For: 192.0.2.7", "Accept-Language: fr"];
+    let head = |target: &str, more: &[&str]| {
+        let mut head = format!("GET {target} HTTP/1.1\r\n");
+        for line in lines.iter().chain(more).chain(&["Connection: close"]) {
+            head.push_str(line);
+            head.push_str("\r\n");
+        }
+        head + "\r\n"
+    };
+    let mut made = http::HeaderMap::new();
+    for line in lines.iter().chain(&["Connection: close"]) {
+        let (name, value) = line.split_once(": ").unwrap();
+        made.append(http::HeaderName::from_bytes(name.as_bytes()).unwrap(), http::HeaderValue::from_str(value).unwrap());
+    }
+    let made: String = made.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect();
+    for (label, request, deferred, filled, status, answer) in [
+        ("a planned read", head("/api/read/7", &[]), 1, 0, 200, "7".to_owned()),
+        ("a route off the plan", head("/api/lines", &[]), 1, 1, 200, made.clone()),
+        ("a read the plan declines on a value", head("/api/read/7", &["Accept: text/html"]), 1, 1, 200, "7".to_owned()),
+        ("a line both plans decline on", head("/api/read/7", &["X-Api-Key: k"]), 0, 0, 200, "7".to_owned()),
+    ] {
+        let before = counts();
+        let reply = served.closed(request).await;
+        assert_eq!(statuses(&reply), [status], "{label}: {reply}");
+        assert_eq!(body(&reply), answer, "{label}");
+        assert_eq!((counts().0 - before.0, counts().1 - before.1), (deferred, filled), "{label}");
+    }
+    served.stop().await;
+}
+
 /// A JSON write's reply and side effects through native connections on both sides, the planned
 /// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
 /// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
@@ -8853,7 +8909,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true };
-        let made = build(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None);
+        let made = build(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, None);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }

@@ -603,7 +603,17 @@ pub(crate) fn fill(headers: &mut HeaderMap) {
 
 #[inline(never)]
 fn fill_held(headers: &mut HeaderMap) {
+    #[cfg(test)]
+    FILLED_HEADS.set(FILLED_HEADS.get() + 1);
     FIELDS.with_borrow_mut(|fields| fields.fill(headers));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Heads this thread's connections gave their service with their lines outside the map.
+    pub(crate) static DEFERRED_HEADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Of those, the heads whose lines went in the map.
+    pub(crate) static FILLED_HEADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Puts the request's `Content-Type` lines alone in `headers`, its empty header map, where its
@@ -1040,6 +1050,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body, None).map(|head| (head, false))
         };
         let (mut head, deferred) = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        #[cfg(test)]
+        DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(deferred));
         // The thread's spare map, which a request before this one gave back. One the head already
         // put a value in (an HTTP/1.0 request's) keeps its own.
         if head.parts.extensions.is_empty() {
