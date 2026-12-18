@@ -29,7 +29,7 @@ corten dev
 ";
 
 const FITS: &str = "Stores, marketplaces, dashboards, rich editing and live content, for teams that want Rust on the server and the platform's JavaScript in the browser.";
-const ELSEWHERE: &str = "Offline-first data, server-side component rendering, static sites, or a framework that also supplies the data layer, jobs and mail.";
+const ELSEWHERE: &str = "Offline-first data, server-side TSX or React components, static sites, or a framework that also supplies the data layer, jobs and mail.";
 const LIMITS: &str =
     "Corten speaks HTTP/1.1; older browsers load pages in full, a native shell is planned. The API will change before 1.0.";
 
@@ -94,7 +94,7 @@ pub fn After() -> impl Render {
                 </div>
                 <div class={Words}>
                     <p>
-                        "The CLI needs Rust, a C compiler for compression, and Node.js with TypeScript for checks. "
+                        "You need Rust, a C compiler for the starter app's compression, and Node.js with TypeScript for corten check. "
                         <code>"corten new"</code> " writes the app, tests and Dockerfile; the "
                         <a href={links::getting_started()}>"getting started guide"</a> " has the details."
                     </p>
