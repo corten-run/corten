@@ -1,0 +1,18 @@
+[package]
+name = "wakes"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# How late a wait ends, and what it costs, on a current-thread Tokio runtime: Tokio's timer, a
+# timerfd the runtime's I/O driver reads (the form of corten::time's worker queue), and a timer
+# thread that sleeps with park_timeout and wakes each due wait's task through its Waker.
+[dependencies]
+tokio = { version = "1.53", features = ["rt", "time", "net", "macros"] }
+rustix = { version = "1", default-features = false, features = ["std", "time", "thread"] }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+
+[workspace]

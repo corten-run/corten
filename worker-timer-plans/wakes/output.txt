@@ -1,0 +1,37 @@
+# wakes: output of the runs design Choice 88 cites (Not chosen, a timer thread).
+# Host: a local Linux machine, AMD Ryzen 9 9955HX (16 cores, 32 threads), idle but for this program.
+# Built with cargo build --release (Tokio 1.54.2, rustix 1.1.6, Rust 1.100.1) and run as:
+#   for r in 1 2; do for d in 1000 10000; do for t in 1 64; do for m in tokio timerfd thread threadslack; do taskset -c 6,7 wakes $m $t $d 8; done; done; done; done
+# late_us: how late each wait ended, in microseconds; cpu_us_per_wait: CPU time of every thread of the process (schedstat) over the waits ended; switches: context switches of every thread, and of the runtime's thread.
+mode=tokio tasks=1 delay_us=1000 seconds=8.00 waits=3834 late_us p50=1078.1 p90=1112.0 p99=1202.3 mean=1086.2 cpu_us_per_wait=21.93 switches_per_wait=1.016 runtime_thread_switches_per_wait=1.016
+mode=timerfd tasks=1 delay_us=1000 seconds=8.00 waits=7979 late_us p50=2.1 p90=2.5 p99=4.5 mean=2.5 cpu_us_per_wait=1.92 switches_per_wait=1.000 runtime_thread_switches_per_wait=1.000
+mode=thread tasks=1 delay_us=1000 seconds=8.00 waits=7585 late_us p50=55.1 p90=55.8 p99=59.6 mean=54.6 cpu_us_per_wait=6.04 switches_per_wait=3.002 runtime_thread_switches_per_wait=1.002
+mode=threadslack tasks=1 delay_us=1000 seconds=8.00 waits=7955 late_us p50=5.1 p90=5.7 p99=14.4 mean=5.5 cpu_us_per_wait=5.68 switches_per_wait=3.005 runtime_thread_switches_per_wait=1.005
+mode=tokio tasks=64 delay_us=1000 seconds=8.00 waits=245092 late_us p50=1118.6 p90=1165.0 p99=1417.3 mean=1089.0 cpu_us_per_wait=0.79 switches_per_wait=0.020 runtime_thread_switches_per_wait=0.020
+mode=timerfd tasks=64 delay_us=1000 seconds=8.00 waits=509831 late_us p50=3.2 p90=3.9 p99=12.9 mean=4.1 cpu_us_per_wait=0.40 switches_per_wait=0.115 runtime_thread_switches_per_wait=0.115
+mode=thread tasks=64 delay_us=1000 seconds=8.00 waits=484931 late_us p50=56.2 p90=56.8 p99=58.8 mean=55.6 cpu_us_per_wait=0.51 switches_per_wait=0.072 runtime_thread_switches_per_wait=0.036
+mode=threadslack tasks=64 delay_us=1000 seconds=8.00 waits=508480 late_us p50=4.1 p90=13.1 p99=16.0 mean=6.7 cpu_us_per_wait=1.04 switches_per_wait=0.462 runtime_thread_switches_per_wait=0.231
+mode=tokio tasks=1 delay_us=10000 seconds=8.00 waits=709 late_us p50=1222.8 p90=1582.6 p99=2001.1 mean=1288.0 cpu_us_per_wait=63.55 switches_per_wait=1.157 runtime_thread_switches_per_wait=1.157
+mode=timerfd tasks=1 delay_us=10000 seconds=8.00 waits=778 late_us p50=397.4 p90=463.7 p99=568.6 mean=285.1 cpu_us_per_wait=62.05 switches_per_wait=1.004 runtime_thread_switches_per_wait=1.004
+mode=thread tasks=1 delay_us=10000 seconds=8.01 waits=770 late_us p50=500.9 p90=541.3 p99=712.8 mean=395.3 cpu_us_per_wait=114.63 switches_per_wait=3.022 runtime_thread_switches_per_wait=1.012
+mode=threadslack tasks=1 delay_us=10000 seconds=8.00 waits=776 late_us p50=447.3 p90=524.9 p99=654.2 mean=307.5 cpu_us_per_wait=107.44 switches_per_wait=3.014 runtime_thread_switches_per_wait=1.010
+mode=tokio tasks=64 delay_us=10000 seconds=8.01 waits=45407 late_us p50=1321.8 p90=1742.6 p99=2070.1 mean=1278.0 cpu_us_per_wait=2.20 switches_per_wait=0.033 runtime_thread_switches_per_wait=0.033
+mode=timerfd tasks=64 delay_us=10000 seconds=8.01 waits=51168 late_us p50=3.0 p90=7.7 p99=12.7 mean=4.1 cpu_us_per_wait=1.04 switches_per_wait=0.307 runtime_thread_switches_per_wait=0.307
+mode=thread tasks=64 delay_us=10000 seconds=8.01 waits=50692 late_us p50=56.3 p90=124.0 p99=546.2 mean=97.7 cpu_us_per_wait=1.84 switches_per_wait=0.251 runtime_thread_switches_per_wait=0.126
+mode=threadslack tasks=64 delay_us=10000 seconds=8.01 waits=51162 late_us p50=5.4 p90=7.6 p99=15.1 mean=6.1 cpu_us_per_wait=2.19 switches_per_wait=0.847 runtime_thread_switches_per_wait=0.423
+mode=tokio tasks=1 delay_us=1000 seconds=8.00 waits=3842 late_us p50=1077.8 p90=1110.6 p99=1451.5 mean=1081.9 cpu_us_per_wait=17.67 switches_per_wait=1.014 runtime_thread_switches_per_wait=1.014
+mode=timerfd tasks=1 delay_us=1000 seconds=8.00 waits=7975 late_us p50=2.2 p90=2.6 p99=11.4 mean=3.0 cpu_us_per_wait=1.96 switches_per_wait=1.000 runtime_thread_switches_per_wait=1.000
+mode=thread tasks=1 delay_us=1000 seconds=8.00 waits=7581 late_us p50=55.1 p90=55.8 p99=59.6 mean=55.1 cpu_us_per_wait=5.98 switches_per_wait=3.013 runtime_thread_switches_per_wait=1.011
+mode=threadslack tasks=1 delay_us=1000 seconds=8.00 waits=7941 late_us p50=5.0 p90=5.7 p99=14.6 mean=7.3 cpu_us_per_wait=5.57 switches_per_wait=3.019 runtime_thread_switches_per_wait=1.018
+mode=tokio tasks=64 delay_us=1000 seconds=8.00 waits=244664 late_us p50=1119.0 p90=1172.4 p99=1520.4 mean=1092.7 cpu_us_per_wait=0.83 switches_per_wait=0.019 runtime_thread_switches_per_wait=0.019
+mode=timerfd tasks=64 delay_us=1000 seconds=8.00 waits=509735 late_us p50=3.2 p90=4.6 p99=13.0 mean=4.3 cpu_us_per_wait=0.38 switches_per_wait=0.110 runtime_thread_switches_per_wait=0.110
+mode=thread tasks=64 delay_us=1000 seconds=8.00 waits=483423 late_us p50=56.1 p90=57.1 p99=72.3 mean=59.0 cpu_us_per_wait=0.48 switches_per_wait=0.065 runtime_thread_switches_per_wait=0.032
+mode=threadslack tasks=64 delay_us=1000 seconds=8.00 waits=507625 late_us p50=3.8 p90=13.0 p99=15.5 mean=8.4 cpu_us_per_wait=1.01 switches_per_wait=0.467 runtime_thread_switches_per_wait=0.234
+mode=tokio tasks=1 delay_us=10000 seconds=8.01 waits=712 late_us p50=1151.7 p90=1548.8 p99=1898.2 mean=1246.1 cpu_us_per_wait=61.87 switches_per_wait=1.150 runtime_thread_switches_per_wait=1.150
+mode=timerfd tasks=1 delay_us=10000 seconds=8.01 waits=780 late_us p50=395.7 p90=455.6 p99=570.2 mean=265.7 cpu_us_per_wait=62.69 switches_per_wait=1.004 runtime_thread_switches_per_wait=1.004
+mode=thread tasks=1 delay_us=10000 seconds=8.01 waits=780 late_us p50=146.2 p90=520.2 p99=682.4 mean=265.2 cpu_us_per_wait=82.11 switches_per_wait=3.010 runtime_thread_switches_per_wait=1.006
+mode=threadslack tasks=1 delay_us=10000 seconds=8.01 waits=775 late_us p50=449.9 p90=583.9 p99=678.5 mean=329.5 cpu_us_per_wait=108.12 switches_per_wait=3.019 runtime_thread_switches_per_wait=1.015
+mode=tokio tasks=64 delay_us=10000 seconds=8.01 waits=45587 late_us p50=1235.2 p90=1602.7 p99=1994.7 mean=1233.0 cpu_us_per_wait=1.81 switches_per_wait=0.033 runtime_thread_switches_per_wait=0.033
+mode=timerfd tasks=64 delay_us=10000 seconds=8.01 waits=51182 late_us p50=3.1 p90=7.2 p99=12.5 mean=4.0 cpu_us_per_wait=0.96 switches_per_wait=0.298 runtime_thread_switches_per_wait=0.298
+mode=thread tasks=64 delay_us=10000 seconds=8.01 waits=50697 late_us p50=55.9 p90=175.6 p99=539.1 mean=98.6 cpu_us_per_wait=1.69 switches_per_wait=0.263 runtime_thread_switches_per_wait=0.132
+mode=threadslack tasks=64 delay_us=10000 seconds=8.01 waits=51165 late_us p50=5.3 p90=6.5 p99=14.8 mean=5.8 cpu_us_per_wait=2.25 switches_per_wait=0.907 runtime_thread_switches_per_wait=0.453

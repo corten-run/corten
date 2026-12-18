@@ -1,0 +1,26 @@
+[package]
+name = "placement-worker-timer"
+version = "0.0.0"
+edition = "2021"
+
+# The worker-timer plan's probe (src/main.rs), built once per side from one place: build.sh puts
+# the side's tree at ../work and its Cargo.lock here, so every binary is built from the same paths
+# and differs only in what the tree holds. The binary is named probe: the kit captures the final
+# link of a file with that name. build.rs chooses the wait: corten::time's where the side's Corten
+# has it, Tokio's where it does not.
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+# Features: the multiworker probe's (the defaults, json and compress).
+[dependencies]
+corten = { package = "corten-run", path = "../work/crates/corten", features = ["json", "compress"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+# The repository's release profile.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace]

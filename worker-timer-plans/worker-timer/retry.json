@@ -1,0 +1,38 @@
+{
+  "plan": 2,
+  "name": "worker-timer",
+  "base": "f357a37284313b0172a3bbf9cb13e8a58453e564",
+  "head": "e368f29f9ecab5e276e4ded4a47d22f5e29a8b3a",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "delaytwo",
+      "secondCpu": 3,
+      "declared": "GET /delay, the arena's async request: a 10 ms wait, then a two-byte answer, on two per-core workers of one App::per_core(). Base waits with tokio::time::sleep (main has no corten::time), head with corten::time::sleep, the worker's own queue ended in its park hooks with one timerfd; both workers' park hooks read the shared AtomicBool at every park (kind 1), and the wait changes when tasks are woken, when a timer is set and which system calls a worker makes (kind 2). Delay class: the request waits on purpose.",
+      "request": { "path": "/delay", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "delay-shuffled",
+      "seed": 2026121801,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
