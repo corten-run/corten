@@ -2909,7 +2909,9 @@ rules something out.
     On a planned read the method borrows `MatchedPath` once and passes it directly to each
     `Params` reader. The reader itself is the private proof that the argument needs only the
     URL. No middleware or earlier argument can rewrite it, so the matched query is still the
-    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    request's. Nothing on a planned read reads the request's URI after the match, so the plan
+    moves it into what a panic or deadline failure logs (`RequestTarget::taken`) rather than
+    copying it, which saves a count on the request's bytes and its drop. The ordinary path keeps the matched ranges but reads the current query: an
     app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
     of the answer that can bring their own headers, status or stream stay staged, as do routes
     outside an API, where HEAD can get a page tag and failures can use an error page. The public
