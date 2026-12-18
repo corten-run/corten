@@ -692,10 +692,10 @@ struct Conn<I> {
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
     tunnels: bool,
-    /// Its service answers some requests with a plan, and fills a request's header map where
-    /// anything else reads it: a head a plan may answer is given with its lines outside its map
-    /// ([`FIELDS`], `Readiness::defers`).
-    defers: bool,
+    /// The methods its service answers some requests of with a plan, filling a request's header
+    /// map where anything else reads it: a head a plan may answer is given with its lines outside
+    /// its map ([`FIELDS`], `Readiness::defers`).
+    defers: u8,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -904,7 +904,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             together: false,
             http11: true,
             tunnels: false,
-            defers: false,
+            defers: 0,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -1041,8 +1041,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // A service that answers some requests with a plan is given a head a plan may answer
         // with its field lines outside its map, which it fills where anything else reads it
         // ([`FIELDS`]).
-        let built = if self.defers {
+        let built = if self.defers != 0 {
             FIELDS.with_borrow_mut(|fields| {
+                fields.plans = self.defers;
                 head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body, Some(fields))
                     .map(|head| (head, fields.held))
             })
@@ -2562,11 +2563,12 @@ pub(crate) trait Readiness<S> {
     fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
-    /// Whether the service is given a head a plan may answer with its field lines outside its
-    /// header map ([`FIELDS`]): one that answers some requests with a plan, and puts the lines in
-    /// the map ([`fill`]) before anything but a plan's own checks reads the request.
-    fn defers(_: &S) -> bool {
-        false
+    /// The methods for which the service is given a head a plan may answer with its field lines
+    /// outside its header map ([`FIELDS`], [`head::READS_PLANNED`], [`head::WRITES_PLANNED`]): those
+    /// it answers some requests of with a plan, putting the lines in the map ([`fill`]) before
+    /// anything but a plan's own checks reads the request.
+    fn defers(_: &S) -> u8 {
+        0
     }
 }
 

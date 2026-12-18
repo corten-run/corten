@@ -1112,10 +1112,11 @@ struct Dispatch {
     known: Known,
     /// Held here, as `paths` is.
     policies: crate::security::WirePolicies,
-    /// Some route has a planned method ([`Entry::plans`]): Corten's connection gives a head a
-    /// plan may answer with its field lines outside its map, which [`Dispatch::answer`] fills
-    /// where the plan does not answer it (`crate::h1::fill`).
-    plans: bool,
+    /// The methods some route has a plan for ([`Entry::plans`], `crate::h1::head::READS_PLANNED`
+    /// and `WRITES_PLANNED`): Corten's connection gives a head of one that a plan may answer with
+    /// its field lines outside its map, which [`Dispatch::answer`] fills where the plan does not
+    /// answer it (`crate::h1::fill`).
+    plans: u8,
 }
 
 /// A path's handlers, ready to answer.
@@ -1134,18 +1135,19 @@ struct Entry {
 
 /// Only entries with a planned method select the stage slot that checks admission. The
 /// normal method selection still decides between explicit HEAD, GET, another method, or a refusal.
-fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> bool {
-    let mut any = false;
+/// Gives the methods it planned (`crate::h1::head::READS_PLANNED`, `WRITES_PLANNED`).
+fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> u8 {
+    let mut any = 0;
     for route in slots[..=HEAD].iter_mut().flatten() {
         if let Some(planned) = route.clone().bind_read(plans) {
             *route = planned;
-            any = true;
+            any |= crate::h1::head::READS_PLANNED;
         }
     }
     if let Some(route) = &mut slots[POST] {
         if let Some(planned) = route.clone().bind_write(plans) {
             *route = planned;
-            any = true;
+            any |= crate::h1::head::WRITES_PLANNED;
         }
     }
     any
@@ -1297,6 +1299,7 @@ impl Router {
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
+        let mut methods_planned = 0;
         for Placed { path, methods, written, through } in table.routes {
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
@@ -1327,11 +1330,15 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let (stages, plans) = match (around, plan) {
-                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => (Some(plan.stages), true),
-                (stages, _) => (stages, false),
+            let (stages, planned) = match (around, plan) {
+                (Some(around), Some(plan)) => match bind_reads(&mut slots, &plan) {
+                    0 => (Some(around), 0),
+                    planned => (Some(plan.stages), planned),
+                },
+                (stages, _) => (stages, 0),
             };
-            routes.push(Entry { path, slots, other, written, stages, plans });
+            methods_planned |= planned;
+            routes.push(Entry { path, slots, other, written, stages, plans: planned != 0 });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1339,7 +1346,7 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let plans = routes.iter().any(|entry| entry.plans);
+        let plans = methods_planned;
         let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies, plans };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
@@ -1356,12 +1363,13 @@ impl Router {
         }
     }
 
-    /// Whether some route has a planned method, outside every layer: such a router fills a
-    /// request's header map where its plan does not answer it ([`Dispatch::answer`]).
-    pub(crate) fn plans(&self) -> bool {
+    /// The methods some route has a plan for, outside every layer (`crate::h1::head::READS_PLANNED`,
+    /// `WRITES_PLANNED`): such a router fills a request's header map where its plan does not
+    /// answer it ([`Dispatch::answer`]).
+    pub(crate) fn plans(&self) -> u8 {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.plans,
-            Inner::Layered(_) => false,
+            Inner::Layered(_) => 0,
         }
     }
 

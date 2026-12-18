@@ -987,10 +987,10 @@ pub(crate) trait TransportService: HttpService {
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
 
-    /// Whether its connection gives it a head a plan may answer with its field lines outside its
-    /// header map (`crate::h1::Readiness::defers`).
-    fn defers(&self) -> bool {
-        false
+    /// The methods for which its connection gives it a head a plan may answer with its field
+    /// lines outside its header map (`crate::h1::Readiness::defers`).
+    fn defers(&self) -> u8 {
+        0
     }
 
     /// The service one per-core worker serves its connections with.
@@ -1007,7 +1007,7 @@ impl TransportService for Router {
         self.wire_policy(index)
     }
 
-    fn defers(&self) -> bool {
+    fn defers(&self) -> u8 {
         self.plans()
     }
 
@@ -3966,7 +3966,7 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
         C::abandon(&mut service.connection);
     }
 
-    fn defers(service: &Self) -> bool {
+    fn defers(service: &Self) -> u8 {
         C::defers(&service.connection)
     }
 }
@@ -4002,7 +4002,7 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
         service.service.abandon(service.watch.as_deref());
     }
 
-    fn defers(service: &Self) -> bool {
+    fn defers(service: &Self) -> u8 {
         service.service.defers()
     }
 }

@@ -436,12 +436,20 @@ pub(crate) struct Fields {
     typed: bool,
     /// The lines are a request's: from a head [`build`] has read to the end of its service's call.
     pub(crate) held: bool,
+    /// The methods the connection's service has a plan for ([`READS_PLANNED`], [`WRITES_PLANNED`]),
+    /// which [`build`] leaves a head's lines outside its map for: set by the connection.
+    pub(crate) plans: u8,
 }
+
+/// A service plans some `GET` or `HEAD` ([`Fields::plans`]).
+pub(crate) const READS_PLANNED: u8 = 1;
+/// A service plans some `POST` ([`Fields::plans`]).
+pub(crate) const WRITES_PLANNED: u8 = 2;
 
 impl Fields {
     /// No lines, for a thread's first request.
     pub(crate) const fn new() -> Fields {
-        Fields { head: Bytes::new(), lines: Vec::new(), room: 0, host: None, hosts: false, typed: false, held: false }
+        Fields { head: Bytes::new(), lines: Vec::new(), room: 0, host: None, hosts: false, typed: false, held: false, plans: 0 }
     }
 
     /// No lines yet, for a head `build` begins to read: the lines a refused head left go.
@@ -565,12 +573,13 @@ pub(crate) fn build(
     }
     .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    // The names on which a plan declines the head, by its method: the lines stay in `fields`
-    // until one of them is read.
+    // The names on which a plan declines the head, by its method, where the service plans that
+    // method: the lines stay in `fields` until one of them is read.
+    let plans = fields.as_deref().map_or(0, |fields| fields.plans);
     let declines = match method {
-        _ if !http11 || fields.is_none() || indices.is_empty() => 0,
-        Method::GET | Method::HEAD => PlannedRead::DECLINES | PlannedRead::CODED,
-        Method::POST => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
+        _ if !http11 || indices.is_empty() => 0,
+        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES | PlannedRead::CODED,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
         _ => 0,
     };
     let mut deferring = declines != 0;
@@ -1717,6 +1726,7 @@ mod tests {
             let made = build(bytes.clone(), scanned, &indices, &mut None, &mut said, None);
             let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
             let (mut fields, mut left) = (Fields::new(), None);
+            fields.plans = READS_PLANNED | WRITES_PLANNED;
             let waited = build(bytes.clone(), scanned, &indices, &mut None, &mut left, Some(&mut fields));
             let (made, waited) = match (made, waited, outside) {
                 (Err(made), Err(waited), None) => {
