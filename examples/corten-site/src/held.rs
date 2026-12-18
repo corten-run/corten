@@ -198,8 +198,9 @@ const HELD: [(&str, &str, &str, &str); 45] = [
 /// and why its number is structural, generated, or an example rather than a factual sentence.
 /// An entry excuses only the numbers it contains, and an entry that is a bare number excuses only
 /// a string that is exactly that number.
-const ALLOWED: [(&str, &str, &str); 27] = [
+const ALLOWED: [(&str, &str, &str); 28] = [
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
+    ("steel.rs", "{minutes}:{seconds:02}", "the clock under an hour is formatted from live elapsed seconds"),
     ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
     ("steel.rs", "{count} {}", "the CPU value is formatted from live limits"),
     ("steel.rs", "{in_use} of {}{} MiB", "the gauge value is formatted from live memory"),

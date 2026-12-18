@@ -381,8 +381,9 @@ const ASTRO_SCRIPT: Ahead = (SCRIPT.0, "Astro 7", "9.2 KB");
 const LEPTOS_SCRIPT: Ahead = (SCRIPT.0, "Leptos 0.8", "7.0 KB + 305 KB WASM");
 
 /// Every certificate value that is written into the page, kept together so a prose check can
-/// distinguish measured data from a number typed into a sentence.
-#[cfg(test)]
+/// distinguish measured data from a number typed into a sentence. Only `held.rs`'s test reads it;
+/// it is not behind `cfg(test)` because `page()` below reads this file up to the first one.
+#[allow(dead_code)]
 pub(crate) fn number_data() -> Vec<&'static str> {
     let mut data = Vec::new();
     for group in &GROUPS {
