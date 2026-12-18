@@ -15,7 +15,8 @@
 //!
 //! The same tick wakes a connection that has waited for a request past [`LEND`] once, and the
 //! connection lends its buffers to its thread ([`Watch::lent`], `crate::h1::SPARES`): requests
-//! that come one after another do no more for it than look at a mark as they wait.
+//! that come one after another do no more for it than look at a mark (one load of `since`) as
+//! they wait. A server without a clock (neither timeout set) never lends.
 
 use crate::body::Body;
 use bytes::Bytes;
@@ -47,12 +48,13 @@ const NEVER: u64 = u64::MAX;
 /// 146 million years of milliseconds), and every mark above is above it, so a connection is lent
 /// while its `since` is from here up to twice this. A head that arrives stores [`BUSY`] over it.
 const LENT: u64 = 1 << 62;
-/// How long a connection waits for a request, by the clock, before it lends its buffers to its
-/// thread (`crate::h1::SPARES`): 2 seconds, so between 1 and 2 seconds idle with the clock's
-/// coarsest tick (a second) and nearer 2 with a finer one. A browser's requests on one connection
-/// while a page loads come a round trip or so apart, and a connection that waits past this waits
-/// out the header timeout (30 seconds unless set) more often than not (`docs/design.md`, Choices).
-pub(crate) const LEND: Duration = Duration::from_secs(2);
+/// How long a connection waits for a request before it lends its buffers to its thread
+/// (`crate::h1::SPARES`): 3 seconds at least. The clock lends once it counts this and a tick more
+/// from the tick before the last answer's flush, so between 3 and 4 seconds with its coarsest tick
+/// (a second), less any delay of the clock's own thread: never before Request Cost reads its idle
+/// connections, a second after the last of them was answered, and a browser's requests on one
+/// connection while a page loads come a round trip or so apart (`docs/design.md`, Choices).
+pub(crate) const LEND: Duration = Duration::from_secs(3);
 /// A connection whose writes are going through (`Watch::stalled`).
 const FLOWING: u64 = 0;
 /// A connection whose write has waited past the send timeout (`Watch::stalled`).
@@ -65,7 +67,8 @@ pub(crate) struct Clock {
     /// The header timeout and the send timeout in milliseconds, [`NEVER`] when not set.
     timeout: u64,
     send: u64,
-    /// [`LEND`] in milliseconds (a test sets it shorter, [`Clock::lend_after`]).
+    /// [`LEND`] in milliseconds, which a test sets shorter ([`Clock::lend_after`]).
+    #[cfg(test)]
     lend: AtomicU64,
     watches: Mutex<Vec<Weak<Watch>>>,
 }
@@ -89,16 +92,18 @@ impl Clock {
             now: AtomicU64::new(0),
             timeout: millis(header),
             send: millis(send),
+            #[cfg(test)]
             lend: AtomicU64::new(millis(Some(LEND))),
             watches: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&clock);
+        let millis_a_tick = millis(Some(tick));
         std::thread::Builder::new()
             .name("corten-clock".into())
             .spawn(move || loop {
                 std::thread::sleep(tick);
                 let Some(clock) = weak.upgrade() else { return };
-                clock.tick();
+                clock.tick(millis_a_tick);
             })
             .expect("corten: could not start the clock's thread");
         Some(clock)
@@ -128,11 +133,16 @@ impl Clock {
 
     /// Advances the time, expires the connections idle or stalled past their timeout and wakes
     /// them, wakes once each connection idle past [`LEND`] to lend its buffers; forgets the
-    /// closed ones.
-    fn tick(&self) {
+    /// closed ones. A connection's `since` is the time of the tick before it went idle, up to a
+    /// tick (`millis_a_tick`) earlier, so it lends once [`LEND`] and a tick have passed since then.
+    fn tick(&self, millis_a_tick: u64) {
         let now = Instant::now().saturating_duration_since(self.base).as_millis() as u64;
         self.now.store(now, Relaxed);
+        #[cfg(test)]
         let lend = self.lend.load(Relaxed);
+        #[cfg(not(test))]
+        let lend = LEND.as_millis() as u64;
+        let lend = lend.saturating_add(millis_a_tick);
         self.watches.lock().expect("never poisoned").retain(|watch| {
             let Some(watch) = watch.upgrade() else { return false };
             let since = watch.since.load(Relaxed);

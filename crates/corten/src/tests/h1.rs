@@ -5817,13 +5817,13 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
             .route("/upgrade", upgrade)
             .route("/stream", get(stream))
             .route("/read", crate::router::post(|body: Bytes| async move { format!("read {}", body.len()) }));
-        // A tick of 20 ms (a tenth of the send timeout) and a mark of 60.
+        // A tick of 20 ms (a tenth of the send timeout) and a mark of 60, so lent 60 to 80 ms idle.
         App::new(Routes::from(table)).send_timeout(Duration::from_millis(200)).test_lend(Duration::from_millis(60))
     };
     let own = Served::start(app, true).await;
     let settle = || tokio::time::sleep(Duration::from_millis(50));
     // Past the mark: every connection waiting for a request has lent its buffers.
-    let past_the_mark = || tokio::time::sleep(Duration::from_millis(150));
+    let past_the_mark = || tokio::time::sleep(Duration::from_millis(200));
     let mut clients = Vec::new();
     for _ in 0..8 {
         clients.push(TcpStream::connect(own.addr).await.unwrap());
@@ -5910,9 +5910,10 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
 }
 
 /// A connection lends its buffers to its thread only once it has waited for a request past the
-/// mark (`crate::watch::LEND`, a second here): a client that comes back just before finds them
-/// where they were, with nothing lent, and one that comes back just after borrows them back; both
-/// are answered as before.
+/// mark (`crate::watch::LEND`, a second here, and a tick): a client that comes back well before
+/// finds them where they were, with nothing lent, and one that comes back after borrows them back;
+/// both are answered as before. The margins are wide (a quarter of the mark before, half of it
+/// after) so that a slow machine does not fail it.
 #[tokio::test]
 async fn a_connection_lends_its_buffers_only_once_idle_past_the_mark() {
     use crate::h1::{SPARE_OUT, SPARE_READ};
@@ -5928,9 +5929,9 @@ async fn a_connection_lends_its_buffers_only_once_idle_past_the_mark() {
     let mut client = TcpStream::connect(own.addr).await.unwrap();
     client.write_all(GET.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
-    // Just before the mark: nothing has been lent.
+    // Well before the mark: nothing has been lent.
     let answered = std::time::Instant::now();
-    tokio::time::sleep(MARK / 2).await;
+    tokio::time::sleep(MARK / 4).await;
     assert_eq!(spares(), (0, 0), "lent {:?} after the answer", answered.elapsed());
     client.write_all(GET.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
@@ -5945,11 +5946,47 @@ async fn a_connection_lends_its_buffers_only_once_idle_past_the_mark() {
     .await
     .unwrap_or_else(|_| panic!("spares of the waiting connection: {:?}", spares()));
     let lent = answered.elapsed();
-    assert!(lent >= MARK - Duration::from_millis(50), "lent {lent:?} after the answer");
-    // Just after: the next request borrows both back.
+    assert!(lent >= MARK / 2, "lent {lent:?} after the answer");
+    // After: the next request borrows both back.
     client.write_all(GET.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
     assert_eq!(spares(), (0, 0), "borrowed back");
+    own.stop().await;
+}
+
+/// A connection that has lent its buffers still waits for a request no longer than the header
+/// timeout: the clock's wake to lend them leaves its watch idle from the same time, and its next
+/// read registers for the clock's wake again, which closes it at the timeout.
+#[tokio::test]
+async fn a_connection_that_has_lent_its_buffers_closes_at_the_header_timeout() {
+    use crate::h1::{SPARE_OUT, SPARE_READ};
+    const HEADER: Duration = Duration::from_millis(600);
+    // A tick of 60 ms (a tenth of the header timeout), and a mark of 100 well before the timeout.
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .header_timeout(HEADER)
+        .test_lend(Duration::from_millis(100));
+    let own = Served::start(app, true).await;
+    drop(SPARE_READ.take());
+    drop(SPARE_OUT.take());
+    let spares = || (SPARE_READ.with_borrow(Vec::len), SPARE_OUT.with_borrow(Vec::len));
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    client.write_all(GET.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    let answered = std::time::Instant::now();
+    tokio::time::timeout(SOON, async {
+        while spares() != (1, 1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("spares of the waiting connection: {:?}", spares()));
+    let lent = answered.elapsed();
+    // Then the server closes it, at the timeout and not at the wake that lent its buffers.
+    let mut buf = [0; 64];
+    let read = tokio::time::timeout(SOON, client.read(&mut buf)).await.expect("closed at the header timeout");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    let closed = answered.elapsed();
+    assert!(closed >= HEADER / 2 && closed > lent, "lent {lent:?}, closed {closed:?} after the answer");
     own.stop().await;
 }
 /// A client sends heads that grow the first buffer past what a waiting connection keeps but fit

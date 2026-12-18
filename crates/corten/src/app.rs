@@ -679,12 +679,15 @@ impl Server {
     /// same clock. At expiry a complete head that can dispatch is answered; a complete head
     /// still waiting for readiness gets a `503` and a close. With no complete head the server
     /// closes without a reply. `None` removes this bound. It is not a body-read timeout.
+    /// With this and [`Server::send_timeout`] both `None` no idle connection lends its buffers
+    /// to its thread (see [`App::header_timeout`]).
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
     }
 
     /// Bounds the wait for write progress: 60 seconds by default. See [`App::send_timeout`].
+    /// With this and [`Server::header_timeout`] both `None` no idle connection lends its buffers.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.send_timeout = timeout.into();
         self
@@ -1709,7 +1712,10 @@ impl<M: Middleware> App<M> {
     /// route's: neither this nor the deadline, which covers only the handler, bounds it, and
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
-    /// reaches.
+    /// reaches. The same clock has a connection of Corten's own HTTP/1.1 that has waited for a
+    /// request for three to four seconds lend its two buffers to its thread
+    /// (`docs/design.md#choice-own-http1`):
+    /// with neither this nor [`App::send_timeout`] set there is no clock, and none lends.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.header_timeout = timeout.into();
         self
@@ -1751,7 +1757,8 @@ impl<M: Middleware> App<M> {
     /// such bound, and the connection closes without draining unread input, which can turn the
     /// close into a reset. Built with `panic = "abort"`, such a server now exits as it starts,
     /// from that check, where it served before with [`App::deadline`] `None`: a compatibility
-    /// change.
+    /// change. With this and [`App::header_timeout`] both `None` no idle connection lends its
+    /// buffers to its thread (see [`App::header_timeout`]).
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
