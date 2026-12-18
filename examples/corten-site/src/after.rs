@@ -78,7 +78,6 @@ pub fn After() -> impl Render {
             <h3 class={Against}>"Against what you would pick instead"</h3>
             <p class={Others}>
                 "Corten keeps HTML-first pages and the platform's JavaScript while adding typed routes, patches, live streams and production defaults. "
-                "In the latest Catalog Page run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP. "
                 <a href={links::repository()}>"The README compares the alternatives."</a>
             </p>
         </section>
