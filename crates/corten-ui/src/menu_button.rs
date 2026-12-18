@@ -13,11 +13,11 @@ use corten::{prelude::*, view::Id};
 /// script adds the keys (Arrow Down or Up on the button opens the menu at the first or last
 /// item; in the menu the arrow keys, Home, End and typing a letter move, Escape and Tab close),
 /// moves focus into the menu and back to the button, keeps `aria-expanded`, makes the button the
-/// menu's CSS anchor, and closes the menu when an item is used. It finds the items as it needs
+/// menu's implicit anchor, and closes the menu when an item is used. It finds the items as it needs
 /// them, so an item a patch adds or takes away is one too.
 ///
 /// Parts: a `div` around `button[aria-haspopup=menu]` (`[aria-expanded=true]` when open);
-/// `[role=menu]`, the popover, whose anchor is the button (place it with `position-area`);
+/// `[role=menu]`, the popover, whose implicit anchor is the button (place it with `position-area`);
 /// `[role=menuitem]` (or `menuitemcheckbox`, `menuitemradio`), the app's items. An item's text is
 /// what typing a letter matches, so an icon item has visually hidden text (the kit's
 /// `VisuallyHidden`). A `disabled` or `hidden` item is passed over by the keys;
@@ -85,7 +85,7 @@ pub fn MenuButton<I: Id, L: Render, C: Render>(id: I, label: L, children: C) -> 
                 popovertarget={&id}
                 aria-haspopup="menu"
                 aria-expanded="false"
-                on:keydown={js::open(event, menu)}
+                on:keydown={js::open(event, trigger, menu)}
             >
                 {label}
             </button>

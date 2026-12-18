@@ -5707,7 +5707,14 @@ async fn check_shutdown_reaches_waiting_connections(per_core: bool, connections:
         let Served { addr, stop, server } = Served::start(app, own).await;
         let mut idle = TcpStream::connect(addr).await.unwrap();
         let mut busy = TcpStream::connect(addr).await.unwrap();
-        let mut silent = TcpStream::connect(addr).await.unwrap();
+        // A connection still in a worker's queue when shutdown begins is served apart, under the
+        // grace, so this one is to be accepted, as the others are by being answered, before then.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let (accepted, taken) = tokio::sync::oneshot::channel();
+        crate::app::ACCEPT_WAITERS.lock().unwrap().push((socket.local_addr().unwrap(), accepted));
+        let mut silent = socket.connect(addr).await.unwrap();
+        tokio::time::timeout(SOON, taken).await.expect("the silent connection is accepted").unwrap();
         for _ in 0..40 {
             for client in [&mut idle, &mut busy] {
                 client.write_all(GET.as_bytes()).await.unwrap();

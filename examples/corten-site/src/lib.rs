@@ -16,6 +16,7 @@ mod apart;
 mod cert;
 mod code;
 mod cuts;
+mod examples;
 #[cfg(test)]
 mod held;
 mod layout;
@@ -27,7 +28,6 @@ mod steel;
 mod surface;
 mod works;
 mod world;
-
 use std::time::Instant;
 
 use corten::{
@@ -152,6 +152,7 @@ const COMPONENTS: &[Component] = &[
     cert::Certificate,
     after::After,
     layout::Lost,
+    examples::Examples,
 ];
 
 /// The most connections held at once unless `MAX_CONNECTIONS` says otherwise. Every open page
@@ -199,18 +200,10 @@ struct Sheet<'a> {
     release: Option<&'static str>,
     /// Each workload group's latest run, as the certificate lists it.
     workload_groups: Vec<WorkloadGroup>,
-    /// Corten's own figures from the earlier rounds, as the README's table gives them.
-    measurements: Vec<Measurement>,
     start: [&'static str; 5],
     /// The app name struck on the page's plate, when its address carries one.
     plate: Option<&'a str>,
     server: Server,
-}
-
-#[derive(ToJson)]
-struct Measurement {
-    what: &'static str,
-    result: &'static str,
 }
 
 /// One workload group's latest run: when, on what, at which commit, its report and Corten's result.
@@ -282,7 +275,6 @@ impl<'a> Sheet<'a> {
                     }
                 })
                 .collect(),
-            measurements: cert::MEASURED.iter().map(|&(what, result)| Measurement { what, result }).collect(),
             start: after::START.map(|(command, _)| command),
             plate,
             server: Server {
@@ -346,6 +338,7 @@ fn home_page<'a>(
                 here={here}
                 pulse={pulse}
                 t={t}
+                examples={html! { <examples::Examples /> }}
                 surface={html! { <surface::Surface here={here} t={t} /> }}
                 seam={html! { <seam::Seam here={here} plate={plate} /> }}
                 steel={html! {
@@ -465,9 +458,6 @@ mod tests {
         for (command, _) in after::START {
             assert!(data.contains(command), "the JSON lacks the command {command}");
         }
-        for (what, result) in cert::MEASURED {
-            assert!(data.contains(what) && data.contains(result), "the JSON lacks {what}");
-        }
         for group in &cert::GROUPS {
             assert!(data.contains(&format!(r#""commit":"{}""#, group.run.commit)), "the JSON lacks {}", group.name);
             assert!(data.contains(&group.corten.replace('"', "\\\"")), "the JSON lacks {}'s result", group.name);
@@ -488,8 +478,6 @@ mod tests {
             assert!(page.text().contains(&format!(">{word}</span>")), "the plate lacks {word}");
         }
         assert!(page.text().contains(&format!("built from {HEAT}")), "the certificate does not name {HEAT}");
-        // The rounds measured trees older than the release the sheet names, and it says which.
-        assert!(page.text().contains("eea6adb (corten-run 0.1.0, round r16)"), "the certificate lacks the measured version");
         // It names the newest release, and the runs the groups' results are from.
         assert!(page.text().contains(&format!("corten-run {version}, {date}")), "the certificate lacks the release");
         for (commit, date, groups) in cert::runs() {

@@ -5,6 +5,50 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Next.js security refresh, 2026-12-18
+
+The Next.js app locks [Next.js 16.5.2](https://registry.npmjs.org/next/16.5.2), the
+[security release](https://github.com/vercel/next.js/releases/tag/v16.5.2) that fixes five
+high-severity advisories, [Server Action redirect credential disclosure](https://github.com/vercel/next.js/security/advisories/GHSA-4f2j-f7g9-g3gf),
+[unsafe `distDir`](https://github.com/vercel/next.js/security/advisories/GHSA-rq6j-fh97-5944),
+[streaming Route Handler HEAD denial of service](https://github.com/vercel/next.js/security/advisories/GHSA-88fg-wmqf-r2vf),
+[TIFF image optimization denial of service](https://github.com/vercel/next.js/security/advisories/GHSA-8887-pcm3-cj28) and
+[remote image optimization denial of service](https://github.com/vercel/next.js/security/advisories/GHSA-7v27-pfr2-q832), and three
+moderate ones, [link prefetch cross-site scripting](https://github.com/vercel/next.js/security/advisories/GHSA-v7pf-f7p7-pj9g),
+[Proxy query matcher authorization bypass](https://github.com/vercel/next.js/security/advisories/GHSA-v3w4-h9c5-whmh) and
+[Turbopack font fetching certificate trust](https://github.com/vercel/next.js/security/advisories/GHSA-ccxq-p9j9-rxm5). Its type
+declarations use [@types/react 19.3.4](https://registry.npmjs.org/@types%2freact/19.3.4).
+React and React DOM stay at 19.3.1.
+
+The advisories are published only in the Next.js repository; on December 17 none was in
+the GitHub Advisory Database, so the [security fix rule](../../CONTRIBUTING.md#security-fixes)
+does not apply and the refresh takes the ordinary
+[waiting period](../../CONTRIBUTING.md#waiting-period). `next` 16.5.2 was published at
+18:55:01 UTC on December 15 and its `@next/env` and eight `@next/swc-*` packages between
+18:43 and 18:46 UTC; @types/react 19.3.4 at 16:42 UTC on December 14. The change merges no
+earlier than 18:55:02 UTC on December 18. [16.5.3](https://registry.npmjs.org/next/16.5.3),
+published at 05:48 UTC on December 17, is not past the wait. The lock was resolved with
+`npm install --before=2026-12-15T19:00:00Z`, and only `next`, `@next/env`, the
+`@next/swc-*` packages and @types/react change. Next.js 16.5.2 lists the same dependencies
+as 16.5.1 apart from `@next/env` and the `@next/swc-*` versions, and has no install script.
+The `v16.5.2` tag in vercel/next.js is commit
+[48b4194cf6864e85853d656e8f0a12ad090726bc](https://github.com/vercel/next.js/commit/48b4194cf6864e85853d656e8f0a12ad090726bc),
+the commit npm's provenance attestation names for `next`, `@next/env` and the SWC
+packages, built by the repository's `build_and_deploy.yml` workflow and published by the same
+GitHub Actions publisher as 16.5.1.
+
+By code reading, not exercised: the app's live price feed is a `GET`-only streaming Route
+Handler (`app/live/prices/route.ts`) with no `HEAD` export, which is the denial-of-service
+path the fix closes. Its Server Action (`app/items/[id]/actions.ts`) returns a message and
+never redirects; the matched build's Proxy (`proxy.matched.ts`) only sets a CSP nonce and
+matches no query; the config sets no `distDir`, `images` or remote patterns, and the app
+uses no `next/font`. The default `/_next/image` endpoint is served whether or not the app
+uses `next/image`, but the TIFF fix matters only where a same-origin route serves
+attacker-controlled image bytes: `public/` holds only CSS and the handlers return JSON or
+the price stream's `data:` lines. Its `<Link>` targets are same-origin paths
+built from upstream record IDs. Earlier
+results keep their measured inputs; this is not a speed comparison.
+
 ## Phoenix LiveView security refresh, 2026-12-17
 
 Both the item-page and Live Delivery apps lock

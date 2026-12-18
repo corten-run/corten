@@ -890,7 +890,13 @@ establish a general ranking.
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
          with its own same-run A/A as well as the applicable controls. Use a request that
-         reaches the changed lock or atomic. An unavailable CPU pair gives no reading.
+         reaches the changed lock or atomic. An unavailable CPU pair gives no reading. Not this
+         kind: a change to an existing atomic that changes only its type or the arithmetic around it
+         and keeps everything a second worker contends on: the same loads, read-modify-writes and
+         compare-and-swap loops, with the same orderings, on the same shared locations, from the
+         same call sites, as many times on every request or stream that reaches them, with no
+         operation moved to a path that runs more often. The description says so, and the
+         independent reviewer confirms it from the code of base and head.
       2. A change to when a task is woken, a timer is set or a system call is made. Also a change
          whose native syscall report trips the threshold below, or that changes a connection's
          socket handling and leaves a case without both figures. These are triggers to measure,
@@ -1150,7 +1156,8 @@ establish a general ranking.
       missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
       Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
       its scope, and measured changes to locks or shared atomics use
-      [`multiworker`](bench/placement/README.md#two-workers)
+      [`multiworker`](bench/placement/README.md#two-workers) (a change that keeps an atomic's
+      operations, as item 2's first kind says, is not one)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above.
 
