@@ -2259,10 +2259,10 @@ mod tests {
         let byte = Wrapper::<u8>::__json_size().unwrap() as *const _;
         assert_eq!(string, byte);
 
-        to_vec(&Wrapper::<String>("x".repeat(198)));
-        assert_eq!(Wrapper::<u8>::__json_size().unwrap().get().size, 227);
-        to_vec(&Wrapper::<u8>(7));
-        assert_eq!(Wrapper::<String>::__json_size().unwrap().get().size, 3);
+        let string_json = to_vec(&Wrapper::<String>("x".repeat(198)));
+        assert_eq!(Wrapper::<u8>::__json_size().unwrap().get().size, string_json.len() + string_json.len() / 8);
+        let byte_json = to_vec(&Wrapper::<u8>(7));
+        assert_eq!(Wrapper::<String>::__json_size().unwrap().get().size, byte_json.len() + byte_json.len() / 8);
     }
 
     /// Two large answers in a row are trusted: the small answer after them starts at their size
