@@ -65,8 +65,8 @@ pub(crate) struct Clock {
     /// The header timeout and the send timeout in milliseconds, [`NEVER`] when not set.
     timeout: u64,
     send: u64,
-    /// [`LEND`] in milliseconds.
-    lend: u64,
+    /// [`LEND`] in milliseconds (a test sets it shorter, [`Clock::lend_after`]).
+    lend: AtomicU64,
     watches: Mutex<Vec<Weak<Watch>>>,
 }
 
@@ -77,11 +77,6 @@ impl Clock {
     /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`LEND`] once, to lend
     /// its buffers.
     pub fn start(header: Option<Duration>, send: Option<Duration>) -> Option<Arc<Clock>> {
-        Clock::lending(header, send, LEND)
-    }
-
-    /// [`Clock::start`], with connections lending their buffers once idle past `lend`.
-    pub(crate) fn lending(header: Option<Duration>, send: Option<Duration>, lend: Duration) -> Option<Arc<Clock>> {
         let shortest = match (header, send) {
             (None, None) => return None,
             (Some(one), None) | (None, Some(one)) => one,
@@ -94,7 +89,7 @@ impl Clock {
             now: AtomicU64::new(0),
             timeout: millis(header),
             send: millis(send),
-            lend: millis(Some(lend)),
+            lend: AtomicU64::new(millis(Some(LEND))),
             watches: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&clock);
@@ -125,12 +120,19 @@ impl Clock {
         watch
     }
 
+    /// Connections lend their buffers once idle past `lend`, not [`LEND`].
+    #[cfg(test)]
+    pub(crate) fn lend_after(&self, lend: Duration) {
+        self.lend.store(lend.as_millis().try_into().unwrap_or(NEVER), Relaxed);
+    }
+
     /// Advances the time, expires the connections idle or stalled past their timeout and wakes
     /// them, wakes once each connection idle past [`LEND`] to lend its buffers; forgets the
     /// closed ones.
     fn tick(&self) {
         let now = Instant::now().saturating_duration_since(self.base).as_millis() as u64;
         self.now.store(now, Relaxed);
+        let lend = self.lend.load(Relaxed);
         self.watches.lock().expect("never poisoned").retain(|watch| {
             let Some(watch) = watch.upgrade() else { return false };
             let since = watch.since.load(Relaxed);
@@ -139,7 +141,7 @@ impl Clock {
                 let idle = now.saturating_sub(since & !LENT);
                 let to = if idle >= self.timeout {
                     EXPIRED
-                } else if since & LENT == 0 && idle >= self.lend {
+                } else if since & LENT == 0 && idle >= lend {
                     since | LENT
                 } else {
                     since

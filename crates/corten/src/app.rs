@@ -2765,11 +2765,12 @@ impl Connections {
     /// The clock for the header and send timeouts, which also wakes a connection that has waited
     /// for a request past [`crate::watch::LEND`] to lend its buffers.
     fn clock(&self) -> Option<Arc<crate::watch::Clock>> {
+        let clock = crate::watch::Clock::start(self.header_timeout, self.send_timeout);
         #[cfg(test)]
-        if let Some(lend) = self.lend {
-            return crate::watch::Clock::lending(self.header_timeout, self.send_timeout, lend);
+        if let (Some(clock), Some(lend)) = (&clock, self.lend) {
+            clock.lend_after(lend);
         }
-        crate::watch::Clock::start(self.header_timeout, self.send_timeout)
+        clock
     }
 
     fn limits(self, has_clock: impl FnOnce() -> bool) -> Held {
