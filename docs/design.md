@@ -14671,46 +14671,68 @@ rules something out.
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
 
-    A connection that waits with nothing unread and nothing unsent lends its two buffers to its
-    thread: its read buffer, where that is an allocation of `FIRST` bytes, and its buffer of
-    answers of `OUT_FIRST` go to a list on the thread, and its next read or answer borrows one
-    from there (`SPARES` in `h1.rs`). It kept both before, 3,584 of the 5,560 bytes DHAT read on
-    the heap for a held connection at `f357a37284`, where a minimal Tokio server, which reads into
-    a buffer of the moment and owns none, keeps 512. A read buffer goes back as it is, with the
-    room it has left: what a request still holds of it (a handler that kept a header value past
-    its answer) stays that request's, as `BytesMut` keeps the room behind a split its own, and the
-    next connection to borrow it reads into that room and takes it back, or makes a new one, when
-    it has less than half a read's room left, as the connection did with its own. A version that
-    took the buffer back whole as the connection waited (`BytesMut::try_reclaim`, to give back
-    only one nothing shared) counted 383 instructions a request more than base on `unstaged`
-    (10,296 against 9,913, measured once each), of which 85 were that taking back, 67 more were
-    in `Inbox::settle` and about 68 in `from_utf8` and `memcpy` over heads that no longer began
-    where they did; reading on where the last read ended, as before, costs neither. What is left
-    is the lending itself, four turns at a thread's lists a request where a connection that waits
-    between requests made none: Request Cost at `6cbb751c2e` against `f357a37284` (three windows
-    a case, one build directory) counted 87 to 263 instructions a request more in the 94 kept
-    cases sent one at a time, 260 to 262 in 73 of them (`unstaged` 9,912 to 10,174, `get` 13,040
-    to 13,301, `page` 27,320 to 27,581: at most 3.3%), and -62 to +51 in the 5 sent 16 at a time,
-    which wait once for 16 requests; the same allocations in every kept allocation reading, and
-    3,631 bytes less live in the allocator for each of 5,000 connections that wait after a
-    request (30,698,400 to 12,542,032 bytes, every run alike; resident growth 6,227 to 6,280
-    bytes a connection against 2,540 to 2,542) and 2,560 less for each that has sent nothing yet
-    (resident growth 1,758 to 1,764 against 1,738 to 1,740, since a read buffer nothing was read
-    into had no pages of its own). Its turnover readings, a connection for each request, counted
-    -8 to +215 instructions a request (0.82% at most) and the same allocations. That trade is this Choice's to keep: memory held by idle connections, which
-    the app guide budgets, for a cost every kept request pays. The list keeps
-    32 of each kind, so a thread keeps at most 118,016 bytes of them in jemalloc's size classes,
-    the lists included, and a buffer given back to a full list is freed: what idle connections
-    hold does not grow with how many there are. A connection allocates where the thread has
-    nothing to lend, which is where more of its connections are in the middle of a request at once
-    than have given buffers back (handlers that wait, answers that wait for their client), and
-    frees the buffers it borrowed past the 32 when it next waits, where it kept its own before: an
-    app of many connections that each wait in their handlers pays two allocations and two frees a
-    request for each one past the 32, and holds no buffers while it waits. Every other buffer is
-    kept as before: a grown read buffer or one started larger after a long head is given up when
-    the connection waits, part of a head stays where it is, and a buffer of answers larger than
-    `OUT_FIRST` and no larger than `OUT_KEPT` (a pipeline's answers written together) stays with
-    its connection. A wrapped stream (TLS) is read through the same buffer and lends it the same
+    A connection that has waited for a request past `LEND`, 2 seconds by the connection's clock,
+    lends its two buffers to its thread: its read buffer, where that is an allocation of `FIRST`
+    bytes, and its buffer of answers of `OUT_FIRST` go to a list on the thread, a buffer of
+    another size is freed, and its next read or answer borrows one from the list (`SPARES` in
+    `h1.rs`). It kept both before, 3,584 of the 5,560 bytes DHAT read on the heap for a held
+    connection at `f357a37284`, where a minimal Tokio server, which reads into a buffer of the
+    moment and owns none, keeps 512. Nothing new runs for it while requests follow each other:
+    the clock thread that expires connections idle past the header timeout (`watch.rs`) also
+    marks one idle past `LEND`, in a bit of the word that holds when it went idle, and wakes it
+    once with the waker its waiting read has registered already; a head's arrival clears the bit
+    as it marks the connection busy, and the connection looks at it only when a read for a head
+    waits. A version that lent at every such wait counted 87 to 263 instructions a request more
+    in the kept cases (`6cbb751c2e`, at most 3.3%), four turns at a thread's lists a request; a
+    timer of the connection's own would cost more again, as hyper's header timer did (`watch.rs`).
+    Request Cost at `9609cee475` against `f357a37284` (three windows a case, one build directory)
+    counted 0 to +45 instructions a request in the 99 kept readings, +9 to +11 in 82 of them
+    (`unstaged` 9,912 to 9,923, `get` 13,040 to 13,050, `page` 27,319 to 27,329; at most 0.14%, in
+    the head that comes in two parts, whose wait crosses a tick of the clock), 0 or +1 in the 5
+    sent 16 at a time, the same allocations in every kept allocation reading, and +32 to +101
+    in the 30 turnover readings, a connection for each request (at most 0.40%, `short-method-head-own`),
+    where a connection's first read and first answer look in the thread's lists and its close gives
+    its buffer of answers to one, with the same allocations.
+    Its idle readings, taken a second after the last answer as the kit takes them, are base's
+    (30,698,400 bytes live in the allocator for 5,000 connections after one request, 34,698,400
+    after three of a browser's, 21,347,168 before any byte; one of the eighteen came out lower,
+    where connections crossed the mark before the allocator was read). Past the mark, the
+    same readings taken 5 seconds after the last answer (a copy of `idle.mjs` that waits longer,
+    two runs each, every run alike) hold 12,655,680 bytes live for the 5,000 after one request,
+    3,608 less a connection, with the thread's two lists full at 32 each among them; 16,655,680
+    after three of a browser's; and 8,630,144 before any byte, 2,543 less a connection. The
+    allocator's active bytes fall with them (30,134,272 to 12,386,304 after one request), but the
+    resident growth stays at base's, 6,227 bytes a connection, at 5 seconds and at 20: the
+    allocator had not given the pages it freed back to the system, and keeps them for what it
+    allocates next.
+    The mark is chosen against two measured or published spans. Chromium's requests on one
+    connection while the watchlist example loads, reloads and follows six links came at most
+    16 ms after the answer before them ended, 6 ms at the median (three runs, 35 requests on 8 to
+    10 connections, locally, so a network adds a round trip or so to each); and a browser keeps
+    an idle connection open far longer than Corten does (Chromium 300 seconds for one it has
+    used, Firefox 115), so one that waits past the mark mostly waits out the header timeout, 30
+    seconds unless set. The clock ticks at most a second apart, so a connection lends between 1
+    and 2 seconds after its last answer flushed: well past the gaps of a page's requests, and for
+    28 of those 30 seconds. A connection with no clock (neither a header timeout nor a send
+    timeout) never lends, and holds both as before.
+
+    A read buffer goes back as it is, with the room it has left: what a request still holds of it
+    (a handler that kept a header value past its answer) stays that request's, as `BytesMut`
+    keeps the room behind a split its own, and the next connection to borrow it reads into that
+    room and takes it back, or makes a new one, when it has less than half a read's room left, as
+    the connection did with its own. The list keeps 32 of each kind, so a thread keeps at most
+    118,016 bytes of them in jemalloc's size classes, the lists included, and a buffer given back
+    to a full list is freed: what connections that have waited past the mark hold does not grow
+    with how many there are. A connection allocates where the thread has nothing to lend, so one
+    that comes back after the mark to a thread whose list is empty pays an allocation for each
+    buffer it lent, and a connection that closes gives its buffer of answers to the list, as it
+    gave it to the thread's one spare before. That trade is this Choice's to keep: memory held by
+    connections that wait for their client, which the app guide budgets, for the work of a
+    connection that comes back after the mark. Every other buffer is kept as before: a grown read
+    buffer or one started larger after a long head is given up when the connection waits, part of
+    a head stays where it is, and a buffer of answers larger than `OUT_FIRST` and no larger than
+    `OUT_KEPT` (a pipeline's answers written together) stays with its connection until the mark,
+    when it is freed. A wrapped stream (TLS) is read through the same buffer and lends it the same
     way; a switched connection takes what is unread with it, as before.
 
     [The full prior account at fc9f13cc68](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L11740-L15765)
@@ -14747,8 +14769,12 @@ rules something out.
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
     measured (request-cost's kept and turnover counts, allocations and idle readings of
-    `6cbb751c2e`, which lends idle connections' buffers to their thread, against `f357a37284`,
-    three runs each, as reported above);
+    `9609cee475`, which lends the buffers of connections idle past `LEND` to their thread, against
+    `f357a37284`, three runs each, and the idle readings past the mark, as reported above);
+    measured (Chromium's gaps between an answer and the next request on one connection, on the
+    watchlist example, as reported above); platform (Chromium keeps a used idle connection 300
+    seconds, `g_used_idle_socket_timeout_s` in `net/socket/client_socket_pool.cc`, and Firefox
+    115, `network.http.keep-alive.timeout`);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14764,9 +14790,9 @@ rules something out.
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
-    `socket2` use already in Tokio's dependency tree); value (memory held by idle connections,
-    which the app guide budgets, set against the instructions every kept request pays to lend
-    its buffers: the lending stands only while that trade is taken).
+    `socket2` use already in Tokio's dependency tree); value (memory held by connections that
+    wait for their client, which the app guide budgets, set against the work of a connection
+    that comes back after the mark: requests that follow each other pay nothing for it).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
     different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
@@ -14823,9 +14849,13 @@ rules something out.
     copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
     found started and stopped often enough that asking for a clock once a server is not once;
     an app is found whose connections allocate a read buffer or a buffer of answers on most
-    requests because more of a thread's connections are in the middle of a request at once than
-    the thread keeps spares for (`SPARES`), or an allocator for which a buffer freed and made
-    again costs more than one kept, either of which reopens the lending of idle buffers;
+    requests because more of a thread's connections come back after the mark at once than the
+    thread keeps spares for (`SPARES`), or an allocator for which a buffer freed and made again
+    costs more than one kept, either of which reopens the lending of idle buffers; browsers, or
+    a client that apps serve, are found sending requests on one connection more than a second
+    apart while a page is in use, or the header timeout's default comes near the mark, either of
+    which reopens `LEND`; a Request Cost reading of a kept case counts the lending's look at the
+    clock's mark as more than 0.5%;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement
     run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
@@ -14970,12 +15000,13 @@ rules something out.
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
-    2026-12-18, the lending of idle buffers at `6cbb751c2e` against `f357a37284`: Request Cost's
-    kept and turnover readings (instructions, allocations and the allocator's idle reading, three
-    runs each),
-    with the numbers above, and bytes 1.12.2's `BytesMut`, which keeps the room behind
-    `split_to` its own, so a spare given back while a request holds its head reads into that room
-    alone.
+    2026-12-18, the lending of idle buffers past `LEND` at `9609cee475` against `f357a37284`:
+    Request Cost's kept and turnover readings (instructions, allocations and the allocator's idle
+    reading, three runs each) and the idle readings past the mark, with the numbers above,
+    Chromium's gaps on the watchlist example, Chromium's and Firefox's idle connection timeouts
+    as their sources set them that day, and bytes 1.12.2's `BytesMut`, which keeps the room
+    behind `split_to` its own, so a spare given back while a request holds its head reads into
+    that room alone.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
