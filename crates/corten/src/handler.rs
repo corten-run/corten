@@ -42,9 +42,9 @@ pub struct UrlOnly<T>(pub(crate) Option<ReadUrl<T>>);
 
 /// Private-module proof; an app cannot classify its body reader as one of Corten's whole-body
 /// readers (`Json<T>`, `String`, `Bytes`), which a planned write reads with its scope's limit and no
-/// request signal.
+/// request signal, and whether it reads the request's `Content-Type` there (`Json<T>`).
 #[doc(hidden)]
-pub struct PlannedBody(pub(crate) bool);
+pub struct PlannedBody(pub(crate) bool, pub(crate) bool);
 
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
@@ -159,7 +159,7 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     /// }
     /// ```
     #[doc(hidden)]
-    const PLANNED_BODY: PlannedBody = PlannedBody(false);
+    const PLANNED_BODY: PlannedBody = PlannedBody(false, false);
 
     /// Reads the value from the request.
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
@@ -283,7 +283,7 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
     const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
-    const PLANNED_BODY: PlannedBody = PlannedBody(true);
+    const PLANNED_BODY: PlannedBody = PlannedBody(true, false);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
@@ -302,7 +302,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
     const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
-    const PLANNED_BODY: PlannedBody = PlannedBody(true);
+    const PLANNED_BODY: PlannedBody = PlannedBody(true, false);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
@@ -390,6 +390,10 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// Every argument but the last is a URL reader and the last is one of Corten's whole-body
     /// readers, `Json<T>`, `String` or `Bytes` ([`FromRequest::PLANNED_BODY`]).
     const PLANNED_BODY: bool = false;
+    /// The last reader of a planned write reads the request's `Content-Type` (`Json<T>`,
+    /// [`FromRequest::PLANNED_BODY`]), which the planned write puts in the request's map for it.
+    #[doc(hidden)]
+    const PLANNED_TYPE: bool = false;
     const WRITE: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
     /// Whether startup may bind [`Handler::read`] or [`Handler::write`]. Each is a constant on its
     /// own, so a handler that never binds one compiles neither its future nor its plan's.
@@ -592,6 +596,7 @@ macro_rules! handlers {
 
             const URL_ONLY: bool = $($ty::URL_ONLY.0.is_some() &&)* $last::URL_ONLY.0.is_some();
             const PLANNED_BODY: bool = $($ty::URL_ONLY.0.is_some() &&)* <$last as FromRequest<S, M>>::PLANNED_BODY.0;
+            const PLANNED_TYPE: bool = <$last as FromRequest<S, M>>::PLANNED_BODY.1;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
                 self.call_with_headers(req, state, StandardHeaders)

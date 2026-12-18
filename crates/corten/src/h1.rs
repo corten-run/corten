@@ -547,14 +547,20 @@ pub(crate) fn names() -> u8 {
 /// The note of a head's names ([`NAMES`]) for its service's call with the request: made only
 /// from the names [`head::build`] gives with the request it made (`Head::names`), so a refused
 /// head notes nothing, and cleared when it is dropped, once the call has returned or unwound. A
-/// note left behind would admit another request's names.
-struct Forget;
+/// note left behind would admit another request's names. With `true`, the head's field lines are
+/// the thread's ([`FIELDS`], [`OUTSIDE`]) for the call, made so only for a head [`head::build`]
+/// left them outside its map for (`Head::held`), and go with the note, with the head's bytes,
+/// where they have not gone in the map.
+struct Forget(bool);
 
 impl Forget {
     #[inline(always)]
-    fn note(names: u8) -> Forget {
+    fn note(names: u8, held: bool) -> Forget {
         NAMES.set(names);
-        Forget
+        if held {
+            OUTSIDE.set(true);
+        }
+        Forget(held)
     }
 }
 
@@ -562,42 +568,31 @@ impl Drop for Forget {
     #[inline(always)]
     fn drop(&mut self) {
         NAMES.set(0);
+        if self.0 {
+            release();
+        }
+    }
+}
+
+/// Lets the lines of a head [`FIELDS`] holds go, where they have not gone in its map ([`fill`]).
+#[cold]
+#[inline(never)]
+fn release() {
+    if OUTSIDE.replace(false) {
+        FIELDS.with_borrow_mut(head::Fields::clear);
     }
 }
 
 std::thread_local! {
     /// While its connection calls its service with a request a plan may answer: the field lines
     /// of its head, which are not in its header map yet ([`head::Fields`]). Filled by
-    /// [`head::build`], and emptied as the call ends ([`Release`]) or as the lines go in the map
+    /// [`head::build`], and emptied as the call ends ([`Forget`]) or as the lines go in the map
     /// ([`fill`]). The room for the lines is the thread's, kept from one request to the next.
     static FIELDS: std::cell::RefCell<head::Fields> = const { std::cell::RefCell::new(head::Fields::new()) };
     /// [`FIELDS`] holds the lines of the request its connection is calling its service with: a
     /// flag of its own, which every request reads where it may be read, so that a request with
     /// its lines in its map reads one byte.
     static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The field lines of a request's head are the thread's ([`FIELDS`], [`OUTSIDE`]) while its
-/// connection calls its service with it: made only for a head [`head::build`] left them outside
-/// its map for (`Head::held`), and dropped once the call has returned or unwound, letting the lines
-/// that have not gone in the map go, with the head's bytes.
-struct Release;
-
-impl Release {
-    #[inline]
-    fn hold() -> Release {
-        OUTSIDE.set(true);
-        Release
-    }
-}
-
-impl Drop for Release {
-    #[inline]
-    fn drop(&mut self) {
-        if OUTSIDE.replace(false) {
-            FIELDS.with_borrow_mut(head::Fields::clear);
-        }
-    }
 }
 
 /// Whether the request this thread's connection is calling its service with has field lines
@@ -649,7 +644,7 @@ std::thread_local! {
 /// the map with nothing else in it, which goes to the answer emptied
 /// (`crate::app::ReadOutput::prepare`) once the body is read.
 #[inline]
-pub(crate) fn fill_planned(headers: &mut HeaderMap) {
+pub(crate) fn fill_type(headers: &mut HeaderMap) {
     if deferred() {
         FIELDS.with_borrow(|fields| fields.fill_type(headers));
     }
@@ -1085,8 +1080,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // Noted for the service's call with the request alone, until it returns or unwinds, and
         // the field lines with it.
-        let _forget = Forget::note(head.names);
-        let _release = head.held.then(Release::hold);
+        let _forget = Forget::note(head.names, head.held);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {

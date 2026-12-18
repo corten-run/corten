@@ -211,7 +211,12 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             again: Box::new(move |plan| again.clone().write_method(plan)),
             refused: move |req, _| refusing.refuse(req),
             // Admitted only without a coding to apply (`WriteMethod::planned`).
-            planned: move |req, _| {
+            planned: move |mut req: Request, _| {
+                // A head's lines outside its map (`crate::h1::fill`) stay there: of them, the
+                // reader reads its `Content-Type` alone, if any.
+                if H::PLANNED_TYPE {
+                    crate::h1::fill_type(req.headers_mut());
+                }
                 let bound = bound.clone();
                 Box::pin(async move {
                     bound
@@ -1443,6 +1448,16 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
+    /// Puts the field lines a head a plan may answer came with outside its map in it
+    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: none came
+    /// so to a router with no plan.
+    #[inline(always)]
+    fn fill(&self, req: &mut Request) {
+        if self.plans != 0 {
+            crate::h1::fill(req.headers_mut());
+        }
+    }
+
     /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
     /// for all of them, and its own paths' tree and policies, which no request writes a count on
     /// but which the router reads in place.
@@ -1485,7 +1500,7 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
-            crate::h1::fill(req.headers_mut());
+            self.fill(&mut req);
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
@@ -1495,21 +1510,18 @@ impl Dispatch {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
             Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
-                Ok((answer, offer)) => {
-                    crate::h1::fill_planned(req.headers_mut());
-                    answer(req, offer)
-                }
+                Ok((answer, offer)) => answer(req, offer),
                 Err((route, offered)) => {
-                    crate::h1::fill(req.headers_mut());
+                    self.fill(&mut req);
                     stages.clone().run_offered(req, route, offered)
                 }
             },
             Some(stages) => {
-                crate::h1::fill(req.headers_mut());
+                self.fill(&mut req);
                 stages.clone().run(req, route)
             }
             None => {
-                crate::h1::fill(req.headers_mut());
+                self.fill(&mut req);
                 route.call(req)
             }
         };

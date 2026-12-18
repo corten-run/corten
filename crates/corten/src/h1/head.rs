@@ -309,6 +309,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
+#[inline(always)]
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
     // A name a planned read declines (`PlannedRead::names`) is noted in `names` here, known from
     // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
