@@ -14711,7 +14711,10 @@ rules something out.
     in the 180 idle readings of six hosted runs (the three after three requests took 0.77 to 2.29,
     one request 0.41 to 1.05, none 0.21 to 0.52) and 0.12 to 0.50 seconds in this change's
     108 local readings: the first connection opened has waited at most about 3.3 seconds when
-    the allocator is read, and 6 seconds leaves room for an opening twice the slowest seen.
+    the allocator is read, and 6 seconds leaves room for an opening twice the slowest seen. The
+    kit refuses an idle reading that ends more than 5 seconds after its first connection opened
+    (`IDLE_READ_WITHIN` in `bench/request-cost/figures.mjs`), so one that came near the mark
+    would fail rather than read lent buffers.
     Request Cost at `8a3da400ab` against `f357a37284` (three windows a case, one build directory)
     counted -46 to +43 instructions a request in the 99 kept readings, +9 to +11 in 85 of them
     (`unstaged` 9,913 to 9,922, `get` 13,040 to 13,050, `page` 27,320 to 27,329; at most 0.14%,
@@ -14722,7 +14725,11 @@ rules something out.
     the thread's lists and its close gives its buffer of answers to one, with the same allocations.
     No kit case waits past the mark, so these count the look at the mark and not the lending: the
     clock's wake, the give-back and the borrow back are run by the tests (`tests/h1.rs`) and by
-    no kit case or placement class.
+    no kit case or placement class. No structure a kept request touches changed size: `Inbox`'s
+    `made` takes the byte of the flag it replaced, the clock's production layout is unchanged (its
+    mark is a constant there), and the thread's two lists, the new one of read buffers and the
+    one of answers that held a single spare at base, are reached at a connection's first read and
+    first answer, at its close and past the mark, never by a kept request.
     Its idle readings, taken a second after the last answer as the kit takes them, are base's:
     nine runs of each of the six on each side (the kit's three and six more, base and head in
     turn) read 30,698,400 bytes live for 5,000 connections after one request, 34,698,400 after
@@ -14740,6 +14747,15 @@ rules something out.
     the resident growth stays at base's, about 6,227 bytes a connection after one request, at 10
     seconds and at 25: freed buffers go back to the allocator for reuse, and it had not given those
     pages back to the system, so resident memory did not fall in these readings.
+    The memory is reused, though: with 5,000 connections waiting 10 seconds after one request and
+    then 5,000 more opened with one request each, read at once by `mixed.mjs` (the kit's case
+    `pipeline-own` on one worker with jemalloc, three runs a side, locally, published with the
+    placement plan under the tag `evidence/idle-buffers-plans`), the peak resident memory grew
+    43,839,488 bytes over the server's before the first connection at `3c803650a6` in all three
+    runs and 61,874,176 to 62,316,544 at `f357a37284`, 3,600 to 3,700 bytes less for each
+    connection that came after the mark: the new connections' buffers were made from the memory
+    the waiting ones gave back. The growth when the first 5,000 had waited was base's on both
+    sides (29,958,144 to 31,137,792 bytes).
     The mark is set against what clients do, too. Chromium 160 (Playwright 1.66.0) sent its
     requests on one connection while the watchlist example, built from `83cb5c0896`, loads,
     reloads and follows six links at most 16 ms after the answer before them ended, 6 ms at the
@@ -14749,7 +14765,9 @@ rules something out.
     past the mark mostly waits on until the header timeout, 30 seconds unless set, closes it,
     and lends its buffers for 23 of those 30 seconds; no reading of real clients' idle times
     backs that. A connection with no clock (neither a header timeout nor a send timeout) never
-    lends, and holds both as before.
+    lends, and holds both as before. A connection that waits out the header timeout is woken
+    twice, at the mark and at expiry, where it was woken once before; both wakes come from the
+    clock's tick, under its lock on its list of watches.
     A read buffer goes back as it is, with the room it has left: what a request still holds of it
     (a handler that kept a header value past its answer) stays that request's, as `BytesMut`
     keeps the room behind a split its own, and the next connection to borrow it reads into that
@@ -14815,6 +14833,14 @@ rules something out.
     `g_used_idle_socket_timeout_s` in `net/socket/client_socket_pool.cc`, and Firefox 115,
     `network.http.keep-alive.timeout`); bet (a connection that waits past the mark mostly waits on
     until the header timeout closes it, which no reading of real clients' idle times shows);
+    measured (DHAT 3.24 of `f357a37284` on one worker, without jemalloc so that it sees every
+    allocation: the heap at its peak with 1,500 connections held less with 500, per connection,
+    5,560 bytes in 10 blocks, 3,584 of them the two buffers, one run of each count); platform
+    (bytes 1.12.2's `BytesMut` keeps the room behind `split_to` its own, so a spare given back
+    while a request holds its head reads into that room alone, and the request's bytes stay as
+    they came); measured (the peak resident memory of 5,000
+    connections past the mark and 5,000 active after them, `3c803650a6` against `f357a37284`,
+    three runs a side, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14892,11 +14918,12 @@ rules something out.
     requests because more of a thread's connections come back after the mark at once than the
     thread keeps spares for (`SPARES`), or an allocator for which a buffer freed and made again
     costs more than one kept, either of which reopens the lending of idle buffers; browsers, or
-    a client that apps serve, are found sending requests on one connection more than a second
-    apart while a page is in use, the header timeout's default comes near the mark, or Request
-    Cost's idle reading comes to be taken more than 5 seconds after the first of its connections
-    was answered (its wait and the time it takes to open them), any of which reopens `LEND`; a Request Cost reading of a kept case counts the lending's look at the
-    clock's mark as more than 0.5%;
+    a client that apps serve, are found sending requests on one connection more than half of
+    `LEND` (3 seconds) apart while a page is in use, the header timeout's default comes near the
+    mark, or Request Cost's idle reading comes to need more than 5 seconds after the first of its
+    connections was answered (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later
+    one), any of which reopens `LEND`; a Request Cost reading of a kept case counts the lending's
+    look at the clock's mark as more than 0.5%;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement
     run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
@@ -15044,12 +15071,13 @@ rules something out.
     2026-12-18, the lending of idle buffers past `LEND` at `8a3da400ab` against `f357a37284`:
     Request Cost's kept and turnover readings (instructions, allocations and the allocator's idle
     reading, three runs each, and six more idle runs a reading) and the idle readings past the
-    mark, with the numbers above, the kit's opening times in hosted Request Cost runs
+    mark, with the numbers above, the peak resident memory of idle and active connections at
+    `3c803650a6`, DHAT's heap for a held connection at `f357a37284`, the kit's opening times in hosted Request Cost runs
     50185967368, 50185952327, 50184431942, 50182120956, 50174394758 and 50174374992, Chromium
     160's gaps on the watchlist example at `83cb5c0896`, Chromium's idle connection timeout at
-    [afcdef3714](https://github.com/chromium/chromium/blob/afcdef371473807cc77710e9694603a9d2133640/net/socket/client_socket_pool.cc)
+    [chromium/chromium@afcdef3714](https://github.com/chromium/chromium/blob/afcdef371473807cc77710e9694603a9d2133640/net/socket/client_socket_pool.cc)
     (the last change to that file in its GitHub mirror) and Firefox's at
-    [67ab821954](https://github.com/mozilla-firefox/firefox/blob/67ab82195465fd5573f65164595f8f641ee8f2a1/modules/libpref/init/all.js)
+    [mozilla-firefox/firefox@67ab821954](https://github.com/mozilla-firefox/firefox/blob/67ab82195465fd5573f65164595f8f641ee8f2a1/modules/libpref/init/all.js)
     (the last change to that file), and bytes 1.12.2's `BytesMut`, which keeps the room
     behind `split_to` its own, so a spare given back while a request holds its head reads into
     that room alone.
