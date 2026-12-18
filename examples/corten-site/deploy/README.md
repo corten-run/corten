@@ -11,22 +11,117 @@ what is in use of that limit instead, and each gauge says which it is.
 
 | File | What it is |
 |---|---|
-| `provision.sh` | sets up a fresh Ubuntu 24.04 machine, and leaves what is in place when run again |
+| `provision.sh` | sets up a fresh Ubuntu 26.04 machine, and leaves what is in place when run again |
 | `corten-site.service` | the systemd service: the binary as a user that owns nothing |
+| `corten-*.service`, `corten-*-reset.timer` and `examples.slice` | the live examples ([below](#the-live-examples)): a service for each, the timers that reset them, and the slice that holds the six below the site |
 | `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), the streams asked for as zstd or uncompressed, and other names sent on to the site's |
-| `release.sh` | what a deploy runs on the machine: check an upload, switch to a release, and prune old ones |
+| `release.sh` | what a deploy runs on the machine: check each upload, switch the site and the examples it serves together, and prune old ones |
 | `hold.mjs` | measures what the site holds: memory idle and with streams open, uncompressed or as a browser asks for them, and pages a second meanwhile, with the CPU and memory the server says are in use |
 | [`site.yml`](../../../.github/workflows/site.yml) | the workflow that builds and ships each change on `main` |
+| [`site-drift.yml`](../../../.github/workflows/site-drift.yml) | the scheduled and post-run check that compares the live site's heat and release with `main` and GitHub's latest release |
 | `infra/` | the machine, its address and its DNS as OpenTofu configuration, with what a new machine runs as it starts (`boot.sh`, `corten-site-boot.service`) and what gives the repository its keys (`bootstrap.sh`) |
 | [`site-machine.yml`](../../../.github/workflows/site-machine.yml) | the workflow that checks `infra/` and applies it on `main` |
 
-The Site machine workflow checks the configuration on Ubuntu 26.04, but runs the machine's
-shell fixtures in Ubuntu 24.04 containers to match the guest. Its apply job still uses an
-Ubuntu 24.04 runner.
+The Site machine workflow checks the configuration and runs the machine's shell fixtures on
+Ubuntu 26.04. Its apply job uses the same Ubuntu 26.04 runner.
 
-No container runs on the machine. The Site workflow builds in a pinned Ubuntu 24.04 container, the
+No container runs on the machine. The Site workflow builds in a pinned Ubuntu 26.04 container, the
 same release the machine runs, so the binary finds the C library it was linked against. The
-runner itself is Ubuntu 26.04. Change the image with the machine's release.
+container uses the multi-arch index digest recorded in `.github/workflows/site.yml`.
+
+At the last package check (2026-12-17), that release provided nginx `1.28.3-2ubuntu1.16`, certbot
+`4.0.0-4ubuntu0.1`, ufw `0.36.2-9build1`, nftables `1.1.6-1`, systemd `259.9-0ubuntu0.1`, and
+the virtual kernel `7.0.0-48.48` with its `linux-modules-7.0.0-48-generic` package. nginx 1.28
+uses `http2 on;` in the Site configuration rather than the older `listen ... http2` form.
+
+## The live examples
+
+Six of the examples can be served beside the site, each at a name of its own:
+`watchlist.<domain>`, `card-market.<domain>`, `seller-desk.<domain>`, `deck-builder.<domain>`,
+`ui-gallery.<domain>` and `auction-room.<domain>`. `SITE_EXAMPLES`, a JSON list of some or all of
+those names, says which; without it the machine serves the site alone. Nothing sets it for you,
+`bootstrap.sh` included, so a fork serves the examples only where it asks to. Each name given
+gets a record at the site's address where the zone is kept here (with `SITE_DNS_ELSEWHERE`, an A
+record of yours, made before the variable is set), a place on the site's certificate, and an
+nginx route to its example. Changing the list makes a new machine, which takes the names on as it
+takes on the names that redirect ([below](#from-infra-on-digitalocean)).
+
+To turn them on, once a release with the examples' binaries is served (the Site workflow ships
+them with every deploy): with the zone elsewhere, make an A record for each name at the site's
+address; then set the variable, for all six with
+
+```sh
+gh variable set SITE_EXAMPLES --body '["watchlist.example.com","card-market.example.com","seller-desk.example.com","deck-builder.example.com","ui-gallery.example.com","auction-room.example.com"]'
+```
+
+and run the Site machine workflow, whose apply replaces the machine. Until then the names do not
+answer. The six examples' READMEs link to corten.run's names for them, which are turned on this
+way right after the change that added the examples merges; until that is done those links lead
+nowhere.
+
+`provision.sh` writes an example's environment file, enables it and starts it only after nginx
+has been reloaded with its name under a certificate that holds it. A deploy asks each example
+that has that file whether it is ready (`/health/ready` at its own name, asked on the machine
+through nginx, so with the certificate nginx serves for it) and puts the whole release back if
+one is not, so an example whose name the certificate does not hold yet, being asked for or
+refused, is not asked after and holds back no deploy. Until then its name is
+answered by the site's server and certificate. A machine handed a release from before the
+examples serves the site and leaves each example stopped until a deploy brings its binary.
+
+A release put back that has no binary for an example, one from before the examples, leaves that
+example running the newer binary it was started from. It serves until it is restarted, by its
+reset timer, a crash or the machine starting, and is then not started again (its unit's
+`ConditionFileIsExecutable`) until a deploy brings its binary back: its name answers 502
+meanwhile, and the next deploy of a release with the binaries starts it.
+
+Each example is a systemd service (`corten-<example>.service`) as a user that owns nothing, on a
+loopback port of its own (3101 to 3106, in the order above), reading `HOST`, `PORT`, `HOSTS` and
+`PROXIES` from `/etc/corten-<example>.env`, and `HTTPS` for the card market, which sends
+Strict-Transport-Security when it is set. A timer restarts each (`corten-<example>-reset.timer`),
+which drops what visitors wrote to it: at 04:00 UTC for five of them, and every hour for the auction
+room, whose lots close within 4 to 30 minutes of a start and open again with the next. The auction
+room keeps its bids in SQLite in its state directory and removes them as it starts, and has no
+`HOUSE_KEY`, so no visitor can sign in as the house. What one visitor writes to an example, the
+next reads until the reset. That includes the watchlist's avatars, which it takes from anyone
+signed in and has no switch to turn off: up to 64 KB each and 16 MB together, in memory, the
+oldest dropped first. That is accepted for a demo that resets each night. The examples' static
+files and fixtures are compiled into their binaries, so a release carries each binary and nothing
+else of theirs.
+
+They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-intel`):
+
+1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to
+   128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an
+   example, measured on a Linux build host as they were added (not on the droplet). What else an
+   example holds is mostly for answers it is still sending: one it streams compressed holds a
+   coder of up to 480 KiB (zstd; gzip 360 KiB), about 500 KiB with the stream, and one sent as it
+   is about 14 KiB (the site's streams, [What it holds](#what-it-holds)). nginx asks an example
+   for every stream and WebSocket uncompressed (`nginx.conf`; the auction room's `/me/notices`
+   asked for without its page's header, and its streamed CSV of a lot's bids, are the answers
+   that can still be streamed compressed), and holds an example to 128 requests in flight and the
+   six to 512 (3. below). So were every one of those a compressed answer still being sent, an
+   example would hold about 12 + 128 × 0.5 = 76 MiB of its 128 MiB, and the six about
+   70 + 512 × 0.5 = 326 MiB of their 384 MiB (estimated from those parts, not measured whole);
+   with streams uncompressed, as browsers ask for them, about 12 + 128 × 0.014 = 14 MiB and
+   70 + 512 × 0.014 = 77 MiB. That leaves 640 MiB for the site, nginx and the system, where the
+   site holds at most about 115 MiB with streams asked for as zstd and 237 MiB as gzip
+   ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended there
+   and started again; where the machine runs out, the kernel ends an example before the site
+   (`OOMScoreAdjust=500`).
+2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth. It sits
+   directly under the root slice, beside `system.slice`, where the site and nginx run (its name
+   has no dash: systemd reads `a-b.slice` as a slice inside `a.slice`, whose weight alone would
+   be set against the system slice's). So when the site and the examples both want the CPU, the
+   two slices share it by weight, 20 against 100 (`CPUWeight=20`): about a sixth for the six
+   examples and five sixths for the site and nginx, where nothing else on the machine wants it.
+3. Connections. nginx counts the examples' requests apart from the site's: 512 in flight for the
+   six together and 128 for any one, streams and WebSockets among them, and of those 32 streams
+   and WebSockets for one reader across the six, beside the limits on one reader that the site
+   has too (an example's stream is among a reader's 100 answers); a request over them is answered
+   429. nginx's one worker holds 10,240 connections (`provision.sh`): two for each request it
+   sends on, the reader's and the one to the app, for the site's 3,584 streams and some 500 other
+   requests (4,096, which is what the 8,192 before the examples allowed), and for the examples'
+   512, 9,216 in all.
 
 ## Once
 
@@ -35,13 +130,14 @@ nobody signs in to it. Anywhere else, the same scripts are run by hand.
 
 ### From `infra/`, on DigitalOcean
 
-`infra/` is OpenTofu configuration for what the site runs on: one droplet (the smallest,
-`s-1vcpu-512mb-10gb`, with Ubuntu 24.04), an address that stays when the droplet is replaced, a
-firewall, and the DNS zone with the name's record. The `Site machine` workflow checks it on a
-pull request and applies it on `main`, keeping its state in a Spaces bucket. A droplet made this
-way is handed `provision.sh`, `nginx.conf` and the service file as it starts (cloud-init), and
-runs them itself: the first one once the site's name reaches it, and one that replaces another
-with that one's certificate and release, before the address moves to it.
+`infra/` is OpenTofu configuration for what the site runs on: one droplet
+(`s-1vcpu-1gb-intel`, 1 GB, the least `sfo3` offers, with Ubuntu 26.04), an address that stays
+when the droplet is replaced, a firewall, and the DNS zone with the name's record. The `Site
+machine` workflow checks it on a pull request and applies it on `main`, keeping its state in a
+Spaces bucket. A droplet made this way is handed `provision.sh`, `nginx.conf` and the service
+file as it starts (cloud-init), and runs them itself: the first one once the site's name reaches
+it, and one that replaces another with that one's certificate and release, before the address
+moves to it.
 
 The workflow pins one OpenTofu version for both checks and apply, and the SHA-256 of that version's
 Linux amd64 archive beside it (`TOFU_VERSION` and `TOFU_SHA256`). Both jobs download the archive and
@@ -116,9 +212,11 @@ apply the workflow asks the machine at the address for the site, and starts the 
 when a machine it made answers or the one there answers 502, as nginx does with no release
 behind it and also while the service is down.
 
-A new droplet serves before the address moves because it is handed what the old one serves
-with. Every droplet lets one key, the handover key, run one command as root
-(`infra/handover.sh`), which gives certbot's directory and the release being served, or takes
+A new droplet serves before the address moves because it is handed the certificate and the
+release the old one serves with, and sets up the same examples the old one served (those the
+certificate names). Every droplet lets one key, the
+handover key, run one command as root (`infra/handover.sh`), which gives certbot's directory and
+the release being served, or takes
 them on a machine that is not set up yet. The key signs in as a user of its own, `handover`,
 which may do nothing else, and not as root: a droplet made with no key of the account is
 sent a password for root, and where that password must be changed first, sshd lets no key
@@ -206,7 +304,7 @@ when it moves it.
 | environment `site-machine` | `SITE_HANDOVER_KEY` (secret) | the key one machine's certificate and release are carried to the next with |
 | repository variables | `SITE_DOMAIN`, `SITE_STATE_BUCKET`, `SITE_STATE_ENDPOINT`, `SITE_REFUSES_MAIL` | set by `bootstrap.sh` |
 | repository variables | `SITE_HOST` | set last, by hand: the Site workflow ships once it is |
-| repository variables, optional | `SITE_MACHINE`, `SITE_ADMIN_KEYS`, `SITE_ZONE`, `SITE_DNS_ELSEWHERE`, `SITE_REDIRECTS` | below |
+| repository variables, optional | `SITE_MACHINE`, `SITE_ADMIN_KEYS`, `SITE_ZONE`, `SITE_DNS_ELSEWHERE`, `SITE_REDIRECTS`, `SITE_EXAMPLES` | below, and [The live examples](#the-live-examples) |
 
 `SITE_MACHINE` is what the page adds after the machine's own count of itself (without it, the
 droplet's size and region). `SITE_ADMIN_KEYS` is a JSON list of the fingerprints of SSH keys in
@@ -216,7 +314,8 @@ droplet made without a key (its practice, not checked here), and no password sig
 either way. `SITE_ZONE` names
 the zone where it is not the site's name itself (`example.com` for `www.example.com`), and
 `SITE_DNS_ELSEWHERE` set to `true` leaves the zone where it is: point an A record at the address
-the workflow's apply prints. Changing `SITE_MACHINE` or `SITE_ADMIN_KEYS` replaces the droplet
+the workflow's apply prints, for the site's name and for each name in `SITE_REDIRECTS` and
+`SITE_EXAMPLES`. Changing `SITE_MACHINE` or `SITE_ADMIN_KEYS` replaces the droplet
 on the next apply.
 
 `SITE_REDIRECTS` is a JSON list of other names in the zone that send their visitors to the
@@ -230,17 +329,20 @@ the list has changed, for one. A machine that is handed nothing serves the
 site under its own name first, with a certificate for that name alone, and then waits for
 each of the other names to reach it and asks for one certificate that holds them all: two
 certificates for such a machine, and a name that is late, or that Let's Encrypt refuses, holds
-back only itself. The machine says which name it waits for, or why a certificate was refused
-(`journalctl -u corten-site-boot`), and tries a refused one again each quarter of an hour.
-Taking the names on runs `provision.sh` a second time, which writes the deploy key's file,
-the deploy's `sudo` rule and the service's environment file again: a deploy that reaches the
+back the names taken on with it, but not the site, an example served already, or a deploy
+([The live examples](#the-live-examples)). The machine says which name it waits for, or why a
+certificate was refused (`journalctl -u corten-site-boot`), and tries a refused one again each
+quarter of an hour. Taking the names on runs `provision.sh` a second time, which writes the
+deploy key's file, the deploy's `sudo` rule and the services' environment files again, stops
+the examples not given and, once nginx serves their names, starts the ones given: a deploy that reaches the
 machine in the instant of one of those writes can fail, and is run again. That has not been
 seen. Where the names are there already, the second run is over well before the Site run the
 workflow starts has built its release; a Site run the merge started itself can have built
 its own by then, as on `cd3f67f43`, where it shipped within half a minute of the machine
 taking `www` on, and passed. After an apply the workflow asks the machine for each name, for
-twenty minutes in all where it made the machine, and fails where one does not send its
-visitors to the site. Twenty minutes is by reckoning a little more than one new try takes,
+twenty minutes in all where it made the machine, and fails where one that redirects does not
+send its visitors to the site, or an example's does not answer as ready (or 502, where the
+release served has no binary for it yet). Twenty minutes is by reckoning a little more than one new try takes,
 not a time that was waited out: a run can end red for a name the machine takes on minutes
 later, and the machine goes on trying either way. Changing the list replaces the droplet on
 the next apply.
@@ -275,10 +377,10 @@ then does not know it: that one replacement moves the address first.
 
 ### By hand, on any machine
 
-1. Create the machine. On DigitalOcean the smallest droplet is `s-1vcpu-512mb-10gb`:
+1. Create the machine. On DigitalOcean the least memory `sfo3` offers is 1 GB, `s-1vcpu-1gb-intel`:
 
    ```sh
-   doctl compute droplet create corten-site --image ubuntu-24-04-x64 --size s-1vcpu-512mb-10gb --region sfo3 --ssh-keys <your key id>
+   doctl compute droplet create corten-site --image ubuntu-26-04-x64 --size s-1vcpu-1gb-intel --region sfo3 --ssh-keys <your key id>
    ```
 
 2. Point the site's DNS name at its address, and wait until it resolves: the certificate is
@@ -325,6 +427,12 @@ then does not know it: that one replacement moves the address first.
    ```
 
 6. Run the Site workflow (`gh workflow run site.yml`). It starts the service for the first time.
+   The Site drift workflow checks the live JSON after Site, Site machine and Release runs, and
+   every three hours. It also checks the newest main commit that touches the Site workflow's
+   own path filter and the newest GitHub release. When the site's heat is behind, it dispatches
+   Site at most once per three hours. If only the release is behind, it fails without dispatching
+   because a redeploy cannot add a missing latest-release section to main's `CHANGELOG.md`; those
+   checks leave the condition visible.
 
 Until `SITE_HOST` is set the workflow skips its job, so a fork deploys nothing. The job also
 skips any ref but `main`.
@@ -335,17 +443,29 @@ visited; serve the site from a name whose subdomains are all HTTPS, or from a su
 
 ## Every change
 
-A push to `main` that touches the site, the crates, the workspace's manifests or the changelog
-runs the workflow. It runs
-the site's tests, builds the release with the commit's name in it and copies it to a directory
-of its own, `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks it
-against the build's SHA-256. Nothing the site is served from has changed up to there. Then it
-points `/opt/corten-site/current` at the release and restarts the service, and asks for the
-page, which names its commit, for the same as JSON, and for a reading from the live stream. If
-the machine does not take the release, or the site does not answer all three as this commit
-within 20 tries, the workflow points `current` back at the release before, restarts, says
+A push to `main` that touches the site, one of the six examples, the crates, the workspace's
+manifests or the changelog runs the workflow. It runs the site's tests, builds the site with the
+commit's name in it, and then the six examples on their own, so the site is built with only the
+features of Corten its tests ran with. It copies the seven binaries to a directory of its own,
+`/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks every uploaded
+SHA-256 before it points `/opt/corten-site/current` at the release and restarts the site and each
+example it serves. Nothing the site or an example is served from has changed up to there. The
+workflow then asks for the page, which names its commit, for the same as JSON, for a reading from
+the live stream, and each example the machine serves whether it is ready. That last is asked on
+the machine itself, over the deploy's SSH connection (`release.sh ready`), of nginx at each
+example's name: the answer is still the example's, under the certificate that holds its name,
+but no DNS record and none of the examples' counts of requests in flight stand in the way, which
+anyone could fill and so have every deploy put back (nginx does not count a request from the
+machine itself there; it counts it as one reader's, as any other). If the machine does not
+take the release, or the site does not answer all three as this commit and every example as
+ready within 20 tries, the workflow points `current` back at the release before, restarts, says
 whether that one answers as its own commit, and fails. The newest three releases are kept, and the one served
 always.
+
+The separate Site drift workflow is a five-minute check, not a deploy. It skips while a Site or
+Site machine run is queued or in progress and while `SITE_HOST` is unset. A failed build-container
+pull is therefore recovered by the next scheduled or post-run check rather than by a retry inside
+the job container, whose image must already be pulled before any step can run.
 
 Three cases leave a release served that was not checked. The first deploy has no release before
 it to go back to, so one that fails stays as it is. A put-back that does not succeed in three

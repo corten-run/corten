@@ -697,6 +697,34 @@ async fn screen_is_html_for_browsers_and_json_for_data_clients() {
     assert_eq!(body, r#"{"title":"A & B","data":{"text":"<b>"}}"#);
 }
 
+#[cfg(feature = "json")]
+#[derive(crate::json::ToJson)]
+struct Recorded {
+    text: String,
+}
+
+/// A screen answered as JSON records its data's size on the thread, as `json::to_vec` does, so the
+/// next such answer starts from it.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_screen_answered_as_json_records_its_datas_size() {
+    let router = app(
+        Table::new().route(
+            "/",
+            get(|req: Req| async move {
+                let data = Recorded { text: "x".repeat(1_000) };
+                req.screen::<ForOne, AnyAnswer, _>(&data, Shell { req: &req, title: "T", head: "", children: demo("") })
+            }),
+        ),
+        None,
+    );
+    assert_eq!(crate::json::start_size::<Recorded>(), 128);
+    let (status, _, body) = call_with(router, "GET", "/", None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.len(), r#"{"title":"T","data":}"#.len() + 1_011);
+    assert_eq!(crate::json::start_size::<Recorded>(), 1_011 + 1_011 / 8);
+}
+
 #[tokio::test]
 async fn page_answers_data_requests_with_the_document() {
     let (_, headers, body) = call_with(app(routes(), None), "GET", "/", None, Some("application/json")).await;

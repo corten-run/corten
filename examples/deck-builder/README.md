@@ -6,6 +6,10 @@ the browser with no round trip, and the deck rules stay on the server. Read it w
 state in the browser (selection, drag and drop, undo, a chart drawn from what is on the page) and
 saves it as the user works.
 
+[Live deck-builder](https://deck-builder.corten.run/)
+
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
+
 | In the browser | How |
 |---|---|
 | Filter, sort and select the collection | a handler per column; `CollectionRow` reads selection from the live checkbox, which also styles the row |

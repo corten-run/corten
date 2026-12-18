@@ -36,6 +36,8 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 struct Counting;
 
+// Test-only counting allocator: `GlobalAlloc` has no safe form.
+#[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let at = System.alloc(layout);

@@ -16155,6 +16155,33 @@ rules something out.
     extends one where it cannot say something). A format only Corten's own
     server and runtime read (the `data-on` wire format) needs no standard, but stays internal:
     nothing outside the framework may depend on it.
+11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Every library, proc-macro, binary
+    and build-script root of a member under `crates/` has `#![forbid(unsafe_code)]`, which no
+    `allow` in the crate or its manifest and no `-A unsafe_code` (in `RUSTFLAGS` or
+    `.cargo/config.toml`) can override; `npm run check` enforces it (`scripts/no-unsafe.mjs`, which
+    needs cargo). The check takes the members and each target's kind and root file from
+    `cargo metadata --no-deps`, and fails when such a root lacks the `forbid` on a line of its own,
+    when a member under `crates/` has no such root, when no member is under `crates/`, when a
+    workspace member has no package, or when a target is of a kind it does not know. Its tests read
+    recorded metadata and fail when it no longer matches the workspace, saying to write it again
+    with `node scripts/no-unsafe.mjs --record`. Its limits: it does not parse Rust, so a `forbid`
+    line inside a comment or string literal passes it; and a build flag or configuration that caps
+    lints (`--cap-lints allow` or `warn`, `--force-warn unsafe_code`) gets past any source
+    attribute, the `forbid` included. Tests, examples and the other targets are covered only by
+    convention: the workspace sets `unsafe_code = "deny"` in its lints and every member's manifest
+    takes them with `[lints] workspace = true`, which the check does not read. An integration test
+    may allow it only on a counting `GlobalAlloc` impl, which has no safe form, with a comment
+    saying so. A dependency may use `unsafe` behind its API. The lint does not see `unsafe` that
+    another crate's macro expands into the code using it, so it checks neither a dependency's macros
+    in Corten nor Corten's in an app. Several of Corten's do write it: `#[derive(Id)]`, `#[event]`,
+    `script!` and a `#[component]` with its own stylesheet, script or view call
+    [`guards`](../crates/corten-macros/src/id.rs), a link-time check that two items with one name in
+    a program fail to build. It writes a never-read `#[unsafe(export_name = ..)]` static and, only
+    on the architectures `guards` lists, a global symbol in `global_asm!`, each named after what it
+    guards (see `guards`). They carry a `corten__` prefix, but nothing rules out a clash with a
+    symbol of that name from outside Corten. A `cdylib` that uses these macros exports the static in
+    its dynamic symbol table. An app that forbids `unsafe_code` builds with them, as `corten-ui` and
+    `corten`'s own tests do.
 
 ## Limits
 

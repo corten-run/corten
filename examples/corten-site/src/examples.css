@@ -1,0 +1,76 @@
+/* Examples: the live apps sit near the top of the page as a small field guide. */
+.examples {
+  max-width: 82rem;
+  margin: 0 auto clamp(3rem, 8svh, 6rem);
+  padding: clamp(1.25rem, 3vw, 2.5rem);
+  background: color-mix(in srgb, var(--ink) 92%, transparent);
+  border-top: 3px solid var(--rust);
+}
+
+.heading {
+  margin-bottom: 0.6rem;
+  color: var(--bone);
+  font-family: var(--display);
+  font-size: clamp(2rem, 4vw, 3.5rem);
+  font-stretch: 75%;
+  text-transform: uppercase;
+}
+
+.intro {
+  max-width: 42rem;
+  color: var(--bone-dim);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: 1.5rem;
+  background: color-mix(in srgb, var(--bone) 16%, transparent);
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: 0.7rem;
+  min-height: 10rem;
+  padding: 1.2rem;
+  background: var(--ink);
+}
+
+.name {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.6rem;
+  font-stretch: 75%;
+  text-transform: uppercase;
+}
+
+.name a,
+.source {
+  color: var(--ember);
+}
+
+.card p {
+  color: #d9d2c6;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.source {
+  justify-self: start;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 52rem) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 34rem) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

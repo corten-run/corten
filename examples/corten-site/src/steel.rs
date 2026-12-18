@@ -41,10 +41,9 @@ pub fn Steel<'a>(here: Here<'a>, pulse: &'a Pulse, binary_bytes: u64, machine: &
             <div class={Slab {}}>
                 <h3>"Live data is patches"</h3>
                 <p>
-                    "These are this server's readings, streamed as HTML. The runtime swaps each in by its id, with no script of this page's own. The page timed is this one, 1,000 wall tiles in each render: heavier than the item page the certificate measures."
-                </p>
-                <p>
-                    "Open this page in a second tab and the count of pages following goes up in both. Close it and the stream's signal aborts on the server, and the count comes back down. A stream carries a cursor, so a reconnect resumes where it left off."
+                    "These are this server's readings, streamed as HTML. The runtime swaps each in by its id, with no script of this page's own. The page timed is this one, "
+                    {t.number(crate::surface::SAMPLES as usize)}
+                    " wall tiles in each render: heavier than the item page the certificate measures."
                 </p>
                 if machine.metered {
                     <p>
@@ -63,18 +62,9 @@ pub fn Steel<'a>(here: Here<'a>, pulse: &'a Pulse, binary_bytes: u64, machine: &
             <div class={Slab {}}>
                 <h3>"Production defaults, in the response you are reading"</h3>
                 <p>
-                    "These are the headers this server answers this page with, read from a second request made as you reached here. An app is "
-                    <code>"App::new(routes)"</code> " and " <code>"corten::serve"</code>
-                    ", and these come with it, except where a note says otherwise."
-                </p>
-                <p>
-                    "Asked for JSON, the same address answers with this page's data, so a native screen or an agent reads what a person sees. With the Cargo feature "
-                    <code>"agent"</code> ", agents can also be given an app's actions as Model Context Protocol tools."
-                </p>
-                <p>
-                    "Not in a header: a form another site posts is refused before its handler runs, "
+                    "This response includes the app's production defaults and the same page as JSON. A form another site posts is refused before its handler runs, "
                     <code>"/health/live"</code> " and " <code>"/health/ready"</code>
-                    " answer a load balancer, a shutdown lets open requests finish and ends streams first, and every failure is answered in the app's own layout."
+                    " answer a load balancer, and every failure uses the app's layout."
                 </p>
                 <Built on={&["HTTP caching", "Content negotiation", "CSP and Trusted Types", "Fetch Metadata"][..]} />
             </div>

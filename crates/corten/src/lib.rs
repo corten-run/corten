@@ -54,6 +54,8 @@
 //! declarations from Rust types), `agent` (MCP tools), `compress` (or `compress-rust`, the same
 //! without zstd, for a build with no C compiler), `log` (a log subscriber in [`serve`]).
 
+#![forbid(unsafe_code)]
+
 // So the code `html!` generates (`::corten::view::...`) also compiles inside this crate.
 extern crate self as corten;
 

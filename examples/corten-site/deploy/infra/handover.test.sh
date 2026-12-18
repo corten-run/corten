@@ -1,7 +1,7 @@
 #!/bin/sh
 # What handover.sh gives, takes and refuses, run as root in a container by the Site machine
 # workflow's check and never on a machine: it writes under /etc, /opt, /root and /var/lib.
-#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:24.04 sh /deploy/infra/handover.test.sh
+#   docker run --rm -v "$PWD/examples/corten-site/deploy:/deploy:ro" ubuntu:26.04 sh /deploy/infra/handover.test.sh
 # The name of a release is the deploy user's to choose and root's tar reads it, so most of
 # what is here is a name that must not be carried.
 set -eu
@@ -13,13 +13,17 @@ releases=/opt/corten-site/releases
 certificate=/etc/letsencrypt/live/site.test/fullchain.pem
 
 install -d /root/deploy "$releases" "${certificate%/*}"
-printf "domain='site.test'\n" > /root/deploy/site.conf
+printf "domain='site.test'\nexamples='watchlist.site.test card-market.site.test seller-desk.site.test deck-builder.site.test ui-gallery.site.test auction-room.site.test'\n" > /root/deploy/site.conf
 echo certificate > "$certificate"
 echo "the package's" > /etc/letsencrypt/cli.ini
 release() {
     install -d -- "$releases/$1"
     printf '#!/bin/sh\n' > "$releases/$1/corten-site"
     chmod 755 "$releases/$1/corten-site"
+    for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+        printf '#!/bin/sh\n' > "$releases/$1/$binary"
+        chmod 755 "$releases/$1/$binary"
+    done
 }
 serve() { ln -sfn "$1" /opt/corten-site/current; }
 
@@ -59,6 +63,9 @@ is "give sends the release that is served" status 0 handover give
 cp /tmp/out /tmp/given
 is "  with the certificate" sent etc/letsencrypt/live/site.test/fullchain.pem
 is "  and the release" sent "$good/corten-site"
+for binary in watchlist card-market seller-desk deck-builder ui-gallery auction-room; do
+    is "  and the $binary example" sent "$good/$binary"
+done
 is "  without the certbot package's cli.ini" [ "$(tar -tzf /tmp/given | grep -cx etc/letsencrypt/cli.ini)" = 0 ]
 is "  but with a file of that name in the release" sent "$good/etc/letsencrypt/cli.ini"
 is "  and a link as a link, not what it points at" [ "$(tar -tvzf /tmp/given | grep -c "^l.* $good/link -> /etc/shadow")" = 1 ]

@@ -1,0 +1,13 @@
+# Restarts the auction-room example every hour, which drops what visitors wrote to it, and opens its
+# lots again: each closes within half an hour of a start. provision.sh installs and enables this
+# with the service.
+[Unit]
+Description=Hourly reset of the auction-room example
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=corten-example-reset@auction-room.service
+
+[Install]
+WantedBy=timers.target

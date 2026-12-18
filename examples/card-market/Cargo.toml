@@ -28,3 +28,6 @@ tower = { version = "0.5", features = ["util"] }
 # Only `route_loop`'s `bare-json`: the same handler on axum's router alone, to measure what
 # Corten's costs around it. Not Corten's dependency; none of axum's features.
 axum = { version = "0.8", default-features = false }
+
+[lints]
+workspace = true
