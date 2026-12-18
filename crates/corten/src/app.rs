@@ -3222,11 +3222,10 @@ pub(crate) fn prepare_owned_tcp_with(
 
 /// A worker's copy of a TCP socket every worker accepts from. Every worker's reactor wakes for
 /// each new connection; this one takes it only if no other worker holds fewer connections by
-/// more than an eighth ([`Balance`]). Otherwise it leaves the connection to the others and waits
-/// for the next arrival, or [`BALANCE_WAIT`] at most, after which it takes one if any is still
-/// waiting: a less loaded worker that is busy or blocked does not hold connections back longer.
-/// The decision is made when a connection is ready, from the counts then, so a worker that
-/// waived one stays ready for the next.
+/// more than an eighth ([`Balance`]). Otherwise it leaves the connection to the others for
+/// [`BALANCE_WAIT`], after which it takes one if any is still waiting: a less loaded worker that
+/// is busy or blocked does not hold connections back longer. The decision is made when a
+/// connection is ready, from the counts then.
 #[cfg(target_os = "linux")]
 pub(crate) struct BalancedTcp {
     socket: tokio::io::unix::AsyncFd<std::net::TcpListener>,
@@ -3280,43 +3279,28 @@ impl Listener for BalancedTcp {
         // When this worker first left a ready connection to the others, still unanswered.
         let mut left: Option<tokio::time::Instant> = None;
         loop {
-            let escape = async {
-                match left {
-                    Some(at) => tokio::time::sleep_until(at + BALANCE_WAIT).await,
-                    None => std::future::pending().await,
+            let mut ready = match socket.readable().await {
+                Ok(ready) => ready,
+                Err(error) => {
+                    crate::listener::retry_tcp_accept(error, stopping).await;
+                    continue;
                 }
             };
-            let accepted = tokio::select! {
-                biased;
-                ready = socket.readable() => {
-                    let mut ready = match ready {
-                        Ok(ready) => ready,
-                        Err(error) => {
-                            crate::listener::retry_tcp_accept(error, stopping).await;
-                            continue;
-                        }
-                    };
-                    if balance.ahead() {
-                        ready.clear_ready();
-                        left.get_or_insert_with(tokio::time::Instant::now);
-                        continue;
-                    }
-                    match ready.try_io(|socket| socket.get_ref().accept()) {
-                        Ok(accepted) => accepted,
-                        // Another worker took it.
-                        Err(_) => {
-                            left = None;
-                            continue;
-                        }
-                    }
+            // Readiness is left set while this worker waits: only an accept that finds the queue
+            // empty clears it, so a connection the others did not take is never forgotten.
+            if balance.ahead() {
+                let until = *left.get_or_insert_with(tokio::time::Instant::now) + BALANCE_WAIT;
+                if tokio::time::Instant::now() < until {
+                    drop(ready);
+                    tokio::time::sleep_until(until).await;
+                    continue;
                 }
-                () = escape => {
-                    left = None;
-                    match socket.get_ref().accept() {
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
-                        accepted => accepted,
-                    }
-                }
+            }
+            left = None;
+            let accepted = match ready.try_io(|socket| socket.get_ref().accept()) {
+                Ok(accepted) => accepted,
+                // Another worker took it.
+                Err(_) => continue,
             };
             match accepted {
                 Ok((stream, addr)) => {
