@@ -96,13 +96,6 @@ pub trait FromRequestParts<S>: Sized {
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
-
-    /// Not called: a planned write reads its URL readers through `URL_ONLY`, from the route
-    /// matched, as a planned read does. Kept so a reader that names it still compiles.
-    #[doc(hidden)]
-    fn __from_planned_url(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        Self::from_request_parts(parts, state)
-    }
 }
 
 /// A value read from a request's head that a handler may go without, as `Option<T>`: `None`

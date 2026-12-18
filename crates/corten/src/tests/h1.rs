@@ -55,6 +55,15 @@ impl Served {
         got
     }
 
+    /// As [`Self::closed`], the bytes as sent: an encoded body is not text.
+    async fn closed_bytes(&self, request: impl AsRef<[u8]>) -> Vec<u8> {
+        let mut client = TcpStream::connect(self.addr).await.unwrap();
+        client.write_all(request.as_ref()).await.unwrap();
+        let (got, closed) = read_bytes(&mut client, SOON).await;
+        assert!(closed, "the server closes the connection: {}", String::from_utf8_lossy(&got));
+        got
+    }
+
     /// Sends `request` on a new connection and returns what the server sent within `wait`, and
     /// whether it closed the connection.
     async fn within(&self, request: impl AsRef<[u8]>, wait: Duration) -> (String, bool) {
@@ -295,23 +304,38 @@ async fn a_short_planned_answer_is_written_with_its_head() {
     let get = |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     // Longer than a piece is copied whether or not the IO takes several buffers a write.
     let long = 2 * crate::h1::FLUSH_AT;
-    for (request, copies, writes) in [
-        (get(3), 1, 1),
-        (get(long), 0, 1),
-        ("HEAD /copied/text/3 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 0, 1),
-        (get(1), 0, 0),
-        (get(0), 0, 1),
-        ([get(3), get(long), get(5), get(1), get(4)].concat(), 3, 4),
-    ] {
+    let cases = vec![
+        (get(3), 1, 1, 0),
+        (get(long), 0, 1, 0),
+        ("HEAD /copied/text/3 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 0, 1, 0),
+        (get(1), 0, 0, 0),
+        (get(0), 0, 1, 0),
+        ([get(3), get(long), get(5), get(1), get(4)].concat(), 3, 4, 0),
+    ];
+    // An answer the offer encodes is copied too, as the encoder's bytes; one a byte too short to
+    // encode is copied from the handler's vector.
+    #[cfg(feature = "compress-rust")]
+    let cases = {
+        let mut cases = cases;
+        let min = crate::compress::MIN_SIZE as usize;
+        let gzip = |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n");
+        cases.push((gzip(min), 1, 1, 1));
+        cases.push((gzip(min - 1), 1, 1, 0));
+        cases.push(([gzip(min), gzip(3), gzip(8 * min)].concat(), 3, 3, 2));
+        cases
+    };
+    let encodings = |got: &[u8]| got.windows(24).filter(|line| *line == b"content-encoding: gzip\r\n").count();
+    for (request, copies, writes, encoded) in cases {
         let request = format!("{request}GET /copied/text/2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
         let (copied, written) = (PLANNED_COPIES.get(), PLANNED_WRITES.get());
-        let got = planned.closed(&request).await;
+        let got = planned.closed_bytes(&request).await;
         assert_eq!(PLANNED_COPIES.get() - copied, copies + 1, "{request:?}");
         assert_eq!(PLANNED_WRITES.get() - written, writes + 1, "{request:?}");
-        let expected = eager.closed(&request).await;
+        assert_eq!(encodings(&got), encoded, "{request:?}");
+        let expected = eager.closed_bytes(&request).await;
         assert_eq!(PLANNED_COPIES.get() - copied, copies + 1, "the layer's answers are no plan's: {request:?}");
-        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{request:?}");
-        assert!(got.ends_with("\r\n\r\nxx"), "{request:?}");
+        assert_eq!(undated(&got), undated(&expected), "{request:?}");
+        assert!(got.ends_with(b"\r\n\r\nxx"), "{request:?}");
     }
     planned.stop().await;
     eager.stop().await;

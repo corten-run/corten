@@ -4881,9 +4881,15 @@ impl PlannedWrite {
 
 // After the deadline and panic catch, but before HEAD drops the body. The recycled
 // request map already has room for its two fields: keep the coding there, not in the body box.
+// The length is read before `held_mut`, which makes a handler's vector `Bytes`: an answer too
+// short to encode keeps its vector for the connection to copy behind its head.
 #[cfg(feature = "compress-rust")]
 fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Response {
-    if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
+    let len = http_body::Body::size_hint(res.body()).exact();
+    if !len.is_some_and(crate::compress::buffered_size) {
+        return res;
+    }
+    if let Some(bytes) = res.body_mut().held_mut() {
         let coding = winner.coding(bytes.len());
         *bytes = crate::compress::encode_now(coding, bytes);
         res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
@@ -5839,6 +5845,39 @@ mod tests {
                  measured. See this test's comment before moving a measurement"
             );
         }
+    }
+
+    /// A planned answer the offer would encode, but too short to, keeps the handler's vector:
+    /// reading its length must not make it `Bytes`, which allocates a count for a vector with
+    /// room to spare. One long enough is encoded.
+    #[cfg(all(feature = "json", feature = "compress-rust"))]
+    #[test]
+    fn a_planned_answer_too_short_to_encode_keeps_its_vector() {
+        use crate::body::{Content, Framing};
+        use crate::compress::{Coding, Winner, MIN_SIZE};
+
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
+        let own = super::Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
+        let scopes = super::Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
+        let (fields, _) = super::ReadFields::new(&scopes.app.lines, crate::api::JSON, true).unwrap();
+        let answer = |len: usize| {
+            let mut vec = Vec::with_capacity(len * 2);
+            vec.resize(len, b'7');
+            let res = crate::http::Response::new(crate::http::Body::planned_read(Content::Owned(vec), fields.clone()));
+            super::encode_planned(res, Winner::Only(Coding::Gzip))
+        };
+        let kept = |res: &crate::http::Response| match res.body().framing() {
+            Framing::Planned(planned) => planned.kept_vector(),
+            _ => panic!("a planned answer keeps its planned body"),
+        };
+
+        let short = answer(MIN_SIZE as usize - 1);
+        assert!(short.headers().get(http::header::CONTENT_ENCODING).is_none());
+        assert!(kept(&short), "an answer too short to encode keeps its vector");
+
+        let long = answer(MIN_SIZE as usize);
+        assert_eq!(long.headers()[http::header::CONTENT_ENCODING], "gzip");
+        assert!(!kept(&long), "an encoded answer holds the encoder's bytes");
     }
 
     /// A connection's bound at shutdown: the longer of the grace and its request's deadline; the

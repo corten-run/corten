@@ -316,6 +316,12 @@ impl Planned {
     pub(crate) fn content(&self) -> &[u8] {
         self.content.as_slice()
     }
+
+    /// Whether the handler's vector is still held as it was made, not made `Bytes`.
+    #[cfg(test)]
+    pub(crate) fn kept_vector(&self) -> bool {
+        matches!(self.content, Content::Owned(_))
+    }
 }
 
 impl http_body::Body for Planned {

@@ -595,10 +595,11 @@ pub(crate) fn spare_extensions() -> http::Extensions {
 const KEPT_ENTRIES: usize = 7;
 
 /// Gives back a request's extension map once nothing reads it, emptied, for the next request read
-/// on this thread. Only a map that holds one to [`KEPT_ENTRIES`] entries as it is given back is
-/// kept: that bounds its entries then, not its table's room, so a map whose extractors put more
+/// on this thread. A map that holds more than [`KEPT_ENTRIES`] entries as it is given back is
+/// dropped: that bounds its entries then, not its table's room, so a map whose extractors put more
 /// values in and took them out again keeps its larger table on the thread from one request to
-/// the next. An empty one is kept only where the thread keeps none: it may have no table, and it
+/// the next. A map that holds one to [`KEPT_ENTRIES`] is emptied and becomes the thread's spare.
+/// An empty one becomes the spare only where the thread keeps none: it may have no table, and it
 /// would take the place of a spare that has one. Where the thread keeps none it is most often
 /// the spare this request took, given back as it was by a planned answer, whose route the
 /// router does not put in the map ([`crate::router::ReadWriter`]).

@@ -252,12 +252,12 @@ std::thread_local! {
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many requests with a body the connections of this thread have read the body of.
     pub(crate) static BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// How many planned answers the connections of this thread have copied behind their heads
-    /// ([`Conn::planned_content`]).
-    pub(crate) static PLANNED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of those bodies were given to the app through a feed, not as one frame that had
     /// already arrived with the head ([`Conn::request`]).
     pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many planned answers the connections of this thread have copied behind their heads
+    /// ([`Conn::planned_content`]).
+    pub(crate) static PLANNED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many bodies their app dropped unfinished the connections of this thread have read
     /// past or given up ([`Conn::pass`]), and how many times a piece that a read of the
     /// connection's had cut was taken for one with what followed.
