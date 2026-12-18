@@ -775,7 +775,9 @@ async fn planned_json_writes_connection_close_when_draining() {
 /// (`crate::h1::head::Fields`). A planned read answers it without putting them there; a route off
 /// the plan, and a read the plan declines on a value, are given every line in the map, in the
 /// order a head whose lines went in as they were read gives them. A head with a line both plans
-/// decline on goes in the map as it is read, as does a `POST` in an app that plans none.
+/// decline on goes in the map as it is read, as does a `POST` in an app that plans none. A
+/// connection holds the lines only behind a head a plan answered: not its first head's, nor those
+/// behind a head off the plan or one a plan declined.
 #[cfg(feature = "json")]
 #[tokio::test(flavor = "current_thread")]
 async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
@@ -816,26 +818,57 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
         made.append(http::HeaderName::from_bytes(name.as_bytes()).unwrap(), http::HeaderValue::from_str(value).unwrap());
     }
     let made: String = made.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect();
+    // A connection holds a head's lines outside its map only behind a head a plan answered.
+    let behind = |before: &str, request: String| format!("GET {before} HTTP/1.1\r\nHost: localhost\r\n\r\n{request}");
+    let planned = |request: String| behind("/api/read/1", request);
+    let last = |reply: &str| reply.rfind("HTTP/1.1 ").map(|at| reply[at..].to_owned()).unwrap_or_default();
     for (label, request, deferred, filled, status, answer) in [
-        ("a planned read", head("GET /api/read/7", &[]), 1, 0, 200, "7".to_owned()),
-        ("a route off the plan", head("GET /api/lines", &[]), 1, 1, 200, made.clone()),
+        ("a planned read", planned(head("GET /api/read/7", &[])), 1, 0, 200, "7".to_owned()),
+        ("a route off the plan", planned(head("GET /api/lines", &[])), 1, 1, 200, made.clone()),
         (
             "a planned read offered a coding",
-            head("GET /api/read/7", &["Accept-Encoding: gzip, deflate, br, zstd"]),
+            planned(head("GET /api/read/7", &["Accept-Encoding: gzip, deflate, br, zstd"])),
             1,
             0,
             200,
             "7".to_owned(),
         ),
-        ("a read the plan declines on a value", head("GET /api/read/7", &["Accept: text/html"]), 1, 1, 200, "7".to_owned()),
-        ("a line both plans decline on", head("GET /api/read/7", &["X-Api-Key: k"]), 0, 0, 200, "7".to_owned()),
-        ("a write where no write is planned", head("POST /api/read/7", &["Content-Length: 0"]), 0, 0, 501, String::new()),
+        (
+            "a read the plan declines on a value",
+            planned(head("GET /api/read/7", &["Accept: text/html"])),
+            1,
+            1,
+            200,
+            "7".to_owned(),
+        ),
+        ("a line both plans decline on", planned(head("GET /api/read/7", &["X-Api-Key: k"])), 0, 0, 200, "7".to_owned()),
+        (
+            "a write where no write is planned",
+            planned(head("POST /api/read/7", &["Content-Length: 0"])),
+            0,
+            0,
+            501,
+            String::new(),
+        ),
+        ("a connection's first head", head("GET /api/read/7", &[]), 0, 0, 200, "7".to_owned()),
+        ("a head behind one off the plan", behind("/api/lines", head("GET /api/read/7", &[])), 0, 0, 200, "7".to_owned()),
+        (
+            "a head behind a declined one",
+            planned(format!(
+                "GET /api/read/2 HTTP/1.1\r\nHost: localhost\r\nX-Api-Key: k\r\n\r\n{}",
+                head("GET /api/read/7", &[])
+            )),
+            0,
+            0,
+            200,
+            "7".to_owned(),
+        ),
     ] {
         let before = counts();
         let reply = served.closed(request).await;
-        assert_eq!(statuses(&reply), [status], "{label}: {reply}");
+        assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply}");
         if status == 200 {
-            assert_eq!(body(&reply), answer, "{label}");
+            assert_eq!(body(&last(&reply)), answer, "{label}");
         }
         assert_eq!((counts().0 - before.0, counts().1 - before.1), (deferred, filled), "{label}");
     }
@@ -843,7 +876,8 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     #[cfg(feature = "compress-rust")]
     for (offer, coding) in [("gzip", Some("gzip")), ("identity", None), ("gzip;q=0", None)] {
         let before = counts();
-        let reply = served.closed(head("GET /api/long", &[&format!("Accept-Encoding: {offer}")])).await;
+        let reply = served.closed(planned(head("GET /api/long", &[&format!("Accept-Encoding: {offer}")]))).await;
+        let reply = last(&reply);
         assert_eq!(statuses(&reply), [200], "{offer}: {reply}");
         let said = reply.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-encoding: ").map(str::to_owned));
         assert_eq!(said.as_deref(), coding, "{offer}");

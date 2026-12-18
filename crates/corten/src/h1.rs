@@ -593,6 +593,16 @@ std::thread_local! {
     /// flag of its own, which every request reads where it may be read, so that a request with
     /// its lines in its map reads one byte.
     static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A plan answered the request this thread's connection called its service with last
+    /// ([`planned`]): set by the router, read and cleared by the connection around its call.
+    static PLANNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes that a plan answers the request this thread's connection is calling its service with
+/// ([`PLANNED`]), so the connection holds the lines of its next head outside its map.
+#[inline(always)]
+pub(crate) fn planned() {
+    PLANNED.set(true);
 }
 
 /// Whether the request this thread's connection is calling its service with has field lines
@@ -717,6 +727,10 @@ struct Conn<I> {
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
     /// its map ([`FIELDS`], `Readiness::defers`).
     defers: u8,
+    /// A plan answered the last request ([`planned`]): a connection holds a head's lines outside
+    /// its map only behind one a plan answered, so a client whose requests no plan answers, or
+    /// whose heads a plan declines, has its lines put in the map as they are read.
+    planned: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -926,6 +940,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             http11: true,
             tunnels: false,
             defers: 0,
+            planned: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -1062,7 +1077,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // A service that answers some requests with a plan is given a head a plan may answer
         // with its field lines outside its map, which it fills where anything else reads it
         // ([`FIELDS`]).
-        let declines = head::declines(&scanned, self.indices.len(), self.defers);
+        let declines = if self.planned { head::declines(&scanned, self.indices.len(), self.defers) } else { 0 };
         let built = if declines != 0 {
             FIELDS.with_borrow_mut(|fields| {
                 head::build::<true>(bytes, scanned, &self.indices, &mut self.cached, &mut body, Some(fields), declines)
@@ -1089,11 +1104,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
+        if self.defers != 0 {
+            PLANNED.set(false);
+        }
         let answering = if let Some(said) = body {
             service.call(self.request(parts, said, length))
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
+        if self.defers != 0 {
+            self.planned = PLANNED.replace(false);
+        }
         Ok(Some((asked, answering)))
     }
 

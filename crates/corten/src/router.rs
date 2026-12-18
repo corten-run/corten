@@ -1510,7 +1510,10 @@ impl Dispatch {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
             Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
-                Ok((answer, offer)) => answer(req, offer),
+                Ok((answer, offer)) => {
+                    crate::h1::planned();
+                    answer(req, offer)
+                }
                 Err((route, offered)) => {
                     self.fill(&mut req);
                     stages.clone().run_offered(req, route, offered)
