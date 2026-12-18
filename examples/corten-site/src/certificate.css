@@ -1,11 +1,5 @@
 /* Certificate: bone paper lying on the steel. Ink text, rust rules, the one light surface on
    the page. */
-@property --share {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
-}
-
 .certificate {
   max-width: 76rem;
   margin: 0 auto clamp(4rem, 10svh, 8rem);
@@ -184,11 +178,6 @@
   margin-bottom: 1.25rem;
   font-size: 1.0625rem;
   line-height: 1.5;
-}
-
-.lede b {
-  color: var(--rust-deep);
-  font-weight: 700;
 }
 
 /* Where Corten trails in the latest runs: two paragraphs, the second the last of the part. */

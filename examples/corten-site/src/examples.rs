@@ -14,37 +14,37 @@ struct Example {
 const EXAMPLES: [Example; 6] = [
     Example {
         name: "watchlist",
-        description: "A stock watchlist with live prices, market news, alerts and an account.",
+        description: "A stock watchlist: the stocks you follow with their prices live, the market's news, price alerts and your account.",
         live: links::watchlist_live,
         source: links::watchlist,
     },
     Example {
         name: "card-market",
-        description: "A trading card store with popular cards, categories, listings, offers and price alerts.",
+        description: "A trading card store: popular cards, categories, and an item page with listings, offers and a price alert.",
         live: links::card_market_live,
         source: links::card_market,
     },
     Example {
         name: "seller-desk",
-        description: "A seller's inventory screen with selection, filtering, sorting, inline price edits, live stock and its value.",
+        description: "It is the client-heavy example: everything the grid does in the browser is a function its markup calls, with no client framework.",
         live: links::seller_desk_live,
         source: links::seller_desk,
     },
     Example {
         name: "deck-builder",
-        description: "A deck builder with a collection on one side and the deck on the other.",
+        description: "It is the example of a rich client screen: everything a change does on the page happens in the browser with no round trip, and the deck rules stay on the server.",
         live: links::deck_builder_live,
         source: links::deck_builder,
     },
     Example {
         name: "ui-gallery",
-        description: "A seller's draft listing built from every corten-ui component.",
+        description: "Every part is drawn by the UI kit (`corten ui`), from the kit's own files, so the page is what an app that ran `corten ui add --all` gets.",
         live: links::ui_gallery_live,
         source: links::ui_gallery,
     },
     Example {
         name: "auction-room",
-        description: "A live card auction where signed-in bidders see shared prices, bids, time left and outbid notices.",
+        description: "A live card auction.",
         live: links::auction_room_live,
         source: links::auction_room,
     },
@@ -68,5 +68,29 @@ pub fn Examples() -> impl Render {
                 }
             </div>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn descriptions_are_in_their_readmes() {
+        let readmes = [
+            include_str!("../../../examples/watchlist/README.md"),
+            include_str!("../../../examples/card-market/README.md"),
+            include_str!("../../../examples/seller-desk/README.md"),
+            include_str!("../../../examples/deck-builder/README.md"),
+            include_str!("../../../examples/ui-gallery/README.md"),
+            include_str!("../../../examples/auction-room/README.md"),
+        ];
+        for (example, readme) in EXAMPLES.iter().zip(readmes) {
+            assert!(flat(readme).contains(&flat(example.description)), "{} description is not in its README", example.name);
+        }
     }
 }
