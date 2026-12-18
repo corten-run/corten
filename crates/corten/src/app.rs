@@ -3599,6 +3599,13 @@ const ACCEPTS_PER_TURN: usize = 8;
 /// the requests (`docs/design.md#choice-per-core`).
 const OWN_ACCEPTS_PER_TURN: usize = 64;
 
+/// The most a worker's turn of accepts grows to while its listening queue stays full: a turn
+/// that ends at its count, with connections still waiting, doubles the next one, and a turn
+/// that finds the queue empty starts again from its base count. 1,024 is [`BACKLOG`], so one
+/// turn can take a whole queue: a burst of connects is taken as fast as it comes instead of
+/// overflowing the queue, whose newcomers would retry their handshake a second later.
+const MOST_ACCEPTS_PER_TURN: usize = BACKLOG as usize;
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -3652,12 +3659,16 @@ where
         };
     }
     let mut accepts = 0;
+    // This turn's count: the base, doubled after each turn the queue outlasted.
+    let base = turn;
+    let mut turn = turn;
     loop {
         let next = if PER_CORE {
             // Leave the worker to its connection tasks before taking more ready accepts.
             if accepts == turn {
                 tokio::task::yield_now().await;
                 accepts = 0;
+                turn = (turn * 2).min(MOST_ACCEPTS_PER_TURN.max(base));
             }
             let mut next = std::pin::pin!(async { admit!() });
             let accepted = std::future::poll_fn(|cx| {
@@ -3665,6 +3676,7 @@ where
                 // A wait for a connection permit, accept turn or socket already yields.
                 if ready.is_pending() {
                     accepts = 0;
+                    turn = base;
                 }
                 ready
             })
