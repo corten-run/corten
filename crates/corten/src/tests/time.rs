@@ -21,6 +21,11 @@ const _: () = {
 /// Long enough that a wait which ended this much late was not ended by its own deadline.
 const LATE: Duration = Duration::from_secs(5);
 
+/// A wait moved to another thread after its first poll: long enough that a stalled thread does
+/// not find it due at that poll.
+#[cfg(target_os = "linux")]
+const MOVED: Duration = Duration::from_millis(200);
+
 #[tokio::test(start_paused = true)]
 async fn off_a_worker_waits_are_tokios_and_follow_its_paused_clock() {
     let start = Instant::now();
@@ -475,9 +480,11 @@ fn waits_due_within_one_step_set_the_workers_timer_once() {
                     wait.await.unwrap();
                 }
                 tries.push((sets, Instant::now() - deadline));
-                if !stalled {
+                if (1..=2).contains(&sets) || !stalled {
                     break;
                 }
+                // Parked once, the worker clears the timer the stalled try left set.
+                sleep(Duration::from_millis(1)).await;
             }
             tries
         }))
@@ -493,7 +500,7 @@ fn a_wait_moved_to_another_thread_ends_there_on_tokios_timer_and_its_worker_lets
     let (waited, queued) = on_a_worker(|| {
         worker_runtime().block_on(async {
             let start = Instant::now();
-            let mut moved = Box::pin(sleep(Duration::from_millis(30)));
+            let mut moved = Box::pin(sleep(MOVED));
             let mut dropped = Box::pin(sleep(Duration::from_secs(3600)));
             assert!(poll_with(moved.as_mut(), &Waker::noop().clone()).is_pending());
             assert!(poll_with(dropped.as_mut(), &Waker::noop().clone()).is_pending());
@@ -511,7 +518,7 @@ fn a_wait_moved_to_another_thread_ends_there_on_tokios_timer_and_its_worker_lets
             (waited, crate::time::queued_here().1)
         })
     });
-    assert!(waited >= Duration::from_millis(30) && waited < LATE, "{waited:?}");
+    assert!(waited >= MOVED && waited < LATE, "{waited:?}");
     assert_eq!(queued, 0, "the worker let go of the waits polled and dropped elsewhere");
 }
 
@@ -528,7 +535,7 @@ fn a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_work
         let before = crate::time::let_goes_here();
         runtime.block_on(async {
             let start = Instant::now();
-            let mut moved = Box::pin(sleep(Duration::from_millis(30)));
+            let mut moved = Box::pin(sleep(MOVED));
             assert!(poll_with(moved.as_mut(), &Waker::noop().clone()).is_pending());
             assert_eq!(crate::time::queued_here().1, 1);
             to_second.send((start, moved)).unwrap();
@@ -555,7 +562,7 @@ fn a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_work
     });
     let (waited, second_queued, second_let_goes) = second.join().expect("the second worker's body returned");
     let (first_queued, first_let_goes) = first.join().expect("the first worker's body returned");
-    assert!(waited >= Duration::from_millis(30) && waited < LATE, "{waited:?}");
+    assert!(waited >= MOVED && waited < LATE, "{waited:?}");
     assert_eq!(second_queued, 0, "the moved wait was not queued on the second worker");
     assert_eq!(second_let_goes, 0, "the second worker did not take the lock");
     assert_eq!(first_queued, 0, "the first worker let go of the moved wait");
