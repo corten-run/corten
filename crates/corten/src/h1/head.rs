@@ -605,7 +605,10 @@ pub(crate) fn build(
             // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
             Some(HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?)
         };
-        let value = made.as_ref().map_or(&bytes[value_start..value_end], HeaderValue::as_bytes);
+        let value = match &made {
+            Some(value) => value.as_bytes(),
+            None => &bytes[value_start..value_end],
+        };
         match name {
             header::TRANSFER_ENCODING => {
                 if !http11 {
