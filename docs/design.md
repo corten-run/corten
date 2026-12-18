@@ -12310,7 +12310,14 @@ rules something out.
     allocation and idle rules stay.
     [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
     added native syscall totals, requested and usable allocator bytes, and a two-worker
-    placement workload for changes to locks or shared atomics. The syscall totals decide
+    placement workload for changes to locks or shared atomics. A change that keeps an existing
+    atomic's operations, orderings, shared locations, call sites and counts per request, and changes
+    only its type or the arithmetic around it, is not one (decided 2026-12-18 by the maintainer, on
+    [#3446 Let an app set the compressed-stream
+    budget](https://github.com/corten-run/corten/pull/3446), which swapped a count of bytes held for
+    a count of room left): a second worker contends on the same locations through the same
+    operations as before, so a two-worker run has no new contention to find, and the reviewer checks
+    the sameness from base's and head's code. The syscall totals decide
     whether a count can stand, because the instruction count sees none of the kernel's work:
     a case whose head total is at least 10 calls in 1,000 requests above base's is a reason to
     measure, which the measured way decides, its total cycles including `cycles:k`. The report
@@ -12852,8 +12859,10 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: reasoned (Corten is a library. An app resolves its own lock and can take the
-    same compatible release on its next `cargo update` whether or not Corten's lock moves.
+    Stands on: reasoned (contention between workers comes from the shared locations they write and
+    the operations they write them with, so a change that keeps both, its call sites and its counts
+    adds none for a two-worker run to see; Corten is a library. An app resolves its own lock and can
+    take the same compatible release on its next `cargo update` whether or not Corten's lock moves.
     Waiting for a placement run per refresh delays Corten's checks against current releases
     without keeping them from any app);
     measured (the standing trend rows and the archived cycle evidence replayed in
@@ -13011,8 +13020,10 @@ rules something out.
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: a placement comparison of a merged compatible lock refresh against its
-    base, run after a trend row rises, shows the refresh cost +1% or more of cycles in a case;
+    Revisit when: a change that kept an atomic's operations, and so ran no two-worker reading, is
+    later shown by one to cost +1% or more of cycles; a placement comparison of a merged compatible
+    lock refresh against its base, run after a trend row rises, shows the refresh cost +1% or more
+    of cycles in a case;
     two native traces of one binary differ by 10 or more calls in 1,000
     requests in a case, or a measured comparison shows a change with flat instructions,
     allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
@@ -13100,7 +13111,10 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-16, the workspace lock and `crates/corten/Cargo.toml` at
+    Last checked: 2026-12-18, the exception for a change that keeps an atomic's operations, read
+    against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
+    count of room left, which keeps its one compare-and-swap loop and one release. No new run;
+    2026-12-16, the workspace lock and `crates/corten/Cargo.toml` at
     `bc8818d14f` against the held Tokio, http and jiff releases in
     [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554),
     and the [standing trend](../bench/placement/trend/README.md) and its plan at that commit;
