@@ -5836,11 +5836,8 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     }
     // A pipeline in one write. Its answers, written together, can grow that connection's buffer
     // of answers past what it began with, which it keeps (up to `OUT_KEPT`) while it waits.
-    IDLE.set((0, 0, 0));
     clients[7].write_all(GET.repeat(5).as_bytes()).await.unwrap();
     assert_eq!(statuses(&several(&mut clients[7], 5).await), [200; 5]);
-    settle().await;
-    eprintln!("TEMP pipeline idle {:?}", IDLE.get());
     // A head in two parts, with requests on the other connections while it waits for the rest.
     clients[1].write_all(b"GET / HT").await.unwrap();
     settle().await;
