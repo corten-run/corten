@@ -411,6 +411,94 @@ fn a_worker_whose_timer_cannot_be_set_gives_its_waits_to_tokios_timer() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_queued_wait_reset_on_another_thread_ends_there_at_its_new_deadline_and_its_worker_lets_it_go() {
+    let (waited, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let mut wait = Box::pin(sleep(Duration::from_secs(3600)));
+            assert!(poll_with(wait.as_mut(), &Waker::noop().clone()).is_pending());
+            assert_eq!(crate::time::queued_here().1, 1);
+            let waited = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+                runtime.block_on(async {
+                    let start = Instant::now();
+                    wait.as_mut().reset(start + Duration::from_millis(20));
+                    assert_eq!(wait.deadline(), start + Duration::from_millis(20));
+                    tokio::time::timeout(LATE, wait.as_mut()).await.expect("the reset wait ended");
+                    start.elapsed()
+                })
+            })
+            .join()
+            .unwrap();
+            // The worker lets go of the wait it queued at its next park.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            (waited, crate::time::queued_here().1)
+        })
+    });
+    assert!(waited >= Duration::from_millis(20) && waited < LATE, "{waited:?}");
+    assert_eq!(queued, 0, "the worker let go of the wait reset elsewhere");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_a_timeout_ends_a_future_that_spends_the_tasks_whole_budget_at_each_poll() {
+    let (cut, queued) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let start = Instant::now();
+            // Never ready, and out of budget each time it returns: the timeout looks at its
+            // deadline outside the budget, or it would never end.
+            let spend = async {
+                loop {
+                    tokio::task::coop::consume_budget().await;
+                }
+            };
+            let cut = tokio::time::timeout(LATE, timeout(Duration::from_millis(5), spend)).await;
+            (cut.map(|cut| cut.is_err() && start.elapsed() >= Duration::from_millis(5)), crate::time::queued_here().0)
+        })
+    });
+    assert_eq!(cut, Ok(true), "the timeout ended the future at its deadline");
+    assert!(queued >= 1, "its wait was queued on the worker: {queued}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_handler_on_a_served_per_core_worker_waits_in_the_queue_the_worker_started() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let routes = crate::router::Table::new().route(
+        "/wait",
+        crate::router::get(|| async {
+            let started = crate::time::started_here();
+            let start = Instant::now();
+            sleep(Duration::from_millis(20)).await;
+            let waited = start.elapsed() >= Duration::from_millis(20);
+            let (queued, left) = crate::time::queued_here();
+            let name = std::thread::current().name().unwrap_or_default().to_owned();
+            format!("{name} {started} {queued} {left} {waited}")
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let app = crate::App::new(crate::Routes::from(routes)).per_core();
+    let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"GET /wait HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+    let mut answer = String::new();
+    tokio::time::timeout(LATE, stream.read_to_string(&mut answer)).await.unwrap().unwrap();
+    stop.send(()).unwrap();
+    tokio::time::timeout(LATE, server).await.unwrap().unwrap().unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let body: Vec<&str> = answer.rsplit("\r\n\r\n").next().unwrap().split(' ').collect();
+    let [name, started, queued, left, waited] = body[..] else { panic!("{answer}") };
+    assert!(name.starts_with("corten-core-"), "served on a per-core worker: {answer}");
+    // The worker's runtime started its queue before the handler's first wait.
+    assert_eq!((started, left, waited), ("true", "0", "true"), "{answer}");
+    assert!(queued.parse::<u64>().unwrap() >= 1, "the wait was queued on the worker: {answer}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_dropped_wait_leaves_the_queue_and_the_timer_is_set_later_before_the_worker_parks() {
     let (armed, far, queued) = on_a_worker(|| {
         worker_runtime().block_on(async {

@@ -1455,7 +1455,8 @@ tasks on a blocked worker can outlive their limits; an async timer cannot interr
 ### Waiting on a worker
 
 An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
-`interval_at`, on Tokio's `Instant`, with Tokio's signatures. Use it for the waits a handler or task
+`interval_at`, on Tokio's `Instant`, with Tokio's signatures, but for the error a timeout gives:
+`corten::time::Elapsed` is Corten's own, since Tokio's cannot be made outside Tokio. Use it for the waits a handler or task
 makes: a delay, a timeout around a call, a ping on a schedule. Off these workers, and off Linux,
 they are Tokio's, so the same code runs under the default runtime and in tests. On a worker they are
 the worker's own. The timers Corten keeps for each connection (its deadline, its send and
@@ -1470,8 +1471,7 @@ earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worke
 waits due within one step end in one wake. A wait ends within about 0.15 ms of its deadline on an
 idle worker, and never early. A busy worker runs no park hooks and checks its I/O, and so its
 timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks
-take. A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's timer and
-0.08 ms late with Corten's on an idle worker (`8fcd7f7292`).
+take.
 
 The price is the wakes for waits no I/O was going to end, and it falls only on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
@@ -1482,6 +1482,13 @@ connections, where the workers were saturated, answers a second moved -1.2% and 
 after it. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
 less, within the measurement's spread (measured on Linux, ten rounds;
 [design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake.
+
+Two more costs come with a worker's waits. A wait made on a worker and polled, before it has ended,
+on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
+anywhere: poll such a wait on a Tokio runtime, or make it there. And a wait made again on each
+message, such as an idle deadline restarted whenever a message arrives, leaves the worker's queue
+each time; when it was the soonest wait there, the worker sets its timer again at its next park,
+one more system call (`timerfd_settime`) for that message.
 
 `tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
 It is still the one for what `corten::time` does not have: pausing and advancing a test's clock

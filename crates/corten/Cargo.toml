@@ -55,10 +55,11 @@ zmij = "1"
 # `macros` for `tokio::select!` in the accept loop and shutdown. `task::coop` (1.44), which the
 # send timeout reads so a wake from the task's budget does not count as a client making room.
 # 1.47, the first whose `net` feature takes `socket2` 0.6, so the `socket2` below is the one in
-# its tree in every build. 1.53, whose `current_thread` park looks for work again after
-# `on_thread_park` before it blocks (tokio-rs/tokio#8222, also in 1.51.4 and 1.52.4; without it,
-# the stall of tokio-rs/tokio#8212): the per-core workers' park hook wakes the waits it ends
-# (`corten::time`), and an earlier runtime can block with them woken and unrun. `io-util` for
+# its tree in every build. 1.53, whose `current_thread` park still polls its driver, without
+# blocking, when `on_thread_park` left work to run (tokio-rs/tokio#8222, also in 1.51.4 and
+# 1.52.4): the per-core workers' park hook wakes the tasks of the waits it ends (`corten::time`),
+# and an earlier runtime skips its driver at such a park, so a worker whose parks keep ending waits
+# would not read its sockets or its timer (docs/design.md#choice-worker-timer). `io-util` for
 # `AsyncReadExt::read_buf`, which reads into a buffer's spare room without `unsafe` in Corten (the
 # HTTP/1.1 read buffer).
 tokio = { version = "1.53", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
@@ -134,8 +135,9 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
 # which refuses a bare LF among a body's trailers and cancels an unused upgrade before a refusal.
 hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-# The connection tests use TcpStream::set_zero_linger (1.50) and the server tests use Handle::id.
-tokio = { version = "1.50", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
+# The crate's minimum (above). The connection tests also use TcpStream::set_zero_linger (1.50) and
+# the server tests Handle::id.
+tokio = { version = "1.53", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["limit", "util"] }
 # `rc` for the tests that read an `Arc` or `Rc` as an app with that feature does.

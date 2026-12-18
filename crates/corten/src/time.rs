@@ -1,5 +1,7 @@
 //! Corten's time: [`sleep`], [`sleep_until`], [`timeout`], [`timeout_at`], [`interval`] and
-//! [`interval_at`], on Tokio's [`Instant`], for an app's own waits.
+//! [`interval_at`], on Tokio's [`Instant`], for an app's own waits. Each has the signature of
+//! Tokio's function of that name, and its type the methods of Tokio's, but for the error a timeout
+//! gives: [`Elapsed`] is Corten's own, since Tokio's cannot be made outside Tokio.
 //!
 //! Anywhere Tokio's timer works these do too, and off a per-core worker they are Tokio's. On a
 //! [per-core worker](crate::App::per_core) on Linux they are the worker's own. The timers Corten
@@ -19,9 +21,12 @@
 //! checks its I/O, and so its timer, between runs of up to 61 tasks, so there a wait can end later,
 //! by as long as those tasks take.
 //!
-//! A wait never ends before its deadline. Under Tokio's paused test clock these are Tokio's, and
-//! so are waits polled away from the worker they were made on.
-use std::future::Future;
+//! A wait never ends before its deadline. Off a worker these are Tokio's, so a test that pauses
+//! Tokio's clock, which runs off a worker, sees them follow it; what they do on a worker whose
+//! runtime's clock is paused is not checked. A wait polled away from the worker it was made on is
+//! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
+//! runtime, it panics, as a Tokio wait made there would.
+use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -55,7 +60,9 @@ const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
 ///
 /// # Panics
 ///
-/// As `tokio::time::sleep` does, off a per-core worker on a runtime with no timer.
+/// As `tokio::time::sleep` does, off a per-core worker on a runtime with no timer. A wait made on
+/// a per-core worker and not yet ended there panics when polled on a thread with no Tokio runtime:
+/// away from its worker it becomes Tokio's, which needs one.
 #[track_caller]
 pub fn sleep(duration: Duration) -> Sleep {
     sleep_until(after(duration))
@@ -79,14 +86,14 @@ pub fn sleep_until(deadline: Instant) -> Sleep {
 /// # });
 /// ```
 #[track_caller]
-pub fn timeout<F: Future>(duration: Duration, future: F) -> Timeout<F> {
+pub fn timeout<F: IntoFuture>(duration: Duration, future: F) -> Timeout<F::IntoFuture> {
     timeout_at(after(duration), future)
 }
 
 /// Runs `future` until `deadline` at most. See [`timeout`].
 #[track_caller]
-pub fn timeout_at<F: Future>(deadline: Instant, future: F) -> Timeout<F> {
-    Timeout { future, sleep: sleep_until(deadline) }
+pub fn timeout_at<F: IntoFuture>(deadline: Instant, future: F) -> Timeout<F::IntoFuture> {
+    Timeout { future: future.into_future(), sleep: sleep_until(deadline) }
 }
 
 /// Ticks now and every `period` after. See [`interval_at`].
@@ -170,6 +177,16 @@ impl Interval {
         self.reset_at(after(self.period));
     }
 
+    /// Starts again: the next tick is now.
+    pub fn reset_immediately(&mut self) {
+        self.reset_at(Instant::now());
+    }
+
+    /// Starts again: the next tick is `after` from now.
+    pub fn reset_after(&mut self, after: Duration) {
+        self.reset_at(self::after(after));
+    }
+
     /// Starts again: the next tick is at `deadline`.
     pub fn reset_at(&mut self, deadline: Instant) {
         self.sleep.as_mut().reset(deadline);
@@ -241,7 +258,9 @@ impl Sleep {
 
     /// Moves the deadline, earlier or later, even after it has passed. As with Tokio's, the task
     /// that last polled the wait is woken at the new deadline without polling it again first,
-    /// unless the wait had ended.
+    /// unless the wait had ended. On a worker that holds only while the reset is made on the
+    /// worker's thread: reset on another thread, a wait in the worker's queue takes its new
+    /// deadline when it is next polled, and nothing wakes its task for that deadline until then.
     pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
         let mut state = self.project().state;
         match state.as_mut().project() {
@@ -331,6 +350,11 @@ impl<F> Timeout<F> {
         &self.future
     }
 
+    /// The future it runs, to change.
+    pub fn get_mut(&mut self) -> &mut F {
+        &mut self.future
+    }
+
     /// The future it runs, to take back once the time has run out.
     pub fn into_inner(self) -> F {
         self.future
@@ -411,6 +435,12 @@ pub(crate) fn queued_here() -> (u64, usize) {
     worker::queued_here()
 }
 
+/// Whether this thread has a worker's queue of waits.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn started_here() -> bool {
+    worker::started_here()
+}
+
 /// How many times this thread's worker timer has been set.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn timer_sets_here() -> u64 {
@@ -483,6 +513,11 @@ mod worker {
     #[cfg(test)]
     pub(super) fn queued_here() -> (u64, usize) {
         (QUEUED.get(), QUEUE.with(|queue| queue.borrow().as_ref().map_or(0, |queue| queue.heap.len())))
+    }
+
+    #[cfg(test)]
+    pub(super) fn started_here() -> bool {
+        QUEUE.with(|queue| queue.borrow().is_some())
     }
 
     #[cfg(test)]
@@ -598,8 +633,9 @@ mod worker {
 
     struct Queue {
         id: u64,
-        /// The waits by deadline, soonest first, each with its place; a wait dropped or moved
-        /// leaves at once, so the heap holds the waiting ones only.
+        /// The waits by deadline, soonest first, each with its place. A wait dropped or moved on
+        /// the worker's thread leaves at once; one dropped or polled on another thread stays
+        /// until the worker's next park (`AWAY`).
         heap: Vec<(Instant, u32)>,
         places: Vec<Place>,
         free: Vec<u32>,
