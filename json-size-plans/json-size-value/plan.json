@@ -1,0 +1,50 @@
+{
+  "plan": 2,
+  "name": "json-value-size",
+  "base": "06c473435b0e12ed6289a3312b7d4f66af574ff4",
+  "head": "7177c1fa50b67708b56184a4ed46592501b5a1c0",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "valueone",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /api/value, a static serde_json::Value of 50 rows (about 4 KB) served identity through the API stages on one worker: a sized vector against one grown from 128 bytes.",
+      "request": { "path": "/api/value", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121721,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "valuemixed",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /api/value-mixed, one of 10 to 100 rows made at start, a different count each answer, on one worker: the size rule on mixed sizes.",
+      "request": { "path": "/api/value-mixed", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121722,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
