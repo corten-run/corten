@@ -4316,8 +4316,8 @@ impl ReadOutput {
         *headers = http::HeaderMap::new();
     }
 
-    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
+    pub(crate) fn finish(self, content: impl Into<crate::body::Content>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(content.into(), fields))
     }
 }
 
@@ -5802,18 +5802,25 @@ mod tests {
                 .unwrap()
         };
         let handler = || async { crate::Json(7_i64) };
-        let read = |req, fields| handler.read(req, (), fields);
+        // The route matched goes beside the request: the router's future holds it once and the
+        // plan's call borrows it until the handler's call takes it, as `router::read_method`'s.
+        let matched = || crate::router::MatchedPath::without_params("/api/item", &"/api/item".parse().unwrap());
         let mut req = request();
         let output = ReadOutput::prepare(req.headers_mut(), plan.fields.clone());
-        let handler_size = size_of_val(&read(req, output));
-        let stage_size = size_of_val(&plan.run(request(), Default::default(), read));
+        let handler_size = size_of_val(&handler.read(req, matched(), (), output));
+        let mut held = Some(matched());
+        let stage_size =
+            size_of_val(&plan.run(request(), Default::default(), |req, fields| {
+                handler.read(req, held.take().expect("called once"), (), fields)
+            }));
         let plan_size = size_of::<PlannedRead>();
         let compiled_size = size_of::<CompiledRead>();
         let fields_size = size_of::<ReadFields>();
-        let body_size = size_of::<crate::body::Whole<false, ReadFields>>();
+        let body_size = size_of::<crate::body::Planned>();
         eprintln!("planned read: stage {stage_size}, handler {handler_size}, plan {plan_size}, compiled {compiled_size}, fields {fields_size}, body {body_size} bytes");
         // The body box and the plan hold their coding in room they already had: one pointer to
-        // the compiled fields, and a bit of the plan's flag byte.
+        // the compiled fields, and a bit of the plan's flag byte. The box holds the handler's
+        // bytes as it made them, a `Vec<u8>` or `Bytes` in the same 32 bytes.
         assert_eq!(fields_size, 8);
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);

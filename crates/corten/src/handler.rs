@@ -97,9 +97,8 @@ pub trait FromRequestParts<S>: Sized {
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
 
-    /// Called only for a reader that sets `URL_ONLY`, by a planned write. Corten's own give it an
-    /// instance of its own, so a handler's ordinary path, which a write the plan declines takes,
-    /// is compiled as it is without the plan. Any other reader is the ordinary one.
+    /// Not called: a planned write reads its URL readers through `URL_ONLY`, from the route
+    /// matched, as a planned read does. Kept so a reader that names it still compiles.
     #[doc(hidden)]
     fn __from_planned_url(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         Self::from_request_parts(parts, state)
@@ -423,20 +422,31 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
-    /// Called only for a startup-proved fixed answer with URL-only arguments.
-    fn read(self, req: Request, state: S, _: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+    /// Called only for a startup-proved fixed answer with URL-only arguments, with the route the
+    /// router matched beside the request, not in its extensions.
+    fn read(
+        self,
+        mut req: Request,
+        matched: crate::router::MatchedPath,
+        state: S,
+        _: crate::app::ReadOutput,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        req.extensions_mut().insert(matched);
         self.call(req, state)
     }
 
     /// Called only for a startup-proved fixed answer whose arguments are URL readers and one of
-    /// Corten's whole-body readers, after the plan's host and same-origin checks admitted the request.
+    /// Corten's whole-body readers, after the plan's host and same-origin checks admitted the
+    /// request, with the route matched as [`Handler::read`] has it.
     fn write(
         self,
-        req: Request,
+        mut req: Request,
+        matched: crate::router::MatchedPath,
         state: S,
         _: crate::app::ReadFields,
         _: usize,
     ) -> impl Future<Output = Response> + Send + 'static {
+        req.extensions_mut().insert(matched);
         self.call(req, state)
     }
 
@@ -517,8 +527,14 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, mut req: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
-        // Its extension map holds the route the router matched: the next request's on this thread.
+    fn read(
+        self,
+        mut req: Request,
+        _: crate::router::MatchedPath,
+        _: S,
+        fields: crate::app::ReadOutput,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        // Its extension map is the next request's on this thread.
         crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
         drop(req);
         async move { self().await.__planned_read(fields) }
@@ -549,7 +565,7 @@ where
 
 macro_rules! handlers {
     (@url $ty:ident, $matched:ident) => {
-        match $ty::URL_ONLY.0.expect("a planned argument reads only the URL")($matched) {
+        match $ty::URL_ONLY.0.expect("a planned argument reads only the URL")(&$matched) {
             Ok(value) => value,
             Err(rejection) => return crate::cache::unshared(rejection.into_response()),
         }
@@ -603,43 +619,49 @@ macro_rules! handlers {
                 handlers!(@read self, req, state, [$($ty),*], $last, answer => headers.convert(answer))
             }
 
-            fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+            fn read(
+                self, mut req: Request, matched: crate::router::MatchedPath, state: S, fields: crate::app::ReadOutput,
+            ) -> impl Future<Output = Response> + Send + 'static {
+                // The plan admits only URL readers, with no middleware between matching and
+                // reading: they read the match alone, so the request is not held for them. Its
+                // extension map is the next request's on this thread, as a last argument that
+                // reads only the parts gives it back.
+                crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
+                drop(req);
                 async move {
-                    // The plan admits only URL readers, with no middleware between matching and
-                    // reading. Borrow the match once, without rebuilding a request for the last one.
                     let _state = state;
-                    let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
                     $(let $ty = handlers!(@url $ty, matched);)*
                     let $last = handlers!(@url $last, matched);
-                    // Read whole: its extension map is the next request's on this thread, as a
-                    // last argument that reads only the parts gives it back.
-                    let mut req = req;
-                    crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
-                    drop(req);
+                    drop(matched);
                     self($($ty,)* $last,).await.__planned_read(fields)
                 }
             }
 
             fn write(
-                self, req: Request, state: S, fields: crate::app::ReadFields, limit: usize,
+                self,
+                req: Request,
+                matched: crate::router::MatchedPath,
+                state: S,
+                fields: crate::app::ReadFields,
+                limit: usize,
             ) -> impl Future<Output = Response> + Send + 'static {
-                let (mut parts, body) = req.into_parts();
+                // The URL readers read the match, as a planned read's do, and the body reader the
+                // fields alone: the rest of the head is not held for them, and the extension map
+                // is the next request's on this thread.
+                let (parts, body) = req.into_parts();
+                let http::request::Parts { mut headers, extensions, .. } = parts;
+                crate::h1::head::give_back_extensions(extensions);
                 async move {
-                    $(
-                        let $ty = match $ty::__from_planned_url(&mut parts, &state).await {
-                            Ok(value) => value,
-                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                        };
-                    )*
-                    let $last = match $last::__from_planned(&parts.headers, body, limit, &state).await {
+                    $(let $ty = handlers!(@url $ty, matched);)*
+                    drop(matched);
+                    let $last = match $last::__from_planned(&headers, body, limit, &state).await {
                         Ok(value) => value,
                         Err(rejection) => return crate::cache::unshared(rejection.into_response()),
                     };
                     // The body is read: no reader needs the request's fields again. Their storage
                     // becomes the answer's, as a planned read's does.
-                    let output = crate::app::ReadOutput::prepare(&mut parts.headers, fields);
-                    crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
-                    drop(parts);
+                    let output = crate::app::ReadOutput::prepare(&mut headers, fields);
+                    drop(headers);
                     self($($ty,)* $last,).await.__planned_read(output)
                 }
             }

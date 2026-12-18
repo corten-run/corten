@@ -252,6 +252,9 @@ std::thread_local! {
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many requests with a body the connections of this thread have read the body of.
     pub(crate) static BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many planned answers the connections of this thread have copied behind their heads
+    /// ([`Conn::planned_content`]).
+    pub(crate) static PLANNED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of those bodies were given to the app through a feed, not as one frame that had
     /// already arrived with the head ([`Conn::request`]).
     pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1963,7 +1966,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {
-                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+                let written = read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing });
+                self.planned_content(read.content(), written)
             }
             crate::body::Framing::RelayedHead => {
                 head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
@@ -2062,9 +2066,45 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(())
     }
 
+    /// A planned answer's bytes behind its head, where [`Conn::poll_body`] would copy them as its
+    /// one piece without a wait or a write before them: the head says their length, nothing is
+    /// left of the request's body to read, and the buffer has room for them as [`Conn::put`]
+    /// copies. The answer is then written whole (`Coding::Length(0)`), and its body is not asked
+    /// for a frame: its bytes are read where they are, not made `Bytes` (`body::Content`). Any
+    /// other is written by [`Conn::poll_body`] as before.
+    #[inline(always)]
+    fn planned_content(&mut self, content: &[u8], written: head::Written) -> head::Written {
+        match written {
+            Ok((Coding::Length(length), last))
+                if length != 0
+                    && length == content.len() as u64
+                    && self.feed.is_none()
+                    && self.large.is_none()
+                    && self.out.len() - self.sent < FLUSH_AT
+                    && content.len() <= self.copied() =>
+            {
+                #[cfg(test)]
+                PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
+                self.out.extend_from_slice(content);
+                Ok((Coding::Length(0), last))
+            }
+            written => written,
+        }
+    }
+
+    /// The largest piece [`Conn::put`] copies into the buffer of answers.
+    #[inline(always)]
+    fn copied(&self) -> usize {
+        if self.vectored {
+            COPIED
+        } else {
+            FLUSH_AT
+        }
+    }
+
     /// A piece of an answer's body, with what follows it on the wire.
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
-        let copied = if self.vectored { COPIED } else { FLUSH_AT };
+        let copied = self.copied();
         if piece.len() <= copied {
             self.out.extend_from_slice(&piece);
             self.out.extend_from_slice(after);

@@ -259,6 +259,64 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     eager.stop().await;
 }
 
+/// A planned answer that `Conn::put` would copy as its one piece is written with its head, read
+/// where its handler made it; a longer one, a `HEAD`'s and a failure go as before. Either way
+/// the wire is the layered service's, in a pipeline and alone.
+#[tokio::test]
+async fn a_short_planned_answer_is_written_with_its_head() {
+    use crate::h1::{head::PLANNED_WRITES, PLANNED_COPIES};
+    paths! {
+        CopiedApi = "/copied",
+    }
+    #[derive(crate::Route)]
+    #[route("/copied/text/{length}")]
+    struct Text {
+        length: usize,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<CopiedApi>(|api| {
+            api.route::<Text>(crate::route::get(|crate::Params(at): crate::Params<Text>| async move {
+                match at.length {
+                    1 => panic!("planned text failed"),
+                    // Room to spare, as a `String` written as it grows has.
+                    length => {
+                        let mut text = String::with_capacity(length + 7);
+                        text.extend(std::iter::repeat_n('x', length));
+                        text
+                    }
+                }
+            }))
+        })
+    };
+    let planned = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let get = |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    // Longer than a piece is copied whether or not the IO takes several buffers a write.
+    let long = 2 * crate::h1::FLUSH_AT;
+    for (request, copies, writes) in [
+        (get(3), 1, 1),
+        (get(long), 0, 1),
+        ("HEAD /copied/text/3 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 0, 1),
+        (get(1), 0, 0),
+        (get(0), 0, 1),
+        ([get(3), get(long), get(5), get(1), get(4)].concat(), 3, 4),
+    ] {
+        let request = format!("{request}GET /copied/text/2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        let (copied, written) = (PLANNED_COPIES.get(), PLANNED_WRITES.get());
+        let got = planned.closed(&request).await;
+        assert_eq!(PLANNED_COPIES.get() - copied, copies + 1, "{request:?}");
+        assert_eq!(PLANNED_WRITES.get() - written, writes + 1, "{request:?}");
+        let expected = eager.closed(&request).await;
+        assert_eq!(PLANNED_COPIES.get() - copied, copies + 1, "the layer's answers are no plan's: {request:?}");
+        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{request:?}");
+        assert!(got.ends_with("\r\n\r\nxx"), "{request:?}");
+    }
+    planned.stop().await;
+    eager.stop().await;
+}
+
 /// A response that no longer fits the compiled writer still sends the same policy fields
 /// and framing as an eager response. Exercise the fallback even in a release test build.
 #[cfg(feature = "json")]

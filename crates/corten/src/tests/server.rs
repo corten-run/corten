@@ -6511,7 +6511,8 @@ async fn how_late_a_deadlines_answer_is() {
 /// A request's extension map that its extractors give back is kept for the next request read on
 /// the thread, empty: the values it held are dropped as it is given back. One that holds seven
 /// entries is kept and one that holds eight is not; neither is one whose value panics as it is
-/// dropped, nor an empty one, which leaves the spare kept before it in place.
+/// dropped, nor an empty one where a spare was kept before it, which stays in place; an empty
+/// one is kept where none is.
 #[test]
 fn a_given_back_extension_map_comes_back_empty() {
     use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
@@ -6581,6 +6582,11 @@ fn a_given_back_extension_map_comes_back_empty() {
     assert_eq!(kept(), before + 3, "not kept");
     let next = spare_extensions();
     assert!(next.is_empty() && next.get::<Mark>().is_none());
+    // Where the thread keeps none, an empty map is kept: a planned answer's map comes back so.
+    give_back_extensions(next);
+    assert_eq!(kept(), before + 4, "kept where none was");
+    give_back_extensions(http::Extensions::new());
+    assert_eq!(kept(), before + 4, "the empty one kept stays");
 }
 
 /// A route's extractor that takes the router's value out of the request's extension map and puts
