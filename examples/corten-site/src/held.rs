@@ -33,7 +33,7 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 47] = [
+const HELD: [(&str, &str, &str, &str); 48] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -196,13 +196,14 @@ const HELD: [(&str, &str, &str, &str); 47] = [
     (CERT, "Both trees predate the 0.2.0 release", RELEASE_0_2_0, "## 0.2.0 (2026-11-11)"),
     (CERT, "Conditions. Round r16 (", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
     (CERT, "serve 300 of them a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
+    (CERT, "Conditions. Round browser-4 (", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
 /// and why its number is structural, generated, or an example rather than a factual sentence.
 /// An entry excuses only the numbers it contains, and an entry that is a bare number excuses only
 /// a string that is exactly that number.
-const ALLOWED: [(&str, &str, &str); 28] = [
+const ALLOWED: [(&str, &str, &str); 29] = [
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{minutes}:{seconds:02}", "the clock under an hour is formatted from live elapsed seconds"),
     ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
@@ -229,9 +230,14 @@ const ALLOWED: [(&str, &str, &str); 28] = [
     ("cert.rs", "170", "certificate image metadata"),
     ("cert.rs", "40", "certificate image metadata"),
     ("cert.rs", "0", "certificate table tabindex metadata"),
+    ("apart.rs", "0", "source pane tabindex metadata"),
     ("cert.rs", "On the server, round r16", "certificate table heading, not a claim about a measured value"),
     ("cert.rs", "CPU for 300 a second", "certificate report column heading"),
 ];
+
+/// Whole literals that are not prose: what `cargo build` printed for a broken line of this site,
+/// kept as printed (`cuts.rs`, whose module doc says each is from a real build).
+const VERBATIM: [(&str, &str, &str); 1] = [("cuts.rs", "error", "what cargo build printed, kept as printed")];
 
 fn flat_contains(text: &str, fragment: &str) -> bool {
     flat(text).contains(&flat(fragment))
@@ -375,6 +381,9 @@ fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static st
 /// Why each occurrence of `number` in `literal` may be on the page, or `None` when one of them
 /// has no source: every occurrence must be a held sentence's or an exception's.
 fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
+    if let Some((_, _, reason)) = VERBATIM.iter().find(|(verbatim_file, prefix, _)| *verbatim_file == file && literal.starts_with(prefix)) {
+        return Some(reason);
+    }
     if file == "cert.rs" && cert::number_data().contains(&literal) {
         return Some("cert.rs data, held to the results and rounds by cert.rs's tests");
     }
