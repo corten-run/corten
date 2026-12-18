@@ -181,7 +181,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             ordinary: self,
             again: Box::new(move |plan| again.clone().read_method(plan)),
             planned: move |req, offer| {
-                crate::h1::planned();
                 let bound = bound.clone();
                 Box::pin(async move {
                     bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
@@ -213,7 +212,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             refused: move |req, _| refusing.refuse(req),
             // Admitted only without a coding to apply (`WriteMethod::planned`).
             planned: move |mut req: Request, _| {
-                crate::h1::planned();
                 // A head's lines outside its map (`crate::h1::fill`) stay there: of them, the
                 // reader reads its `Content-Type` alone, if any.
                 if H::PLANNED_TYPE {
@@ -1450,6 +1448,16 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
+    /// Puts the field lines a head a plan may answer came with outside its map in it
+    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: none came
+    /// so to a router with no plan.
+    #[inline(always)]
+    fn fill(&self, req: &mut Request) {
+        if self.plans != 0 {
+            crate::h1::fill(req.headers_mut());
+        }
+    }
+
     /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
     /// for all of them, and its own paths' tree and policies, which no request writes a count on
     /// but which the router reads in place.
@@ -1492,26 +1500,31 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
+            self.fill(&mut req);
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
         // A head a plan may answer came with its field lines outside its map, which only the
-        // plan's own checks read there: they go in the map before anything else reads it, as the
-        // stages (`Stages::run`), a declined plan's stages, a route without them (below) and
-        // `Dispatch::unrouted` begin. A plan that answers notes it (`crate::h1::planned`).
+        // plan's own checks read there: they go in the map before anything else reads it.
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
             Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
-                Ok((answer, offer)) => answer(req, offer),
+                Ok((answer, offer)) => {
+                    crate::h1::planned();
+                    answer(req, offer)
+                }
                 Err((route, offered)) => {
-                    crate::h1::fill(req.headers_mut());
+                    self.fill(&mut req);
                     stages.clone().run_offered(req, route, offered)
                 }
             },
-            Some(stages) => stages.clone().run(req, route),
+            Some(stages) => {
+                self.fill(&mut req);
+                stages.clone().run(req, route)
+            }
             None => {
-                crate::h1::fill(req.headers_mut());
+                self.fill(&mut req);
                 route.call(req)
             }
         };
@@ -1527,7 +1540,6 @@ impl Dispatch {
     #[cold]
     #[inline(never)]
     fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
-        crate::h1::fill(req.headers_mut());
         let star;
         let tunnel = match *req.method() {
             Method::CONNECT

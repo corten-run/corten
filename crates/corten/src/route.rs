@@ -4706,9 +4706,7 @@ pub(crate) fn lane(floor: crate::app::Floor, written: &'static str) -> std::sync
 
 impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     #[inline]
-    fn run(self: std::sync::Arc<Self>, mut req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
-        // The lines of a head the connection held outside its map (`crate::router`).
-        crate::h1::fill(req.headers_mut());
+    fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));

@@ -5121,10 +5121,7 @@ where
     }
 
     #[inline]
-    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
-        // The lines of a head the connection held outside its map, before anything reads them
-        // (`crate::router`).
-        crate::h1::fill(req.headers_mut());
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         // No offer read yet: the stages negotiate it as they answer.
         self.run_offered(req, route, crate::router::UNREAD)
     }
