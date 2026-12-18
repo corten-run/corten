@@ -1,0 +1,87 @@
+{
+  "plan": 2,
+  "name": "cpu-boxes-addendum",
+  "base": "e43df9a240c4ff9c2e4c536ddcd11345d17c2529",
+  "head": "5aa57c2f28fa528dabde088aa5c8b578f64e2fc3",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "planwrite",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "POST /api/sum/7 with Content-Type: application/json and the body 20, an API's planned write (a Params reader for the id and a Json<u32> body in, Json<u32> out, through the API stages, no middleware, the default policy) on one worker, as the addendum's probe (the multiworker probe with this route and /api/list added) serves it with 1 after the port. Head hands the matched route to the write's URL readers beside the request instead of boxing it in the request's extension map and reading it back from the request's parts, keeps the serialized Vec<u8> in the answer's body instead of making it Bytes (which allocates a shared count for a vector with room to spare), and copies the answer behind its head in the connection; the planned body box holds an enum where it held Bytes, and the thread's spare extension map slot is a Cell<Option<Extensions>> (kind 3). Ordinary class (Choice 72): a short nonwaiting API POST, with no pipelining or Brotli generation.",
+      "request": {
+        "path": "/api/sum/7",
+        "headers": [
+          "Content-Type: application/json"
+        ],
+        "method": "POST",
+        "body": "20"
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121843,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    },
+    {
+      "name": "plangzip",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /api/list with Accept-Encoding: gzip, an API's planned JSON read (Json<Vec<u32>> of 0 to 399, 1,491 bytes serialized, through the API stages, no middleware, the default policy) that the plan encodes with gzip because it is at least the 1,024 bytes a planned answer is encoded from, on one worker, as the addendum's probe serves it with 1 after the port. Head hands the matched route to the plan beside the request, reads the answer's length before taking its bytes to encode (the encoder then replaces them), and copies the encoded answer behind its head in the connection; the planned body box holds an enum where it held Bytes, and the thread's spare extension map slot is a Cell<Option<Extensions>> (kind 3). Ordinary class (Choice 72): a short nonwaiting GET, gzip being the only coding offered, so no Brotli generation, and no pipelining.",
+      "request": {
+        "path": "/api/list",
+        "headers": [
+          "Accept-Encoding: gzip"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121844,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
