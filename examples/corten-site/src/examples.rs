@@ -103,7 +103,10 @@ mod tests {
 
     #[test]
     fn a_link_reads_as_its_text() {
-        assert_eq!(plain("built from every [`corten-ui`](../../crates/corten-ui) component"), "built from every corten-ui component");
+        assert_eq!(
+            plain("built from every [`corten-ui`](../../crates/corten-ui) component"),
+            "built from every corten-ui component"
+        );
     }
 
     #[test]
