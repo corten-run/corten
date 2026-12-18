@@ -10,7 +10,7 @@ const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
-const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+const RELEASE_0_2_0: &str = include_str!("../../../CHANGELOG.0.2.0.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -191,7 +191,7 @@ const HELD: [(&str, &str, &str, &str); 47] = [
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
     (CERT, "updating every 10th row", PERFORMANCE, "Update every 10th of 1,000"),
-    (CERT, "Both trees predate the 0.2.0 release", CHANGELOG, "- [0.2.0](CHANGELOG.0.2.0.md)"),
+    (CERT, "Both trees predate the 0.2.0 release", RELEASE_0_2_0, "## 0.2.0 (2026-11-11)"),
     (CERT, "Conditions. Round r16 (", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
     (CERT, "serve 300 of them a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
 ];
@@ -239,10 +239,24 @@ fn page_source(file: &str) -> Option<&'static str> {
     PAGE_SOURCES.iter().find(|(name, _)| *name == file).map(|(_, source)| *source)
 }
 
+/// A file up to its test module: the line `#[cfg(test)]` followed by a line starting
+/// `mod tests`, so the same text inside a string does not end the scan early.
+fn production(source: &str) -> &str {
+    let mut at = 0;
+    let mut lines = source.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.trim_end() == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.starts_with("mod tests")) {
+            return &source[..at];
+        }
+        at += line.len();
+    }
+    source
+}
+
 /// Rust string literals in production source, without comments. The site displays some source
 /// files verbatim; those files are handled separately so this check remains about page prose.
 fn string_literals(source: &str) -> Vec<&str> {
-    let source = source.split("#[cfg(test)]").next().unwrap_or(source);
+    let source = production(source);
     let bytes = source.as_bytes();
     let mut literals = Vec::new();
     let mut at = 0;
@@ -299,7 +313,12 @@ fn numbers(text: &str) -> Vec<&str> {
             at += 1;
             continue;
         }
-        let start = at;
+        // A sign written before a number is part of it, unless it joins two values (`2026-11`, `c-8`).
+        let before = &text[..at];
+        let sign = ["-", "+", "\u{2212}"].into_iter().find(|sign| {
+            before.strip_suffix(sign).is_some_and(|rest| !rest.chars().next_back().is_some_and(char::is_alphanumeric))
+        });
+        let start = at - sign.map_or(0, str::len);
         at += 1;
         while at < bytes.len() && bytes[at].is_ascii_digit() {
             at += 1;
@@ -393,6 +412,14 @@ fn every_page_number_has_a_source_or_an_honest_exception() {
 fn a_new_number_is_not_held_by_an_unrelated_sentence() {
     assert!(!held_number("after.rs", "A new 123 claim.", "123"));
     assert!(held_number("after.rs", "The API will change before 1.0.", "1.0"));
+}
+
+#[test]
+fn a_sign_and_the_test_marker_are_read_as_written() {
+    assert_eq!(numbers("-64 users, 2026-11-06, c-8, \u{2212}0.2%"), ["-64", "2026", "11", "06", "8", "\u{2212}0.2"]);
+    assert!(!held_number("after.rs", "-64 users, from memory and over HTTP", "-64"));
+    let source = "const A: &str = \"#[cfg(test)]\";\nconst B: &str = \"7 days\";\n#[cfg(test)]\nmod tests {\n    const C: &str = \"9\";\n}\n";
+    assert_eq!(string_literals(source), ["#[cfg(test)]", "7 days"]);
 }
 
 #[test]
