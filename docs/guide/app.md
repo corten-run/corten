@@ -1452,46 +1452,45 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
-An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
-`interval_at`, on Tokio's `Instant`, with Tokio's signatures. Off these workers, and off Linux, they
-are Tokio's. On a worker they are the worker's own, as are the timers Corten keeps for each
-connection (its deadline, its send and body-read timeouts, an event stream's keep-alive). Tokio's
-timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle worker sleeps
-whole milliseconds counted from the one it went idle in, so a wait ends about a millisecond late,
-and on a busy worker the waits due in the same millisecond all end at once and then run one after
-another. A worker ends its due waits each time it is about to wait for I/O and each time it wakes;
-while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the earliest deadline, no
-sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the waits due within one step
-end in one wake. Neither ends early. With 32 workers each answering after a 10 ms wait, a
-closed-loop client's mean response took 11.37 ms with Tokio's timer and 10.35 ms with Corten's at
-1,024 connections, and 12.58 and 10.85 ms at 16,000 (measured on Linux, three rounds, `5d34fe2454`
-against `2f4f327d33`). A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's
-timer and 0.08 ms late with Corten's on an idle worker (`8fcd7f7292`).
+### Waiting on a worker
 
-The price is the wakes for waits no I/O was going to end: the server's CPU time per request went
-from 12.95 to 13.43 microseconds at 1,024 connections (+3.7%), from 12.81 to 13.67 at 4,096 (+6.7%)
-and from 15.10 to 15.62 at 16,000 (+3.4%), and at 64 connections, two a worker, from 23.2 to 25.4
-(+9.4%). An idle worker does not wake. An app that does not wait pays little: in the arena's
-baseline and limited-conn profiles, which do not wait, throughput moved 0.3% or less and CPU per
-request about 1%, within the measurement's spread ([design Choice 88](../design.md#choice-worker-timer)).
+An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
+`interval_at`, on Tokio's `Instant`, with Tokio's signatures. Use it for the waits a handler or task
+makes: a delay, a timeout around a call, a ping on a schedule. Off these workers, and off Linux,
+they are Tokio's, so the same code runs under the default runtime and in tests. On a worker they are
+the worker's own. The timers Corten keeps for each connection (its deadline, its send and
+body-read timeouts, an event stream's keep-alive) stay on Tokio's timer: they need no finer time.
+
+Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle
+worker sleeps whole milliseconds counted from the one it went idle in, so a wait ends about a
+millisecond late, and on a busy worker the waits due in the same millisecond all end at once and
+then run one after another. A worker ends its due waits each time it is about to wait for I/O and
+each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the
+earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
+waits due within one step end in one wake. A wait ends within about 0.15 ms of its deadline on an
+idle worker, and never early. A busy worker runs no park hooks and checks its I/O, and so its
+timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks
+take. A task that waits 100 ms in a loop woke 1.08 ms late on average with Tokio's timer and
+0.08 ms late with Corten's on an idle worker (`8fcd7f7292`).
+
+The price is the wakes for waits no I/O was going to end, and it falls only on an app that waits.
+On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
+14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
+Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
+connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
++1.9% and +2.2%, and the p99 at 8,000 rose 18%, since a wait due behind a long run of tasks ends
+after it. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
+less, within the measurement's spread (measured on Linux, ten rounds;
+[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake.
+
 `tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
 It is still the one for what `corten::time` does not have: pausing and advancing a test's clock
 (`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
 tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
-`DelayQueue` in `tokio-util`). A busy worker runs no park hooks and checks its I/O, and so its
-timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks take.
-`tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it. Corten
-turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead. Move
-blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking pool. A
-few busy proxy connections can leave other workers idle; there is no work stealing.
+`DelayQueue` in `tokio-util`). A wait whose timing does not matter to within a millisecond can use
+either.
 
-A database pool opened in `main` still uses that runtime for its sockets. Measure throughput,
-CPU per request and tail latency with the actual pool, proxy and traffic before deploying. To
-keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
-your **total** database connection budget rather than giving each worker the full pool. A busy
-worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
-for that trade ([design Choice 79](../design.md#choice-per-core)).
 ### A listening socket for each worker
 
 When every worker waits on one listening socket, each new connection wakes them all and they
