@@ -5850,9 +5850,11 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
             let keep = format!("GET /keep?{round}-{at} HTTP/1.1\r\n{HOST}x-keep: {}\r\n\r\n", value(round, at));
             clients[at].write_all(keep.as_bytes()).await.unwrap();
             assert!(one(&mut clients[at]).await.ends_with("kept"));
-            // All eight lend their read buffers, and those that have answered their buffers of
-            // answers: only this one, before the first round's others have.
-            past_the_mark(8, if round == 0 && at == 0 { 1 } else { 8 }).await;
+            // The eight lend their read buffers, but for one that a kept head left too little room
+            // in, which is made again larger and then freed rather than lent (once, in the second
+            // round, in the run these floors were read from); and their buffers of answers: the first connection's alone before the others
+            // have answered, and then the seven a connection that waits lends to the next.
+            past_the_mark(7, if round == 0 && at == 0 { 1 } else { 7 }).await;
             for (other, client) in clients.iter_mut().enumerate().filter(|(other, _)| *other != at) {
                 client.write_all(GET.as_bytes()).await.unwrap();
                 assert_eq!(statuses(&one(client).await), [200], "round {round}, {at}, {other}");
