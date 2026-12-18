@@ -71,31 +71,8 @@
   font-size: clamp(1.9rem, 3.4vw, 3rem);
 }
 
-/* The other choices: each a row, its name on the left at the weight of a heading. */
 .others {
   display: grid;
-  border-top: 1px solid color-mix(in srgb, var(--bone) 24%, transparent);
-}
-
-.other {
-  display: grid;
-  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
-  align-items: baseline;
-  gap: 0.5rem clamp(1.5rem, 3vw, 3rem);
-  padding: clamp(0.8rem, 1.4vw, 1.15rem) 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--bone) 24%, transparent);
-}
-
-.other dt {
-  font-family: var(--display);
-  font-stretch: 75%;
-  font-weight: 700;
-  font-size: clamp(1.45rem, 2.2vw, 2rem);
-  line-height: 1.02;
-  text-transform: uppercase;
-}
-
-.other dd {
   max-width: 44rem;
   color: #dcd5c9;
 }
@@ -168,8 +145,7 @@
 
 @media (max-width: 62rem) {
   .columns,
-  .begin,
-  .other {
+  .begin {
     grid-template-columns: minmax(0, 1fr);
   }
 }

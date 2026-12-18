@@ -113,7 +113,3 @@ pub fn security() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/SECURITY.md")
 }
 
-/// Who Corten is built for, as the README links it.
-pub fn chase_sets() -> Uri {
-    Uri::from_static("https://chasesets.com")
-}
