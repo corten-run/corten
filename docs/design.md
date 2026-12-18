@@ -14693,8 +14693,11 @@ rules something out.
     to 13,301, `page` 27,320 to 27,581: at most 3.3%), and -62 to +51 in the 5 sent 16 at a time,
     which wait once for 16 requests; the same allocations in every kept allocation reading, and
     3,631 bytes less live in the allocator for each of 5,000 connections that wait after a
-    request (30,698,400 to 12,542,032 bytes, every run alike) and 2,560 less for each that has
-    sent nothing yet. That trade is this Choice's to keep: memory held by idle connections, which
+    request (30,698,400 to 12,542,032 bytes, every run alike; resident growth 6,227 to 6,280
+    bytes a connection against 2,540 to 2,542) and 2,560 less for each that has sent nothing yet
+    (resident growth 1,758 to 1,764 against 1,738 to 1,740, since a read buffer nothing was read
+    into had no pages of its own). Its turnover readings, a connection for each request, counted
+    -8 to +215 instructions a request (0.82% at most) and the same allocations. That trade is this Choice's to keep: memory held by idle connections, which
     the app guide budgets, for a cost every kept request pays. The list keeps
     32 of each kind, so a thread keeps at most 118,016 bytes of them in jemalloc's size classes,
     the lists included, and a buffer given back to a full list is freed: what idle connections
@@ -14743,9 +14746,9 @@ rules something out.
     counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
-    measured (request-cost's kept counts, allocations and idle readings of `6cbb751c2e`, which
-    lends idle connections' buffers to their thread, against `f357a37284`, three runs each, as
-    reported above);
+    measured (request-cost's kept and turnover counts, allocations and idle readings of
+    `6cbb751c2e`, which lends idle connections' buffers to their thread, against `f357a37284`,
+    three runs each, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14968,7 +14971,8 @@ rules something out.
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
     2026-12-18, the lending of idle buffers at `6cbb751c2e` against `f357a37284`: Request Cost's
-    kept readings (instructions, allocations and the allocator's idle reading, three runs each),
+    kept and turnover readings (instructions, allocations and the allocator's idle reading, three
+    runs each),
     with the numbers above, and bytes 1.12.2's `BytesMut`, which keeps the room behind
     `split_to` its own, so a spare given back while a request holds its head reads into that room
     alone.
