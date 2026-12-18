@@ -14745,9 +14745,7 @@ rules something out.
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
     measured (request-cost's kept counts, allocations and idle readings of `6cbb751c2e`, which
     lends idle connections' buffers to their thread, against `f357a37284`, three runs each, as
-    reported above); value (memory held by idle connections, which the app guide budgets, set
-    against instructions every kept request pays: the lending stands only while that trade is
-    taken);
+    reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14763,7 +14761,9 @@ rules something out.
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
-    `socket2` use already in Tokio's dependency tree).
+    `socket2` use already in Tokio's dependency tree); value (memory held by idle connections,
+    which the app guide budgets, set against the instructions every kept request pays to lend
+    its buffers: the lending stands only while that trade is taken).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
     different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
@@ -14969,8 +14969,9 @@ rules something out.
     account distinguishes those controls from the in-process tests and gives the exact cases.
     2026-12-18, the lending of idle buffers at `6cbb751c2e` against `f357a37284`: Request Cost's
     kept readings (instructions, allocations and the allocator's idle reading, three runs each),
-    with the numbers above; bytes 1.12.2's `BytesMut` keeps the room behind `split_to` its own,
-    so a spare given back while a request holds its head reads into that room alone.
+    with the numbers above, and bytes 1.12.2's `BytesMut`, which keeps the room behind
+    `split_to` its own, so a spare given back while a request holds its head reads into that room
+    alone.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
