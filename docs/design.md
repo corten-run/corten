@@ -4714,9 +4714,27 @@ rules something out.
     brotli reserved 1,000 KiB. It costs more CPU: an event of the 2.7 KB redraw, made and sent
     through the compression layer, is about 286,650 instructions against brotli's 213,720 (zstd 1:
     100,470, unchanged).
+    Every open compressed stream reserves what its coder may allocate (480 KiB for zstd, 360 KiB
+    for gzip) from one budget for the process, from its first byte until it ends, and a stream
+    that would pass the budget is sent as it is, as above. The budget is 256 MiB unless the app
+    sets it, `App::compressed_streams(bytes)` (`0` compresses no stream): 546 zstd or 728 gzip
+    streams. 256 MiB came with stream compression itself (`59ee0051`), with no measurement behind
+    the figure; it stays the default so an app that sets nothing compresses the streams it did. A
+    stream holds less resident than it reserves: the site's deploy README measured about 130 KiB
+    for a zstd stream and 270 KiB for a gzip one, so the default's 728 gzip streams hold about
+    191 MiB more than the same streams sent as they are, more than a 128 MiB container has in
+    all, and such an app sets the budget below its memory
+    with room for the rest of what it holds ([the app guide](guide/app.md#stream-coders)). The
+    budget is the process's: building an app's router sets it, so with more than one `App` in a
+    process the one built last decides it for all of their streams. A stream reads it once, as
+    it reserves its share, with a relaxed atomic load.
     Not chosen: brotli with an empty block or a keepalive after each event (WebKit held the event
     back with empty blocks after it); a gzip-only client getting the stream as it is, as before (a
-    redraw's saved bytes are why streams are compressed).
+    redraw's saved bytes are why streams are compressed); the budget's default derived from the
+    cgroup's `memory.max` at startup (Linux alone, and how much of that memory the app's other
+    work takes is the app's to know, as it is for `App::max_connections`); a budget for each app
+    in a process (the memory is the process's, and one count of what its streams hold is what
+    keeps the reservation one atomic operation).
 
     Stands on: platform (Playwright's WebKit on Windows holds back a flushed brotli event of more
     than 16 KiB and sends `deflate, gzip, br`, no zstd; its Linux build, which CI's smoke runs
@@ -4730,20 +4748,28 @@ rules something out.
     Chromium and Firefox send zstd, which arrives at once there; no WebKit that accepts zstd was
     tried, and Safari, whose network stack is not Playwright's and which caniuse lists as sending
     zstd over HTTPS from 26.3, was not tried at all); measured (bytes a redraw by `what_a_redraw_sends`, one run, the counts fixed
-    by the encoders; a gzip stream's memory by `tests/stream_memory.rs`; the large event on a
+    by the encoders; a gzip stream's memory by `tests/stream_memory.rs`; what a stream holds
+    resident by the site's `hold.mjs`, as its deploy README records; the large event on a
     quiet stream by the watchlist smoke; instructions an event by callgrind,
     `what_an_event_stream_costs` at 2,000 and 12,000 events, three runs each, within 20
     instructions); reasoned (a sync flush ends deflate's output on a byte boundary with everything
-    sent so far decodable, so a decoder has the whole event); value (an event on time at the
-    user's end before the bytes brotli saves, Values 1).
+    sent so far decodable, so a decoder has the whole event); bet (that an app which sets no
+    budget has room for 256 MiB of streams' reservations, a figure no measurement chose); value
+    (an event on time at the user's end before the bytes brotli saves, Values 1; a bound an app
+    sets in a line, Values 7).
 
     Revisit when: Playwright's WebKit dispatches flushed brotli events consistently on a quiet
     stream, including the 16,385- and 52,395-byte cases below, or sends zstd (then check a
     flushed zstd event there); Safari is tried and shows a large event late under zstd or
-    gzip, or on time under brotli (then compare it with both WebKit builds); or apps send redraws
-    over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
+    gzip, or on time under brotli (then compare it with both WebKit builds); apps send redraws
+    over 32 KB to clients without zstd often enough that gzip's bytes show in a round; or a
+    stream's coder reserves a different share, or what a stream holds resident is measured again
+    and differs (then choose the default budget from the new figures).
 
-    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-18, the budget: `tests/stream_budget_set.rs` sets two streams' shares
+    with `App::compressed_streams`, finds the third sent as it is and the next compressed once one
+    closes, and `tests/stream_budget.rs` fills the default; 2026-12-14, in Chromium 160, Firefox
+    162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the offers over HTTP and HTTPS again. A loopback HTTPS server wrote one `data:` event
     with Node 26.15.0's brotli encoder, flushed it and left the stream open. In three consecutive
     trials at the default quality with random bytes as base64, WebKit dispatched 43,700 decoded

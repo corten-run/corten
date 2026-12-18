@@ -22,7 +22,10 @@ const SHARE: usize = if cfg!(feature = "compress") { 480 << 10 } else { 360 << 1
 
 /// An event stream that stays open.
 async fn open() -> Media {
-    Media::stream("text/event-stream", stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: 1\n\n"))]).chain(stream::pending()))
+    Media::stream(
+        "text/event-stream",
+        stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data: 1\n\n"))]).chain(stream::pending()),
+    )
 }
 
 #[corten::routes]
