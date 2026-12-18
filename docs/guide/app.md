@@ -3203,9 +3203,16 @@ Under the prefix:
    with serde or it is a feed row; an agent tool's output is a `ToJson` too, and its input a
    `FromJson`. The derive lays the JSON out when the crate compiles, so a response copies one byte
    string between each pair of values instead of writing every key, quote and comma, into a `Vec`
-   sized from the type's last response that the body keeps. It reads `#[serde(...)]` and writes the
-   bytes `serde_json` would. A `#[serde(flatten)]` field whose type is a struct that derives
-   `ToJson` is written in place, its members laid out the same way; an attribute it cannot follow
+   the body keeps. The `Vec` starts at what the type wrote before on the same thread and an eighth
+   more: up at once after a larger answer, a thirty-second of the way down after a smaller one, and
+   all the way down after one under about 28% (9/32) of the larger answer it was sized for, so a
+   smaller answer above that can start at up to four times its length. Past 64 KiB it starts only
+   as far as both of the last two answers needed: one large answer leaves the next at no more than
+   64 KiB, or than what the answer before it needed if that was more, and steady large answers
+   start at their size from the third on. The cost is a small answer after two or more large ones,
+   which starts at their size once. It reads `#[serde(...)]` and writes the bytes `serde_json`
+   would. A `#[serde(flatten)]` field whose type is a struct that derives `ToJson` is written in
+   place, its members laid out the same way; an attribute it cannot follow
    (`flatten` of a map or an enum, `serialize_with`) does not compile. A field whose type has only
    `Serialize` (an id or a date from another crate) is written by `serde_json`, and so is a whole
    field around one (`Vec<theirs::Id>`, a map whose values are one) or a map whose key is not a

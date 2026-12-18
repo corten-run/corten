@@ -128,8 +128,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 use ::corten::json::__private::{ViaSerialize as _, ViaToJson as _};
                 __A0
             }
-            fn __json_size() -> ::core::option::Option<&'static ::core::sync::atomic::AtomicUsize> {
-                static SIZE: ::core::sync::atomic::AtomicUsize = ::core::sync::atomic::AtomicUsize::new(0);
+            fn __json_size() -> ::core::option::Option<&'static ::corten::json::__private::SizeHint> {
+                ::std::thread_local! {
+                    static SIZE: ::core::cell::Cell<::corten::json::__private::Written> = const { ::core::cell::Cell::new(::corten::json::__private::Written::NEW) };
+                }
                 ::core::option::Option::Some(&SIZE)
             }
             fn __well_formed() -> bool {
