@@ -318,7 +318,8 @@ async fn a_short_planned_answer_is_written_with_its_head() {
     let cases = {
         let mut cases = cases;
         let min = crate::compress::MIN_SIZE as usize;
-        let gzip = |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n");
+        let gzip =
+            |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n");
         cases.push((gzip(min), 1, 1, 1));
         cases.push((gzip(min - 1), 1, 1, 0));
         cases.push(([gzip(min), gzip(3), gzip(8 * min)].concat(), 3, 3, 2));

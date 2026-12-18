@@ -5831,14 +5831,15 @@ mod tests {
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features:
-        // 1,400 bytes for the stage future and 80 for the handler's, in debug and release builds,
-        // with a request of 192 bytes. As in
+        // 1,424 bytes for the stage future and 80 for the handler's, in debug and release builds,
+        // with a request of 192 bytes (1,400 for the stage before the route matched went beside
+        // the request, whose plan's call borrows it from the stage future). As in
         // `router::tests::staged_page_future_sizes`, each is held within the size of one request
         // of that: a future that grew by a request or more holds something that size again, and
         // one that shrank that far, or another rustc that moved the layout, needs both profiles
         // measured again and the figures moved with them.
         const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
-        for (name, size, measured) in [("stage", stage_size, 1400), ("handler", handler_size, 80)] {
+        for (name, size, measured) in [("stage", stage_size, 1424), ("handler", handler_size, 80)] {
             assert!(
                 size < measured + REQUEST && size + REQUEST > measured,
                 "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \

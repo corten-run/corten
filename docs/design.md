@@ -4055,7 +4055,12 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-16, the write plan's readers and answers when `String` and `Bytes`
+    Last checked: 2026-12-18, the route matched handed beside the request and the planned body
+    holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
+    on x86-64 Linux with rustc 1.100.1 and all features: `planned_read_future_sizes` read 1,424
+    bytes for the stage, from 1,400, and 80 for the handler, unchanged, in debug and release
+    builds; the planned body box stays 40 bytes;
+    2026-12-16, the write plan's readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the
     names, at `bac5f499d8` against `8be3479c8a`; 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
