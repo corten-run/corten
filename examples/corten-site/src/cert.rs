@@ -1,5 +1,5 @@
 //! The measurements, laid out as a mill test certificate. The latest run of each workload group
-//! comes first, with every number held to its published report in `bench/results/`.
+//! comes first, with each current result held to its published report in `bench/results/`.
 use std::sync::LazyLock;
 
 use corten::prelude::*;
@@ -57,13 +57,13 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, 39,218 successful requests a second from memory and 11,765 over HTTP, ahead of axum + Maud's 33,140 and 10,538. FastAPI timed out at 256 users this run, so the report is incomplete.",
+        corten: "At 64 users, Corten led the memory and HTTP rates; FastAPI timed out at 256 users, so the report is incomplete.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 10,692 against Topcoat's 2,096, HTML over HTTP 4,166 against Topcoat's 1,563, JSON from memory 20,866 against ASP.NET's 6,363, JSON over HTTP 6,819 against ASP.NET's 3,111. The report marks other adapters' failed fixed-rate and 256-user profiles.",
+        corten: "At 64 users with a browser's encoding, Corten led all four rates; the report marks other failed fixed-rate and 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -75,7 +75,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,563 requests a second against ntex's 52,305 and marketplace-v2 45,707 against ntex's 36,501; over an HTTP upstream, catalog-v1 19,837 against axum + Maud's 17,512 and marketplace-v2 13,385 against axum + Maud's 10,558. FastAPI recorded one failed request in catalog-v1 over HTTP and two in marketplace-v2 over HTTP across the loads.",
+        corten: "At 64 users, Corten led all four rates; FastAPI recorded failed requests in two HTTP cases.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -87,25 +87,25 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::FullstackBrowser,
         name: "Fullstack Browser",
         run: Run { measures: "Native Marketplace journeys across browser profiles", ..SHARED_RUN },
-        corten: "24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed.",
+        corten: "24 cases observed; the group did not qualify because Leptos's JavaScript cases failed.",
     },
     Group {
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "The lowest diagnostic median for mount-ready time (29.0 ms against React's 35.4 ms); Solid created 1000 rows in 53.6 ms against Corten's 54.2 ms. Three samples per adapter, not a ranking.",
+        corten: "Corten had the lowest mount-ready median; Solid was close on creating 1000 rows. Three samples per adapter.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
         run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..NIGHTLY_RUN },
-        corten: "At four clients, the second-smallest container memory sample (8.9 MiB against Gin's 7.2 MiB); p95 34.9 ms against Gin's 21.2 ms. One run per fan-out level, so small gaps are not conclusive.",
+        corten: "At four clients, Corten had the second-smallest memory sample and a higher p95 than Gin. One run per fan-out level.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (5.0 MiB against Leptos's 8.2 MiB). One run per fan-out level.",
+        corten: "All six journeys passed; at four clients, Corten had the smallest memory sample. One run per fan-out level.",
     },
 ];
 
@@ -329,8 +329,8 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
             <section class={(Part, Trails)}>
                 <h3 class={Heading}>"Where Corten trails"</h3>
                 <p class={Lede}>
-                    for (_, said, _) in TRAILING { {said} " " }
-                    "The reports contain every compared column; live groups ran once at each fan-out level, so small gaps are not conclusive."
+                    "The current reports contain every comparison; live groups ran once at each fan-out level, so small gaps are not conclusive. "
+                    <a href={links::results()}>"Read the results."</a>
                 </p>
             </section>
         </article>
