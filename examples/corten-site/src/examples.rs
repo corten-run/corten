@@ -63,7 +63,7 @@ pub fn Examples() -> impl Render {
                     <article class={Card}>
                         <h3 class={Name}><a href={(example.live)()}>{example.name}</a></h3>
                         <p>{example.description}</p>
-                        <a class={Source} href={(example.source)()}>"Source"</a>
+                        <a class={Source} href={(example.source)()}>{example.name} " source"</a>
                     </article>
                 }
             </div>

@@ -57,13 +57,13 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, Corten led the memory and HTTP rates; FastAPI timed out at 256 users, so the report is incomplete.",
+        corten: "At 64 users, 39,218 successful requests a second from memory and 11,765 over HTTP, ahead of axum + Maud's 33,140 and 10,538. FastAPI timed out at 256 users this run, so the report is incomplete.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's encoding, Corten led all four rates; the report marks other failed fixed-rate and 256-user profiles.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 10,692 against Topcoat's 2,096, HTML over HTTP 4,166 against Topcoat's 1,563, JSON from memory 20,866 against ASP.NET's 6,363, JSON over HTTP 6,819 against ASP.NET's 3,111. The report marks other adapters' failed fixed-rate and 256-user profiles.",
     },
     Group {
         workload: Workload::Hardening,
@@ -75,7 +75,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, Corten led all four rates; FastAPI recorded failed requests in two HTTP cases.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,563 requests a second against ntex's 52,305 and marketplace-v2 45,707 against ntex's 36,501; over an HTTP upstream, catalog-v1 19,837 against axum + Maud's 17,512 and marketplace-v2 13,385 against axum + Maud's 10,558. FastAPI recorded one failed request in catalog-v1 over HTTP and two in marketplace-v2 over HTTP across the loads.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -87,25 +87,25 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::FullstackBrowser,
         name: "Fullstack Browser",
         run: Run { measures: "Native Marketplace journeys across browser profiles", ..SHARED_RUN },
-        corten: "24 cases observed; the group did not qualify because Leptos's JavaScript cases failed.",
+        corten: "24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed.",
     },
     Group {
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten had the lowest mount-ready median; Solid was close on creating 1000 rows. Three samples per adapter.",
+        corten: "The lowest diagnostic median for mount-ready time (29.0 ms against React's 35.4 ms); Solid created 1000 rows in 53.6 ms against Corten's 54.2 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
         run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..NIGHTLY_RUN },
-        corten: "At four clients, Corten had the second-smallest memory sample and a higher p95 than Gin. One run per fan-out level.",
+        corten: "At four clients, the second-smallest container memory sample (8.9 MiB against Gin's 7.2 MiB); p95 34.9 ms against Gin's 21.2 ms. One run per fan-out level, so small gaps are not conclusive.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "All six journeys passed; at four clients, Corten had the smallest memory sample. One run per fan-out level.",
+        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (5.0 MiB against Leptos's 8.2 MiB). One run per fan-out level.",
     },
 ];
 
@@ -329,8 +329,11 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
             <section class={(Part, Trails)}>
                 <h3 class={Heading}>"Where Corten trails"</h3>
                 <p class={Lede}>
-                    "The current reports contain every comparison; live groups ran once at each fan-out level, so small gaps are not conclusive. "
-                    <a href={links::results()}>"Read the results."</a>
+                    for (_, said, _) in TRAILING {
+                        {said} " "
+                    }
+                    "The live groups ran once at each fan-out level, so their small gaps are not conclusive. "
+                    <a href={links::results()}>"Read every report."</a>
                 </p>
             </section>
         </article>
@@ -412,10 +415,24 @@ mod tests {
     }
 
     fn numbers(text: &str) -> Vec<String> {
-        text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.')
-            .filter(|part| !part.is_empty() && part.bytes().any(|byte| byte.is_ascii_digit()))
-            .map(str::to_string)
-            .collect()
+        let chars: Vec<char> = text.chars().collect();
+        let mut found = Vec::new();
+        let mut number = String::new();
+        for (at, &c) in chars.iter().enumerate() {
+            let joins = (c == ',' || c == '.')
+                && !number.is_empty()
+                && chars.get(at + 1).is_some_and(char::is_ascii_digit)
+                && !(c == ',' && chars.get(at + 1..at + 4).is_none_or(|next| !next.iter().all(char::is_ascii_digit)));
+            if c.is_ascii_digit() || joins {
+                number.push(c);
+            } else if !number.is_empty() {
+                found.push(std::mem::take(&mut number));
+            }
+        }
+        if !number.is_empty() {
+            found.push(number);
+        }
+        found
     }
     fn reported(report: &str, said: &str) -> bool {
         let decimals = said.split_once('.').map_or(0, |(_, after)| after.len()) as i32;
@@ -424,21 +441,366 @@ mod tests {
         report
             .replace(',', "")
             .split(|c: char| !c.is_ascii_digit() && c != '.')
-            .filter_map(|token| token.parse::<f64>().ok())
+            .filter_map(|token| token.trim_matches('.').parse::<f64>().ok())
             .any(|number| (number * scale).round() == (want * scale).round())
     }
 
+    /// No number the certificate says of a group is one its report does not have.
     #[test]
-    fn every_current_number_is_in_its_source() {
+    fn every_number_said_of_a_group_is_in_its_report() {
+        let said = GROUPS
+            .iter()
+            .map(|group| (group.workload, group.corten))
+            .chain(TRAILING.iter().map(|&(workload, said, _)| (workload, said)));
+        for (workload, text) in said {
+            for number in numbers(text) {
+                assert!(reported(workload.report(), &number), "{}'s report has no {number}: {text}", workload.dir());
+            }
+        }
+        assert_eq!(numbers("p95 27.5 ms, 41,451 a second, 12/12 cells, catalog-v1."), ["95", "27.5", "41,451", "12", "12", "1"]);
+        assert!(reported("| 41,451 [39,693, 42,933] | 3996.6855 |", "3,997") && !reported("| 41,451 |", "41,452"));
+    }
+
+    /// A text with each run of white space made one space.
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The rows of a report's tables whose first cell is `app`.
+    fn rows_of<'a>(report: &'a str, app: &'a str) -> impl Iterator<Item = Vec<String>> + 'a {
+        report.lines().filter(|line| line.starts_with('|')).map(cells).filter(move |row| row[0] == app)
+    }
+
+    /// A cell's first number: `3996.68 [3944.53, 4050.54]` is 3996.68, and a cell with none, as
+    /// `passed (2/2)` or `240/240`, is not a number.
+    fn first(cell: &str) -> f64 {
+        cell.split_whitespace().next().and_then(|n| n.replace(',', "").parse().ok()).unwrap_or(f64::NAN)
+    }
+
+    /// A report's tables: the `###` heading each is under (empty where it is under none), its
+    /// column heads and its rows.
+    fn tables(report: &str) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
+        let lines: Vec<&str> = report.lines().collect();
+        let (mut found, mut heading, mut at) = (Vec::new(), String::new(), 0);
+        while at < lines.len() {
+            if let Some(title) = lines[at].strip_prefix("### ") {
+                heading = title.to_string();
+            } else if lines[at].starts_with('|') && lines.get(at + 1).is_some_and(|next| next.starts_with("|---")) {
+                let heads = cells(lines[at]);
+                at += 2;
+                let mut rows = Vec::new();
+                while at < lines.len() && lines[at].starts_with('|') {
+                    rows.push(cells(lines[at]));
+                    at += 1;
+                }
+                found.push((heading.clone(), heads, rows));
+                continue;
+            }
+            at += 1;
+        }
+        found
+    }
+
+    /// Every report column with an app that did better than Corten.
+    fn behind_corten(report: &str) -> Vec<(String, String, Vec<String>)> {
+        let mut behind = Vec::new();
+        for (heading, heads, rows) in tables(report) {
+            if !["Adapter", "Framework"].contains(&heads[0].as_str()) {
+                continue;
+            }
+            let Some(ours) = rows.iter().find(|row| row[0] == "corten") else { continue };
+            for (column, head) in heads.iter().enumerate().skip(1) {
+                let more = head.contains("req/s") || head.contains("Requests/CPU-second");
+                let mine = first(&ours[column]);
+                if head == "CPU %" || mine.is_nan() {
+                    continue;
+                }
+                let better: Vec<String> = rows
+                    .iter()
+                    .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:"))
+                    .filter(|row| {
+                        let theirs = first(&row[column]);
+                        if more { theirs > mine } else { theirs < mine }
+                    })
+                    .map(|row| row[0].clone())
+                    .collect();
+                if !better.is_empty() {
+                    behind.push((heading.clone(), head.clone(), better));
+                }
+            }
+        }
+        behind
+    }
+
+    /// An app of a report as the certificate names it.
+    fn named(app: &str) -> &'static str {
+        match app {
+            "aspnet" => "ASP.NET",
+            "axum-maud" => "axum + Maud",
+            "django" => "Django",
+            "drogon" => "Drogon",
+            "express" => "Express",
+            "gin" => "Gin",
+            "leptos" => "Leptos",
+            "ntex" => "ntex",
+            "nextjs" => "Next.js",
+            "phoenix" => "Phoenix",
+            "rails" => "Rails",
+            "laravel" => "Laravel",
+            "react" => "React",
+            "solid" => "Solid",
+            "topcoat" => "Topcoat",
+            _ => panic!("say how the certificate names {app}"),
+        }
+    }
+
+    /// Each column where Corten trails names every app ahead.
+    #[test]
+    fn every_column_where_corten_trails_is_named() {
+        for (workload, said, behind) in TRAILING {
+            let found = match workload {
+                Workload::JsonApi => behind_in_json_api(),
+                _ => behind_corten(workload.report()),
+            };
+            let declared: Vec<(String, String, Vec<String>)> = behind
+                .iter()
+                .map(|(heading, column, _, apps)| {
+                    (heading.to_string(), column.to_string(), apps.iter().map(|app| app.to_string()).collect())
+                })
+                .collect();
+            assert_eq!(found, declared, "{}", workload.dir());
+            for (_, column, words, apps) in behind {
+                assert!(said.contains(words), "{}: {column}: the sentence no longer says {words:?}", workload.dir());
+                for app in *apps {
+                    assert!(said.contains(named(app)), "{}: {column}: {app} is not named", workload.dir());
+                }
+            }
+        }
+        for group in [
+            Workload::LiveDelivery,
+            Workload::RecoverableLive,
+            Workload::JsonApi,
+            Workload::LocalizedMarketplace,
+            Workload::ClientHeavy,
+        ] {
+            assert!(TRAILING.iter().any(|trailing| trailing.0 == group), "{}", group.dir());
+        }
+        let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
+        let found = behind_corten(table);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].1.as_str(), found[0].2.as_slice()), ("req/s", ["gin".to_string()].as_slice()));
+        assert_eq!((found[1].0.as_str(), found[1].1.as_str()), ("A / 64-user closed loop", "p95 ms"));
+    }
+
+    /// A table's apps by one column, best first, and its rows: the table under `heading` with
+    /// that column.
+    fn ranked(report: &str, heading: &str, column: &str, more: bool) -> Vec<(String, f64)> {
+        let (_, heads, rows) = tables(report)
+            .into_iter()
+            .find(|(under, heads, _)| under == heading && heads.iter().any(|head| head == column))
+            .unwrap_or_else(|| panic!("no table {heading} with {column}"));
+        let at = heads.iter().position(|head| head == column).expect("the column");
+        let mut ranked: Vec<(String, f64)> =
+            rows.iter().map(|row| (row[0].clone(), first(&row[at]))).filter(|(_, value)| !value.is_nan()).collect();
+        ranked.sort_by(|a, b| if more { b.1.total_cmp(&a.1) } else { a.1.total_cmp(&b.1) });
+        ranked
+    }
+
+    /// The first two of a ranking, as the certificate writes them: Corten's and the next app,
+    /// each rounded to `decimals`.
+    fn top_two(ranked: &[(String, f64)], decimals: usize) -> (String, String, String) {
+        let write = |value: f64| {
+            if decimals == 0 { grouped(value.round() as u32) } else { format!("{value:.decimals$}") }
+        };
+        assert_eq!(ranked[0].0, "corten", "Corten is not first: {ranked:?}");
+        (ranked[1].0.clone(), write(ranked[0].1), write(ranked[1].1))
+    }
+
+    /// `2401` as the reports write it: `2,401`.
+    fn grouped(n: u32) -> String {
+        if n >= 1000 { format!("{},{:03}", n / 1000, n % 1000) } else { n.to_string() }
+    }
+
+    /// The fractions written in `text`: `12/12`, `228/240`.
+    fn fractions(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_digit() && c != '/')
+            .filter(|word| word.split('/').count() == 2 && word.split('/').all(|n| !n.is_empty()))
+            .collect()
+    }
+
+    /// What the certificate says in Corten's favour is worked out from the reports: who is first
+    /// and second, by how much, and the counts in Corten's own row.
+    #[test]
+    fn what_is_said_for_corten_is_the_reports() {
+        let said = |workload: Workload| GROUPS.iter().find(|group| group.workload == workload).expect("the group").corten;
+        let catalog = Workload::CatalogPage.report();
+        let mut against = Vec::new();
+        for column in ["Memory page successful req/s", "HTTP page successful req/s"] {
+            let (next, ours, theirs) = top_two(&ranked(catalog, "", column, true), 0);
+            assert_eq!(next, "axum-maud", "{column}");
+            against.push((ours, theirs));
+        }
+        let catalog_said = format!(
+            "{} successful requests a second from memory and {} over HTTP, ahead of axum + Maud's {} and {}",
+            against[0].0, against[1].0, against[0].1, against[1].1
+        );
+        assert!(said(Workload::CatalogPage).contains(&catalog_said), "{catalog_said}");
+        let (_, _, apps) = tables(catalog).into_iter().find(|(_, heads, _)| heads[0] == "Framework").expect("Catalog apps");
+        assert_eq!(apps.len(), 8);
+        assert_eq!(apps.iter().find(|row| row[0] == "fastapi").expect("FastAPI's row")[3], "Fail");
+        assert!(apps.iter().filter(|row| row[0] != "fastapi").all(|row| row[3] == "Pass"));
+        let far_side = "Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP";
+        assert!(flat(include_str!("after.rs")).contains(far_side), "after.rs does not say {far_side}");
+
+        let localized = Workload::LocalizedMarketplace.report();
+        let cases = [
+            ("HTML from memory", "Rotating pages (en-US/fr-FR/de-DE) / Memory source", "topcoat"),
+            ("HTML over HTTP", "Rotating pages (en-US/fr-FR/de-DE) / HTTP source", "topcoat"),
+            ("JSON from memory", "Locale-neutral JSON / Memory source", "aspnet"),
+            ("JSON over HTTP", "Locale-neutral JSON / HTTP source", "aspnet"),
+        ];
+        for (case, source, other) in cases {
+            let heading = format!("{source} · Browser offer / 64-user closed loop");
+            let (next, ours, theirs) = top_two(&ranked(localized, &heading, "req/s", true), 0);
+            assert_eq!(next, other, "{case}");
+            let written = format!("{case} {ours} against {}'s {theirs}", named(other));
+            assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
+        }
+        for profile in ["Fixed 150 req/s", "256-user closed loop"] {
+            assert!(tables(localized).iter().any(|(heading, _, rows)| {
+                heading.ends_with(profile) && rows.iter().any(|row| row[0].starts_with("Fail: "))
+            }));
+        }
+        let mut widest = 0.0_f64;
+        for (heading, heads, rows) in tables(localized) {
+            if !heading.ends_with("Cold start") { continue; }
+            let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
+            for column in 1..heads.len() {
+                let soonest = rows.iter().map(|row| first(&row[column])).fold(f64::INFINITY, f64::min);
+                widest = widest.max(first(&ours[column]) - soonest);
+            }
+        }
+        let trails = TRAILING.iter().find(|trailing| trailing.0 == Workload::LocalizedMarketplace).expect("the group").1;
+        assert!(trails.contains(&format!("by up to {} ms", widest.round())), "widest cold-start gap {widest}");
+
+        let json = Workload::JsonApi.report();
+        let cases = [
+            ("catalog-v1", "fixture", "ntex"),
+            ("marketplace-v2", "fixture", "ntex"),
+            ("catalog-v1", "api", "axum-maud"),
+            ("marketplace-v2", "api", "axum-maud"),
+        ];
+        for (payload, source, other) in cases {
+            let mut rates: Vec<(String, f64)> = json
+                .lines()
+                .filter(|line| line.starts_with("| "))
+                .map(cells)
+                .filter(|row| row.len() > 4 && row[1] == format!("{payload} / {source}") && !row[4].contains("unverified"))
+                .map(|row| (row[0].clone(), first(&row[4])))
+                .collect();
+            rates.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let (next, ours, theirs) = top_two(&rates, 0);
+            assert_eq!(next, other, "{payload} / {source}");
+            let unit = if (payload, source) == ("catalog-v1", "fixture") { " requests a second" } else { "" };
+            let written = format!("{payload} {ours}{unit} against {}'s {theirs}", named(other));
+            assert!(said(Workload::JsonApi).contains(&written), "{written}");
+        }
+        let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
+        assert_eq!(outcomes.len(), 120);
+        let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
+        assert_eq!(failed.len(), 2);
+        assert!(failed.iter().all(|row| row[0] == "fastapi" && row[2] == "sat256" && row[4] == "none"));
+
+        let (next, ours, theirs) = top_two(&ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false), 1);
+        assert_eq!(next, "react");
+        assert!(said(Workload::ClientHeavy).contains(&format!("({ours} ms against {}'s {theirs} ms)", named(&next))));
+        let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
+        assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("solid", "corten"));
+        assert!(said(Workload::ClientHeavy).contains(&format!("Solid created 1000 rows in {:.1} ms against Corten's {:.1} ms", rows[0].1, rows[1].1)));
+
+        let memory = ranked(Workload::LiveDelivery.report(), "", "Current MiB", false);
+        assert_eq!((memory[0].0.as_str(), memory[1].0.as_str()), ("gin", "corten"));
+        let written = format!("({:.1} MiB against Gin's {:.1} MiB)", memory[1].1, memory[0].1);
+        assert!(said(Workload::LiveDelivery).contains(&written), "{written}");
+
+        let recoverable = Workload::RecoverableLive.report();
+        assert_eq!(rows_of(recoverable, "corten").next().expect("Corten's row")[1], "passed (6/6)");
+        assert!(recoverable.contains("pass/fail within their 10-second bound"));
+        let (next, ours, theirs) = top_two(&ranked(recoverable, "", "Current MiB", false), 1);
+        assert_eq!(next, "leptos");
+        assert!(said(Workload::RecoverableLive).contains(&format!("({ours} MiB against Leptos's {theirs} MiB)")));
+
+        let hardening = Workload::Hardening.report();
+        let corten = rows_of(hardening, "corten").next().expect("Corten's row");
+        assert_eq!((corten[1].as_str(), corten[2].as_str()), ("12/12", "qualified"));
+        let gaps: Vec<String> = hardening
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(cells)
+            .filter(|row| row[2] != "qualified")
+            .map(|row| row[0].clone())
+            .collect();
+        assert_eq!(gaps, ["spring"]);
+        assert!(hardening.contains("108/108 cells observed."));
+
+        let mixed = Workload::MixedProduction.report();
+        let checks: Vec<String> = mixed
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(|line| cells(line)[1].clone())
+            .collect();
+        assert_eq!((checks.len(), checks.iter().all(|check| check == "Pass: 53/53")), (9, true), "{checks:?}");
+        assert!(said(Workload::MixedProduction).contains("all nine adapters passed"));
+        assert!(mixed.contains("The run passed the functional gate."));
+
+        let fullstack = Workload::FullstackBrowser.report();
+        let failed: Vec<(String, String)> = fullstack
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(cells)
+            .filter(|row| row[4] != "0")
+            .map(|row| (row[0].clone(), row[4].clone()))
+            .collect();
+        assert_eq!(failed, [("leptos".to_string(), "12".to_string())]);
+        assert!(fullstack.contains("228/240 captured") && fullstack.contains("The run did not qualify."));
+
         for group in &GROUPS {
-            for number in numbers(group.corten) {
-                assert!(reported(group.workload.report(), &number), "{} has no {number}", group.name);
+            let report = group.workload.report();
+            let counts = fractions(group.corten);
+            for count in &counts {
+                assert!(report.contains(count), "{}: {count}", group.name);
+            }
+            if let Some(count) = counts.first() {
+                let mine = rows_of(report, "corten").any(|row| row.iter().any(|cell| cell.contains(count)));
+                assert!(mine, "{}: {count} is not in Corten's row", group.name);
             }
         }
-        for (workload, said, _) in TRAILING {
-            for number in numbers(said) {
-                assert!(reported(workload.report(), &number), "{} has no {number}", workload.dir());
+        assert_eq!(fractions("Qualified, 12/12 cells; 228/240 on 2026-12-13."), ["12/12", "228/240"]);
+    }
+
+    /// The JSON API table has one row per app and case. Compare only verified rows of the same case.
+    fn behind_in_json_api() -> Vec<(String, String, Vec<String>)> {
+        let (_, heads, rows) = tables(Workload::JsonApi.report())
+            .into_iter()
+            .find(|(_, heads, _)| heads[1] == "Payload / source")
+            .expect("JSON API headline table");
+        assert_eq!(heads[4..8], ["req/s", "req/CPU-s", "Peak MiB", "p95 ms"]);
+        let mut behind = Vec::new();
+        for case in ["catalog-v1 / fixture", "catalog-v1 / api", "marketplace-v2 / fixture", "marketplace-v2 / api"] {
+            let rows: Vec<_> = rows.iter().filter(|row| row[1] == case && !row[4].contains("unverified")).collect();
+            let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
+            for (column, more) in [(4, true), (5, true), (6, false), (7, false)] {
+                let mine = first(&ours[column]);
+                let better: Vec<String> = rows
+                    .iter()
+                    .filter(|row| if more { first(&row[column]) > mine } else { first(&row[column]) < mine })
+                    .map(|row| row[0].clone())
+                    .collect();
+                if !better.is_empty() {
+                    behind.push((case.to_string(), heads[column].clone(), better));
+                }
             }
         }
+        behind
     }
 }
