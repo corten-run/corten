@@ -1,0 +1,8 @@
+03:38:53 START setup
+03:39:41 PRE json-size-per-thread-2 rowsmix
+03:42:51 PRE-VERIFIED rowsmix
+03:42:51 PRE json-size-value-2 valuemix
+03:45:54 PRE-VERIFIED valuemix
+03:45:54 PRE json-size-value-2 valueone
+03:48:58 PRE-VERIFIED valueone
+03:48:58 READY
