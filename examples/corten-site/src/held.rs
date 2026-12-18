@@ -10,6 +10,7 @@ const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
+const RELEASE_0_1_0: &str = include_str!("../../../CHANGELOG.0.1.0.md");
 const RELEASE_0_2_0: &str = include_str!("../../../CHANGELOG.0.2.0.md");
 
 const CERT: &str = include_str!("cert.rs");
@@ -33,7 +34,7 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 48] = [
+const HELD: [(&str, &str, &str, &str); 55] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -197,6 +198,13 @@ const HELD: [(&str, &str, &str, &str); 48] = [
     (CERT, "Conditions. Round r16 (", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
     (CERT, "serve 300 of them a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
     (CERT, "Conditions. Round browser-4 (", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
+    (CERT, "eea6adb", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
+    (CERT, "3fb4b1ac", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
+    (CERT, "round r16", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
+    (CERT, "round browser-4", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
+    (CERT, "0.1.0", RELEASE_0_1_0, "## 0.1.0 (not tagged; `main` as of 2026-10-21)"),
+    (CERT, "Taking over 1,000 server-rendered rows", PERFORMANCE, "| Take over 1,000 server-rendered rows |"),
+    (CERT, "A dashboard where 200 prices tick", PERFORMANCE, "| Dashboard: 200 prices tick |"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
@@ -234,10 +242,6 @@ const ALLOWED: [(&str, &str, &str); 29] = [
     ("cert.rs", "On the server, round r16", "certificate table heading, not a claim about a measured value"),
     ("cert.rs", "CPU for 300 a second", "certificate report column heading"),
 ];
-
-/// Whole literals that are not prose: what `cargo build` printed for a broken line of this site,
-/// kept as printed (`cuts.rs`, whose module doc says each is from a real build).
-const VERBATIM: [(&str, &str, &str); 1] = [("cuts.rs", "error", "what cargo build printed, kept as printed")];
 
 fn flat_contains(text: &str, fragment: &str) -> bool {
     flat(text).contains(&flat(fragment))
@@ -342,56 +346,75 @@ fn numbers(text: &str) -> Vec<&str> {
     found
 }
 
-/// How many times `number` is written in `text`.
-fn count(text: &str, number: &str) -> usize {
-    numbers(text).into_iter().filter(|found| *found == number).count()
+/// Each number in `text` with the byte it starts at.
+fn placed(text: &str) -> Vec<(usize, &str)> {
+    numbers(text).into_iter().map(|number| (number.as_ptr() as usize - text.as_ptr() as usize, number)).collect()
 }
 
-/// How many of `number`'s occurrences in `literal` the held sentences inside it account for.
-fn held_count(file: &str, literal: &str, number: &str) -> usize {
-    let Some(file) = page_source(file) else { return 0 };
-    HELD.iter()
-        .filter(|(held_file, said, document, source)| {
-            *held_file == file && literal.contains(said) && flat_contains(document, source) && count(source, number) > 0
-        })
-        .map(|(_, said, _, _)| count(said, number))
-        .sum()
+/// The spans of `literal` that a held sentence or an exception writes, each with the numbers it
+/// may excuse there: a held sentence only those its document also states.
+fn spans(file: &str, literal: &str) -> Vec<(usize, usize, Vec<&'static str>)> {
+    let mut spans = Vec::new();
+    if let Some(source) = page_source(file) {
+        for (held_file, said, document, anchor) in HELD {
+            if held_file == source && flat_contains(document, anchor) {
+                spans.extend(literal.match_indices(said).map(|(at, _)| (at, at + said.len(), numbers(anchor))));
+            }
+        }
+    }
+    for (allowed_file, allowed, _) in ALLOWED {
+        if allowed_file != file {
+            continue;
+        }
+        // A bare number excuses only a literal that is exactly that number.
+        if allowed.bytes().all(|byte| byte.is_ascii_digit()) {
+            if literal == allowed {
+                spans.push((0, literal.len(), numbers(allowed)));
+            }
+        } else {
+            spans.extend(literal.match_indices(allowed).map(|(at, _)| (at, at + allowed.len(), numbers(allowed))));
+        }
+    }
+    spans
 }
 
-/// The exceptions inside `literal` that write `number`, with how many times each does. A bare
-/// number excuses only a literal that is exactly that number.
-fn allowed_entries<'a>(file: &'a str, literal: &'a str, number: &'a str) -> impl Iterator<Item = (usize, &'static str)> + 'a {
-    ALLOWED.iter().filter_map(move |(allowed_file, allowed, reason)| {
-        let bare = allowed.bytes().all(|byte| byte.is_ascii_digit());
-        let inside = if bare { literal == *allowed } else { literal.contains(allowed) };
-        (*allowed_file == file && inside && count(allowed, number) > 0).then(|| (count(allowed, number), *reason))
-    })
+/// The numbers in what `cargo build` printed that are not where rustc puts them: an error code, a
+/// `-->` location, a line number in the margin, or a count of errors or warnings.
+fn cargo_unheld(output: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for line in output.lines().filter(|line| !line.trim_start().starts_with("--> ")) {
+        for (at, number) in placed(line) {
+            let (before, after) = (&line[..at], &line[at + number.len()..]);
+            let code = before.ends_with('E');
+            let margin = before.trim().is_empty() && [" |", " -", " +"].iter().any(|mark| after.starts_with(mark));
+            let tally = after.starts_with(" previous error") || after.starts_with(" warning");
+            if !(code || margin || tally) {
+                found.push(number);
+            }
+        }
+    }
+    found
 }
 
-fn held_number(file: &str, literal: &str, number: &str) -> bool {
-    held_count(file, literal, number) >= count(literal, number)
-}
-
-fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static str> {
-    let entries: Vec<_> = allowed_entries(file, literal, number).collect();
-    let excused: usize = entries.iter().map(|(times, _)| times).sum();
-    (excused >= count(literal, number)).then(|| entries.first().map(|(_, reason)| *reason)).flatten()
-}
-
-/// Why each occurrence of `number` in `literal` may be on the page, or `None` when one of them
-/// has no source: every occurrence must be a held sentence's or an exception's.
-fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
-    if let Some((_, _, reason)) =
-        VERBATIM.iter().find(|(verbatim_file, prefix, _)| *verbatim_file == file && literal.starts_with(prefix))
-    {
-        return Some(reason);
+/// The numbers in `literal` with no source: each occurrence must lie inside a held sentence whose
+/// document states it, or inside an exception that writes it. Certificate data is held to the
+/// results and rounds by `cert.rs`'s tests, and `cuts.rs`'s verdicts are what `cargo build`
+/// printed (its module doc), read by where rustc puts numbers.
+fn unheld<'a>(file: &str, literal: &'a str) -> Vec<&'a str> {
+    if file == "cuts.rs" && literal.starts_with("error") {
+        return cargo_unheld(literal);
     }
     if file == "cert.rs" && cert::number_data().contains(&literal) {
-        return Some("cert.rs data, held to the results and rounds by cert.rs's tests");
+        return Vec::new();
     }
-    let allowed: Vec<_> = allowed_entries(file, literal, number).collect();
-    let excused = held_count(file, literal, number) + allowed.iter().map(|(times, _)| times).sum::<usize>();
-    (excused >= count(literal, number)).then_some(allowed.first().map_or("held sentence", |(_, reason)| *reason))
+    let spans = spans(file, literal);
+    placed(literal)
+        .into_iter()
+        .filter(|(at, number)| {
+            !spans.iter().any(|(start, end, may)| start <= at && at + number.len() <= *end && may.contains(number))
+        })
+        .map(|(_, number)| number)
+        .collect()
 }
 
 /// A text with each run of white space made one space, so a sentence a document wraps is found.
@@ -424,11 +447,9 @@ fn the_runtime_claim_is_not_a_historical_size_or_part_of_another_word() {
 fn every_page_number_has_a_source_or_an_honest_exception() {
     let mut missing = Vec::new();
     for (file, source) in PAGE_SOURCES {
-        for literal in string_literals(source).into_iter().filter(|literal| !numbers(literal).is_empty()) {
-            for number in numbers(literal) {
-                if number_status(file, literal, number).is_none() {
-                    missing.push(format!("{file}: {literal:?} contains {number}"));
-                }
+        for literal in string_literals(source) {
+            for number in unheld(file, literal) {
+                missing.push(format!("{file}: {literal:?} contains {number}"));
             }
         }
     }
@@ -437,31 +458,40 @@ fn every_page_number_has_a_source_or_an_honest_exception() {
 
 #[test]
 fn a_new_number_is_not_held_by_an_unrelated_sentence() {
-    assert!(!held_number("after.rs", "A new 123 claim.", "123"));
-    assert!(held_number("after.rs", "The API will change before 1.0.", "1.0"));
+    assert_eq!(unheld("after.rs", "A new 123 claim."), ["123"]);
+    assert!(unheld("after.rs", "The API will change before 1.0.").is_empty());
 }
 
 #[test]
 fn a_sign_and_the_test_marker_are_read_as_written() {
     assert_eq!(numbers("-64 users, 2026-11-06, c-8, \u{2212}0.2%"), ["-64", "2026", "11", "06", "8", "\u{2212}0.2"]);
-    assert!(!held_number("after.rs", "-64 users, from memory and over HTTP", "-64"));
+    assert_eq!(unheld("after.rs", "-64 users, from memory and over HTTP"), ["-64"]);
     let source = "const A: &str = \"#[cfg(test)]\";\nconst B: &str = \"7 days\";\n#[cfg(test)]\nmod tests {\n    const C: &str = \"9\";\n}\n";
     assert_eq!(string_literals(source), ["#[cfg(test)]", "7 days"]);
 }
 
 #[test]
 fn each_occurrence_needs_its_own_source() {
-    assert!(allowed_number("seam.rs", "Layer 2 of 3", "3").is_some());
-    assert!(allowed_number("seam.rs", "Layer 2 of 3, 3 times", "3").is_none());
-    assert!(number_status("seam.rs", "Layer 2 of 3, 3 times", "3").is_none());
+    assert!(unheld("seam.rs", "Layer 2 of 3").is_empty());
+    assert_eq!(unheld("seam.rs", "Layer 2 of 3, 3 times"), ["3"]);
+    // Two held sentences that overlap hold the year once, not twice.
+    let conditions = "Conditions. Round browser-4 (2026-11-11, at 3fb4b1ac, Chromium 156 on Linux, Xeon Platinum 8358).";
+    assert!(unheld("cert.rs", conditions).is_empty());
+    assert_eq!(unheld("cert.rs", &format!("{conditions} Since 2026.")), ["2026"]);
 }
 
 #[test]
 fn an_exception_excuses_only_its_own_number() {
-    assert!(allowed_number("steel.rs", "0", "0").is_some());
-    assert!(allowed_number("steel.rs", "Served 10,000 pages.", "10,000").is_none());
-    assert!(allowed_number("seam.rs", "Layer 2 of 3, 400 ms", "400").is_none());
-    assert!(allowed_number("seam.rs", "Layer 2 of 3", "3").is_some());
+    assert!(unheld("steel.rs", "0").is_empty());
+    assert_eq!(unheld("steel.rs", "Served 10,000 pages."), ["10,000"]);
+    assert_eq!(unheld("seam.rs", "Layer 2 of 3, 400 ms"), ["400"]);
+}
+
+#[test]
+fn cargo_output_holds_only_where_rustc_puts_numbers() {
+    let printed = "error[E0425]: cannot find value\n  --> src/lib.rs:67:35\n   |\n67 |     #[route]\n191 -  name\nerror: could not compile (lib) due to 4 previous errors; 1 warning emitted\n";
+    assert!(unheld("cuts.rs", printed).is_empty());
+    assert_eq!(unheld("cuts.rs", &format!("{printed}It took 12 seconds.")), ["12"]);
 }
 
 #[test]
