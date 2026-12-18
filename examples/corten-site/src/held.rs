@@ -3,7 +3,6 @@
 //! stops saying it; the tables and the figures drawn from them are held in `cert.rs`.
 use crate::cert;
 
-const PERFORMANCE: &str = include_str!("../../../docs/performance.md");
 const README: &str = include_str!("../../../README.md");
 const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");

@@ -42,8 +42,7 @@ const PLAIN: [&str; 19] = [
     "Steel",
     "Readout",
     "Host",
-    "Certificate",
-    "Examples",
+    "Certificate", "Examples",
     "After",
 ];
 
