@@ -6,6 +6,8 @@
 //! Written against `proc_macro` alone (no `syn` or `quote`), so the crate has no dependencies
 //! and builds in about a second.
 
+#![forbid(unsafe_code)]
+
 mod assets;
 mod comments;
 mod component;

@@ -130,3 +130,6 @@ tower = { version = "0.5", features = ["limit", "util"] }
 serde = { version = "1", features = ["derive", "rc"] }
 # The tests compare src/log.rs's lines, colors included, with this crate's.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+
+[lints]
+workspace = true

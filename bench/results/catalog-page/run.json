@@ -1,9 +1,9 @@
 {
   "group": "catalog-page",
-  "commit": "57a2267bc72621e51dc2961a495634b5de2e269b",
+  "commit": "f357a37284313b0172a3bbf9cb13e8a58453e564",
   "size": "c-32",
   "region": "sfo2",
-  "startedAt": "2026-12-17T04:59:45Z",
+  "startedAt": "2026-12-18T05:04:16Z",
   "exitCode": 1,
   "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
   "architecture": "x86_64"

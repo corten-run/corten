@@ -290,6 +290,8 @@
 //! }
 //! ```
 
+#![forbid(unsafe_code)]
+
 use corten::{script::script, Component};
 
 mod checkbox_group;

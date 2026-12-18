@@ -12,6 +12,8 @@
 //!                           event: sync   data: {"reason":"cursor-expired"|"replay-backpressure"}  (then the stream ends)
 //! ```
 
+#![forbid(unsafe_code)]
+
 use std::{collections::BTreeMap, fmt};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
