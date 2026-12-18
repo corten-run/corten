@@ -42,10 +42,10 @@ const PLAIN: [&str; 19] = [
     "Steel",
     "Readout",
     "Host",
-    "Certificate", "Examples",
+    "Certificate",
+    "Examples",
     "After",
 ];
-
 #[component(css)]
 pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
     let (lines, bytes) =
