@@ -406,23 +406,36 @@ fn a_busy_worker_ends_a_wait_whose_timer_went_off_before_another_was_queued() {
 #[cfg(target_os = "linux")]
 #[test]
 fn waits_due_within_one_step_set_the_workers_timer_once() {
-    let (sets, late) = on_a_worker(|| {
+    let tries = on_a_worker(|| {
         worker_runtime().block_on(within_late(async {
-            let deadline = Instant::now() + Duration::from_millis(20);
-            let before = crate::time::timer_sets_here();
-            // Ten waits a microsecond apart, made latest first: each is sooner than the last, yet
-            // all fall in the same step, or the next one.
-            let waits: Vec<_> =
-                (0..10u64).rev().map(|n| tokio::spawn(sleep_until(deadline + Duration::from_micros(n)))).collect();
-            tokio::task::yield_now().await;
-            let sets = crate::time::timer_sets_here() - before;
-            for wait in waits {
-                wait.await.unwrap();
+            let mut tries = Vec::new();
+            // A thread stalled past the deadline while the waits were queued has its timer go off
+            // and be set again in between, which is not what is counted here: that try is taken
+            // again, up to five times.
+            for _ in 0..5 {
+                let began = Instant::now();
+                let deadline = began + Duration::from_millis(20);
+                let before = crate::time::timer_sets_here();
+                // Ten waits a microsecond apart, made latest first: each is sooner than the last,
+                // yet all fall in the same step, or the next one.
+                let waits: Vec<_> =
+                    (0..10u64).rev().map(|n| tokio::spawn(sleep_until(deadline + Duration::from_micros(n)))).collect();
+                tokio::task::yield_now().await;
+                let sets = crate::time::timer_sets_here() - before;
+                let stalled = began.elapsed() >= Duration::from_millis(10);
+                for wait in waits {
+                    wait.await.unwrap();
+                }
+                tries.push((sets, Instant::now() - deadline));
+                if !stalled {
+                    break;
+                }
             }
-            (sets, Instant::now() - deadline)
+            tries
         }))
     });
-    assert!((1..=2).contains(&sets), "the timer was set {sets} times");
+    let &(sets, late) = tries.last().unwrap();
+    assert!((1..=2).contains(&sets), "the timer was set {sets} times (tries {tries:?})");
     assert!(late < LATE, "{late:?}");
 }
 
@@ -452,6 +465,103 @@ fn a_wait_moved_to_another_thread_ends_there_on_tokios_timer_and_its_worker_lets
     });
     assert!(waited >= Duration::from_millis(30) && waited < LATE, "{waited:?}");
     assert_eq!(queued, 0, "the worker let go of the waits polled and dropped elsewhere");
+}
+
+/// A wait first polled on one per-core worker and then awaited on another is Tokio's on the
+/// second, and ends at its deadline. Only the first worker takes the lock to let go of it: the
+/// second, with a queue of its own, parks as before.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_worker_lets_it_go() {
+    let (to_second, from_first) = std::sync::mpsc::channel();
+    let (to_first, from_second) = std::sync::mpsc::channel();
+    let first = std::thread::spawn(move || {
+        crate::time::on_worker_thread();
+        let runtime = worker_runtime();
+        let before = crate::time::let_goes_here();
+        runtime.block_on(async {
+            let start = Instant::now();
+            let mut moved = Box::pin(sleep(Duration::from_millis(30)));
+            assert!(poll_with(moved.as_mut(), &Waker::noop().clone()).is_pending());
+            assert_eq!(crate::time::queued_here().1, 1);
+            to_second.send((start, moved)).unwrap();
+        });
+        from_second.recv_timeout(LATE).expect("the second worker awaited the wait");
+        runtime.block_on(within_late(async {
+            // The first worker lets go of it when its backstop task runs or at its next park.
+            sleep(Duration::from_millis(5)).await;
+            (crate::time::queued_here().1, crate::time::let_goes_here() - before)
+        }))
+    });
+    let second = std::thread::spawn(move || {
+        crate::time::on_worker_thread();
+        worker_runtime().block_on(within_late(async {
+            // A queue of its own first.
+            sleep(Duration::from_millis(1)).await;
+            let before = crate::time::let_goes_here();
+            let (start, moved) = tokio::task::spawn_blocking(move || from_first.recv_timeout(LATE)).await.unwrap().unwrap();
+            moved.await;
+            let waited = start.elapsed();
+            to_first.send(()).unwrap();
+            sleep(Duration::from_millis(5)).await;
+            (waited, crate::time::queued_here().1, crate::time::let_goes_here() - before)
+        }))
+    });
+    let (waited, second_queued, second_let_goes) = second.join().expect("the second worker's body returned");
+    let (first_queued, first_let_goes) = first.join().expect("the first worker's body returned");
+    assert!(waited >= Duration::from_millis(30) && waited < LATE, "{waited:?}");
+    assert_eq!(second_queued, 0, "the moved wait was not queued on the second worker");
+    assert_eq!(second_let_goes, 0, "the second worker did not take the lock");
+    assert_eq!(first_queued, 0, "the first worker let go of the moved wait");
+    assert!(first_let_goes >= 1, "the first worker took the lock to let go of it");
+}
+
+/// The longest wait there is, on a worker: it is queued for about thirty years on, as Tokio's
+/// would be, and the worker's timer still serves a sooner wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_a_wait_of_duration_max_is_queued_far_off_and_sooner_waits_still_end() {
+    let (far, queued, waited, gone) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let start = Instant::now();
+            let mut longest = Box::pin(sleep(Duration::MAX));
+            assert!(poll_with(longest.as_mut(), &Waker::noop().clone()).is_pending());
+            let queued = crate::time::queued_here().1;
+            assert_eq!(timeout(Duration::MAX, async { 7 }).await, Ok(7));
+            sleep(Duration::from_millis(5)).await;
+            let waited = start.elapsed();
+            let far = longest.deadline() - start;
+            drop(longest);
+            sleep(Duration::from_millis(1)).await;
+            (far, queued, waited, crate::time::queued_here().1)
+        }))
+    });
+    assert!(far > Duration::from_secs(86_400 * 365 * 29), "{far:?}");
+    assert_eq!(queued, 1, "the longest wait was queued on the worker");
+    assert!(waited >= Duration::from_millis(5) && waited < LATE, "{waited:?}");
+    assert_eq!(gone, 0, "the dropped wait left the queue");
+}
+
+/// The step a deadline rounds up to, at the edges: one more than a whole number of nanoseconds a
+/// `u64` holds is taken as that, less a step, and rounding up does not overflow.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deadline_rounds_up_to_the_next_step_without_overflow() {
+    let start = std::time::Instant::now();
+    let step = Duration::from_micros(50);
+    let after = |at| crate::time::step_after(start, at) - start;
+    assert_eq!(after(start), Duration::ZERO);
+    assert_eq!(after(start.checked_sub(Duration::from_secs(1)).unwrap_or(start)), Duration::ZERO);
+    assert_eq!(after(start + Duration::from_nanos(1)), step);
+    assert_eq!(after(start + step), step);
+    assert_eq!(after(start + step + Duration::from_nanos(1)), step * 2);
+    let most = Duration::from_nanos(u64::MAX);
+    let beyond = start.checked_add(Duration::from_secs(1 << 40)).expect("an Instant holds 2^40 seconds on");
+    for at in [start + most - step, start + most - Duration::from_nanos(1), start + most, beyond] {
+        let rounded = after(at);
+        assert!(rounded >= most - step && rounded <= most, "{rounded:?}");
+        assert_eq!(rounded.as_nanos() % step.as_nanos(), 0, "{rounded:?} is a whole step");
+    }
 }
 
 #[cfg(target_os = "linux")]

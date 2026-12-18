@@ -320,8 +320,8 @@ impl Future for Sleep {
                 Now::Queued { entry, deadline } => match entry.poll(deadline.into_std(), cx) {
                     Some(Poll::Ready(())) => State::Done { deadline: *deadline },
                     Some(Poll::Pending) => return Poll::Pending,
-                    // Moved off its worker: Tokio's timer from here on. The worker's queue frees
-                    // its place when the deadline passes.
+                    // Moved off its worker: Tokio's timer from here on. The entry dropped here
+                    // leaves it to its worker to let go of (`AWAY`).
                     None => State::Tokio { sleep: tokio::time::sleep_until(*deadline) },
                 },
                 Now::New { deadline } => {
@@ -451,6 +451,18 @@ pub(crate) fn backstops_here() -> usize {
     worker::backstops_here()
 }
 
+/// How many times this thread's queues have taken the lock on the waits let go of elsewhere.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn let_goes_here() -> u64 {
+    worker::let_goes_here()
+}
+
+/// The first of a worker timer's steps, counted from `start`, at or after `at`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn step_after(start: std::time::Instant, at: std::time::Instant) -> std::time::Instant {
+    worker::step_after(start, at)
+}
+
 /// Keeps this thread's worker timer from going off from now on: only the park hooks end its waits.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn quiet_timer_here() {
@@ -519,11 +531,17 @@ mod worker {
         static FAIL_SET: Cell<bool> = const { Cell::new(false) };
         static QUIET: Cell<bool> = const { Cell::new(false) };
         static BACKSTOPS: Cell<usize> = const { Cell::new(0) };
+        static LET_GOES: Cell<u64> = const { Cell::new(0) };
     }
 
     #[cfg(test)]
     pub(super) fn backstops_here() -> usize {
         BACKSTOPS.get()
+    }
+
+    #[cfg(test)]
+    pub(super) fn let_goes_here() -> u64 {
+        LET_GOES.get()
     }
 
     #[cfg(test)]
@@ -559,22 +577,37 @@ mod worker {
     /// Tells the queues apart, so a wait polled on another thread is not looked up in its queue.
     static QUEUES: AtomicU64 = AtomicU64::new(1);
 
-    /// Set while `AWAY` may hold a wait for some queue to let go of.
-    static ANY_AWAY: AtomicBool = AtomicBool::new(false);
-
     /// The waits polled, dropped or reset on another thread than their queue's, which their queue
     /// lets go of at its next park or when its backstop task is woken for them, waking the task
     /// that last polled each, and the queues still running.
     static AWAY: Mutex<Away> = Mutex::new(Away { running: Vec::new(), waits: Vec::new() });
 
     struct Away {
-        /// Each running queue, with its backstop task's waker once that task has been polled.
-        running: Vec<(u64, Option<Waker>)>,
+        running: Vec<Running>,
         waits: Vec<Key>,
+    }
+
+    /// A running queue, as other threads see it.
+    struct Running {
+        id: u64,
+        /// Its backstop task's waker, once that task has been polled.
+        backstop: Option<Waker>,
+        /// Set while `waits` holds one of this queue's: only that queue's worker looks at
+        /// `AWAY` as it parks, so a wait let go of elsewhere costs no other worker the lock.
+        away: Arc<AtomicBool>,
     }
 
     fn away() -> std::sync::MutexGuard<'static, Away> {
         AWAY.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The first step at or after `at`, the steps counted from `start`. A time more than about
+    /// 584 years on (`u64::MAX` nanoseconds, less a step) is taken as that, so rounding up to the
+    /// next step cannot overflow; a deadline is never more than about 30 years on (`FAR`).
+    pub(super) fn step_after(start: Instant, at: Instant) -> Instant {
+        let step = STEP.as_nanos() as u64;
+        let since = u64::try_from(at.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX).min(u64::MAX - step);
+        start + Duration::from_nanos(since.div_ceil(step) * step)
     }
 
     /// When the steps every worker's timer goes off on are counted from.
@@ -665,6 +698,8 @@ mod worker {
         start: Instant,
         /// The timer could not be set: the queue gives its waits to Tokio's timer and ends.
         failed: bool,
+        /// Set while `AWAY` holds one of this queue's waits (`Running::away`).
+        away: Arc<AtomicBool>,
     }
 
     fn insert(deadline: Instant, waker: Waker) -> Option<Key> {
@@ -742,10 +777,10 @@ mod worker {
             // the worker may be idle with its timer set far off or not at all.
             let backstop = {
                 let mut away = away();
-                let Some((_, backstop)) = away.running.iter().find(|(queue, _)| *queue == key.queue) else { return };
-                let backstop = backstop.clone();
+                let Some(running) = away.running.iter().find(|running| running.id == key.queue) else { return };
+                let backstop = running.backstop.clone();
+                running.away.store(true, Relaxed);
                 away.waits.push(key);
-                ANY_AWAY.store(true, Relaxed);
                 backstop
             };
             // Not yet polled, the backstop is still to run, and lets go then.
@@ -783,7 +818,7 @@ mod worker {
         let _ = QUEUE.try_with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut() {
                 let Some(queue) = slot.as_mut() else { return };
-                if parking && ANY_AWAY.load(Relaxed) {
+                if parking && queue.away.load(Relaxed) {
                     queue.let_go_of_away(&mut wakers);
                 }
                 if queue.heap.is_empty() && queue.armed.is_none() {
@@ -815,7 +850,8 @@ mod worker {
             #[allow(deprecated)]
             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
             let id = QUEUES.fetch_add(1, Relaxed);
-            away().running.push((id, None));
+            let away = Arc::new(AtomicBool::new(false));
+            self::away().running.push(Running { id, backstop: None, away: away.clone() });
             tokio::spawn(Backstop { id, timer: timer.clone(), waker: None });
             #[cfg(test)]
             BACKSTOPS.set(BACKSTOPS.get() + 1);
@@ -828,6 +864,7 @@ mod worker {
                 armed: None,
                 start: *START.get_or_init(Instant::now),
                 failed: false,
+                away,
             })
         }
 
@@ -894,22 +931,32 @@ mod worker {
         /// giving the wakers of those still waiting to be woken: a task whose wait was reset
         /// there polls it again and queues it for its new deadline; to any other the wake is
         /// one more poll.
+        ///
+        /// Called only while this queue's flag is set, so a worker with nothing away takes no
+        /// lock. The other queues' waits stay where they are, and this one's are let go of once
+        /// the lock is given back.
         fn let_go_of_away(&mut self, wakers: &mut Vec<Waker>) {
-            let mine: Vec<Key> = {
+            #[cfg(test)]
+            LET_GOES.set(LET_GOES.get() + 1);
+            let mut mine = Vec::new();
+            {
                 let mut away = away();
-                let (mine, others) = away.waits.drain(..).partition(|key| key.queue == self.id);
-                away.waits = others;
-                ANY_AWAY.store(!away.waits.is_empty(), Relaxed);
-                mine
-            };
+                // Cleared under the lock, which every thread that sets it holds too.
+                self.away.store(false, Relaxed);
+                away.waits.retain(|&key| {
+                    let other = key.queue != self.id;
+                    if !other {
+                        mine.push(key);
+                    }
+                    other
+                });
+            }
             wakers.extend(mine.into_iter().filter_map(|key| self.release(key)));
         }
 
         /// The first step at or after `at`.
         fn step_after(&self, at: Instant) -> Instant {
-            let step = STEP.as_nanos() as u64;
-            let since = u64::try_from(at.saturating_duration_since(self.start).as_nanos()).unwrap_or(u64::MAX - step);
-            self.start + Duration::from_nanos(since.div_ceil(step) * step)
+            step_after(self.start, at)
         }
 
         /// Sets the timer sooner for a wait queued for `next`, unless it is already set for no
@@ -963,8 +1010,8 @@ mod worker {
             wakers.extend(self.places.into_iter().filter_map(|place| place.waker));
             let mut away = away();
             away.waits.retain(|key| key.queue != self.id);
-            let at = away.running.iter().position(|&(id, _)| id == self.id)?;
-            away.running.swap_remove(at).1
+            let at = away.running.iter().position(|running| running.id == self.id)?;
+            away.running.swap_remove(at).backstop
         }
 
         /// Moves the wait at `slot` toward the top while it is due sooner than its parent; where
@@ -1024,11 +1071,11 @@ mod worker {
             let this = self.get_mut();
             if this.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
                 let mut away = away();
-                let Some((_, waker)) = away.running.iter_mut().find(|(id, _)| *id == this.id) else {
+                let Some(running) = away.running.iter_mut().find(|running| running.id == this.id) else {
                     // The queue has ended (its timer could not be set): nothing left to end.
                     return Poll::Ready(());
                 };
-                *waker = Some(cx.waker().clone());
+                running.backstop = Some(cx.waker().clone());
                 this.waker = Some(cx.waker().clone());
             }
             loop {
@@ -1062,7 +1109,7 @@ mod worker {
                         return Some(false);
                     };
                     let mut released = Vec::new();
-                    if ANY_AWAY.load(Relaxed) {
+                    if queue.away.load(Relaxed) {
                         // Woken, perhaps, by a thread that dropped, polled or reset a wait.
                         queue.let_go_of_away(&mut released);
                     }
