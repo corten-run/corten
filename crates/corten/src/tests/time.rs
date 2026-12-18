@@ -1,7 +1,7 @@
 //! `corten::time`: on a per-core worker waits are the worker's own and end after their deadline;
 //! anywhere else they are Tokio's, paused clock included. Margins are seconds: how late a wait
 //! ends under load is measured, not tested here.
-use crate::time::{interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior, Sleep};
+use crate::time::{interval, interval_at, sleep, sleep_until, timeout, Instant, MissedTickBehavior, Sleep};
 use std::pin::pin;
 use std::time::Duration;
 #[cfg(target_os = "linux")]
