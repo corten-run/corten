@@ -1,0 +1,82 @@
+=== Validating: ttp3 ===
+[info] Subscribed tests: baseline limited-conn async json
+[build] Building Docker image...
+c73c04ad56cf72e4c34d5c3b71309421c55ce288558334b9c29b4e15987bbc60
+[wait] Waiting for server...
+[ready] Server is up
+[test] baseline endpoints
+  PASS [GET /baseline11?a=13&b=42]
+Note: Unnecessary use of -X or --request, POST is already inferred.
+  PASS [POST /baseline11?a=13&b=42 body=20]
+Note: Unnecessary use of -X or --request, POST is already inferred.
+  PASS [POST /baseline11?a=13&b=42 chunked body=20]
+  PASS [GET /baseline11 Content-Type] (Content-Type: text/plain; charset=utf-8)
+Note: Unnecessary use of -X or --request, POST is already inferred.
+  PASS [POST /baseline11 Content-Type] (Content-Type: text/plain; charset=utf-8)
+[test] baseline anti-cheat (randomized inputs)
+  PASS [GET /baseline11?a=553&b=634 (random)]
+Note: Unnecessary use of -X or --request, POST is already inferred.
+  PASS [POST body=573 (cache check 1)]
+Note: Unnecessary use of -X or --request, POST is already inferred.
+  PASS [POST body=785 (cache check 2)]
+[test] baseline TCP fragmentation
+  PASS [GET /baseline11 — split request line]
+  PASS [GET /baseline11 — split before headers]
+  PASS [POST /baseline11 — split headers/body]
+  PASS [POST /baseline11 — split body bytes]
+[test] baseline lower-cased headers
+  PASS [POST /baseline11 — lower-cased content-length]
+[test] baseline exhaustive fragmentation
+[frag] 9 request shapes, 1047 split offsets, 200ms pause per batch of 384
+  PASS [frag: GET, minimal] all 73 offsets -> 200 '55'
+  PASS [frag: GET, several headers] all 148 offsets -> 200 '55'
+  PASS [frag: GET, lower-cased field names] all 101 offsets -> 200 '55'
+  PASS [frag: GET, randomized query] all 75 offsets -> 200 '436'
+  PASS [frag: POST, Content-Length] all 121 offsets -> 200 '75'
+  PASS [frag: POST, lower-cased content-length] all 121 offsets -> 200 '75'
+  PASS [frag: POST, randomized body] all 123 offsets -> 200 '533'
+  PASS [frag: POST, chunked] all 140 offsets -> 200 '75'
+  PASS [frag: POST, chunked in two chunks] all 145 offsets -> 200 '75'
+
+=== Frag Results: 9 passed, 0 failed ===
+[test] async delay endpoint
+  PASS [GET /delay/39 (random)] (0.039751s)
+  PASS [GET /delay/39 Content-Type] (Content-Type: text/plain; charset=utf-8)
+  PASS [GET /delay/0]
+[test] async delay is driven by the parameter
+  PASS [GET /delay/10] (0.010610s)
+  PASS [GET /delay/500] (0.501150s)
+  PASS [/delay/500 waits ~490ms longer than /delay/10] (0.010610s vs 0.501150s)
+  PASS [/delay/10 is not a constant long sleep] (0.010610s)
+[test] async concurrent delays
+  PASS [32 overlapping requests, 32 different delays] (32 concurrent, 0.53s wall)
+[test] json endpoint (POST /json)
+  [info] documents from seed 3252513032 (VALIDATE_JSON_SEED=3252513032 replays them)
+  PASS [json round trip] (10 structures drawn on the spot, up to 151,223 bytes, every value compared)
+  PASS [json benchmark bodies] (32 of the corpus's 4096 requests, placeholders filled as gcannon fills them)
+  PASS [json arrays by k] (arrays of 0 to 9 elements, nested and in objects, under ten k: 0, 1, 2, 3, 5, 7, 2520, a large prime, the largest, one drawn)
+  PASS [json k on every request] (one body seven times on one connection, k changing: every answer by its own k)
+  PASS [json no stale answers] (bodies differing only in their last value, alternating: each answered with its own)
+  PASS [json concurrent] (32 documents at once on 32 connections, each with its own k, each answered with its own)
+  PASS [json Content-Type] (status 200, Content-Type 'application/json')
+  PASS [json root array] (an array at the root, every kind of value in it)
+  PASS [json empty documents] ({} and [] answered with {} and [])
+  PASS [json any value anywhere] (one key holding every type in turn, numbers in strings, null, booleans, {} and [])
+  PASS [json keys] (empty, case-only differences (Name, name, NAME), "0" "1" "2", non-ASCII, escapes, $ref and a 1,000-character key)
+  PASS [json integers] (0 to ±9,007,199,254,740,991 (2^53 - 1), back exactly and still integers)
+  PASS [json fractions] (17-digit doubles, small and negative ones, exponents: back as the same doubles)
+  PASS [json strings] (quotes, backslashes, control characters, \u0000, U+2028, emoji sequences and a 100,000-character string, as UTF-8 and as \u escapes)
+  PASS [json strings are decoded] (\u0041rena was read as Arena and written as such)
+  PASS [json nesting] (32 levels of objects and arrays, an integer and a fraction at every one)
+  PASS [json wide and long] (an object of 2,000 keys and an array of 20,000 integers)
+  PASS [json formatting] (tabs, CRLF and spaces around every token)
+  PASS [json keep-alive] (3 documents on one connection, each answered in full)
+  PASS [json 1 MiB body] (1,048,576 bytes, every value compared)
+  PASS [json malformed body] (a body cut in half and a mismatched bracket answered with 4xx)
+  PASS [json rejects what is not JSON (JSONTestSuite n_)] (all 188 of the suite's invalid documents answered with 4xx)
+  PASS [json takes what is JSON (JSONTestSuite y_)] (73 valid documents within the contract round-tripped exactly; the other 22 (a value at the root, a key twice, integers past 2^53) answered without harm)
+  PASS [json survives the implementation-defined (JSONTestSuite i_)] (35 implementation-defined documents, and the server still answers)
+  json: 24 passed, 0 failed
+
+=== Results: 54 passed, 0 failed ===
+httparena-validate-ttp3

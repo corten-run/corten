@@ -1,0 +1,20 @@
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+vary: accept-encoding
+content-length: 2
+
+55
+---
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+vary: accept-encoding
+content-length: 2
+
+75
+---
+HTTP/1.1 200 OK
+content-type: text/plain; charset=utf-8
+vary: accept-encoding
+content-length: 2
+
+10

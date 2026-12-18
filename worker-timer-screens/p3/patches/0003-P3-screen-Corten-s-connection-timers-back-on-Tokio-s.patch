@@ -1,0 +1,193 @@
+From 3517d1986d980cd1d350861bf84029c9f37ba739 Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd@localhost>
+Date: Thu, 17 Dec 2026 22:48:47 -0600
+Subject: [PATCH 3/3] P3 screen: Corten's connection timers back on Tokio's
+ timer; only the app's corten::time waits are queued on the worker (not for
+ merge)
+
+---
+ crates/corten/src/deadline.rs | 12 ++++--------
+ crates/corten/src/extract.rs  |  4 ++--
+ crates/corten/src/h1.rs       | 14 +++++++-------
+ crates/corten/src/sse.rs      |  4 ++--
+ crates/corten/src/time.rs     |  7 ++++---
+ 5 files changed, 19 insertions(+), 22 deletions(-)
+
+diff --git a/crates/corten/src/deadline.rs b/crates/corten/src/deadline.rs
+index f203fc1940..740db1cbf8 100644
+--- a/crates/corten/src/deadline.rs
++++ b/crates/corten/src/deadline.rs
+@@ -17,7 +17,6 @@
+ //! whose only request waits (a proxy that opens a connection for each request) makes none: a
+ //! timer no later request used cost that request more than any other the change touches.
+ 
+-use crate::time::{Instant, Sleep};
+ use std::{
+     cell::Cell,
+     future::Future,
+@@ -26,6 +25,7 @@ use std::{
+     task::{Context, Poll},
+     time::Duration,
+ };
++use tokio::time::{Instant, Sleep};
+ 
+ /// No connection is being polled on the thread.
+ const NOWHERE: u64 = 0;
+@@ -161,11 +161,7 @@ impl<C: Future> Future for Keeps<C> {
+     // lends it and takes it back in every poll, whatever it is serving: a request that does not
+     // wait then costs about 25 instructions more. A timer left set costs every connection of
+     // its runtime: about 190 instructions each time the runtime's driver parks, as a timer of
+-    // the app's own does (`docs/design.md#choice-deadline-timer`, cost 1). On a per-core worker
+-    // on Linux the timer is `corten::time`'s, in the worker's own queue
+-    // (`docs/design.md#choice-worker-timer`): there one left set costs each park a look at the
+-    // queue's earliest wait, and a system call when the step that wait falls in changes, not
+-    // the wheel's park; that was not counted.
++    // the app's own does (`docs/design.md#choice-deadline-timer`, cost 1).
+     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<C::Output> {
+         let this = self.project();
+         // A connection that has made no timer tells the thread only how many of its deadlines
+@@ -202,7 +198,7 @@ fn asked(id: u64) -> Mine {
+     if id == UNNAMED {
+         return Mine { id: WAITED, timer: None };
+     }
+-    let timer = std::panic::catch_unwind(|| Box::pin(crate::time::sleep(Duration::MAX))).ok().map(Held);
++    let timer = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(Duration::MAX))).ok().map(Held);
+     #[cfg(test)]
+     LIVE.with(|live| live.set(live.get() + isize::from(timer.is_some())));
+     #[cfg(test)]
+@@ -283,7 +279,7 @@ impl Timer {
+             let timer = match Kept::take(limit) {
+                 Some(kept) => Timer::Kept { kept },
+                 None => {
+-                    let timer = crate::time::sleep(limit);
++                    let timer = tokio::time::sleep(limit);
+                     // After the timer is made, which panics on a runtime with no clock.
+                     ask();
+                     Timer::Own { timer }
+diff --git a/crates/corten/src/extract.rs b/crates/corten/src/extract.rs
+index 1f38bce6ef..1260a1cb6d 100644
+--- a/crates/corten/src/extract.rs
++++ b/crates/corten/src/extract.rs
+@@ -174,10 +174,10 @@
+ use std::{future::Future, pin::Pin, task::Poll, time::Duration};
+ 
+ pub use crate::handler::{FromRequest, FromRequestParts, OptionalFromRequestParts, State};
+-use crate::time::Sleep;
+ use bytes::Bytes;
+ use futures_util::StreamExt;
+ use http_body::Body as HttpBody;
++use tokio::time::Sleep;
+ 
+ use crate::{
+     body::{Body, BodyDataStream, BoxError},
+@@ -813,7 +813,7 @@ impl Future for NextPiece<'_> {
+             };
+         }
+         let Some(due) = read.due else { return Poll::Pending };
+-        let timer = read.idle.timer.get_or_insert_with(|| Box::pin(crate::time::sleep_until(due)));
++        let timer = read.idle.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(due)));
+         loop {
+             if timer.as_mut().poll(cx).is_pending() {
+                 return Poll::Pending;
+diff --git a/crates/corten/src/h1.rs b/crates/corten/src/h1.rs
+index 610170dad7..2153e53d9a 100644
+--- a/crates/corten/src/h1.rs
++++ b/crates/corten/src/h1.rs
+@@ -750,10 +750,10 @@ pin_project_lite::pin_project! {
+         // Bytes written when the quiet wait last started.
+         written: u64,
+         #[pin]
+-        timer: crate::time::Sleep,
++        timer: tokio::time::Sleep,
+         // After a probe ([`Conn::probe`]): when to ask next whether the client reset the
+         // connection, and the wait before that look. Boxed, made only once a probe has flushed.
+-        check: Option<(Pin<Box<crate::time::Sleep>>, Duration)>,
++        check: Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+     }
+ }
+ 
+@@ -2402,7 +2402,7 @@ fn discard_up_to<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, limit:
+ #[cold]
+ #[inline(never)]
+ fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
+-    Box::pin(Timed { bound, written, timer: crate::time::sleep(bound), check: None })
++    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound), check: None })
+ }
+ 
+ /// After a probe ([`Conn::probe`]): whether the client has reset the connection, asked of the
+@@ -2412,12 +2412,12 @@ fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
+ #[cold]
+ #[inline(never)]
+ fn poll_reset<I: 'static>(
+-    check: &mut Option<(Pin<Box<crate::time::Sleep>>, Duration)>,
++    check: &mut Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+     bound: Duration,
+     io: &I,
+     cx: &mut Context<'_>,
+ ) -> Option<io::Error> {
+-    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(crate::time::sleep(RESET_CHECK)), RESET_CHECK));
++    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(tokio::time::sleep(RESET_CHECK)), RESET_CHECK));
+     while sleep.as_mut().poll(cx).is_ready() {
+         if let Some(reset) = reset_of(io) {
+             return Some(reset);
+@@ -2608,7 +2608,7 @@ pin_project_lite::pin_project! {
+         io: &'a mut I,
+         left: usize,
+         #[pin]
+-        timer: crate::time::Sleep,
++        timer: tokio::time::Sleep,
+     }
+ }
+ 
+@@ -2616,7 +2616,7 @@ impl<'a, I> Drain<'a, I> {
+     #[cold]
+     #[inline(never)]
+     fn new(io: &'a mut I, left: usize) -> Self {
+-        Drain { io, left, timer: crate::time::sleep(DRAIN) }
++        Drain { io, left, timer: tokio::time::sleep(DRAIN) }
+     }
+ }
+ 
+diff --git a/crates/corten/src/sse.rs b/crates/corten/src/sse.rs
+index 94fadfd925..58a1a7278a 100644
+--- a/crates/corten/src/sse.rs
++++ b/crates/corten/src/sse.rs
+@@ -96,7 +96,7 @@ pub(crate) fn response<S>(events: S) -> Response
+ where
+     S: Stream<Item = Event> + Send + 'static,
+ {
+-    let body = Events { events, quiet: crate::time::sleep(KEEP_ALIVE) };
++    let body = Events { events, quiet: tokio::time::sleep(KEEP_ALIVE) };
+     let mut res = Response::new(Body::new(body));
+     let headers = res.headers_mut();
+     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+@@ -110,7 +110,7 @@ pin_project_lite::pin_project! {
+         #[pin]
+         events: S,
+         #[pin]
+-        quiet: crate::time::Sleep,
++        quiet: tokio::time::Sleep,
+     }
+ }
+ 
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 342be72186..fe0267e19b 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -2,9 +2,10 @@
+ //! [`interval_at`], on Tokio's [`Instant`], for an app's own waits.
+ //!
+ //! Anywhere Tokio's timer works these do too, and off a per-core worker they are Tokio's. On a
+-//! [per-core worker](crate::App::per_core) on Linux they are the worker's own, as are the timers
+-//! Corten keeps for a connection there (its deadlines, its send and body-read timeouts, its
+-//! event-stream keep-alive). Tokio's timer counts whole milliseconds: it rounds a deadline up to
++//! [per-core worker](crate::App::per_core) on Linux they are the worker's own. The timers Corten
++//! keeps for a connection (its deadlines, its send and body-read timeouts, its event-stream
++//! keep-alive) stay on Tokio's timer everywhere: they need no finer time than Tokio's, and a
++//! worker's queue would cost every request they guard. Tokio's timer counts whole milliseconds: it rounds a deadline up to
+ //! the next one, and a runtime with nothing to run sleeps whole milliseconds counted from the one
+ //! it went idle in, so a wait ends about a millisecond late, and on a busy runtime all the waits
+ //! due in one millisecond end at once and then run one after another. A worker keeps its waits in
+-- 
+2.55.0.windows.5
+

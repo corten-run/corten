@@ -1,0 +1,48 @@
+From 50c79408d2959f3a413d096b2a95107d4a1ecfc3 Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd@localhost>
+Date: Thu, 17 Dec 2026 21:37:16 -0600
+Subject: [PATCH 1/2] Screen: allow the timerfd unsafe under main's no-unsafe
+ rule (not for merge)
+
+---
+ crates/corten/src/lib.rs  | 2 +-
+ crates/corten/src/time.rs | 3 +++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/crates/corten/src/lib.rs b/crates/corten/src/lib.rs
+index fbd48459b9..ef9cff2d97 100644
+--- a/crates/corten/src/lib.rs
++++ b/crates/corten/src/lib.rs
+@@ -54,7 +54,7 @@
+ //! declarations from Rust types), `agent` (MCP tools), `compress` (or `compress-rust`, the same
+ //! without zstd, for a build with no C compiler), `log` (a log subscriber in [`serve`]).
+ 
+-#![forbid(unsafe_code)]
++#![deny(unsafe_code)]
+ 
+ // So the code `html!` generates (`::corten::view::...`) also compiles inside this crate.
+ extern crate self as corten;
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 2039c68257..597eaf4bc2 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -1016,6 +1016,8 @@ mod worker {
+         }
+     }
+ 
++    // Screen only: main forbids `unsafe` (Rule 11); this branch's timerfd calls are kept as written.
++    #[allow(unsafe_code)]
+     fn timerfd() -> io::Result<OwnedFd> {
+         // SAFETY: no pointers are passed; a non-negative result is a new descriptor of ours.
+         let fd = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) };
+@@ -1028,6 +1030,7 @@ mod worker {
+ 
+     /// Sets the timer to go off once, `after` from now (`CLOCK_MONOTONIC`, as `Instant`), or
+     /// clears it for zero.
++    #[allow(unsafe_code)]
+     fn set(timer: &OwnedFd, after: Duration) -> io::Result<()> {
+         #[cfg(test)]
+         if FAIL_SET.get() {
+-- 
+2.55.0.windows.5
+

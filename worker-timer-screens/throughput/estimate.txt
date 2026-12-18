@@ -1,0 +1,63 @@
+== P/M ratios applied (measured on the c-8, paired geometric means)
+  async-32000: rps 2,304,229 -> 2,646,787 (x1.1487 [1.1430-1.1543])
+  baseline-4096: rps 3,222,783 -> 3,202,244 (x0.9936 [0.9838-1.0035])
+  limited-conn-4096: rps 2,511,202 -> 2,504,621 (x0.9974 [0.9831-1.0118])
+  json-4096: rps 286,239 -> 278,322 (x0.9723 [0.9616-0.9832])
+== P2/M ratios applied (measured on the c-8, paired geometric means)
+  async-32000: rps 2,304,229 -> 2,642,268 (x1.1467 [1.1424-1.1510])
+  baseline-4096: rps 3,222,783 -> 3,196,382 (x0.9918 [0.9810-1.0027])
+  limited-conn-4096: rps 2,511,202 -> 2,503,365 (x0.9969 [0.9842-1.0097])
+  json-4096: rps 286,239 -> 283,169 (x0.9893 [0.9634-1.0159])
+== P-CAPPED/M ratios applied (measured on the c-8, paired geometric means)
+  async-32000: rps 2,304,229 -> 2,550,782 (x1.1070 [1.1430-1.1543])
+  baseline-4096: rps 3,222,783 -> 3,202,244 (x0.9936 [0.9838-1.0035])
+  limited-conn-4096: rps 2,511,202 -> 2,504,621 (x0.9974 [0.9831-1.0118])
+  json-4096: rps 286,239 -> 278,322 (x0.9723 [0.9616-0.9832])
+
+== rank-after.py with current rows (corten-results.json)
+new result keys: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+replaced: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+experimental (as listed), tuned shown: corten 6007.5 rank 8 of 42; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+experimental (as listed), tuned hidden: corten 6007.5 rank 8 of 39; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+default (corten as flagship), tuned shown: corten 6590.4 rank 2 of 120
+  above: cinatra 6828.1
+  rust entries: corten 6590.4, Proa 6557.2, ntex 6485.9, cpeak 6053.2, honig 5204.8, actix 5201.9
+default (corten as flagship), tuned hidden: corten 6590.4 rank 1 of 94
+  above: 
+  rust entries: corten 6590.4, ntex 6485.9, honig 5204.8, actix 5201.9, tako 4785.9, mq-bridge 3533.3
+
+== rank-after.py with p rows (corten-results-p.json)
+new result keys: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+replaced: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+experimental (as listed), tuned shown: corten 6117.0 rank 8 of 42; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+experimental (as listed), tuned hidden: corten 6117.0 rank 8 of 39; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+default (corten as flagship), tuned shown: corten 6710.8 rank 2 of 120
+  above: cinatra 6828.1
+  rust entries: corten 6710.8, Proa 6557.2, ntex 6485.9, cpeak 6053.2, honig 5204.8, actix 5201.9
+default (corten as flagship), tuned hidden: corten 6710.8 rank 1 of 94
+  above: 
+  rust entries: corten 6710.8, ntex 6485.9, honig 5204.8, actix 5201.9, tako 4785.9, mq-bridge 3533.3
+
+== rank-after.py with p2 rows (corten-results-p2.json)
+new result keys: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+replaced: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+experimental (as listed), tuned shown: corten 6113.6 rank 8 of 42; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+experimental (as listed), tuned hidden: corten 6113.6 rank 8 of 39; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+default (corten as flagship), tuned shown: corten 6707.0 rank 2 of 120
+  above: cinatra 6828.1
+  rust entries: corten 6707.0, Proa 6557.2, ntex 6485.9, cpeak 6053.2, honig 5204.8, actix 5201.9
+default (corten as flagship), tuned hidden: corten 6707.0 rank 1 of 94
+  above: 
+  rust entries: corten 6707.0, ntex 6485.9, honig 5204.8, actix 5201.9, tako 4785.9, mq-bridge 3533.3
+
+== rank-after.py with p-capped rows (corten-results-p-capped.json)
+new result keys: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+replaced: ['8gbit-512', 'async-32000', 'baseline-4096', 'connections-1m-1000000', 'json-4096', 'json-comp-16384', 'json-comp-4096', 'json-tls-4096', 'latency-10k-1024', 'latency-1m-1024', 'limited-conn-4096']
+experimental (as listed), tuned shown: corten 6084.3 rank 8 of 42; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+experimental (as listed), tuned hidden: corten 6084.3 rank 8 of 39; top3 viltrum 6711.8, valk 6701.2, aegon 6684.3
+default (corten as flagship), tuned shown: corten 6674.8 rank 2 of 120
+  above: cinatra 6828.1
+  rust entries: corten 6674.8, Proa 6557.2, ntex 6485.9, cpeak 6053.2, honig 5204.8, actix 5201.9
+default (corten as flagship), tuned hidden: corten 6674.8 rank 1 of 94
+  above: 
+  rust entries: corten 6674.8, ntex 6485.9, honig 5204.8, actix 5201.9, tako 4785.9, mq-bridge 3533.3

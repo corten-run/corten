@@ -1,0 +1,40 @@
+From 3d4f2b8117c9fc8e293c6580c85c40a0ecaf4d0e Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd@localhost>
+Date: Thu, 17 Dec 2026 21:30:53 -0600
+Subject: [PATCH 2/2] P2 screen: waits due within one step share one wake (not
+ for merge)
+
+---
+ crates/corten/src/time.rs | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 597eaf4bc2..739f5ed024 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -637,8 +637,8 @@ mod worker {
+             }
+             let place = &mut queue.places[key.place as usize];
+             if place.generation != key.generation {
+-                // Ended by a queue that is gone, yet not due: Tokio's timer from here on.
+-                return None;
++                // P2 screen: ended by this queue with its step's other waits, up to one step early.
++                return Some(Poll::Ready(()));
+             }
+             match &mut place.waker {
+                 Some(waker) if waker.will_wake(cx.waker()) => {}
+@@ -876,7 +876,10 @@ mod worker {
+             if self.armed.is_some_and(|armed| armed <= now) {
+                 self.armed = None;
+             }
+-            while self.heap.first().is_some_and(|&(deadline, _)| deadline <= now) {
++            // P2 screen: a wake ends every wait due by the end of the step it falls in, so the
++            // waits due within one 0.05 ms step share one wake.
++            let until = self.step_after(now);
++            while self.heap.first().is_some_and(|&(deadline, _)| deadline <= until) {
+                 wakers.extend(self.take(0));
+             }
+         }
+-- 
+2.55.0.windows.5
+
