@@ -506,7 +506,8 @@ impl Fields {
 
     /// Puts the lines in `headers`, as [`build`] puts a head's lines in its request's map, and
     /// lets the head's bytes go. A value `HeaderValue` refuses, which the parser has already
-    /// refused, is not put in.
+    /// refused, is not put in. Out of line: the router's and `build`'s for a head a plan declines.
+    #[inline(never)]
     pub(crate) fn fill(&mut self, headers: &mut HeaderMap) {
         let last = self.lines.last().map_or(0, |&(_, _, end)| end);
         let filled = fill(headers, &mut self.head, self.room, last, self.lines.drain(..));
@@ -649,11 +650,11 @@ impl Reading {
 /// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
 /// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
 /// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
-/// (`PlannedRead::CODED`) and no line the same-origin check reads (`PlannedRead::SITED`). The line
-/// that shows a head is not one puts the lines before it in the map and itself and the rest after
-/// them, as without `fields`. Every check of the lines is made as they are read either way, so a
-/// head is refused for the same line with the same answer. Without `DEFER`, the connection's path
-/// for every other head, none of that is compiled in.
+/// (`PlannedRead::CODED`) and no line the same-origin check reads (`PlannedRead::SITED`). Every
+/// line is read into `fields` first, and those of a head that turns out not to be one then go in
+/// the map, in order, as without `fields`. Every check of the lines is made as they are read either
+/// way, so a head is refused for the same line with the same answer. Without `DEFER`, the
+/// connection's path for every other head, none of that is compiled in.
 pub(crate) fn build<const DEFER: bool>(
     mut bytes: Bytes,
     scanned: Scanned,
@@ -684,29 +685,13 @@ pub(crate) fn build<const DEFER: bool>(
         expects: false,
         names: PlannedRead::READ,
     };
-    // Where the last field's value ends: no other field's does, so the loop knows the last by it.
-    debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
-    let last = indices.last().map_or(0, |&(.., end)| end);
-    // The lines stay in `fields` until one of them is read, or until the line that shows the head
-    // is not one a plan may answer: `read` lines are read so far.
-    let mut deferring = false;
-    let mut read = 0;
-    if DEFER && declines != 0 {
-        if let Some(fields) = fields.as_deref_mut() {
+    // The lines stay in `fields` until one of them is read: those of a head a plan may answer.
+    let deferring = match fields.as_deref_mut() {
+        Some(fields) if DEFER && declines != 0 => {
             fields.begin();
-            deferring = true;
             for &(name, name_end, value_start, value_end) in indices {
-                read += 1;
                 let name = field_name(&bytes[name..name_end], &mut reading.names)?;
-                let kept = reading.line(&name, &bytes[value_start..value_end])?;
-                if reading.names & declines != 0 {
-                    deferring = false;
-                    if kept {
-                        fields.lines.push((name, value_start, value_end));
-                    }
-                    break;
-                }
-                if kept {
+                if reading.line(&name, &bytes[value_start..value_end])? {
                     match name {
                         header::HOST if fields.host.is_none() => fields.host = Some((value_start, value_end)),
                         header::HOST => fields.hosts = true,
@@ -716,33 +701,38 @@ pub(crate) fn build<const DEFER: bool>(
                     fields.lines.push((name, value_start, value_end));
                 }
             }
-            // A head without a `Host` line, which no plan admits, goes in the map as one a plan
-            // declines.
-            deferring &= fields.host.is_some();
+            // A head a plan declines, or one without a `Host` line, which no plan admits, goes in
+            // the map as it would have gone without `fields`.
+            let deferring = reading.names & declines == 0 && fields.host.is_some();
             if !deferring {
-                // The lines read so far go in the map as they would have gone, and the rest after
-                // them below.
-                fill(&mut headers, &mut bytes, indices.len(), last, fields.lines.drain(..))?;
-                fields.begin();
+                fields.head = std::mem::take(&mut bytes);
+                fields.room = indices.len();
+                fields.fill(&mut headers);
             }
+            deferring
         }
-    }
-    if !deferring {
-        if headers.capacity() < indices.len() {
-            headers.reserve(indices.len());
-        }
-        for &(name, name_end, value_start, value_end) in &indices[read..] {
-            let name = field_name(&bytes[name..name_end], &mut reading.names)?;
-            let value =
-                if value_end == last { cut(&mut bytes, value_start, value_end) } else { bytes.slice(value_start..value_end) };
-            // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
-            // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
-            let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
-            if reading.line(&name, value.as_bytes())? {
-                headers.append(name, value);
+        _ => {
+            if headers.capacity() < indices.len() {
+                headers.reserve(indices.len());
             }
+            // Where the last field's value ends: no other field's does, so the loop knows the
+            // last by it.
+            debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
+            let last = indices.last().map_or(0, |&(.., end)| end);
+            for &(name, name_end, value_start, value_end) in indices {
+                let name = field_name(&bytes[name..name_end], &mut reading.names)?;
+                let value =
+                    if value_end == last { cut(&mut bytes, value_start, value_end) } else { bytes.slice(value_start..value_end) };
+                // `httparse` let the same bytes through as `HeaderValue` does, which checks them
+                // again: skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
+                let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
+                if reading.line(&name, value.as_bytes())? {
+                    headers.append(name, value);
+                }
+            }
+            false
         }
-    }
+    };
     let Reading { keep_alive, may_switch, length, is_te, expects, names, .. } = reading;
     let framing = match length {
         _ if is_te && deferring => {
