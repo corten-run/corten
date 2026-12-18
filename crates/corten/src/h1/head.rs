@@ -453,7 +453,7 @@ pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
     match scanned.method {
         _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
         Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES,
-        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED,
         _ => 0,
     }
 }
@@ -513,6 +513,15 @@ impl Fields {
         let filled = fill(headers, &mut self.head, self.room, last, self.lines.drain(..));
         debug_assert!(filled.is_ok(), "the parser let through only what a header value holds");
         self.clear();
+    }
+
+    /// The first line named `name`'s value, as the map would give it (`HeaderMap::get`): what the
+    /// write plan's same-origin check reads of the head (`crate::security::write_allowed_lines`).
+    pub(crate) fn first(&self, name: &HeaderName) -> Option<HeaderValue> {
+        let &(_, start, end) = self.lines.iter().find(|(each, ..)| each == name)?;
+        let value = HeaderValue::from_maybe_shared(self.head.slice(start..end));
+        debug_assert!(value.is_ok(), "the parser let through only what a header value holds");
+        value.ok()
     }
 
     /// Puts the `Content-Type` lines alone in `headers`, the one field a planned write's reader
@@ -676,7 +685,8 @@ pub(crate) fn build_held(
 /// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
 /// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
 /// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
-/// (`PlannedRead::CODED`) and no line the same-origin check reads (`PlannedRead::SITED`). Every
+/// (`PlannedRead::CODED`); the write plan reads a line the same-origin check reads where it is
+/// (`Fields::first`). Every
 /// line is read into `fields` first, and those of a head that turns out not to be one then go in
 /// the map, in order, as without `fields`. Every check of the lines is made as they are read either
 /// way, so a head is refused for the same line with the same answer. Without `DEFER`, the

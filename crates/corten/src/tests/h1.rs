@@ -1042,32 +1042,48 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
         ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
     ];
+    // Each case alone, and behind a write the plan answers on the same connection, which has the
+    // native connection hold a head the plan may answer outside its map (`crate::h1::head::Fields`):
+    // every HTTP/1.1 head here with `Host` and no coding offered or name the write declines on,
+    // put in the map only where the plan does not answer it.
+    let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let mut replies = Vec::new();
-        for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
-            let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
-            let refusals = PLANNED_REFUSALS.get();
-            let mut client = TcpStream::connect(server.addr).await.unwrap();
-            client.write_all(request.as_bytes()).await.unwrap();
-            assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
-            client.shutdown().await.unwrap();
-            let (reply, closed) = read(&mut client, SOON).await;
-            assert!(closed, "{label}: {reply:?}");
-            assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
-            let planned_here = ran && plan;
-            assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
-            assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
-            // The plan answers the same-origin check's refusals itself, credentials or not, with
-            // the stages' bytes; a refused host is the stages' to answer.
-            let refused_here = ran && status == 403;
-            assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
-            assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
-            if status == 200 {
-                assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+        let held = !matches!(label, "coding offer" | "expect" | "unknown field" | "HTTP/1.0");
+        for behind in [false, true] {
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                let refusals = PLANNED_REFUSALS.get();
+                let (deferred, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                let sent = if behind { format!("{first}{request}") } else { request.clone() };
+                client.write_all(sent.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                let ahead = usize::from(behind);
+                let planned_here = ran && plan;
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran) * ahead + usize::from(planned_here), "{label}");
+                let wrote = usize::from(planned_here && status == 200);
+                assert_eq!(PLANNED_WRITES.get() - writes, usize::from(ran) * ahead + wrote, "{label}");
+                // The plan answers the same-origin check's refusals itself, credentials or not, with
+                // the stages' bytes; a refused host is the stages' to answer.
+                let refused_here = ran && status == 403;
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, ahead + usize::from(runs), "{label}: handler runs");
+                let held_here = ran && behind && held;
+                let filled_here = held_here && !plan && status != 403;
+                let counted = (crate::h1::DEFERRED_HEADS.get() - deferred, crate::h1::FILLED_HEADS.get() - filled);
+                assert_eq!(counted, (usize::from(held_here), usize::from(filled_here)), "{label}, behind: {behind}");
+                if status == 200 {
+                    assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+                }
+                replies.push(undated(reply.as_bytes()));
             }
-            replies.push(undated(reply.as_bytes()));
+            assert_eq!(replies[0], replies[1], "{label}, behind: {behind}");
         }
-        assert_eq!(replies[0], replies[1], "{label}");
     }
     native.stop().await;
     eager.stop().await;

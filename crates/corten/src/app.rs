@@ -4815,8 +4815,20 @@ impl PlannedWrite {
                         headers
                     ))
             );
-            unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+            unsited || self.sited(req)
         })
+    }
+
+    /// The same-origin check of a write whose head has an `Origin` or `Sec-Fetch-Site` line: of
+    /// the lines Corten's connection left outside its map (`crate::h1::fields`), or of its map.
+    #[inline(never)]
+    fn sited(&self, req: &Request) -> bool {
+        static SITE: http::HeaderName = http::HeaderName::from_static("sec-fetch-site");
+        crate::h1::fields(|fields| {
+            let lines = [fields.first(&header::ORIGIN), fields.first(&SITE), fields.first(&header::HOST)];
+            crate::security::write_allowed_lines(&self.allowed, self.hsts, req.uri(), lines)
+        })
+        .unwrap_or_else(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), req.headers()))
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS

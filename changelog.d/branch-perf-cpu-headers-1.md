@@ -2,4 +2,5 @@
   of a head the plan may answer, behind a request a plan answered: the plan reads the head's lines
   in place, and anything else that reads the request gets the same map as before. Limits, refusals
   and answers are unchanged.
-  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path)
+  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path),
+  [#3447](https://github.com/corten-run/corten/pull/3447)

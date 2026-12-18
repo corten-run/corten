@@ -2058,6 +2058,20 @@ pub(crate) fn write_allowed(allowed: &[String], https_only: bool, uri: &http::Ur
     Origin::new(headers).permits(allowed, https_only, uri)
 }
 
+/// [`write_allowed`] of a head Corten's connection left outside its request's map
+/// (`crate::h1::fields`), from its first `Origin`, `Sec-Fetch-Site` and `Host` lines' values, which
+/// are what [`Origin::permits`] reads of a map.
+pub(crate) fn write_allowed_lines(
+    allowed: &[String],
+    https_only: bool,
+    uri: &http::Uri,
+    [value, site, host]: [Option<HeaderValue>; 3],
+) -> bool {
+    let none = HeaderMap::new();
+    Origin { headers: &none, value: Some(value.as_ref()), site: Some(site.as_ref()), host: Some(host.as_ref()) }
+        .permits(allowed, https_only, uri)
+}
+
 /// The security checks' view of the original request. The host check, CORS and the debug form
 /// check can use the same values without looking up their names again, even when a header is absent.
 pub(crate) struct Origin<'a> {
