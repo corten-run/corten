@@ -424,7 +424,7 @@ mod tests {
 
     fn numbers(text: &str) -> Vec<String> {
         text.split(|c: char| !c.is_ascii_digit() && c != ',' && c != '.')
-            .filter(|part| !part.is_empty())
+            .filter(|part| !part.is_empty() && part.bytes().any(|byte| byte.is_ascii_digit()))
             .map(str::to_string)
             .collect()
     }
