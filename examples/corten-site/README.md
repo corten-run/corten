@@ -25,10 +25,11 @@ shipped by a workflow on every change, with the machine itself made from the con
 
 | Part | What it says | What it shows |
 |---|---|---|
+| Examples | working Corten apps to try and read | six live examples, each linked to its source |
 | Surface | finished HTML, plain JavaScript next to the component | a link that reloads the page with every script blocked (`?scripts=off`: one more Content-Security-Policy, which the browser enforces), the page's components with the script each has or has not, and 1,000 server-rendered samples the browser puts in order with no request (`wall.js`), or the server does where no script runs (`?wall=sorted`) |
 | Seam | no strings where server and browser meet | one component, the wall, as its three files cut to the lines where they meet, with each name one gives another marked and followed between them, and the whole files behind a disclosure with every shared name marked (`apart.rs`; the server marks one, `apart.js` follows the rest); this site's source broken five ways with the compiler's answers (radio buttons and `:has()`, no script); one form answered as a patch or as a page (`POST /strike`), whose patch tells the plate behind the page it was struck (a typed event, `PlateStruck`) |
 | Steel | Rust underneath, one server for every surface | the server's own readings over `<corten-live>` (`GET /live/works`), with the memory it holds, the machine it is on and how much of its CPU and memory is in use (the whole machine's, or of the limits a container or a systemd unit holds the server to), where the system counts them; the response the page was sent, read back header by header with what each default is for, and the same address answering JSON (`answer.js`, `req.screen`); the program's size |
-| Certificate | every claim has a number | the current release; the latest run of every workload group, with its date, host and report, and where Corten trails in them; then the earlier rounds: round r16 on the server, all eighteen apps, three rows of round browser-4 against four frameworks, and where Corten trailed; each with its conditions |
+| Certificate | every claim has a number | the current release; the latest run of every workload group, with its date, host and report; where Corten trails in them |
 | After | whether to pick it | what it fits and does not, its limits today, what it is against the reader's other choices, the README's quick start, the order its values decide in |
 | The strip | what the page costs | the server's time for this request (`Server-Timing`, set by the `Timed` middleware), the requests and bytes of the load and of everything since, from the browser's own timings (`ledger.js`) |
 | Far side | where to go next | the tagline, the name's origin and the links out |
@@ -85,9 +86,6 @@ Tests tie what the page says to where it comes from, so one cannot change withou
   each worked out from the reports;
 - the current release to the newest heading of `CHANGELOG.md`, which the page reads at its build,
   so a release recorded on `main` shows at the site's next deploy;
-- the certificate's earlier rounds to the README and `docs/performance.md` (`src/cert.rs`): every
-  app of the server round, the rows it draws of the browser round, what it says of the rows it
-  leaves out, and where Corten trailed, worked out from the numbers;
 - the components the page counts, and which of them have a script, to every `#[component]` and
   script in `src/` (`src/surface.rs`);
 - the three files, whole and cut, to the files line for line, and each marked name to its other end

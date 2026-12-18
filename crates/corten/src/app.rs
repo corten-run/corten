@@ -517,6 +517,10 @@ pub struct App<M = ()> {
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
     invalidation: Option<crate::KeptAnswers>,
+    /// How many bytes compressed streams' coders may hold at once ([`App::compressed_streams`]);
+    /// `None` leaves the process's budget as it is.
+    #[cfg(feature = "compress-rust")]
+    compressed_streams: Option<usize>,
     middleware: M,
 }
 
@@ -1066,6 +1070,8 @@ impl App {
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
             invalidation: None,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: None,
             middleware: (),
         }
     }
@@ -1110,6 +1116,8 @@ impl App {
             layout_reads: self.layout_reads,
             kept: self.kept,
             invalidation: self.invalidation,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: self.compressed_streams,
             middleware,
         }
     }
@@ -1485,6 +1493,32 @@ impl<M: Middleware> App<M> {
     /// compressed form made of it.
     pub fn kept_answers(mut self, bytes: usize) -> Self {
         self.kept = bytes;
+        self
+    }
+
+    /// How many bytes the coders of compressed streams (live streams, feeds, a streamed
+    /// [`crate::Media`]) may hold at once: 256 MiB unless set; `0` compresses none. Each open
+    /// stream reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, from
+    /// when its answer is wrapped for streaming, before its first byte is sent, until it ends,
+    /// however it ends; a stream that would pass the bound is sent as it is, uncompressed, for as
+    /// long as it is open. The default holds 546 zstd or 728 gzip streams. What a coder holds
+    /// resident is less than it reserves, but an app in less memory than its streams can hold, such
+    /// as a 128 MiB container, sets this below its memory with room for everything else it holds
+    /// ([the guide's memory
+    /// sizing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#stream-coders),
+    /// `docs/design.md#choice-stream-coding`). [`App::max_connections`] bounds every connection,
+    /// streams among them; this bounds only what their compression holds.
+    ///
+    /// The bound is the process's, not the app's: building the app's router ([`serve`] and the
+    /// rest, [`App::router`], [`App::test`]) sets it for every compressed stream in the
+    /// process, and an app that does not set it leaves it as it is. With more than one `App` in
+    /// a process, the last one built that sets it decides it, and the streams of all of them
+    /// share it: set it on one of them, or the same on each. Streams already open keep their
+    /// shares; a bound lowered below what they hold sends new streams as they are until enough
+    /// of them end.
+    #[cfg(feature = "compress-rust")]
+    pub fn compressed_streams(mut self, bytes: usize) -> Self {
+        self.compressed_streams = Some(bytes);
         self
     }
 
@@ -1970,6 +2004,12 @@ impl<M: Middleware> App<M> {
     }
 
     pub(crate) fn build_router(mut self, native: bool) -> Router {
+        // The process's stream budget, if the app sets it: set before any request of this app
+        // can reserve from it.
+        #[cfg(feature = "compress-rust")]
+        if let Some(bytes) = self.compressed_streams {
+            crate::compress::set_stream_budget(bytes);
+        }
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -3558,6 +3598,12 @@ pub(crate) struct Closing {
 pub(crate) static DRAIN_WAITERS: std::sync::Mutex<Vec<(tokio::task::Id, tokio::sync::oneshot::Sender<()>)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Tests can wait for a listener to accept the connection from a particular peer address: one
+/// still queued when shutdown begins is served apart, under the drain grace ([`serve_emptied`]).
+#[cfg(test)]
+pub(crate) static ACCEPT_WAITERS: std::sync::Mutex<Vec<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 impl Closing {
     /// When a connection, with its request's deadline where it keeps one, is to close
     /// ([`Bound::drain`]).
@@ -3683,6 +3729,13 @@ where
         };
         let Some((permit, (io, addr))) = next else { break };
         let addr: &dyn std::any::Any = &addr;
+        #[cfg(test)]
+        if let Some(addr) = addr.downcast_ref::<std::net::SocketAddr>() {
+            let mut waiting = ACCEPT_WAITERS.lock().unwrap();
+            if let Some(i) = waiting.iter().position(|(peer, _)| peer == addr) {
+                let _ = waiting.swap_remove(i).1.send(());
+            }
+        }
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {
             Some(addr) => Peer::Ip(addr.ip()),
             #[cfg(unix)]

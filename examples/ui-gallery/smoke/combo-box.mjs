@@ -5,6 +5,19 @@ export async function comboBox(page, qty) {
   const color = page.getByLabel("Condition");
   check("the label names the text input once the script runs", (await color.getAttribute("role")) === "combobox");
   check("the select is hidden", await page.locator("[data-scope=ui-combo-box] select").isHidden());
+  const comboInlineAnchors = await page.evaluate(() => {
+    const input = document.querySelector('[data-scope=ui-combo-box] [role="combobox"]');
+    const popup = document.querySelector("[data-scope=ui-combo-box] [popover]");
+    return input && popup && {
+      inputAnchorName: input.style.getPropertyValue("anchor-name"),
+      popupPositionAnchor: popup.style.getPropertyValue("position-anchor"),
+    };
+  });
+  check(
+    "the combobox uses no inline named-anchor properties",
+    !!comboInlineAnchors && comboInlineAnchors.inputAnchorName === "" && comboInlineAnchors.popupPositionAnchor === "",
+    JSON.stringify(comboInlineAnchors),
+  );
   await color.fill("light");
   const popup = page.locator("[data-scope=ui-combo-box] [popover]");
   check("typing opens the list", (await popup.evaluate((p) => p.matches(":popover-open"))) && (await color.getAttribute("aria-expanded")) === "true");

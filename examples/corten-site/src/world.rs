@@ -24,6 +24,7 @@ pub fn World<'a>(
     here: Here<'a>,
     pulse: &'a Pulse,
     t: Msg,
+    examples: impl Render,
     surface: impl Render,
     seam: impl Render,
     steel: impl Render,
@@ -63,6 +64,7 @@ pub fn World<'a>(
                     </p>
                 </div>
             </section>
+            {examples}
             <section ref={stratum} id={SurfaceId} class={(Stratum, Surface)}>{surface}</section>
             <section ref={stratum} id={SeamId} class={(Stratum, Seam)}>{seam}</section>
             <section ref={stratum} id={SteelId} class={(Stratum, Steel)}>{steel}</section>

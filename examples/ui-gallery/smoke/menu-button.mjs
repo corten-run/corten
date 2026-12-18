@@ -11,6 +11,19 @@ export async function menuButton(page, errors) {
   await expanded("true");
   check("the button opens the menu", (await trigger.getAttribute("aria-expanded")) === "true");
   check("focus moves to the first item", (await page.evaluate(() => document.activeElement?.textContent)) === "Help");
+  const menuInlineAnchors = await page.evaluate(() => {
+    const trigger = document.querySelector("#actions-button");
+    const menu = document.querySelector("#actions");
+    return trigger && menu && {
+      triggerAnchorName: trigger.style.getPropertyValue("anchor-name"),
+      menuPositionAnchor: menu.style.getPropertyValue("position-anchor"),
+    };
+  });
+  check(
+    "the menu uses no inline named-anchor properties",
+    !!menuInlineAnchors && menuInlineAnchors.triggerAnchorName === "" && menuInlineAnchors.menuPositionAnchor === "",
+    JSON.stringify(menuInlineAnchors),
+  );
   // Under the button, or above it where the viewport has no room below (flip-block).
   const menuBox = await page.evaluate(() => {
     const button = document.querySelector("#actions-button")?.getBoundingClientRect();
@@ -52,6 +65,21 @@ export async function menuButton(page, errors) {
     "the menu uses its component-local @position-try when below overflows",
     !!fallback && fallback.atBottom && fallback.gap >= 0 && fallback.gap <= 8 && fallback.names.includes("--gallery__above") && fallback.area.includes("start"),
     JSON.stringify(fallback),
+  );
+  await page.keyboard.press("Escape");
+  await expanded("false");
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  await expanded("true");
+  const arrowDownBox = await page.evaluate(() => {
+    const button = document.querySelector("#actions-button")?.getBoundingClientRect();
+    const menu = document.querySelector("#actions")?.getBoundingClientRect();
+    return button && menu && { gap: Math.max(menu.top - button.bottom, button.top - menu.bottom), left: menu.left - button.left };
+  });
+  check(
+    "the menu opened with Arrow Down is anchored to its button",
+    !!arrowDownBox && arrowDownBox.gap >= 0 && arrowDownBox.gap <= 8 && Math.abs(arrowDownBox.left) <= 1,
+    JSON.stringify(arrowDownBox),
   );
   await page.keyboard.press("ArrowDown");
   check("Arrow Down moves", (await page.evaluate(() => document.activeElement?.textContent)) === "Archive");
