@@ -4824,11 +4824,22 @@ impl PlannedWrite {
     #[inline(never)]
     fn sited(&self, req: &Request) -> bool {
         static SITE: http::HeaderName = http::HeaderName::from_static("sec-fetch-site");
-        crate::h1::fields(|fields| {
+        let allowed = crate::h1::fields(|fields| {
             let lines = [fields.first(&header::ORIGIN), fields.first(&SITE), fields.first(&header::HOST)];
             crate::security::write_allowed_lines(&self.allowed, self.hsts, req.uri(), lines)
         })
-        .unwrap_or_else(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), req.headers()))
+        .unwrap_or_else(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), req.headers()));
+        // The lines give the answer the map they would make gives.
+        debug_assert_eq!(
+            allowed,
+            crate::h1::whole(req.headers(), |headers| crate::security::write_allowed(
+                &self.allowed,
+                self.hsts,
+                req.uri(),
+                headers
+            ))
+        );
+        allowed
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
