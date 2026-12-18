@@ -14746,7 +14746,12 @@ rules something out.
     `evidence/idle-buffers-plans` and run under `evidence/idle-buffers-run`, `3c803650a6`
     against `f357a37284` on one 8-CPU host): on two per-core workers, -0.22% user and kernel
     cycles a request (bound +0.47%), and on one, -0.34% (bound +0.14%), with both A/As resolved,
-    within the +2% margin.
+    within the +2% margin. The thread's lists on the turnover path were read the same way (an
+    addendum plan 2, `ordinary-shuffled`, declared under `evidence/idle-buffers-addendum-plans` and
+    run under `evidence/idle-buffers-addendum-run`, `39d967d4cf` against `main` at `5c80bf6485`):
+    `GET /unstaged` with `Connection: close` on one worker read +0.53% user and kernel cycles a
+    request (bound +0.64%, lower bound +0.07%, so a cost the run did see), with its A/A resolved,
+    within the +2% margin; user instructions a request rose 0.33%.
     The idle readings, taken at `8a3da400ab` (whose production code differs from `3c803650a6`'s
     in a comment alone; the three a reading at `3c803650a6` have base's medians) a second after the last
     answer as the kit takes them, are base's:
@@ -14865,7 +14870,8 @@ rules something out.
     (bytes 1.12.2's `BytesMut` keeps the room behind `split_to` its own, so a spare given back
     while a request holds its head reads into that room alone, and the request's bytes stay as
     they came); measured (the placement reading of the look at the mark on two per-core workers
-    and on one, as reported above); measured (the peak resident memory of 5,000
+    and on one, and of the thread's lists on a connection for each request, as reported above);
+    measured (the peak resident memory of 5,000
     connections past the mark and 5,000 active after them, `3c803650a6` against `f357a37284`,
     three runs a side, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
