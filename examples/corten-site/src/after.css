@@ -48,11 +48,6 @@
   color: var(--bone-dim);
 }
 
-.list {
-  display: grid;
-  gap: 0.8rem;
-}
-
 .against {
   margin: clamp(2.5rem, 6svh, 4.5rem) 0 1.1rem;
   color: var(--bone);

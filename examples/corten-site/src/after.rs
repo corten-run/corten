@@ -64,15 +64,15 @@ pub fn After() -> impl Render {
             <div class={Columns}>
                 <div class={Column}>
                     <h3 class={Sub}>"Built for"</h3>
-                    <p class={List}>{FITS}</p>
+                    <p>{FITS}</p>
                 </div>
                 <div class={(Column, Away)}>
                     <h3 class={Sub}>"Look elsewhere for"</h3>
-                    <p class={List}>{ELSEWHERE}</p>
+                    <p>{ELSEWHERE}</p>
                 </div>
                 <div class={(Column, Away)}>
                     <h3 class={Sub}>"Limits today"</h3>
-                    <p class={List}>{LIMITS}</p>
+                    <p>{LIMITS}</p>
                 </div>
             </div>
             <h3 class={Against}>"Against what you would pick instead"</h3>
