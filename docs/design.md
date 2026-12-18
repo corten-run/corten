@@ -2884,6 +2884,33 @@ rules something out.
     each name's tag with `Cookie` left a bearer token to the plan's scan (`json-read-node-auth`
     +202); and hashed lookups of `Cookie` and `Authorization` cost an admitted Node `fetch` read
     about 250 instructions.
+    Behind a request a plan answered, the connection also leaves the field lines of a head a plan
+    may answer (a `GET` or `HEAD` to a service with a planned read, a `POST` to one with a planned
+    write) out of the request's map. It reads every line as before, with each limit, framing
+    check and refusal, and classes each name, but keeps the name and where its value lies in the
+    head's own bytes in a thread-local beside the note (`h1::head::Fields`), for the plan's checks
+    and the host check to read there; a coded read negotiates its offer from the lines
+    (`compress::negotiate_lines`). Anything else that reads the request finds the map filled
+    first, with the names, values and order the connection would have given it, each value
+    sharing the head's bytes as before: the router fills it before a declined plan's stages,
+    another route's stages or handler, or its own answers (`Dispatch::fill`), and a planned write
+    puts in only `Content-Type`, for a handler that reads its body. A head whose names the note
+    already declines, or with no `Host`, goes in its map as it is read, and so does a connection's
+    first head and every head behind one no plan answered (`h1::planned`), so a client whose reads
+    a plan declines does not pay to keep the lines and fill them later. The guard that clears the
+    note clears the lines with it. At `a6853a6e51` against `e43df9a240` one window of the kit's
+    callgrind count put it at 742 to 3,796 fewer instructions on the planned reads with more lines
+    than `Host` (`json-read-curl` to `json-read-browser-cookie`), 196 fewer on `json-write` and 596
+    on `post`, and 31 to 65 more on every request it does not hold (`text`, `get`, `unstaged` and
+    `pipeline` 31 to 37), the check of the prediction and the larger connection. Holding every
+    head a plan may answer, as the first version did, cost a declined read 650 to 1,300 more as
+    it filled the map later; building the head in one function generic over holding, inlined into
+    each connection, moved `http`'s inlining in the map's insert and cost every request about 20
+    more than the two functions the connection now calls (`head::build_mapped`,
+    `head::build_held`).
+    `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
+    map to the one the head would have made, and
+    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
@@ -4001,7 +4028,12 @@ rules something out.
     runs inside the note's window, so a layer that changed the fields first would be planned on
     names the request no longer has (a debug build asserts the note against the fields in
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
-    (14 at `495e81b986`). The write plan's same-origin answer stands on the note as well: a head
+    (14 at `495e81b986`). Put every head's lines in its map as it is read again when a plan comes
+    to read a field the head's lines do not hold for it, or something between the head's read and
+    `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to answer
+    planned requests; or when holding the lines saves the planned reads with a browser's lines
+    fewer than about 1,000 instructions, or costs a request it does not hold more than about 50.
+    The write plan's same-origin answer stands on the note as well: a head
     without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a
     field `Origin::permits` comes to read must set that mark as the head is read, and a coding the
     stages come to choose from a field other than `Accept-Encoding` must set `PlannedRead::CODED`,
@@ -13944,6 +13976,8 @@ rules something out.
     `HeaderName::from_bytes`. Neither equality nor the set of standard names changed.
 
     The connection clears the response header map and reuses it to decode the next request.
+    A head a plan may answer, behind one a plan answered, keeps its lines outside that map until
+    something other than the plan reads the request ([Choice 28](#choice-fixed-stages)).
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
     map had at most six slots: the answer needs only its content type and two security headers.
     Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).

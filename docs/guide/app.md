@@ -1738,8 +1738,11 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers, and any negotiated coding, without allocating a response header map. The handler still
-runs under its deadline, its failures use the API's error response, and the wire answer is
+headers, and any negotiated coding, without allocating a response header map. On a connection
+whose last request a plan answered, the server does not build the request's header map for a head
+the plan may answer either: the plan's checks read the head's lines where they are, and a request
+the plan does not answer gets the same map, in the same order, before anything else reads it. The
+handler still runs under its deadline, its failures use the API's error response, and the wire answer is
 unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
 body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
 access logging, and other requests or answer types keep the ordinary stages. The public `Router`
