@@ -517,6 +517,9 @@ pub struct App<M = ()> {
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
     invalidation: Option<crate::KeptAnswers>,
+    /// How many bytes compressed streams' coders may hold at once ([`App::compressed_streams`]).
+    #[cfg(feature = "compress-rust")]
+    compressed_streams: usize,
     middleware: M,
 }
 
@@ -1066,6 +1069,8 @@ impl App {
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
             invalidation: None,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: crate::compress::STREAM_BUDGET,
             middleware: (),
         }
     }
@@ -1110,6 +1115,8 @@ impl App {
             layout_reads: self.layout_reads,
             kept: self.kept,
             invalidation: self.invalidation,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: self.compressed_streams,
             middleware,
         }
     }
@@ -1485,6 +1492,30 @@ impl<M: Middleware> App<M> {
     /// compressed form made of it.
     pub fn kept_answers(mut self, bytes: usize) -> Self {
         self.kept = bytes;
+        self
+    }
+
+    /// How many bytes the coders of compressed streams (live streams, feeds, a streamed
+    /// [`crate::Media`]) may hold at once: 256 MiB unless set; `0` compresses none. Each open
+    /// stream reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, from
+    /// its first byte until it ends, however it ends; a stream that would pass the bound is sent
+    /// as it is, uncompressed, for as long as it is open. The default holds 546 zstd or 728 gzip
+    /// streams. What a coder holds resident is less than it reserves, but an app in less memory
+    /// than its streams can hold, such as a 128 MiB container, sets this below its memory with
+    /// room for everything else it holds ([the guide's memory
+    /// sizing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#stream-coders),
+    /// `docs/design.md#choice-stream-coding`). [`App::max_connections`] bounds every connection,
+    /// streams among them; this bounds only what their compression holds.
+    ///
+    /// The bound is the process's, not the app's: building the app's router ([`serve`] and the
+    /// rest, [`App::router`], [`App::test`]) sets it for every compressed stream in the
+    /// process. With more than one `App` in a process, the one built last decides it, the
+    /// default included, and the streams of all of them share it. Streams already open keep
+    /// their shares; a bound lowered below what they hold sends new streams as they are until
+    /// enough of them end.
+    #[cfg(feature = "compress-rust")]
+    pub fn compressed_streams(mut self, bytes: usize) -> Self {
+        self.compressed_streams = bytes;
         self
     }
 
@@ -1969,6 +2000,9 @@ impl<M: Middleware> App<M> {
     }
 
     pub(crate) fn build_router(mut self, native: bool) -> Router {
+        // The process's stream budget: set before any request of this app can reserve from it.
+        #[cfg(feature = "compress-rust")]
+        crate::compress::set_stream_budget(self.compressed_streams);
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which

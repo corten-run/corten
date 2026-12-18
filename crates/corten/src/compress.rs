@@ -39,8 +39,9 @@
 //! held) or else gzip 3 (deflate's 32 KiB window, about 344 KiB held), never brotli:
 //! Playwright's WebKit (on Windows) holds back the end of a flushed brotli event that decodes to
 //! more than 16 KiB until more bytes arrive, so the last event of a quiet stream would wait for
-//! the next one (#1131). Every stream's context shares a budget of 256 MiB (about 550 zstd
-//! streams): past it a new stream goes out uncompressed. An event repeats cheaply when the one
+//! the next one (#1131). Every stream's context shares a budget, 256 MiB unless the app sets it
+//! ([`crate::App::compressed_streams`], about 546 zstd streams by default): past it a new stream
+//! goes out uncompressed. An event repeats cheaply when the one
 //! before it is within the window, so events up to about 64 KB with zstd and 32 KB with gzip.
 //!
 //! [`crate::App`] compresses every response itself. Images, fonts, bodies under 1 KiB,
@@ -80,10 +81,13 @@ const GZIP_LEVEL: u32 = 1;
 /// `what_an_event_stream_costs`, three runs each, release).
 const GZIP_STREAM_LEVEL: u32 = 3;
 
-/// Memory all compressed streams (event streams and streamed `Media`) may hold at once, in bytes.
-/// Each open stream holds its coder's context ([`StreamCoder`]); a stream that would pass this is
-/// sent uncompressed.
-const STREAM_BUDGET: usize = 256 << 20;
+/// Memory all compressed streams (event streams and streamed `Media`) may hold at once, in bytes,
+/// unless the app sets it ([`crate::App::compressed_streams`]). Each open stream holds its coder's
+/// context ([`StreamCoder`]); a stream that would pass the budget is sent uncompressed.
+pub(crate) const STREAM_BUDGET: usize = 256 << 20;
+/// The budget in force: the last built app's ([`set_stream_budget`]). Read once a stream, as it
+/// reserves its share, with a relaxed load: it is written before the app serves.
+static STREAM_LIMIT: AtomicUsize = AtomicUsize::new(STREAM_BUDGET);
 /// What one stream's context holds, measured with the settings in [`StreamCoder::new`].
 #[cfg(feature = "compress")]
 const ZSTD_STREAM_BYTES: usize = 480 << 10;
@@ -94,6 +98,12 @@ const ZSTD_STREAM_BYTES: usize = 480 << 10;
 /// and may take a stream a little past this.
 const GZIP_STREAM_BYTES: usize = 360 << 10;
 static STREAM_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Sets the budget all compressed streams in the process share ([`crate::App::compressed_streams`]).
+/// Streams already open keep their shares and give them back as they end, whatever it is now.
+pub(crate) fn set_stream_budget(bytes: usize) {
+    STREAM_LIMIT.store(bytes, Ordering::Relaxed);
+}
 
 /// A content coding Corten writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1096,8 +1106,8 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
 }
 
 /// One stream's coder (an event stream's, or a streamed `Media`'s): everything written so far is
-/// its context, so an event like an earlier one costs only what differs. Holds its share of
-/// `STREAM_BUDGET` until dropped. The gzip writer is taken out when the stream ends
+/// its context, so an event like an earlier one costs only what differs. Holds its share of the
+/// stream budget until dropped. The gzip writer is taken out when the stream ends
 /// ([`StreamCoder::end`]), since only finishing it writes its trailer.
 ///
 /// No brotli: WebKit (Playwright's 27.2 build on Windows, measured) dispatches a flushed brotli
@@ -1136,7 +1146,7 @@ impl StreamCoder {
             },
             Coding::Brotli => return None,
         };
-        reserve(&STREAM_BYTES, Self::share(coding), STREAM_BUDGET).then(make)
+        reserve(&STREAM_BYTES, Self::share(coding), STREAM_LIMIT.load(Ordering::Relaxed)).then(make)
     }
 
     /// What a stream of `coding` reserves from the budget while it is open.
