@@ -14685,7 +14685,17 @@ rules something out.
     only one nothing shared) counted 383 instructions a request more than base on `unstaged`
     (10,296 against 9,913, measured once each), of which 85 were that taking back, 67 more were
     in `Inbox::settle` and about 68 in `from_utf8` and `memcpy` over heads that no longer began
-    where they did; reading on where the last read ended, as before, costs neither. The list keeps
+    where they did; reading on where the last read ended, as before, costs neither. What is left
+    is the lending itself, four turns at a thread's lists a request where a connection that waits
+    between requests made none: Request Cost at `6cbb751c2e` against `f357a37284` (three windows
+    a case, one build directory) counted 87 to 263 instructions a request more in the 94 kept
+    cases sent one at a time, 260 to 262 in 73 of them (`unstaged` 9,912 to 10,174, `get` 13,040
+    to 13,301, `page` 27,320 to 27,581: at most 3.3%), and -62 to +51 in the 5 sent 16 at a time,
+    which wait once for 16 requests; the same allocations in every kept allocation reading, and
+    3,631 bytes less live in the allocator for each of 5,000 connections that wait after a
+    request (30,698,400 to 12,542,032 bytes, every run alike) and 2,560 less for each that has
+    sent nothing yet. That trade is this Choice's to keep: memory held by idle connections, which
+    the app guide budgets, for a cost every kept request pays. The list keeps
     32 of each kind, so a thread keeps at most 118,016 bytes of them in jemalloc's size classes,
     the lists included, and a buffer given back to a full list is freed: what idle connections
     hold does not grow with how many there are. A connection allocates where the thread has
@@ -14733,6 +14743,11 @@ rules something out.
     counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
+    measured (request-cost's kept counts, allocations and idle readings of `6cbb751c2e`, which
+    lends idle connections' buffers to their thread, against `f357a37284`, three runs each, as
+    reported above); value (memory held by idle connections, which the app guide budgets, set
+    against instructions every kept request pays: the lending stands only while that trade is
+    taken);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14952,6 +14967,10 @@ rules something out.
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
+    2026-12-18, the lending of idle buffers at `6cbb751c2e` against `f357a37284`: Request Cost's
+    kept readings (instructions, allocations and the allocator's idle reading, three runs each),
+    with the numbers above; bytes 1.12.2's `BytesMut` keeps the room behind `split_to` its own,
+    so a spare given back while a request holds its head reads into that room alone.
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
