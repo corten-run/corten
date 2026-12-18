@@ -1713,7 +1713,7 @@ impl<M: Middleware> App<M> {
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
     /// reaches. The same clock has a connection of Corten's own HTTP/1.1 that has waited for a
-    /// request for three to four seconds lend its two buffers to its thread
+    /// request for six to seven seconds lend its two buffers to its thread
     /// (`docs/design.md#choice-own-http1`):
     /// with neither this nor [`App::send_timeout`] set there is no clock, and none lends.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
