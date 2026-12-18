@@ -5,6 +5,7 @@ use crate::cert;
 
 const README: &str = include_str!("../../../README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
+const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -27,9 +28,12 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 5] = [
+const HELD: [(&str, &str, &str, &str); 8] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
+    (AFTER, "needs Node.js; corten check needs TypeScript 6.0 or later", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (AFTER, "serves http://localhost:3000 and reloads on save", GETTING_STARTED, "corten dev        # http://localhost:3000, rebuilds on save, open pages reload"),
+    (AFTER, "Corten speaks HTTP/1.1", README, "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN"),
     (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
