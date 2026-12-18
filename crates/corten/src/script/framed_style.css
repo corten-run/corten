@@ -1,3 +1,0 @@
-/* For the test in script/tests.rs: a layout with a stylesheet of its own (#906). */
-.hot { color: red; }
-.cold { color: blue; }

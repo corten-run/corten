@@ -1,3 +1,0 @@
-/* For the compile_fail doctest in style.rs: a breakpoint not alone in its parentheses. */
-.menu { display: flex; }
-@media (--md and (hover)) { .menu { display: block; } }

@@ -1,3 +1,0 @@
-/* For the test in style.rs: an @media rule that names a breakpoint that names another. */
-.list { display: grid; }
-@media not (--wide) { .list { display: block; } }

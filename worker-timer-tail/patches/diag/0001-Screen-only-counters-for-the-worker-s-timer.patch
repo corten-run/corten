@@ -1,0 +1,212 @@
+From 370c121af40a1c2e6d835225c98d59763e7e59d3 Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd.skelton@outlook.com>
+Date: Fri, 18 Dec 2026 09:41:42 -0600
+Subject: [PATCH 1/2] Screen-only counters for the worker's timer
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/corten/src/time.rs | 157 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 156 insertions(+), 1 deletion(-)
+
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index b0f8782f6d..2336b1488c 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -675,6 +675,7 @@ mod worker {
+         let key = QUEUE.with(|slot| {
+             let mut slot = slot.try_borrow_mut().ok()?;
+             let queue = start_in(&mut slot)?;
++            super::screen::count(0);
+             let key = queue.insert(deadline, waker);
+             if queue.failed {
+                 end(&mut slot, &mut gone);
+@@ -783,6 +784,9 @@ mod worker {
+         let _ = QUEUE.try_with(|slot| {
+             if let Ok(mut slot) = slot.try_borrow_mut() {
+                 let Some(queue) = slot.as_mut() else { return };
++                super::screen::path(if parking { super::screen::PARK } else { super::screen::UNPARK });
++                super::screen::count(if parking { 2 } else { 3 });
++                super::screen::idle(Instant::now(), parking);
+                 if parking && ANY_AWAY.load(Relaxed) {
+                     queue.let_go_of_away(&mut wakers);
+                 }
+@@ -952,9 +956,12 @@ mod worker {
+             if self.armed.is_some_and(|armed| armed <= now) {
+                 self.armed = None;
+             }
+-            while self.heap.first().is_some_and(|&(deadline, _)| deadline <= now) {
++            let mut late = Vec::new();
++            while let Some(&(deadline, _)) = self.heap.first().filter(|&&(deadline, _)| deadline <= now) {
++                late.push(now.saturating_duration_since(deadline));
+                 wakers.extend(self.take(0));
+             }
++            super::screen::fired(&late);
+         }
+ 
+         /// The queue is ending: every waiting wait's waker, and it stops being looked for. Gives
+@@ -1083,6 +1090,8 @@ mod worker {
+ 
+         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+             let this = self.get_mut();
++            super::screen::count(4);
++            super::screen::path(super::screen::BACKSTOP);
+             if this.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
+                 let mut away = away();
+                 let Some((_, waker)) = away.running.iter_mut().find(|(id, _)| *id == this.id) else {
+@@ -1208,6 +1217,152 @@ mod worker {
+             },
+         };
+         timerfd_settime(timer, TimerfdTimerFlags::empty(), &value)?;
++        super::screen::count(6);
+         Ok(())
+     }
+ }
++
++/// Screen-only counters (lane scale-timer): not part of any pull request.
++#[doc(hidden)]
++#[cfg(target_os = "linux")]
++pub mod screen {
++    use std::cell::{Cell, OnceCell};
++    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++    use std::sync::{Arc, Mutex};
++    use std::time::{Duration, Instant};
++
++    /// Buckets: 20 us to 2 ms, 0.2 ms to 20 ms, 2 ms to 200 ms, then one over.
++    pub const BUCKETS: usize = 281;
++    pub fn bucket(d: Duration) -> usize {
++        let us = d.as_micros() as u64;
++        if us < 2_000 {
++            (us / 20) as usize
++        } else if us < 20_000 {
++            100 + ((us - 2_000) / 200) as usize
++        } else if us < 200_000 {
++            190 + ((us - 20_000) / 2_000) as usize
++        } else {
++            280
++        }
++    }
++
++    pub const PARK: usize = 0;
++    pub const UNPARK: usize = 1;
++    pub const BACKSTOP: usize = 2;
++    pub const RING: usize = 3;
++    const PATHS: [&str; 4] = ["park", "unpark", "backstop", "ring"];
++
++    /// Per thread: lateness at fire per path, waits per fire per path (capped at 280), the busy
++    /// stretch before each park, and counts.
++    pub struct Counters {
++        late: [[AtomicU64; BUCKETS]; 4],
++        batch: [[AtomicU64; BUCKETS]; 4],
++        busy: [AtomicU64; BUCKETS],
++        /// queued, tokio (handed over), parks, unparks, backstop polls, ring wakes, timer sets
++        counts: [AtomicU64; 8],
++    }
++
++    static ALL: Mutex<Vec<Arc<Counters>>> = Mutex::new(Vec::new());
++
++    thread_local! {
++        static MINE: OnceCell<Arc<Counters>> = const { OnceCell::new() };
++        pub static PATH: Cell<usize> = const { Cell::new(PARK) };
++        static IDLE: Cell<Option<Instant>> = const { Cell::new(None) };
++    }
++
++    fn with(f: impl FnOnce(&Counters)) {
++        let _ = MINE.try_with(|mine| {
++            let c = mine.get_or_init(|| {
++                let c: Arc<Counters> = Arc::new(Counters {
++                    late: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
++                    batch: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
++                    busy: std::array::from_fn(|_| AtomicU64::new(0)),
++                    counts: std::array::from_fn(|_| AtomicU64::new(0)),
++                });
++                ALL.lock().unwrap().push(c.clone());
++                c
++            });
++            f(c)
++        });
++    }
++
++    pub fn count(i: usize) {
++        with(|c| {
++            c.counts[i].fetch_add(1, Relaxed);
++        });
++    }
++
++    pub fn path(p: usize) {
++        let _ = PATH.try_with(|c| c.set(p));
++    }
++
++    pub fn fired(late: &[Duration]) {
++        if late.is_empty() {
++            return;
++        }
++        let p = PATH.try_with(Cell::get).unwrap_or(PARK);
++        with(|c| {
++            for l in late {
++                c.late[p][bucket(*l)].fetch_add(1, Relaxed);
++            }
++            c.batch[p][late.len().min(280)].fetch_add(1, Relaxed);
++        });
++    }
++
++    /// At a park or wake: the stretch since the last one, recorded at parks.
++    pub fn idle(now: Instant, parking: bool) {
++        let before = IDLE.try_with(|c| c.replace(Some(now))).ok().flatten();
++        if parking {
++            if let Some(before) = before {
++                with(|c| {
++                    c.busy[bucket(now.saturating_duration_since(before))].fetch_add(1, Relaxed);
++                });
++            }
++        }
++    }
++
++    fn hist(h: &[AtomicU64], out: &mut String) {
++        out.push('[');
++        for (i, v) in h.iter().enumerate() {
++            if i > 0 {
++                out.push(',');
++            }
++            out.push_str(&v.load(Relaxed).to_string());
++        }
++        out.push(']');
++    }
++
++    /// Every thread's counters, as JSON.
++    pub fn report() -> String {
++        let all = ALL.lock().unwrap();
++        let mut out = String::from("[");
++        for (t, c) in all.iter().enumerate() {
++            if t > 0 {
++                out.push(',');
++            }
++            out.push_str("{\"late\":{");
++            for (p, name) in PATHS.iter().enumerate() {
++                if p > 0 {
++                    out.push(',');
++                }
++                out.push_str(&format!("\"{name}\":"));
++                hist(&c.late[p], &mut out);
++            }
++            out.push_str("},\"batch\":{");
++            for (p, name) in PATHS.iter().enumerate() {
++                if p > 0 {
++                    out.push(',');
++                }
++                out.push_str(&format!("\"{name}\":"));
++                hist(&c.batch[p], &mut out);
++            }
++            out.push_str("},\"busy\":");
++            hist(&c.busy, &mut out);
++            out.push_str(",\"counts\":");
++            hist(&c.counts, &mut out);
++            out.push('}');
++        }
++        out.push(']');
++        out
++    }
++}
+\ No newline at end of file
+-- 
+2.55.0.windows.5
+

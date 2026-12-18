@@ -1,0 +1,101 @@
+From 8ba77a49430c34e2ae794e2e22b3aab956ba21b5 Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd.skelton@outlook.com>
+Date: Fri, 18 Dec 2026 09:40:28 -0600
+Subject: [PATCH] Screen: a worker busy for 1 ms gives its new waits to Tokio's
+ timer (PA)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/corten/src/time.rs | 25 ++++++++++++++++++++-----
+ 1 file changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 1c6b35ecf2..386f4f58bd 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -51,6 +51,12 @@ const GRAIN: Duration = Duration::from_micros(100);
+ #[cfg(target_os = "linux")]
+ const STEP: Duration = Duration::from_micros(50);
+ 
++/// How long a worker may go without running out of work before its new waits are Tokio's: a
++/// worker that has had tasks queued this long would queue a woken task about as long, which is
++/// what Tokio's millisecond costs, and its timer would end their waits from a task behind those.
++#[cfg(target_os = "linux")]
++const BUSY: Duration = Duration::from_millis(1);
++
+ /// About thirty years: as Tokio does, a later deadline than an `Instant` can hold waits this long.
+ const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
+ 
+@@ -494,7 +500,7 @@ mod worker {
+ 
+ #[cfg(target_os = "linux")]
+ mod worker {
+-    use super::{GRAIN, STEP};
++    use super::{BUSY, GRAIN, STEP};
+     use rustix::time::{timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
+     use std::cell::{Cell, RefCell};
+     use std::future::Future;
+@@ -665,6 +671,8 @@ mod worker {
+         start: Instant,
+         /// The timer could not be set: the queue gives its waits to Tokio's timer and ends.
+         failed: bool,
++        /// When the worker last ran out of work: its last park or wake.
++        idle: Instant,
+     }
+ 
+     fn insert(deadline: Instant, waker: Waker) -> Option<Key> {
+@@ -675,7 +683,12 @@ mod worker {
+         let key = QUEUE.with(|slot| {
+             let mut slot = slot.try_borrow_mut().ok()?;
+             let queue = start_in(&mut slot)?;
+-            let key = queue.insert(deadline, waker);
++            let now = Instant::now();
++            if now.saturating_duration_since(queue.idle) >= BUSY {
++                // Busy: Tokio's timer, which the worker reads between runs of tasks.
++                return None;
++            }
++            let key = queue.insert(deadline, waker, now);
+             if queue.failed {
+                 end(&mut slot, &mut gone);
+                 return None;
+@@ -783,13 +796,14 @@ mod worker {
+         let _ = QUEUE.try_with(|slot| {
+             if let Ok(mut slot) = slot.try_borrow_mut() {
+                 let Some(queue) = slot.as_mut() else { return };
++                let now = Instant::now();
++                queue.idle = now;
+                 if parking && ANY_AWAY.load(Relaxed) {
+                     queue.let_go_of_away(&mut wakers);
+                 }
+                 if queue.heap.is_empty() && queue.armed.is_none() {
+                     return;
+                 }
+-                let now = Instant::now();
+                 queue.fire(now, &mut wakers);
+                 if parking || queue.armed.is_none_or(|armed| armed <= now) {
+                     let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
+@@ -828,10 +842,11 @@ mod worker {
+                 armed: None,
+                 start: *START.get_or_init(Instant::now),
+                 failed: false,
++                idle: Instant::now(),
+             })
+         }
+ 
+-        fn insert(&mut self, deadline: Instant, waker: Waker) -> Key {
++        fn insert(&mut self, deadline: Instant, waker: Waker, now: Instant) -> Key {
+             let place = match self.free.pop() {
+                 Some(place) => place,
+                 None => {
+@@ -847,7 +862,7 @@ mod worker {
+             self.up(self.heap.len() - 1);
+             #[cfg(test)]
+             QUEUED.set(QUEUED.get() + 1);
+-            self.arm_sooner(deadline, Instant::now());
++            self.arm_sooner(deadline, now);
+             Key { queue: self.id, place, generation }
+         }
+ 
+-- 
+2.55.0.windows.5
+

@@ -1,0 +1,26 @@
+From c84c98473c09ed51c897e1a84755f8c14acac48e Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd.skelton@outlook.com>
+Date: Fri, 18 Dec 2026 09:42:36 -0600
+Subject: [PATCH 2/2] Screen-only counters: the ring path
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/corten/src/time.rs | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 2336b1488c..32d9f7dca0 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -1057,6 +1057,8 @@ mod worker {
+             .try_with(|slot| {
+                 let Ok(mut slot) = slot.try_borrow_mut() else { return false };
+                 let Some(queue) = slot.as_mut().filter(|queue| queue.id == ring.id) else { return false };
++                super::screen::count(5);
++                super::screen::path(super::screen::RING);
+                 let waker = Waker::from(ring.clone());
+                 let mut cx = Context::from_waker(&waker);
+                 loop {
+-- 
+2.55.0.windows.5
+

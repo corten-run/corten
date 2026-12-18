@@ -1,0 +1,54 @@
+== Resume lateness of the /delay wait, deadline to handler resumed (ms; measured, histogram bucket upper edges)
+step    arm  runs     waits   mean    p50    p90    p99  p99.9   gcannon avg/p50/p90/p99/p99.9
+a500    mx      2    844713   1.43   1.40   2.20   2.60   3.20   11.90ms/11.80ms/12.60ms/13.10ms/14.00ms | 11.90ms/11.80ms/12.60ms/13.40ms/13.80ms
+a500    p3x     2    956545   0.23   0.20   0.44   0.70   1.00   10.51ms/10.50ms/10.70ms/11.10ms/11.50ms | 10.52ms/10.50ms/10.80ms/11.00ms/11.30ms
+a500    pax     2    957688   0.23   0.20   0.42   0.76   2.20   10.47ms/10.40ms/10.70ms/11.00ms/12.40ms | 10.51ms/10.50ms/10.70ms/11.10ms/12.40ms
+a500    pdx     2    959132   0.21   0.20   0.40   0.58   0.76   10.48ms/10.50ms/10.70ms/10.90ms/11.10ms | 10.48ms/10.40ms/10.70ms/10.90ms/11.10ms
+a2000   mx      2   3360376   1.69   1.68   2.40   3.20   3.80   12.57ms/12.50ms/13.40ms/14.20ms/14.80ms | 12.57ms/12.50ms/13.40ms/14.10ms/15.90ms
+a2000   p3x     2   3878011   0.40   0.38   0.68   1.00   1.90   10.90ms/10.90ms/11.10ms/11.30ms/11.70ms | 10.91ms/10.80ms/11.10ms/11.50ms/15.80ms
+a2000   pax     2   3393756   1.57   1.64   2.60   3.20   3.80   12.53ms/12.60ms/13.50ms/14.20ms/14.60ms | 12.60ms/12.70ms/13.50ms/14.20ms/14.90ms
+a2000   pdx     2   3883572   0.36   0.34   0.66   0.94   2.40   10.89ms/10.90ms/11.10ms/11.40ms/12.10ms | 10.88ms/10.80ms/11.10ms/11.50ms/15.70ms
+a4000   mx      2   4639545   4.23   4.20   6.80   8.20   9.00   18.00ms/16.40ms/23.80ms/24.90ms/26.40ms | 17.96ms/18.00ms/19.20ms/20.20ms/22.30ms
+a4000   p3x     2   4622611   4.80   4.80   7.00   9.00  10.40   18.24ms/17.90ms/19.80ms/21.10ms/22.30ms | 18.11ms/18.00ms/20.80ms/22.00ms/30.80ms
+a4000   pax     2   4568932   4.38   4.60   5.60   6.20   6.80   18.67ms/18.50ms/19.50ms/20.40ms/21.10ms | 18.08ms/17.80ms/19.70ms/20.60ms/24.20ms
+a4000   pdx     2   4500944   4.05   4.20   5.40   6.00   6.60   18.96ms/18.90ms/20.60ms/21.80ms/22.60ms | 18.57ms/18.20ms/20.00ms/21.60ms/25.80ms
+a8000   mx      2   3951939  16.77  19.40  22.00  24.00  24.00   47.28ms/50.70ms/53.10ms/55.30ms/56.60ms | 45.10ms/47.10ms/52.60ms/54.50ms/400.50ms
+a8000   p3x     2   3760443  21.09  24.00  32.00  36.00  42.00   48.00ms/50.80ms/52.90ms/65.20ms/486.90ms | 44.41ms/40.00ms/52.20ms/59.60ms/588.00ms
+a8000   pax     2   3484041  18.26  22.00  24.00  24.00  24.00   50.74ms/52.20ms/53.60ms/55.00ms/261.70ms | 47.65ms/51.50ms/53.00ms/55.00ms/577.30ms
+a8000   pdx     2   3489115  17.85  22.00  22.00  24.00  24.00   51.03ms/52.60ms/53.90ms/55.30ms/339.30ms | 49.04ms/52.40ms/53.90ms/55.00ms/501.60ms
+a16000  mx      2   3796133  31.86  38.00  42.00  42.00  42.00   94.96ms/86.30ms/91.00ms/91.80ms/4.53s | 92.30ms/86.30ms/91.10ms/92.00ms/4.33s
+a16000  p3x     2   3593902  37.77  42.00  62.00  76.00  80.00   88.63ms/81.80ms/90.40ms/97.60ms/4.38s | 93.10ms/83.90ms/95.10ms/102.00ms/4.76s
+a16000  pax     2   3436020  32.27  38.00  42.00  42.00  42.00   91.57ms/84.40ms/90.70ms/91.70ms/4.85s | 91.82ms/85.70ms/90.90ms/91.80ms/4.47s
+a16000  pdx     2   3549166  31.26  38.00  42.00  42.00  46.00   93.03ms/87.20ms/90.30ms/91.00ms/4.49s | 92.15ms/85.30ms/90.20ms/90.80ms/4.67s
+
+== Corten's queue: waits ended by path, lateness at fire (ms), waits per fire (measured)
+a500    p3x  ended 956545: park 44.6% late mean 0.141 p99 0.46; 23938 fires, 17.8 a fire; unpark 48.8% late mean 0.036 p99 0.14; 40219 fires, 11.6 a fire; backstop 6.6% late mean 0.128 p99 0.76; 16532 fires, 3.8 a fire
+             counts/req: queued 1.0055, tokio 0.0000, parks 0.1332, unparks 0.1332, backstop 0.0390, ring 0.0000, sets 0.0705; busy stretch before a park (ms) p50 0.06 p90 0.28 p99 0.68; parks/s/worker 1584
+a500    pax  ended 949958: park 44.4% late mean 0.139 p99 0.42; 23647 fires, 17.8 a fire; unpark 49.0% late mean 0.036 p99 0.14; 37725 fires, 12.4 a fire; backstop 6.6% late mean 0.115 p99 0.70; 17122 fires, 3.7 a fire
+             counts/req: queued 0.9966, tokio 0.0081, parks 0.1272, unparks 0.1272, backstop 0.0371, ring 0.0000, sets 0.0672; busy stretch before a park (ms) p50 0.06 p90 0.28 p99 0.62; parks/s/worker 1516
+a500    pdx  ended 959132: park 45.1% late mean 0.140 p99 0.42; 23773 fires, 18.2 a fire; unpark 6.0% late mean 0.010 p99 0.02; 20361 fires, 2.8 a fire; ring 48.9% late mean 0.039 p99 0.16; 34733 fires, 13.5 a fire
+             counts/req: queued 1.0054, tokio 0.0000, parks 0.1263, unparks 0.1263, backstop 0.0000, ring 0.0368, sets 0.0669; busy stretch before a park (ms) p50 0.06 p90 0.28 p99 0.56; parks/s/worker 1506
+a2000   p3x  ended 3878011: park 61.2% late mean 0.163 p99 0.56; 89854 fires, 26.4 a fire; unpark 20.2% late mean 0.035 p99 0.14; 80290 fires, 9.8 a fire; backstop 18.5% late mean 0.286 p99 0.90; 51815 fires, 13.9 a fire
+             counts/req: queued 1.0572, tokio 0.0000, parks 0.0568, unparks 0.0568, backstop 0.0191, ring 0.0000, sets 0.0479; busy stretch before a park (ms) p50 0.18 p90 0.74 p99 1.92; parks/s/worker 2606
+a2000   pax  ended 846212: park 32.3% late mean 0.171 p99 0.56; 11550 fires, 23.7 a fire; unpark 19.1% late mean 0.035 p99 0.12; 13072 fires, 12.4 a fire; backstop 48.6% late mean 0.823 p99 2.40; 16785 fires, 24.5 a fire
+             counts/req: queued 0.2658, tokio 0.8001, parks 0.0197, unparks 0.0197, backstop 0.0065, ring 0.0000, sets 0.0109; busy stretch before a park (ms) p50 0.20 p90 3.00 p99 8.60; parks/s/worker 783
+a2000   pdx  ended 3883572: park 61.5% late mean 0.158 p99 0.54; 104862 fires, 22.8 a fire; unpark 5.7% late mean 0.011 p99 0.04; 68080 fires, 3.2 a fire; ring 32.9% late mean 0.140 p99 0.66; 77672 fires, 16.4 a fire
+             counts/req: queued 1.0568, tokio 0.0000, parks 0.0650, unparks 0.0650, backstop 0.0000, ring 0.0214, sets 0.0551; busy stretch before a park (ms) p50 0.16 p90 0.56 p99 1.90; parks/s/worker 2987
+a4000   p3x  ended 4622611: park 2.5% late mean 0.145 p99 0.52; 5395 fires, 21.7 a fire; unpark 1.6% late mean 0.038 p99 0.16; 6688 fires, 11.0 a fire; backstop 95.9% late mean 2.036 p99 6.00; 17548 fires, 252.6 a fire
+             counts/req: queued 1.0499, tokio 0.0000, parks 0.0045, unparks 0.0045, backstop 0.0046, ring 0.0000, sets 0.0061; busy stretch before a park (ms) p50 0.10 p90 0.40 p99 1.22; parks/s/worker 250
+a4000   pax  ended 146385: park 51.6% late mean 0.148 p99 0.52; 3743 fires, 20.2 a fire; unpark 36.1% late mean 0.035 p99 0.14; 4694 fires, 11.3 a fire; backstop 12.2% late mean 0.586 p99 3.40; 2412 fires, 7.4 a fire
+             counts/req: queued 0.0336, tokio 1.0153, parks 0.0035, unparks 0.0035, backstop 0.0010, ring 0.0000, sets 0.0020; busy stretch before a park (ms) p50 0.12 p90 0.46 p99 3.40; parks/s/worker 191
+a4000   pdx  ended 4500944: park 2.7% late mean 0.142 p99 0.50; 6535 fires, 18.5 a fire; unpark 0.3% late mean 0.010 p99 0.04; 4931 fires, 2.9 a fire; ring 97.0% late mean 0.303 p99 0.78; 122052 fires, 35.8 a fire
+             counts/req: queued 1.0557, tokio 0.0000, parks 0.0060, unparks 0.0060, backstop 0.0000, ring 0.0286, sets 0.0305; busy stretch before a park (ms) p50 0.08 p90 0.32 p99 0.96; parks/s/worker 321
+a8000   p3x  ended 3760443: park 4.4% late mean 0.149 p99 0.52; 7311 fires, 22.7 a fire; unpark 2.1% late mean 0.034 p99 0.14; 7756 fires, 10.1 a fire; backstop 93.5% late mean 8.437 p99 17.40; 7690 fires, 457.2 a fire
+             counts/req: queued 1.0853, tokio 0.0000, parks 0.0068, unparks 0.0068, backstop 0.0030, ring 0.0000, sets 0.0055; busy stretch before a park (ms) p50 0.12 p90 0.48 p99 1.32; parks/s/worker 294
+a8000   pax  ended 104387: park 47.4% late mean 0.156 p99 0.50; 2268 fires, 21.8 a fire; unpark 32.0% late mean 0.034 p99 0.12; 2738 fires, 12.2 a fire; backstop 20.6% late mean 0.666 p99 5.00; 1846 fires, 11.7 a fire
+             counts/req: queued 0.0321, tokio 1.0391, parks 0.0030, unparks 0.0030, backstop 0.0009, ring 0.0000, sets 0.0017; busy stretch before a park (ms) p50 0.14 p90 0.58 p99 4.40; parks/s/worker 121
+a8000   pdx  ended 3489115: park 4.1% late mean 0.146 p99 0.52; 7155 fires, 20.2 a fire; unpark 0.5% late mean 0.011 p99 0.04; 5316 fires, 3.0 a fire; ring 95.4% late mean 0.381 p99 0.84; 106895 fires, 31.1 a fire
+             counts/req: queued 1.0916, tokio 0.0000, parks 0.0077, unparks 0.0077, backstop 0.0000, ring 0.0335, sets 0.0362; busy stretch before a park (ms) p50 0.10 p90 0.38 p99 1.20; parks/s/worker 307
+a16000  p3x  ended 3593902: park 3.1% late mean 0.336 p99 9.20; 3726 fires, 30.2 a fire; unpark 0.8% late mean 0.035 p99 0.14; 3257 fires, 9.3 a fire; backstop 96.0% late mean 15.926 p99 38.00; 6612 fires, 522.0 a fire
+             counts/req: queued 1.1416, tokio 0.0000, parks 0.0026, unparks 0.0026, backstop 0.0023, ring 0.0000, sets 0.0037; busy stretch before a park (ms) p50 0.20 p90 1.00 p99 5.20; parks/s/worker 103
+a16000  pax  ended 84132: park 39.2% late mean 0.168 p99 0.56; 1463 fires, 22.5 a fire; unpark 25.4% late mean 0.037 p99 0.14; 1721 fires, 12.4 a fire; backstop 35.5% late mean 0.779 p99 2.20; 1590 fires, 18.8 a fire
+             counts/req: queued 0.0268, tokio 1.0694, parks 0.0022, unparks 0.0022, backstop 0.0007, ring 0.0000, sets 0.0012; busy stretch before a park (ms) p50 0.16 p90 1.92 p99 6.40; parks/s/worker 87
+a16000  pdx  ended 3549166: park 2.4% late mean 0.159 p99 0.56; 3829 fires, 22.3 a fire; unpark 0.2% late mean 0.011 p99 0.04; 2697 fires, 3.2 a fire; ring 97.3% late mean 0.385 p99 0.84; 109815 fires, 31.5 a fire
+             counts/req: queued 1.1304, tokio 0.0000, parks 0.0034, unparks 0.0034, backstop 0.0000, ring 0.0350, sets 0.0364; busy stretch before a park (ms) p50 0.14 p90 0.52 p99 2.40; parks/s/worker 133

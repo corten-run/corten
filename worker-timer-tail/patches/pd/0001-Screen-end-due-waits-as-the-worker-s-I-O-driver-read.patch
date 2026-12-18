@@ -1,0 +1,109 @@
+From ad3b241de786182156985887eabf190cd24f7fe0 Mon Sep 17 00:00:00 2001
+From: Todd Skelton <todd.skelton@outlook.com>
+Date: Fri, 18 Dec 2026 09:39:23 -0600
+Subject: [PATCH] Screen: end due waits as the worker's I/O driver reads the
+ timer (PD)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/corten/src/time.rs | 68 +++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 66 insertions(+), 2 deletions(-)
+
+diff --git a/crates/corten/src/time.rs b/crates/corten/src/time.rs
+index 1c6b35ecf2..b0f8782f6d 100644
+--- a/crates/corten/src/time.rs
++++ b/crates/corten/src/time.rs
+@@ -816,7 +816,7 @@ mod worker {
+             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
+             let id = QUEUES.fetch_add(1, Relaxed);
+             away().running.push((id, None));
+-            tokio::spawn(Backstop { id, timer: timer.clone(), waker: None });
++            tokio::spawn(Backstop { id, timer: timer.clone(), waker: None, ring: None });
+             #[cfg(test)]
+             BACKSTOPS.set(BACKSTOPS.get() + 1);
+             Ok(Queue {
+@@ -1015,6 +1015,67 @@ mod worker {
+         timer: Arc<AsyncFd<OwnedFd>>,
+         /// The waker last left in `AWAY` for this task.
+         waker: Option<Waker>,
++        /// The waker the timer's readiness wakes: it ends the due waits in place, from the
++        /// worker's I/O driver, and wakes this task only when it cannot.
++        ring: Option<Waker>,
++    }
++
++    /// What the worker's I/O driver wakes when the timer goes off. A busy worker reads its I/O
++    /// between runs of tasks, without its park hooks; waking a task there would put the due waits
++    /// behind every task already queued, and their own tasks behind those again. Ending them as the
++    /// driver reads the timer puts their tasks in the queue where Tokio's own timer would.
++    struct Ring {
++        id: u64,
++        backstop: Waker,
++    }
++
++    impl std::task::Wake for Ring {
++        fn wake(self: Arc<Self>) {
++            self.wake_by_ref();
++        }
++
++        fn wake_by_ref(self: &Arc<Self>) {
++            if !ring_here(self) {
++                self.backstop.wake_by_ref();
++            }
++        }
++    }
++
++    /// Ends this thread's due waits for the timer that went off, and waits for it again; `false`
++    /// when this is not the queue's thread, or its queue is in use, or its timer failed, for the
++    /// backstop task to see to.
++    fn ring_here(ring: &Arc<Ring>) -> bool {
++        let mut wakers = Vec::new();
++        let done = QUEUE
++            .try_with(|slot| {
++                let Ok(mut slot) = slot.try_borrow_mut() else { return false };
++                let Some(queue) = slot.as_mut().filter(|queue| queue.id == ring.id) else { return false };
++                let waker = Waker::from(ring.clone());
++                let mut cx = Context::from_waker(&waker);
++                loop {
++                    match queue.timer.poll_read_ready(&mut cx) {
++                        Poll::Ready(Ok(mut ready)) => ready.clear_ready(),
++                        Poll::Ready(Err(_)) => return false,
++                        Poll::Pending => break,
++                    }
++                }
++                if ANY_AWAY.load(Relaxed) {
++                    queue.let_go_of_away(&mut wakers);
++                }
++                let now = Instant::now();
++                queue.fire(now, &mut wakers);
++                if queue.armed.is_none() {
++                    let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
++                    queue.set_for(next, now);
++                }
++                if queue.failed {
++                    end(&mut slot, &mut wakers);
++                }
++                true
++            })
++            .unwrap_or(false);
++        wakers.into_iter().for_each(Waker::wake);
++        done
+     }
+ 
+     impl Future for Backstop {
+@@ -1030,9 +1091,12 @@ mod worker {
+                 };
+                 *waker = Some(cx.waker().clone());
+                 this.waker = Some(cx.waker().clone());
++                this.ring = Some(Waker::from(Arc::new(Ring { id: this.id, backstop: cx.waker().clone() })));
+             }
++            let ring = this.ring.clone().unwrap_or_else(|| cx.waker().clone());
++            let mut ring = Context::from_waker(&ring);
+             loop {
+-                match this.timer.poll_read_ready(cx) {
++                match this.timer.poll_read_ready(&mut ring) {
+                     // Setting the timer again clears it; it is not read.
+                     Poll::Ready(Ok(mut ready)) => ready.clear_ready(),
+                     Poll::Ready(Err(error)) => {
+-- 
+2.55.0.windows.5
+

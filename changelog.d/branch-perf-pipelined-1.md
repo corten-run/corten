@@ -1,2 +1,0 @@
-- With `per_core()`, each worker answers from its own copy of the route table, so a planned read writes no shared count: 32 workers served pipelined planned reads about twice as fast on a cloud VM (measured, not a placement reading).
-  [#2836 Pipelined GETs on Corten's own HTTP/1.1 connection run at 46% of hyper's rate and 2.6 times its CPU a request (HttpArena pipelined)](https://github.com/corten-run/corten/issues/2836)

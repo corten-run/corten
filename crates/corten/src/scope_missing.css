@@ -1,4 +1,0 @@
-@scope (.a) {
-    @media all { --scope-missing: red }
-    color: var(--scope-missing);
-}
