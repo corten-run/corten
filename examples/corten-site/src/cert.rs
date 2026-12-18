@@ -380,6 +380,51 @@ const PHOENIX_MOVED: Ahead = (MOVED.0, "Phoenix 1.8", "138 ms");
 const ASTRO_SCRIPT: Ahead = (SCRIPT.0, "Astro 7", "9.2 KB");
 const LEPTOS_SCRIPT: Ahead = (SCRIPT.0, "Leptos 0.8", "7.0 KB + 305 KB WASM");
 
+/// Every certificate value that is written into the page, kept together so a prose check can
+/// distinguish measured data from a number typed into a sentence. This file's tests hold each of
+/// them to its source: a group's name, run and what it says of Corten to `bench/results`, the
+/// rounds' tables to `docs/performance.md`. The figures' titles and the rounds' commits are held
+/// in `held.rs` instead. Only `held.rs`'s test reads it;
+/// it is not behind `cfg(test)` because `page()` below reads this file up to the first one.
+#[allow(dead_code)]
+pub(crate) fn number_data() -> Vec<&'static str> {
+    let mut data = Vec::new();
+    for group in &GROUPS {
+        data.extend([group.name, group.run.measures, group.run.commit, group.run.date, group.run.host, group.corten]);
+    }
+    for (_, said, columns) in &TRAILING {
+        data.push(*said);
+        for (case, column, words, apps) in columns.iter().copied() {
+            data.extend([case, column]);
+            data.extend([words]);
+            data.extend(apps.iter().copied());
+        }
+    }
+    data.extend(MEASURED.iter().flat_map(|&(what, result)| [what, result]));
+    data.extend(SERVED.iter().flat_map(|&(app, pages, cpu, memory, start)| [app, pages, cpu, memory, start]));
+    data.extend(PHONE.iter().map(|(app, _)| *app));
+    data.extend(CLIENT.iter().flat_map(|(operation, results)| std::iter::once(*operation).chain(results.iter().copied())));
+    data.extend(DRAWN.iter().map(|(operation, _)| *operation));
+    data.extend([FLOOR, SHIPPED, PER_CPU.0, PER_CPU.1, PER_MIB.0, PER_MIB.1, PEAK.0, PEAK.1, PAINT.0, PAINT.1]);
+    data.extend([MOVED.0, MOVED.1, DESKTOP.0, DESKTOP.1, SCRIPT.0, SCRIPT.1]);
+    data.extend([
+        AXUM_PER_CPU.1,
+        AXUM_PER_CPU.2,
+        AXUM_PER_MIB.1,
+        AXUM_PER_MIB.2,
+        DROGON_PER_MIB.1,
+        DROGON_PER_MIB.2,
+        PHOENIX_MOVED.1,
+        PHOENIX_MOVED.2,
+        ASTRO_SCRIPT.1,
+        ASTRO_SCRIPT.2,
+        LEPTOS_SCRIPT.1,
+        LEPTOS_SCRIPT.2,
+    ]);
+    data.extend(APPS);
+    data
+}
+
 /// A result's number, whatever its unit: `1,229 B` is 1229. `None` where the app failed.
 fn amount(result: &str) -> Option<f64> {
     let digits: String = result.chars().take_while(|c| !c.is_whitespace()).filter(|c| *c != ',').collect();
