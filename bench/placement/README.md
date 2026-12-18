@@ -223,7 +223,9 @@ alone differed, not to the bodies.
 ## Two workers
 
 For a change to a lock or shared atomic, include a two-worker reading on a request that
-reaches it, **beside** the applicable controls. [The multiworker plan](multiworker/plan.json)
+reaches it, **beside** the applicable controls (a change that keeps an existing atomic's
+operations and changes only its type or arithmetic needs none:
+[CONTRIBUTING](../../CONTRIBUTING.md#pull-requests), item 2). [The multiworker plan](multiworker/plan.json)
 uses the example's short, unstaged GET with 64 kept connections to one shared
 [`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). Its probe also serves an
 API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and takes

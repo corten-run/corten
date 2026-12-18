@@ -890,7 +890,12 @@ establish a general ranking.
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
          with its own same-run A/A as well as the applicable controls. Use a request that
-         reaches the changed lock or atomic. An unavailable CPU pair gives no reading.
+         reaches the changed lock or atomic. An unavailable CPU pair gives no reading. Not
+         this kind: a change to an existing atomic that keeps its operations, the same loads,
+         read-modify-writes and compare-and-swap loops with the same orderings on the same number
+         of shared locations on every request or stream that reaches it, and changes only its type
+         or the arithmetic around it. The description says so, and the independent reviewer
+         confirms it from the code of base and head.
       2. A change to when a task is woken, a timer is set or a system call is made. Also a change
          whose native syscall report trips the threshold below, or that changes a connection's
          socket handling and leaves a case without both figures. These are triggers to measure,
