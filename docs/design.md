@@ -2755,7 +2755,9 @@ rules something out.
     conversion, with the policy's headers and settled private, its unread body dropped. The
     handler never sees a refused write on either path. The same-origin check is not moved or
     weakened: its answer is decided after the host check and before the handler on both paths,
-    from the note for a head with neither field and by `Origin::permits` otherwise, and the wire
+    from the note for a head with neither field and by `Origin::permits` otherwise (of the first
+    `Origin`, `Sec-Fetch-Site` and `Host` lines where the head's lines are held outside its map,
+    below, which a debug build asserts against the map's answer), and the wire
     tests compare the refusal's bytes with the stages'. The body reader is given the scope's
     limit instead of reading it from a request signal, which no reader on the plan can observe;
     the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
@@ -2889,28 +2891,37 @@ rules something out.
     write) out of the request's map. It reads every line as before, with each limit, framing
     check and refusal, and classes each name, but keeps the name and where its value lies in the
     head's own bytes in a thread-local beside the note (`h1::head::Fields`), for the plan's checks
-    and the host check to read there; a coded read negotiates its offer from the lines
-    (`compress::negotiate_lines`). Anything else that reads the request finds the map filled
-    first, with the names, values and order the connection would have given it, each value
-    sharing the head's bytes as before: the router fills it before a declined plan's stages,
-    another route's stages or handler, or its own answers (`Dispatch::fill`), and a planned write
-    puts in only `Content-Type`, for a handler that reads its body. A head whose names the note
-    already declines, or with no `Host`, goes in its map as it is read, and so does a connection's
-    first head and every head behind one no plan answered (`h1::planned`), so a client whose reads
-    a plan declines does not pay to keep the lines and fill them later. The guard that clears the
-    note clears the lines with it. At `a6853a6e51` against `e43df9a240` one window of the kit's
-    callgrind count put it at 742 to 3,796 fewer instructions on the planned reads with more lines
-    than `Host` (`json-read-curl` to `json-read-browser-cookie`), 196 fewer on `json-write` and 596
-    on `post`, and 31 to 65 more on every request it does not hold (`text`, `get`, `unstaged` and
-    `pipeline` 31 to 37), the check of the prediction and the larger connection. Holding every
-    head a plan may answer, as the first version did, cost a declined read 650 to 1,300 more as
-    it filled the map later; building the head in one function generic over holding, inlined into
-    each connection, moved `http`'s inlining in the map's insert and cost every request about 20
-    more than the two functions the connection now calls (`head::build_mapped`,
-    `head::build_held`).
+    to read there: the host check, the write plan's same-origin check (`Fields::first`) and a
+    coded read's negotiation (`compress::negotiate_lines`). Anything else that reads the request
+    finds the map filled first, with the names, values and order the connection would have given
+    it, each value sharing the head's bytes as before: the router fills it before a declined
+    plan's stages, another route's stages or handler, or its own answers (`Dispatch::fill`), and a
+    planned write puts in only `Content-Type`, for a handler that reads its body. A head with a
+    name the note declines on (for a `POST`, a coding offered too), or with no `Host`, goes in its
+    map before its read ends, from the lines it was read into; a connection's first head and every
+    head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
+    requests a plan declines does not pay to keep the lines and fill them later. The guard that
+    clears the note clears the lines with it. At `1e3a083246` against `e43df9a240` the kit's count
+    (median of three 1,000-request windows a case, both parts) put it at 114 fewer instructions a
+    request on `json-read-host`, 766 to 3,819 on the planned reads with more lines than `Host`
+    (`json-read-curl` to `json-read-browser-cookie`, and 5,112 on `json-read-wide`), 219 to 696 on
+    the planned writes (`json-write` to `json-write-cross-site`), 615 on `post` and 843 on
+    `post-chunked`, and up to 43 more on the requests it does not hold (`text` 12, `get` and
+    `unstaged` 18, `pipeline` 19, `json-read-node-apikey` 43), at most +0.29% (`pipeline-own`, 16
+    at a time), with no case's allocations and no idle reading rising (`json-read-wide` 2 fewer
+    allocations a request). Holding every head a plan may answer, as the first version did, cost
+    a declined read 650 to 1,300 more as it filled the map later;
+    building the head in one function generic over holding, inlined into each connection, moved
+    `http`'s inlining in the map's insert and cost every request about 20 more than the two
+    functions the connection now calls (`head::build_mapped`, `head::build_held`); declining a
+    write with `Origin` or `Sec-Fetch-Site` to the map cost `json-write-origin`,
+    `json-write-cross-site` and `post-absolute` 639 to 658 more; and reading whether a plan
+    answered in the parse, after the service's call, had it copy the call's answer, 29 more on
+    every request.
     `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
-    map to the one the head would have made, and
-    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held.
+    map to the one the head would have made,
+    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held, and `planned_json_write_wire_matches_the_layered_service` each write
+    behind a planned one, held, against the stages.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
@@ -4082,7 +4093,9 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-16, the write plan's readers and answers when `String` and `Bytes`
+    Last checked: 2026-12-18, the field lines a connection holds outside a head's map, at
+    `1e3a083246` against `e43df9a240` (the counted figures above); 2026-12-16, the write plan's
+    readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the
     names, at `bac5f499d8` against `8be3479c8a`; 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and
