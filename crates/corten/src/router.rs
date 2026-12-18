@@ -1449,11 +1449,11 @@ impl From<Table> for Router {
 
 impl Dispatch {
     /// Puts the field lines a head a plan may answer came with outside its map in it
-    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: with
-    /// `HELD`, the router's path for such a head ([`Dispatch::answer_held`]).
+    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: none came
+    /// so to a router with no plan.
     #[inline(always)]
-    fn fill<const HELD: bool>(req: &mut Request) {
-        if HELD {
+    fn fill(&self, req: &mut Request) {
+        if self.plans != 0 {
             crate::h1::fill(req.headers_mut());
         }
     }
@@ -1477,25 +1477,7 @@ impl Dispatch {
     }
 
     #[inline]
-    fn answer(&self, req: Request, edge: bool) -> RouterFuture {
-        // A head a plan may answer came with its field lines outside its map, which only the
-        // plan's own checks read there: they go in the map before anything else reads it. None
-        // came so to a router with no plan.
-        if self.plans != 0 && crate::h1::deferred() {
-            return self.answer_held(req, edge);
-        }
-        self.route::<false>(req, edge)
-    }
-
-    /// [`Dispatch::answer`] for a request whose field lines are outside its map, out of the line
-    /// of every other.
-    #[inline(never)]
-    fn answer_held(&self, req: Request, edge: bool) -> RouterFuture {
-        self.route::<true>(req, edge)
-    }
-
-    #[inline(always)]
-    fn route<const HELD: bool>(&self, mut req: Request, edge: bool) -> RouterFuture {
+    fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
         let routed = match self.paths.at(path) {
@@ -1518,10 +1500,12 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
-            Self::fill::<HELD>(&mut req);
+            self.fill(&mut req);
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
+        // A head a plan may answer came with its field lines outside its map, which only the
+        // plan's own checks read there: they go in the map before anything else reads it.
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
@@ -1531,16 +1515,16 @@ impl Dispatch {
                     answer(req, offer)
                 }
                 Err((route, offered)) => {
-                    Self::fill::<HELD>(&mut req);
+                    self.fill(&mut req);
                     stages.clone().run_offered(req, route, offered)
                 }
             },
             Some(stages) => {
-                Self::fill::<HELD>(&mut req);
+                self.fill(&mut req);
                 stages.clone().run(req, route)
             }
             None => {
-                Self::fill::<HELD>(&mut req);
+                self.fill(&mut req);
                 route.call(req)
             }
         };
