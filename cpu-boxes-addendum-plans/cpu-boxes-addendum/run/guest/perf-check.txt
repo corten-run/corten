@@ -1,0 +1,4 @@
+244004,,cycles:u,429273,100.00,,
+687341,,cycles:k,429273,100.00,,
+137244,,instructions:u,429273,100.00,0.56,insn per cycle
+4926,,L1-icache-load-misses,429273,100.00,,

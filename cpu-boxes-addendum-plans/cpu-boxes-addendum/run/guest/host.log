@@ -1,0 +1,12 @@
+20:35:34 START setup
+20:36:13 READY
+20:37:03 GO
+20:37:03 PLAN planwrite
+20:37:03 BUILD planwrite
+20:40:29 RUN planwrite
+22:04:19 RUN-ENDED complete: every comparison complete; results/report.md planwrite
+22:04:20 PLAN plangzip
+22:04:20 BUILD plangzip
+22:07:47 RUN plangzip
+23:31:33 RUN-ENDED complete: every comparison complete; results/report.md plangzip
+23:31:33 END complete
