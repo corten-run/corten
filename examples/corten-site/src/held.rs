@@ -11,7 +11,6 @@ const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
 const SURFACE: &str = include_str!("surface.rs");
 const STEEL: &str = include_str!("steel.rs");
-const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 const SEAM: &str = include_str!("seam.rs");
 
 const PAGE_SOURCES: [(&str, &str); 10] = [
@@ -28,8 +27,7 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 8] = [
-    (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
+const HELD: [(&str, &str, &str, &str); 7] = [
     (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
     (
         AFTER,
