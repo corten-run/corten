@@ -130,8 +130,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
             <div class={Slab {}}>
                 <h3>"The browser acts on what it has"</h3>
                 <p>
-                    "These " {t.number(SAMPLES as usize)}
-                    " samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is."
+                    {format!("These {} samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is.", t.number(SAMPLES as usize))}
                 </p>
                 <p>
                     "The same control is a link: with no script, the server puts them in order and draws the page again."
@@ -199,12 +198,7 @@ pub(crate) fn Wall<'a>(here: Here<'a>, t: Msg) -> impl Render {
                     }
                 </output>
             </div>
-            <div
-                ref={grid}
-                class={Grid}
-                role="img"
-                aria-label={format!("{} samples, each colored by its reading", t.number(SAMPLES as usize))}
-            >
+            <div ref={grid} class={Grid} role="img" aria-label="1,000 samples, each colored by its reading">
                 for reading in readings {
                     <i
                         class={(
@@ -234,6 +228,14 @@ pub(crate) fn Wall<'a>(here: Here<'a>, t: Msg) -> impl Render {
 
 #[cfg(test)]
 mod tests {
+    /// The wall's label is shown as written on the seam page, so it is typed, not drawn: it
+    /// must count the samples the wall holds.
+    #[test]
+    fn the_walls_label_counts_its_samples() {
+        let label = format!("aria-label=\"{},{:03} samples, each colored", SAMPLES / 1000, SAMPLES % 1000);
+        assert!(include_str!("surface.rs").contains(&label), "the wall's label is not {label}");
+    }
+
     use super::*;
 
     /// The files in `src/` whose names end with `ending`.
