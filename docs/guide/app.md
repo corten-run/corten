@@ -1489,7 +1489,10 @@ that has never waited has no queue, timer or task of its own: its hooks find not
 On two workers that never waited, serving a short answer, the hooks' cost was within the same
 +2% margin (+0.18% cycles a request, a placement reading).
 
-More costs come with a worker's waits. A wait made on a worker and polled, before it has ended,
+More costs come with a worker's waits. A worker that has waited keeps one `timerfd` and one task
+for as long as it runs. A wait dropped, polled or reset on another thread than its worker's takes
+a lock all the workers share there, and its worker takes that lock once to let go of it; no other
+worker does. A wait made on a worker and polled, before it has ended,
 on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
 anywhere: poll such a wait on a Tokio runtime, or make it there. A wait a task on a worker waits
 on, reset from another thread (one shared behind a lock), wakes that task once when the worker

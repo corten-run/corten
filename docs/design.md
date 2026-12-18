@@ -16101,13 +16101,19 @@ rules something out.
     ends the due ones from Tokio's `on_thread_park` and `on_thread_unpark` hooks, each time it is
     about to wait for I/O and each time it wakes. One Linux `timerfd`, registered with the
     worker's I/O driver, is set as the worker parks for the earliest deadline left, no sooner than
-    0.1 ms ahead, rounded up to a 0.05 ms step every worker shares, and cleared when nothing is
-    queued, so a wait that was dropped costs no wake. It ends an idle worker's wait for I/O. A busy
+    0.1 ms ahead, rounded up to a 0.05 ms step every worker shares, and cleared at a park when
+    nothing is queued, so a wait that was dropped costs no wake on a worker that parks before its
+    deadline; a busy worker that does not park can still have its timer go off for it, once, which
+    runs its task. It ends an idle worker's wait for I/O. A busy
     worker checks its I/O after every 61 tasks without running the hooks; there a task ends the due
     waits when the timer goes off and sets it for the next, so on a busy worker a wait can end
-    later, by as long as those tasks take. A wait polled on another thread (moved there, or in
-    `spawn_blocking`) is Tokio's from then on, and its worker lets go of it at its next park; if
-    the timer cannot be set, the worker gives its waits to Tokio's timer. A wait made on a worker
+    later, by as long as those tasks take. A wait polled on another thread after its worker queued
+    it (moved there, to another worker's thread or into `spawn_blocking`) is Tokio's from then on,
+    and its worker lets go of it when its task is woken for it or at its next park, whichever is
+    first; one first polled on another thread (made on the worker and handed to `spawn_blocking`
+    before it is polled, say) is Tokio's from the start and never queued. If the timer cannot be
+    set, the worker gives its
+    waits to Tokio's timer. A wait made on a worker
     and polled on a thread with no Tokio runtime before it has ended panics, where a Tokio wait
     made on a runtime can be polled anywhere. Reset on another thread, a queued wait leaves the
     queue as above: its task is woken when the worker lets go of it, and its next poll queues the
@@ -16212,17 +16218,33 @@ rules something out.
     no-wait reading or the counted figures, which stand on their own. The
     guide and the examples wait only with `corten::time`, so an app is shown one way. Its cost
     falls on waits, not on apps: a worker that has never waited runs its two hooks at each park
-    and wake, and each finds its thread's slot for a queue empty; one that has waited keeps its
-    queue, `timerfd` and task, and also reads one shared flag at each park. Read under the placement
+    and wake, and each finds its thread's slot for a queue empty. One that has waited keeps, for
+    as long as it runs, its queue, one `timerfd` (a descriptor) and one backstop task, and reads
+    its queue's own flag at each park. A wait dropped, polled or reset on another thread than its
+    worker's takes one lock all the workers share (`AWAY`) on that thread and wakes the worker's
+    backstop task; the worker then takes that lock once, at the task's run or its next park, to
+    let go of its own such waits, listing them in one `Vec`. No other worker takes the lock for
+    it: until `c15e60eeb6` one flag was shared, so while any queue had such a wait every worker with
+    a queue took the lock and built two `Vec`s at each park. Read under the placement
     kit with no wait at all (below), the hooks cost +0.18% in cycles a request, within the margin,
     and +0.37% in user instructions. Off a
     worker Corten's own requests do not touch `corten::time`.
 
     What would retire it: the same precision in Tokio itself, a timer resolution under a millisecond
-    set on the runtime's builder (a `Builder::timer_resolution`) with a park that waits until the
-    exact deadline (mio's `epoll_pwait2`, whose timeout is in nanoseconds). Neither is in a
-    released Tokio and none is proposed upstream for now. Once a released Tokio has them, Corten sets the
-    resolution on the per-core builder, `corten::time` becomes re-exports of Tokio's, and the
+    set on the runtime's builder with a park that waits until the exact deadline. Both are
+    proposed upstream, neither is merged: a `Builder::timer_resolution` behind `tokio_unstable`, in
+    [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921)
+    and
+    [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922),
+    which on Linux needs mio to wait with `epoll_pwait2` (a timeout in nanoseconds) in place of
+    `epoll_wait` (whole milliseconds), in
+    [tokio-rs/mio#2077 epoll: wait with `epoll_pwait2` for a sub-millisecond timeout](https://github.com/tokio-rs/mio/pull/2077).
+    An option behind `tokio_unstable` does not retire this Choice: building Corten, and every app
+    on it, with `--cfg tokio_unstable` opts into all of Tokio's unstable surface, which its
+    semantic versioning does not cover, for one setting. The Choice retires when a released Tokio has the
+    option stable, with a released mio that waits until the exact deadline, or when Corten
+    accepts building with `tokio_unstable`, which would need a Choice of its own. Then Corten sets
+    the resolution on the per-core builder, `corten::time` becomes re-exports of Tokio's, and the
     worker's queue, hooks, `timerfd` and the rustix dependency are removed.
 
     Not chosen: Corten's connection timers in the worker's queue too, the form this Choice first
@@ -16309,19 +16331,21 @@ rules something out.
     against base's 651,244.
 
     Neither reading was taken again after `f41d4eb9a3`, which wakes a task whose wait another
-    thread reset. It adds no work to a park or a wake, nor to a wait made, polled, moved or dropped
-    on the worker's thread; the backstop task, which runs each time the timer goes off, also
-    compares its waker with the one it left (taking the shared lock only the first time) and reads
-    the shared flag a park reads. A worker that never waits runs none of it, so the no-wait
-    reading stands as read; the wait reading is taken to stand (reasoned, not read again).
+    thread reset, or after `c15e60eeb6`, which gives each queue its own flag in place of the shared
+    one. Neither adds work to a park or a wake, nor to a wait made, polled, moved or dropped on the
+    worker's thread; the backstop task, which runs each time the timer goes off, also compares its
+    waker with the one it left (taking the shared lock only the first time) and reads its queue's
+    flag, as a park does. A worker that never waits runs none of it, so the no-wait reading stands
+    as read; the wait reading is taken to stand (reasoned, not read again).
 
     The 64-vCPU screens' results, round by round, with the scripts that took and read them, are
     kept under the tag `evidence/worker-timer` (`worker-timer/`), as
     [Choice 77](#choice-deadline-timer) keeps its own. The experiment builds `278e54401b` and
     `63690bb507` are tagged `evidence/278e5440` and `evidence/63690bb5`, whose messages give this
-    Choice the number 85 it had when they were made. The 8-vCPU screens' rounds are summarized in
-    [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)
-    and not kept under a tag. The timer-thread program (`wakes`) and its output, with the placement
+    Choice the number 85 it had when they were made. The 8-vCPU screens this Choice's arena
+    figures and the maintainer's acceptance rest on, round by round with their receipts (the VM's
+    host name and package log scrubbed) and the scripts that took and read them, are kept under
+    `evidence/worker-timer-screens` (`worker-timer-screens/`). The timer-thread program (`wakes`) and its output, with the placement
     plan this form is read under, are kept under the tag `evidence/worker-timer-plans`
     (`worker-timer-plans/`), and that plan's run under `evidence/worker-timer-run`
     (`worker-timer-plans/worker-timer/run/`). The no-wait control's plan is kept under
@@ -16350,9 +16374,14 @@ rules something out.
     waits and the workers have CPU to spare, which an app that waits pays and one that does not wait
     does not, Values 1 and 6; the maintainer's acceptance of 2026-12-18 above).
 
-    Revisit when: a released Tokio has a builder-set timer resolution under a millisecond and parks
-    until the exact deadline (`Builder::timer_resolution` with mio's `epoll_pwait2`; then this
-    Choice is retired as above); rustix leaves Corten's tree or stops offering a safe `timerfd`;
+    Revisit when: a released Tokio has a builder-set timer resolution under a millisecond, stable
+    and not behind `tokio_unstable`, and parks until the exact deadline
+    ([tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
+    with
+    [tokio-rs/mio#2077 epoll: wait with `epoll_pwait2` for a sub-millisecond timeout](https://github.com/tokio-rs/mio/pull/2077)
+    released; then this Choice is retired as above); either of those is merged, or changed so that
+    the option would not serve a per-core worker (read it again then); Corten considers building
+    with `tokio_unstable`; rustix leaves Corten's tree or stops offering a safe `timerfd`;
     Tokio removes `AsyncFd`'s deprecated constructors, or gives an owned descriptor a safe one
     (then the worker registers its `timerfd` through that, or this Choice needs another way to have
     the driver read it); Tokio's `park` again skips its driver when `on_thread_park` leaves work; a deploy shows
@@ -16360,7 +16389,16 @@ rules something out.
     connections above) matters to an app more than the mean; or the workers' I/O driver changes
     (io_uring) so the `timerfd` is no longer read with the sockets.
 
-    Last checked: 2026-12-18, a wait reset, and an interval started again, on another thread than
+    Last checked: 2026-12-18,
+    [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
+    [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
+    and
+    [tokio-rs/mio#2077 epoll: wait with `epoll_pwait2` for a sub-millisecond timeout](https://github.com/tokio-rs/mio/pull/2077)
+    read, the pull requests at their heads `tokio-rs/tokio@0f9f6fb883` and `tokio-rs/mio@9d07f758f5`
+    (each open, neither change merged; the option is behind `tokio_unstable`); 2026-12-18, on
+    `c15e60eeb6`, a wait moved between two workers (only its first worker takes the lock to let go
+    of it), a wait of `Duration::MAX` on a worker and a deadline's step at the edge of a `u64` of
+    nanoseconds (rounding up cannot overflow), tested; 2026-12-18, a wait reset, and an interval started again, on another thread than
     its worker's while a task there waits on it (each wakes that task at the new deadline; on
     `4a7f5a0db5` neither did within 5 s), and a queue that ends on a failed timer set ending its
     task, tested on `f41d4eb9a3`; 2026-12-18, the counted kit on `27bd3a6280` against main
