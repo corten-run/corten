@@ -1470,17 +1470,19 @@ each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait f
 earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
 waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
 after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
-never ends early. A busy worker runs no park hooks and checks its I/O, and so its
-timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks
-take.
+never ends early. A busy worker seldom runs out of tasks, so its due waits end when its timer
+wakes a task of the worker's own, which runs after the tasks already queued; there a wait can
+end later, by as long as those tasks take.
 
 The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
 14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
 Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
 connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
-+1.9% and +2.2%, and the p99 at 8,000 rose 18%, since a wait due behind a long run of tasks ends
-after it. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
++1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens, and 8% and 31%
+at 16,000 in two), since a wait due on a saturated worker ends after the tasks queued ahead of
+it. If a saturated worker's tail matters more to an app than its mean, wait with `tokio::time`
+there. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
 less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
 cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
 margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
