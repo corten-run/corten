@@ -6,7 +6,10 @@ publish = false
 description = "corten-ui's components on one screen, a seller's draft listing for a card, styled by a small design system, with a browser smoke test."
 
 [dependencies]
-corten = { package = "corten-run", path = "../../crates/corten", features = ["zones"] }
+# compress: the site's deploy builds it with examples that turn it on, so it is served compressed
+# (.github/workflows/site.yml); named here so it builds alone as it is served, and sets the
+# budget its streams' coders hold.
+corten = { package = "corten-run", path = "../../crates/corten", features = ["zones", "compress"] }
 corten-ui = { path = "../../crates/corten-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }

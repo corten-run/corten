@@ -135,6 +135,9 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
         .kept_answers(0)
         // An item page waits on the item API: past 10 seconds the visitor gets the 503 page.
         .deadline(Duration::from_secs(10))
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
         // Not ready while the item API is unreachable, so a load balancer sends no traffic here.
         .ready(move || {
             let source = ready.clone();

@@ -159,6 +159,11 @@ const COMPONENTS: &[Component] = &[
 /// holds one for its live stream, so the limit is what many idle readers can take of the server.
 const CONNECTIONS: usize = 4096;
 
+/// What the coders of compressed live streams may hold at once (`App::compressed_streams`). At
+/// what deploy/README.md measured a stream holding, its 273 gzip streams come to about 72 MiB,
+/// about what the default's 546 zstd streams came to there (69 MiB), and its 204 zstd ones 26.
+const STREAM_CODERS: usize = 96 << 20;
+
 /// The site: its routes, its files, its components and the task that reads the server.
 pub fn app() -> App<Timed> {
     around(Works::new(), over_https(std::env::var("HTTPS").ok().as_deref()))
@@ -182,6 +187,7 @@ fn around(works: Works, https: bool) -> App<Timed> {
         // The one form here sends a name of 32 characters.
         .body_limit(16 << 10)
         .max_connections(connections.unwrap_or(CONNECTIONS))
+        .compressed_streams(STREAM_CODERS)
         .components(COMPONENTS)
         .task("works", move |signal| reading.run(signal))
         .middleware(Timed)

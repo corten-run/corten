@@ -6,7 +6,10 @@ publish = false
 description = "A deck builder: a client-heavy screen (a collection grid with filter, sort and selection, drag and keyboard moves into a deck, a cost curve, undo and redo, autosave that rolls back a refused change and notices another tab's edit), working without JavaScript as forms."
 
 [dependencies]
-corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types"] }
+# compress: the site's deploy builds it with examples that turn it on, so it is served compressed
+# (.github/workflows/site.yml); named here so it builds alone as it is served, and sets the
+# budget its streams' coders hold.
+corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types", "compress"] }
 corten-ui = { path = "../../crates/corten-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
