@@ -1,0 +1,19 @@
+DRY RUN: K=6; a test of the scripts, read for nothing
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 5c80bf64855180c49470558e4e1dbc3c523259d2, 22:22:22
+warning: `placement-cpu-headers` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 10s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base d6ddfb02fb994e151e5ef41f66e3d3260b122f2a1d5dfe90d56572c7e965dff7 5593520 bytes
+base built in 71 s
+== head: 1dc8d812aaa0ffa045ed21e9f79e32b7421d321e, 22:23:33
+warning: `placement-cpu-headers` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 11s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head 4c9344f84d04c75ecc39b696ff5cc681b6a7fb2652f3d8dced34199873d4030d 5649336 bytes
+head built in 72 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)
+20 binaries, no two of one side with the same sha256; placements linked and checked in 12 s
+BUILD-DONE
