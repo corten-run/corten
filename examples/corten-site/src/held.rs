@@ -19,7 +19,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 const SEAM: &str = include_str!("seam.rs");
 
-const PAGE_SOURCES: [(&str, &str); 8] = [
+const PAGE_SOURCES: [(&str, &str); 10] = [
     ("after.rs", AFTER),
     ("surface.rs", SURFACE),
     ("steel.rs", STEEL),
@@ -28,6 +28,8 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
     ("ledger.rs", include_str!("ledger.rs")),
     ("world.rs", include_str!("world.rs")),
     ("cert.rs", CERT),
+    ("apart.rs", include_str!("apart.rs")),
+    ("cuts.rs", include_str!("cuts.rs")),
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
@@ -334,37 +336,51 @@ fn numbers(text: &str) -> Vec<&str> {
     found
 }
 
-fn held_number(file: &str, literal: &str, number: &str) -> bool {
-    let Some(file) = page_source(file) else { return false };
-    HELD.iter().any(|(held_file, said, document, source)| {
-        *held_file == file
-            && literal.contains(said)
-            && flat_contains(document, source)
-            && numbers(said).contains(&number)
-            && numbers(source).contains(&number)
+/// How many times `number` is written in `text`.
+fn count(text: &str, number: &str) -> usize {
+    numbers(text).into_iter().filter(|found| *found == number).count()
+}
+
+/// How many of `number`'s occurrences in `literal` the held sentences inside it account for.
+fn held_count(file: &str, literal: &str, number: &str) -> usize {
+    let Some(file) = page_source(file) else { return 0 };
+    HELD.iter()
+        .filter(|(held_file, said, document, source)| {
+            *held_file == file && literal.contains(said) && flat_contains(document, source) && count(source, number) > 0
+        })
+        .map(|(_, said, _, _)| count(said, number))
+        .sum()
+}
+
+/// The exceptions inside `literal` that write `number`, with how many times each does. A bare
+/// number excuses only a literal that is exactly that number.
+fn allowed_entries<'a>(file: &'a str, literal: &'a str, number: &'a str) -> impl Iterator<Item = (usize, &'static str)> + 'a {
+    ALLOWED.iter().filter_map(move |(allowed_file, allowed, reason)| {
+        let bare = allowed.bytes().all(|byte| byte.is_ascii_digit());
+        let inside = if bare { literal == *allowed } else { literal.contains(allowed) };
+        (*allowed_file == file && inside && count(allowed, number) > 0).then(|| (count(allowed, number), *reason))
     })
 }
 
-fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static str> {
-    ALLOWED
-        .iter()
-        .find(|(allowed_file, allowed, _)| {
-            let bare = allowed.bytes().all(|byte| byte.is_ascii_digit());
-            *allowed_file == file
-                && numbers(allowed).contains(&number)
-                && if bare { literal == *allowed } else { literal.contains(allowed) }
-        })
-        .map(|(_, _, reason)| *reason)
+fn held_number(file: &str, literal: &str, number: &str) -> bool {
+    held_count(file, literal, number) >= count(literal, number)
 }
 
+fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static str> {
+    let entries: Vec<_> = allowed_entries(file, literal, number).collect();
+    let excused: usize = entries.iter().map(|(times, _)| times).sum();
+    (excused >= count(literal, number)).then(|| entries.first().map(|(_, reason)| *reason)).flatten()
+}
+
+/// Why each occurrence of `number` in `literal` may be on the page, or `None` when one of them
+/// has no source: every occurrence must be a held sentence's or an exception's.
 fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
     if file == "cert.rs" && cert::number_data().contains(&literal) {
-        return Some("cert.rs measured data");
+        return Some("cert.rs data, held to the results and rounds by cert.rs's tests");
     }
-    if held_number(file, literal, number) {
-        return Some("held sentence");
-    }
-    allowed_number(file, literal, number)
+    let allowed: Vec<_> = allowed_entries(file, literal, number).collect();
+    let excused = held_count(file, literal, number) + allowed.iter().map(|(times, _)| times).sum::<usize>();
+    (excused >= count(literal, number)).then_some(allowed.first().map_or("held sentence", |(_, reason)| *reason))
 }
 
 /// A text with each run of white space made one space, so a sentence a document wraps is found.
@@ -420,6 +436,13 @@ fn a_sign_and_the_test_marker_are_read_as_written() {
     assert!(!held_number("after.rs", "-64 users, from memory and over HTTP", "-64"));
     let source = "const A: &str = \"#[cfg(test)]\";\nconst B: &str = \"7 days\";\n#[cfg(test)]\nmod tests {\n    const C: &str = \"9\";\n}\n";
     assert_eq!(string_literals(source), ["#[cfg(test)]", "7 days"]);
+}
+
+#[test]
+fn each_occurrence_needs_its_own_source() {
+    assert!(allowed_number("seam.rs", "Layer 2 of 3", "3").is_some());
+    assert!(allowed_number("seam.rs", "Layer 2 of 3, 3 times", "3").is_none());
+    assert!(number_status("seam.rs", "Layer 2 of 3, 3 times", "3").is_none());
 }
 
 #[test]
