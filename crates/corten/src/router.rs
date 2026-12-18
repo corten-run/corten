@@ -1587,6 +1587,18 @@ pub struct RouterFuture {
     fix: Option<Fix>,
 }
 
+impl RouterFuture {
+    /// Screen only (scale-overload): the 503 a worker too far behind answers at once, with
+    /// `Retry-After` and no cache, and the request dropped unread.
+    #[cold]
+    pub(crate) fn shed(req: Request) -> RouterFuture {
+        drop(req);
+        let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
+        res.headers_mut().insert(http::header::RETRY_AFTER, http::HeaderValue::from_static("1"));
+        RouterFuture { answering: Box::pin(std::future::ready(res)), fix: None }
+    }
+}
+
 impl Future for RouterFuture {
     type Output = Result<Response, Infallible>;
 

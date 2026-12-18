@@ -543,6 +543,8 @@ pub(crate) struct Connections {
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
     pub strict_pipelining: bool,
+    /// Screen only: [`App::shed_behind`].
+    pub shed: Option<Duration>,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
@@ -628,6 +630,7 @@ impl Default for Connections {
             eager_policy: false,
             tunnels: false,
             strict_pipelining: false,
+            shed: None,
         }
     }
 }
@@ -1817,6 +1820,15 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    /// Screen only (scale-overload): on per-core workers, answer `503` at once to a request
+    /// that would wait in its worker's queue more than twice `target`, while the shortest wait
+    /// of the last 100 ms stayed above `target` (CoDel as folly's `Codel` applies it).
+    #[doc(hidden)]
+    pub fn shed_behind(mut self, target: Duration) -> Self {
+        self.connections.shed = Some(target);
+        self
+    }
+
     /// [`App::per_core`], with each worker accepting from a TCP listening socket of its own on
     /// each address (`true`) or every worker from the one socket (`false`), whatever the number
     /// of workers. Without this, [`App::per_core`] gives workers sockets of their own when there
@@ -2756,6 +2768,7 @@ impl Connections {
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,
+            shed: self.shed,
             // Probe once per server, not once per client. A worker runtime always has a clock.
             http: OwnHttp1 {
                 head: self.head,
@@ -2968,7 +2981,7 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        tokio::runtime::Builder::new_current_thread().enable_all().on_thread_park(crate::load::parked).build()
     }
 
     pub(crate) fn get_or_start(
@@ -3520,6 +3533,8 @@ struct Held {
     #[cfg(test)]
     reference: bool,
     tunnels: bool,
+    /// Screen only: [`App::shed_behind`].
+    shed: Option<Duration>,
 }
 
 /// What each connection served by Corten's own HTTP/1.1 connection is given by its server.
@@ -3650,6 +3665,11 @@ where
                 }
             }
         };
+    }
+    if PER_CORE {
+        if let Some(target) = held.shed {
+            tokio::spawn(crate::load::probe(target));
+        }
     }
     let mut accepts = 0;
     loop {
@@ -4024,6 +4044,9 @@ impl tower_service::Service<Request> for Connection<Router> {
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         let (watch, connect) = self.begin(&mut req);
+        if crate::load::start() {
+            return self.answer(crate::router::RouterFuture::shed(req), watch, connect);
+        }
         // A concrete call hands the request to the router in place.
         self.answer(self.service.answer(req), watch, connect)
     }

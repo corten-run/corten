@@ -531,6 +531,7 @@ pub mod json;
 mod kept;
 mod layout;
 mod listener;
+mod load;
 #[cfg(feature = "log")]
 mod log;
 pub mod middleware;
