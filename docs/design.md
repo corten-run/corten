@@ -14615,6 +14615,30 @@ rules something out.
     answers. Even with the larger first read, a head longer than 8 KiB (`redos-headers`) still
     needed at least two reads.
 
+    A connection that waits with nothing unread and nothing unsent lends its two buffers to its
+    thread: a read buffer of `FIRST` bytes that no request still holds a part of, and a buffer of
+    answers of `OUT_FIRST`, go to a list on the thread, and its next read or answer borrows one
+    from there (`SPARES` in `h1.rs`). It kept both before, 3,584 of the 5,560 bytes DHAT read on
+    the heap for a held connection at `f357a37284`, where a minimal Tokio server, which reads into
+    a buffer of the moment and owns none, keeps 512. Whether a request still holds a part of the
+    read buffer (a handler that kept a header value past its answer) is `BytesMut::try_reclaim`'s
+    answer, safe API that reads the buffer's count of holders, an atomic load each wait makes
+    where a wait with room left in the buffer made none before; a buffer that is shared stays,
+    and is asked again when the connection next waits. The list keeps 32 of each kind, so a
+    thread keeps at most 118,016 bytes of them in jemalloc's size classes, the lists included,
+    and a buffer given back to a full list is freed: what idle connections hold does not grow
+    with how many there are. A connection allocates where the
+    thread has nothing to lend, which is where more of its connections are in the middle of a
+    request at once than have given buffers back (handlers that wait, answers that wait for their
+    client), and frees the buffers it borrowed past the 32 when it next waits, where it kept its
+    own before: an app of many connections that each wait in their handlers pays two allocations
+    and two frees a request for each one past the 32, and holds no buffers while it waits. Every
+    other buffer is kept as before: a grown read buffer or one started larger after a long head
+    is given up when the connection waits, part of a head stays where it is, and a buffer of
+    answers larger than `OUT_FIRST` and no larger than `OUT_KEPT` (a pipeline's answers written
+    together) stays with its connection. A wrapped stream (TLS) is read through the same buffer
+    and lends it the same way; a switched connection takes what is unread with it, as before.
+
     Its new client still waited about 4% longer than on v0.3.2 on main `59cc97f7df`, where the
     other four floods were at parity or better
     ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187)).
@@ -14775,6 +14799,10 @@ rules something out.
     Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
     copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
     found started and stopped often enough that asking for a clock once a server is not once;
+    an app is found whose connections allocate a read buffer or a buffer of answers on most
+    requests because more of a thread's connections are in the middle of a request at once than
+    the thread keeps spares for (`SPARES`), or an allocator for which a buffer freed and made
+    again costs more than one kept, either of which reopens the lending of idle buffers;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement
     run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag

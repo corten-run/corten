@@ -123,7 +123,10 @@ The head limit bounds the request line and headers, not all memory held by a con
 On Corten's HTTP/1 connection, budget for a read buffer of 256 KiB or
 the configured head limit, whichever is larger, per waiting connection, plus other memory
 such as TLS buffers and allocator overhead. The buffer can keep room grown for a previous
-body while waiting for the rest of the next head. The next header timeout runs after the
+body while waiting for the rest of the next head. A connection that waits after short requests
+holds no read buffer and no buffer of answers: it lends them to its thread, which keeps at most
+32 of each (about 118 KB a thread) for its other connections and frees the rest
+([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
 preceding answer flushes. The buffer can already be retained while that answer is waiting
 for room to send, so the header timeout alone does not bound the full retention time.
 

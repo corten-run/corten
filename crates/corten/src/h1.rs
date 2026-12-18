@@ -619,34 +619,26 @@ impl Drop for Forget {
 /// connection that waits for a request with nothing unread and nothing unsent gives its two back
 /// (`Conn::rest`), and one that closes its buffer of answers, so what its connections hold while
 /// they wait does not grow with how many there are: one given back to a thread that keeps this
-/// many already is freed. So a thread keeps at most 32 of each, 118,016 bytes with the read
-/// buffers' shared headers (48 bytes each) and the two lists, and a connection allocates one only
-/// where more of the thread's connections are in the middle of a request at once than it has
-/// spares.
+/// many already is freed. So a thread keeps at most 32 of each, 118,016 bytes in jemalloc's size
+/// classes with the read buffers' shared headers (40 bytes, in the class of 48) and the two lists,
+/// and a connection allocates one only where the thread has none to lend: where more of its
+/// connections are in the middle of a request at once than have given theirs back.
 pub(crate) const SPARES: usize = 32;
 
 std::thread_local! {
     /// Buffers of answers given back, each of [`OUT_FIRST`] bytes and empty: at most [`SPARES`].
-    pub(crate) static SPARE_OUT: std::cell::Cell<Vec<Vec<u8>>> = const { std::cell::Cell::new(Vec::new()) };
+    pub(crate) static SPARE_OUT: std::cell::RefCell<Vec<Vec<u8>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Read buffers given back, each of [`FIRST`] bytes, empty and no part of them shared: at most
     /// [`SPARES`].
-    pub(crate) static SPARE_READ: std::cell::Cell<Vec<BytesMut>> = const { std::cell::Cell::new(Vec::new()) };
+    pub(crate) static SPARE_READ: std::cell::RefCell<Vec<BytesMut>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-type Spares<T> = std::thread::LocalKey<std::cell::Cell<Vec<T>>>;
+type Spares<T> = std::thread::LocalKey<std::cell::RefCell<Vec<T>>>;
 
 /// One of the thread's spares, where it has one.
 #[inline]
 fn borrow<T>(spares: &'static Spares<T>) -> Option<T> {
-    spares
-        .try_with(|spares| {
-            let mut list = spares.take();
-            let spare = list.pop();
-            spares.set(list);
-            spare
-        })
-        .ok()
-        .flatten()
+    spares.try_with(|spares| spares.try_borrow_mut().ok()?.pop()).ok().flatten()
 }
 
 /// Keeps `spare` for the thread's connections to borrow, or frees it where the thread keeps
@@ -654,14 +646,13 @@ fn borrow<T>(spares: &'static Spares<T>) -> Option<T> {
 #[inline]
 fn give_back<T>(spares: &'static Spares<T>, spare: T) {
     let _ = spares.try_with(|spares| {
-        let mut list = spares.take();
+        let Ok(mut list) = spares.try_borrow_mut() else { return };
         if list.len() < SPARES {
             if list.capacity() == 0 {
-                list = Vec::with_capacity(SPARES);
+                list.reserve_exact(SPARES);
             }
             list.push(spare);
         }
-        spares.set(list);
     });
 }
 
@@ -3236,12 +3227,7 @@ mod tests {
     async fn a_waiting_connection_gives_its_buffers_back_to_the_thread() {
         /// Where each of the thread's spares of a kind is, and its room.
         fn spares<T: std::ops::Deref<Target = [u8]>>(key: &'static Spares<T>, room: fn(&T) -> usize) -> Vec<(*const u8, usize)> {
-            key.with(|spares| {
-                let list = spares.take();
-                let seen = list.iter().map(|spare| (spare.as_ptr(), room(spare))).collect();
-                spares.set(list);
-                seen
-            })
+            key.with_borrow(|list| list.iter().map(|spare| (spare.as_ptr(), room(spare))).collect())
         }
         let reads = || spares(&SPARE_READ, BytesMut::capacity);
         let outs = || spares(&SPARE_OUT, Vec::capacity);
@@ -3305,6 +3291,10 @@ mod tests {
         let (reads, outs) = (SPARE_READ.take(), SPARE_OUT.take());
         assert_eq!((reads.len(), outs.len()), (SPARES, SPARES));
         assert_eq!((reads.capacity(), outs.capacity()), (SPARES, SPARES), "the lists never grow");
+        // A buffer given back while its list is in use (a drop inside a borrow) is freed.
+        let first = BytesMut::with_capacity(FIRST);
+        SPARE_READ.with_borrow_mut(|_| give_back(&SPARE_READ, first));
+        assert!(SPARE_READ.take().is_empty());
     }
 
     /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,
