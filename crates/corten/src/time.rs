@@ -17,16 +17,20 @@
 //! and each time it wakes;
 //! while it is idle a kernel timer (a Linux `timerfd` its I/O driver reads with its sockets) ends
 //! the wait for I/O at the earliest deadline, no sooner than 0.1 ms ahead, rounded up to the next
-//! 0.05 ms step every worker shares, so waits due within one step end in one wake. A wait ends
-//! within about 0.15 ms of its deadline on an idle worker. A busy worker runs no park hooks: it
+//! 0.05 ms step every worker shares, so waits due within one step end in one wake. On an idle
+//! worker the timer goes off at most 0.15 ms after a deadline (the 0.1 ms grain and the 0.05 ms
+//! step), and the wait ends as soon after that as the kernel wakes the worker; that bound is what
+//! the grain and step imply, not a reading. A busy worker runs no park hooks: it
 //! checks its I/O, and so its timer, between runs of up to 61 tasks, so there a wait can end later,
 //! by as long as those tasks take.
 //!
 //! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
 //! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
 //! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, so a
-//! wait there can end before the paused clock reaches its deadline; no test covers that. A wait
-//! polled away from the worker it was made on is
+//! wait there can end before the paused clock reaches its deadline, and also long after it: Tokio's
+//! auto-advance and `advance` do not see the queue, so moving the paused clock past a deadline
+//! does not end the wait, which ends when the system's clock reaches it. No test covers that. A
+//! wait polled away from the worker it was made on is
 //! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
 //! runtime, it panics, as a Tokio wait made there would.
 use std::future::{Future, IntoFuture};
@@ -261,9 +265,10 @@ impl Sleep {
 
     /// Moves the deadline, earlier or later, even after it has passed. As with Tokio's, the task
     /// that last polled the wait is woken at the new deadline without polling it again first,
-    /// unless the wait had ended. On a worker that holds only while the reset is made on the
-    /// worker's thread: reset on another thread, a wait in the worker's queue takes its new
-    /// deadline when it is next polled, and nothing wakes its task for that deadline until then.
+    /// unless the wait had ended. On a worker, reset on another thread, a wait in the worker's
+    /// queue leaves it: the worker is woken to let go of it and wakes the task that last polled
+    /// it, which queues the wait again for the new deadline when it polls it. That task is woken
+    /// at the new deadline, as with Tokio's, and also once before, when the worker lets go.
     pub fn reset(self: Pin<&mut Self>, deadline: Instant) {
         let mut state = self.project().state;
         match state.as_mut().project() {
@@ -272,7 +277,8 @@ impl Sleep {
                 if entry.reset(deadline.into_std()) {
                     *queued = deadline;
                 } else {
-                    // Not this thread's queue: Tokio's timer once it is next polled.
+                    // Not this thread's queue: dropping the entry has its worker let go of it and
+                    // wake the task, whose next poll queues the wait for the new deadline.
                     state.as_mut().project_replace(State::New { deadline });
                 }
             }
@@ -439,6 +445,12 @@ pub(crate) fn started_here() -> bool {
     worker::started_here()
 }
 
+/// How many backstop tasks this thread's queues have started that have not yet dropped.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn backstops_here() -> usize {
+    worker::backstops_here()
+}
+
 /// Keeps this thread's worker timer from going off from now on: only the park hooks end its waits.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn quiet_timer_here() {
@@ -506,6 +518,12 @@ mod worker {
         static SETS: Cell<u64> = const { Cell::new(0) };
         static FAIL_SET: Cell<bool> = const { Cell::new(false) };
         static QUIET: Cell<bool> = const { Cell::new(false) };
+        static BACKSTOPS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn backstops_here() -> usize {
+        BACKSTOPS.get()
     }
 
     #[cfg(test)]
@@ -544,12 +562,14 @@ mod worker {
     /// Set while `AWAY` may hold a wait for some queue to let go of.
     static ANY_AWAY: AtomicBool = AtomicBool::new(false);
 
-    /// The waits polled or dropped on another thread than their queue's, which their queue lets
-    /// go of (and the waker it holds) at its next park, and the queues still running.
+    /// The waits polled, dropped or reset on another thread than their queue's, which their queue
+    /// lets go of at its next park or when its backstop task is woken for them, waking the task
+    /// that last polled each, and the queues still running.
     static AWAY: Mutex<Away> = Mutex::new(Away { running: Vec::new(), waits: Vec::new() });
 
     struct Away {
-        running: Vec<u64>,
+        /// Each running queue, with its backstop task's waker once that task has been polled.
+        running: Vec<(u64, Option<Waker>)>,
         waits: Vec<Key>,
     }
 
@@ -613,16 +633,17 @@ mod worker {
         }
     }
 
-    /// A queued wait: its queue, place and the place's generation when it was queued.
+    /// A queued wait: its queue, place and the place's generation when it was queued. A `u64` of
+    /// generations does not wrap: a key held across them all cannot name a later wait.
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Key {
         queue: u64,
         place: u32,
-        generation: u32,
+        generation: u64,
     }
 
     struct Place {
-        generation: u32,
+        generation: u64,
         /// `None` while the place is free.
         waker: Option<Waker>,
         /// Where the wait is in the heap, while the place is taken.
@@ -632,8 +653,8 @@ mod worker {
     struct Queue {
         id: u64,
         /// The waits by deadline, soonest first, each with its place. A wait dropped or moved on
-        /// the worker's thread leaves at once; one dropped or polled on another thread stays
-        /// until the worker's next park (`AWAY`).
+        /// the worker's thread leaves at once; one dropped, polled or reset on another thread
+        /// stays until the worker lets go of it (`AWAY`).
         heap: Vec<(Instant, u32)>,
         places: Vec<Place>,
         free: Vec<u32>,
@@ -715,23 +736,33 @@ mod worker {
             Err(_) => false,
         });
         if here != Ok(true) {
-            // Another thread's queue, or this one in use further up the stack: it lets go at
-            // its next park, if it is still running.
-            let mut away = away();
-            if away.running.contains(&key.queue) {
+            // Another thread's queue, or this one in use further up the stack, if it is still
+            // running: it lets go of the wait and wakes the task that last polled it, which may
+            // be waiting on a deadline this thread moved. Its backstop task is woken for that, as
+            // the worker may be idle with its timer set far off or not at all.
+            let backstop = {
+                let mut away = away();
+                let Some((_, backstop)) = away.running.iter().find(|(queue, _)| *queue == key.queue) else { return };
+                let backstop = backstop.clone();
                 away.waits.push(key);
                 ANY_AWAY.store(true, Relaxed);
+                backstop
+            };
+            // Not yet polled, the backstop is still to run, and lets go then.
+            if let Some(backstop) = backstop {
+                backstop.wake();
             }
         }
     }
 
     /// Ends the queue: its waits are woken, to go on with Tokio's timer, and the thread's later
-    /// waits are Tokio's.
+    /// waits are Tokio's. Its backstop task is woken to end, which closes the `timerfd`.
     fn end(slot: &mut Option<Queue>, wakers: &mut Vec<Waker>) {
         if let Some(gone) = slot.take() {
             tracing::warn!("corten: could not set a worker's timer; its waits use Tokio's");
             ON_WORKER.set(false);
-            gone.close(wakers);
+            let backstop = gone.close(wakers);
+            wakers.extend(backstop);
         }
     }
 
@@ -753,7 +784,7 @@ mod worker {
             if let Ok(mut slot) = slot.try_borrow_mut() {
                 let Some(queue) = slot.as_mut() else { return };
                 if parking && ANY_AWAY.load(Relaxed) {
-                    queue.let_go_of_away();
+                    queue.let_go_of_away(&mut wakers);
                 }
                 if queue.heap.is_empty() && queue.armed.is_none() {
                     return;
@@ -784,8 +815,10 @@ mod worker {
             #[allow(deprecated)]
             let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
             let id = QUEUES.fetch_add(1, Relaxed);
-            away().running.push(id);
-            tokio::spawn(Backstop { id, timer: timer.clone() });
+            away().running.push((id, None));
+            tokio::spawn(Backstop { id, timer: timer.clone(), waker: None });
+            #[cfg(test)]
+            BACKSTOPS.set(BACKSTOPS.get() + 1);
             Ok(Queue {
                 id,
                 heap: Vec::new(),
@@ -832,14 +865,14 @@ mod worker {
             true
         }
 
-        /// Takes a waiting wait out of the queue, if it is still there.
-        fn release(&mut self, key: Key) {
+        /// Takes a waiting wait out of the queue, if it is still there, giving back its waker.
+        fn release(&mut self, key: Key) -> Option<Waker> {
             let place = &self.places[key.place as usize];
             if place.generation != key.generation || place.waker.is_none() {
-                return;
+                return None;
             }
             let slot = place.slot;
-            self.take(slot);
+            self.take(slot)
         }
 
         /// Takes the wait at `slot` out of the heap and frees its place, giving back its waker.
@@ -857,8 +890,11 @@ mod worker {
             entry.waker.take()
         }
 
-        /// Lets go of this queue's waits that were polled or dropped on another thread.
-        fn let_go_of_away(&mut self) {
+        /// Lets go of this queue's waits that were polled, dropped or reset on another thread,
+        /// giving the wakers of those still waiting to be woken: a task whose wait was reset
+        /// there polls it again and queues it for its new deadline; to any other the wake is
+        /// one more poll.
+        fn let_go_of_away(&mut self, wakers: &mut Vec<Waker>) {
             let mine: Vec<Key> = {
                 let mut away = away();
                 let (mine, others) = away.waits.drain(..).partition(|key| key.queue == self.id);
@@ -866,9 +902,7 @@ mod worker {
                 ANY_AWAY.store(!away.waits.is_empty(), Relaxed);
                 mine
             };
-            for key in mine {
-                self.release(key);
-            }
+            wakers.extend(mine.into_iter().filter_map(|key| self.release(key)));
         }
 
         /// The first step at or after `at`.
@@ -923,12 +957,14 @@ mod worker {
             }
         }
 
-        /// The queue is ending: every waiting wait's waker, and it stops being looked for.
-        fn close(self, wakers: &mut Vec<Waker>) {
+        /// The queue is ending: every waiting wait's waker, and it stops being looked for. Gives
+        /// back its backstop task's waker, if that task has been polled.
+        fn close(self, wakers: &mut Vec<Waker>) -> Option<Waker> {
             wakers.extend(self.places.into_iter().filter_map(|place| place.waker));
             let mut away = away();
-            away.running.retain(|&id| id != self.id);
             away.waits.retain(|key| key.queue != self.id);
+            let at = away.running.iter().position(|&(id, _)| id == self.id)?;
+            away.running.swap_remove(at).1
         }
 
         /// Moves the wait at `slot` toward the top while it is due sooner than its parent; where
@@ -971,18 +1007,32 @@ mod worker {
     }
 
     /// The worker's task that ends due waits while the worker is too busy to wait for I/O, which
-    /// is when its park hooks run: Tokio checks I/O, and so the timer, after every 61 tasks.
+    /// is when its park hooks run: Tokio checks I/O, and so the timer, after every 61 tasks. It
+    /// also lets go of the waits another thread dropped, polled or reset, when that thread wakes
+    /// it, and ends when its queue has ended, closing the `timerfd`.
     struct Backstop {
         id: u64,
         timer: Arc<AsyncFd<OwnedFd>>,
+        /// The waker last left in `AWAY` for this task.
+        waker: Option<Waker>,
     }
 
     impl Future for Backstop {
         type Output = ();
 
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let this = self.get_mut();
+            if this.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
+                let mut away = away();
+                let Some((_, waker)) = away.running.iter_mut().find(|(id, _)| *id == this.id) else {
+                    // The queue has ended (its timer could not be set): nothing left to end.
+                    return Poll::Ready(());
+                };
+                *waker = Some(cx.waker().clone());
+                this.waker = Some(cx.waker().clone());
+            }
             loop {
-                match self.timer.poll_read_ready(cx) {
+                match this.timer.poll_read_ready(cx) {
                     // Setting the timer again clears it; it is not read.
                     Poll::Ready(Ok(mut ready)) => ready.clear_ready(),
                     Poll::Ready(Err(error)) => {
@@ -990,10 +1040,11 @@ mod worker {
                         let mut wakers = Vec::new();
                         QUEUE.with(|slot| {
                             if let Ok(mut slot) = slot.try_borrow_mut() {
-                                if slot.as_ref().is_some_and(|queue| queue.id == self.id) {
+                                if slot.as_ref().is_some_and(|queue| queue.id == this.id) {
                                     ON_WORKER.set(false);
                                     if let Some(queue) = slot.take() {
-                                        queue.close(&mut wakers);
+                                        // This task's own waker: it ends here.
+                                        let _ = queue.close(&mut wakers);
                                     }
                                 }
                             }
@@ -1007,9 +1058,14 @@ mod worker {
             let mut wakers = Vec::new();
             let fired = QUEUE.with(|slot| match slot.try_borrow_mut() {
                 Ok(mut slot) => {
-                    let Some(queue) = slot.as_mut().filter(|queue| queue.id == self.id) else {
+                    let Some(queue) = slot.as_mut().filter(|queue| queue.id == this.id) else {
                         return Some(false);
                     };
+                    let mut released = Vec::new();
+                    if ANY_AWAY.load(Relaxed) {
+                        // Woken, perhaps, by a thread that dropped, polled or reset a wait.
+                        queue.let_go_of_away(&mut released);
+                    }
                     let now = Instant::now();
                     queue.fire(now, &mut wakers);
                     if !wakers.is_empty() || queue.armed.is_none() {
@@ -1019,8 +1075,10 @@ mod worker {
                         let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
                         queue.set_for(next, now);
                     }
+                    wakers.append(&mut released);
                     if queue.failed {
                         end(&mut slot, &mut wakers);
+                        return Some(false);
                     }
                     Some(true)
                 }
@@ -1028,7 +1086,8 @@ mod worker {
             });
             wakers.into_iter().for_each(Waker::wake);
             match fired {
-                // The queue is gone (its timer failed): nothing left to end.
+                // The queue is gone (its timer failed): nothing left to end, and the `timerfd`
+                // closes as this task drops.
                 Some(false) => Poll::Ready(()),
                 Some(true) => Poll::Pending,
                 None => {
@@ -1044,12 +1103,15 @@ mod worker {
         // The worker's runtime is ending: its waits are woken to end on Tokio's timer (or be
         // dropped with their tasks), and a new runtime on this thread starts a queue of its own.
         fn drop(&mut self) {
+            #[cfg(test)]
+            let _ = BACKSTOPS.try_with(|count| count.set(count.get().saturating_sub(1)));
             let mut wakers = Vec::new();
             let _ = QUEUE.try_with(|slot| {
                 if let Ok(mut slot) = slot.try_borrow_mut() {
                     if slot.as_ref().is_some_and(|queue| queue.id == self.id) {
                         if let Some(queue) = slot.take() {
-                            queue.close(&mut wakers);
+                            // This task's own waker: it is dropping.
+                            let _ = queue.close(&mut wakers);
                         }
                     }
                 }
