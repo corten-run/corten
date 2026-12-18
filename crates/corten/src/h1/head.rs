@@ -452,7 +452,7 @@ pub(crate) const WRITES_PLANNED: u8 = 2;
 pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
     match scanned.method {
         _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
-        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES | PlannedRead::CODED,
+        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES,
         Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
         _ => 0,
     }
@@ -493,6 +493,12 @@ impl Fields {
         self.lines.iter().filter(move |(each, ..)| each == name).map(|&(_, start, end)| &self.head[start..end])
     }
 
+    /// How many lines there are, as `HeaderMap::len` counts them once they are in the map.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.lines.len()
+    }
+
     /// Each line's name, in the head's order.
     pub(crate) fn names(&self) -> impl Iterator<Item = &HeaderName> {
         self.lines.iter().map(|(name, ..)| name)
@@ -502,7 +508,8 @@ impl Fields {
     /// lets the head's bytes go. A value `HeaderValue` refuses, which the parser has already
     /// refused, is not put in.
     pub(crate) fn fill(&mut self, headers: &mut HeaderMap) {
-        let filled = fill(headers, &mut self.head, self.room, self.lines.drain(..));
+        let last = self.lines.last().map_or(0, |&(_, _, end)| end);
+        let filled = fill(headers, &mut self.head, self.room, last, self.lines.drain(..));
         debug_assert!(filled.is_ok(), "the parser let through only what a header value holds");
         self.clear();
     }
@@ -527,25 +534,105 @@ impl Fields {
 }
 
 /// Puts `lines`, a head's lines whose values are in `head`, in `headers` in their order, after
-/// giving the map `room` for a head's lines when it has less. The last value is given `head`'s
-/// own handle ([`cut`]).
+/// giving the map `room` for a head's lines when it has less. The value that ends at `last`, the
+/// head's last, is given `head`'s own handle ([`cut`]), as [`build`] gives it.
 #[inline]
 fn fill(
     headers: &mut HeaderMap,
     head: &mut Bytes,
     room: usize,
-    lines: impl ExactSizeIterator<Item = (HeaderName, usize, usize)>,
+    last: usize,
+    lines: impl Iterator<Item = (HeaderName, usize, usize)>,
 ) -> Result<(), Refusal> {
     if headers.capacity() < room {
         headers.reserve(room);
     }
-    let mut left = lines.len();
     for (name, start, end) in lines {
-        left -= 1;
-        let value = if left == 0 { cut(head, start, end) } else { head.slice(start..end) };
+        let value = if end == last { cut(head, start, end) } else { head.slice(start..end) };
         headers.append(name, HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?);
     }
     Ok(())
+}
+
+/// What [`build`] reads of a head's lines as it goes: what they say of the body and the
+/// connection, and what a planned read makes of their names.
+struct Reading {
+    http11: bool,
+    keep_alive: bool,
+    closes: bool,
+    may_switch: bool,
+    length: Option<u64>,
+    is_te: bool,
+    expects: bool,
+    /// What a planned read makes of the names, as each is read, so the plan need not read them
+    /// again (`Head::names`, `super::names`).
+    names: u8,
+}
+
+impl Reading {
+    /// Reads the line `name` with `value`: `false` for a `Content-Length` that says the length
+    /// again, which the app is not given, and a refusal for a line that frames the body wrongly.
+    #[inline(always)]
+    fn line(&mut self, name: &HeaderName, value: &[u8]) -> Result<bool, Refusal> {
+        match *name {
+            header::TRANSFER_ENCODING => {
+                if !self.http11 {
+                    return Err(Refusal::Bad);
+                }
+                // Behind a `Content-Length` (every one that was read is a number): refused, where
+                // hyper reads the chunks (the module's comment, item 1).
+                if self.length.is_some() {
+                    return Err(both());
+                }
+                // A later length still conflicts. Read the coding once, after all lines.
+                self.is_te = true;
+            }
+            header::CONTENT_LENGTH => {
+                // Behind a `Transfer-Encoding`, whatever it says.
+                if self.is_te {
+                    return Err(both());
+                }
+                let said = digits(value).ok_or(Refusal::Bad)?;
+                if let Some(first) = self.length {
+                    if first != said {
+                        return Err(Refusal::Bad);
+                    }
+                    // The same length again: the app is given the first line alone.
+                    return Ok(false);
+                }
+                if said > MAX_LENGTH {
+                    return Err(Refusal::TooLarge);
+                }
+                self.length = Some(said);
+            }
+            // The names whose values a planned read reads, as its list says.
+            header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
+            header::ACCEPT_ENCODING => {
+                self.names |= PlannedRead::names(&header::ACCEPT_ENCODING);
+                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
+                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
+                    self.names |= PlannedRead::CODED;
+                }
+            }
+            header::CONNECTION => {
+                self.names |= PlannedRead::names(&header::CONNECTION);
+                // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
+                if value == b"keep-alive" {
+                    self.keep_alive = !self.closes;
+                } else if self.closes || has_token_in(value, "close") {
+                    self.closes = true;
+                    self.keep_alive = false;
+                } else if !self.keep_alive {
+                    self.keep_alive = has_token_in(value, "keep-alive");
+                }
+            }
+            header::UPGRADE => self.may_switch = true,
+            header::EXPECT => self.expects = value.eq_ignore_ascii_case(b"100-continue"),
+            _ => {}
+        }
+        Ok(true)
+    }
 }
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
@@ -561,13 +648,12 @@ fn fill(
 /// With `DEFER`, `fields` and the names a plan declines on ([`declines`]), a head a plan may
 /// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
 /// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
-/// in `declines` (`PlannedRead::names`): none a plan declines, no coding offered
-/// (`PlannedRead::CODED`, which a planned read negotiates from the map) and, for a `POST`, no line
-/// the same-origin check reads (`PlannedRead::SITED`). The line that shows a head is not one puts
-/// the lines before it in the map and itself and the rest after them, as without `fields`. Every
-/// check of the lines is made as they are read either way, so a head is refused for the same line
-/// with the same answer. Without `DEFER`, the connection's path for every other head, none of
-/// that is compiled in.
+/// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
+/// (`PlannedRead::CODED`) and no line the same-origin check reads (`PlannedRead::SITED`). The line
+/// that shows a head is not one puts the lines before it in the map and itself and the rest after
+/// them, as without `fields`. Every check of the lines is made as they are read either way, so a
+/// head is refused for the same line with the same answer. Without `DEFER`, the connection's path
+/// for every other head, none of that is compiled in.
 pub(crate) fn build<const DEFER: bool>(
     mut bytes: Bytes,
     scanned: Scanned,
@@ -588,138 +674,76 @@ pub(crate) fn build<const DEFER: bool>(
     }
     .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    // The lines stay in `fields` until one of them is read.
-    let mut deferring = DEFER && declines != 0 && fields.is_some();
-    if deferring {
-        if let Some(fields) = fields.as_deref_mut() {
-            fields.begin();
-        }
-    }
-    if !deferring && headers.capacity() < indices.len() {
-        headers.reserve(indices.len());
-    }
-    let mut keep_alive = http11;
-    let mut closes = false;
-    let mut may_switch = method == Method::CONNECT;
-    let mut length: Option<u64> = None;
-    let (mut is_te, mut expects) = (false, false);
-    // What a planned read makes of the names, as each is read, so the plan need not read them
-    // again (`Head::names`, `super::names`).
-    let mut names = PlannedRead::READ;
+    let mut reading = Reading {
+        http11,
+        keep_alive: http11,
+        closes: false,
+        may_switch: method == Method::CONNECT,
+        length: None,
+        is_te: false,
+        expects: false,
+        names: PlannedRead::READ,
+    };
     // Where the last field's value ends: no other field's does, so the loop knows the last by it.
     debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
     let last = indices.last().map_or(0, |&(.., end)| end);
-    for &(name, name_end, value_start, value_end) in indices {
-        let name = field_name(&bytes[name..name_end], &mut names)?;
-        // The value made of the line's bytes, once the lines go in the map.
-        let made = if deferring {
-            None
-        } else {
-            let value =
-                if value_end == last { cut(&mut bytes, value_start, value_end) } else { bytes.slice(value_start..value_end) };
-            // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
-            // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
-            Some(HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?)
-        };
-        let value = match &made {
-            Some(value) => value.as_bytes(),
-            None => &bytes[value_start..value_end],
-        };
-        match name {
-            header::TRANSFER_ENCODING => {
-                if !http11 {
-                    return Err(Refusal::Bad);
-                }
-                // Behind a `Content-Length` (every one that was read is a number): refused, where
-                // hyper reads the chunks (the module's comment, item 1).
-                if length.is_some() {
-                    return Err(both());
-                }
-                // A later length still conflicts. Read the coding once, after all lines.
-                is_te = true;
-            }
-            header::CONTENT_LENGTH => {
-                // Behind a `Transfer-Encoding`, whatever it says.
-                if is_te {
-                    return Err(both());
-                }
-                let said = digits(value).ok_or(Refusal::Bad)?;
-                if let Some(first) = length {
-                    if first != said {
-                        return Err(Refusal::Bad);
+    // The lines stay in `fields` until one of them is read, or until the line that shows the head
+    // is not one a plan may answer: `read` lines are read so far.
+    let mut deferring = false;
+    let mut read = 0;
+    if DEFER && declines != 0 {
+        if let Some(fields) = fields.as_deref_mut() {
+            fields.begin();
+            deferring = true;
+            for &(name, name_end, value_start, value_end) in indices {
+                read += 1;
+                let name = field_name(&bytes[name..name_end], &mut reading.names)?;
+                let kept = reading.line(&name, &bytes[value_start..value_end])?;
+                if reading.names & declines != 0 {
+                    deferring = false;
+                    if kept {
+                        fields.lines.push((name, value_start, value_end));
                     }
-                    // The same length again: the app is given the first line alone.
-                    continue;
+                    break;
                 }
-                if said > MAX_LENGTH {
-                    return Err(Refusal::TooLarge);
-                }
-                length = Some(said);
-            }
-            // The names whose values a planned read reads, as its list says.
-            header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
-            header::ACCEPT_ENCODING => {
-                names |= PlannedRead::names(&header::ACCEPT_ENCODING);
-                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
-                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
-                if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
-                    names |= PlannedRead::CODED;
+                if kept {
+                    match name {
+                        header::HOST if fields.host.is_none() => fields.host = Some((value_start, value_end)),
+                        header::HOST => fields.hosts = true,
+                        header::CONTENT_TYPE => fields.typed = true,
+                        _ => {}
+                    }
+                    fields.lines.push((name, value_start, value_end));
                 }
             }
-            header::CONNECTION => {
-                names |= PlannedRead::names(&header::CONNECTION);
-                // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
-                if value == b"keep-alive" {
-                    keep_alive = !closes;
-                } else if closes || has_token_in(value, "close") {
-                    closes = true;
-                    keep_alive = false;
-                } else if !keep_alive {
-                    keep_alive = has_token_in(value, "keep-alive");
-                }
-            }
-            header::UPGRADE => may_switch = true,
-            header::EXPECT => expects = value.eq_ignore_ascii_case(b"100-continue"),
-            _ => {}
-        }
-        match made {
-            Some(value) => {
-                headers.append(name, value);
-            }
-            None if names & declines == 0 => {
-                let fields = fields.as_deref_mut().expect("a head is kept in fields only where it has them");
-                match name {
-                    header::HOST if fields.host.is_none() => fields.host = Some((value_start, value_end)),
-                    header::HOST => fields.hosts = true,
-                    header::CONTENT_TYPE => fields.typed = true,
-                    _ => {}
-                }
-                fields.lines.push((name, value_start, value_end));
-            }
-            // A plan declines the head: the lines before this one go in the map, and this one
-            // after them, as they would have gone.
-            None => {
-                deferring = false;
-                let fields = fields.as_deref_mut().expect("a head is kept in fields only where it has them");
-                fields.lines.push((name, value_start, value_end));
-                // This line's value takes the head's own handle where it is the last, as it would
-                // have, and another one where it is not.
-                if value_end == last {
-                    fill(&mut headers, &mut bytes, indices.len(), fields.lines.drain(..))?;
-                } else {
-                    fill(&mut headers, &mut bytes.clone(), indices.len(), fields.lines.drain(..))?;
-                }
+            // A head without a `Host` line, which no plan admits, goes in the map as one a plan
+            // declines.
+            deferring &= fields.host.is_some();
+            if !deferring {
+                // The lines read so far go in the map as they would have gone, and the rest after
+                // them below.
+                fill(&mut headers, &mut bytes, indices.len(), last, fields.lines.drain(..))?;
                 fields.begin();
             }
         }
     }
-    // A head without a `Host` line, which no plan admits, goes in the map as one a plan declines.
-    if deferring && fields.as_deref().is_some_and(|fields| fields.host.is_none()) {
-        deferring = false;
-        let fields = fields.as_deref_mut().expect("a head is kept in fields only where it has them");
-        fill(&mut headers, &mut bytes, indices.len(), fields.lines.drain(..))?;
-        fields.begin();
+    if !deferring {
+        if headers.capacity() < indices.len() {
+            headers.reserve(indices.len());
+        }
+        for &(name, name_end, value_start, value_end) in &indices[read..] {
+            let name = field_name(&bytes[name..name_end], &mut reading.names)?;
+            let value =
+                if value_end == last { cut(&mut bytes, value_start, value_end) } else { bytes.slice(value_start..value_end) };
+            // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
+            // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
+            let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
+            if reading.line(&name, value.as_bytes())? {
+                headers.append(name, value);
+            }
+        }
     }
+    let Reading { keep_alive, may_switch, length, is_te, expects, names, .. } = reading;
     let framing = match length {
         _ if is_te && deferring => {
             let fields = fields.as_deref().expect("a head is kept in fields only where it has them");
@@ -1697,7 +1721,9 @@ mod tests {
             ("a close", format!("GET / HTTP/1.1\r\n{ANY}Connection: close\r\n\r\n"), Some(true)),
             ("two hosts", format!("GET / HTTP/1.1\r\n{ANY}{ANY}\r\n"), Some(true)),
             ("a head", format!("HEAD / HTTP/1.1\r\n{ANY}Cookie: a=b\r\n\r\n"), Some(true)),
-            ("a coding offer", format!("GET / HTTP/1.1\r\n{ANY}Accept-Encoding: gzip\r\nUser-Agent: x\r\n\r\n"), Some(false)),
+            ("a coding offer", format!("GET / HTTP/1.1\r\n{ANY}Accept-Encoding: gzip\r\nUser-Agent: x\r\n\r\n"), Some(true)),
+            ("a declined name first", format!("GET / HTTP/1.1\r\nX-Api-Key: k\r\n{ANY}User-Agent: x\r\n\r\n"), Some(false)),
+            ("a declined name alone", "GET / HTTP/1.1\r\nIf-None-Match: \"a\"\r\n\r\n".into(), Some(false)),
             ("a declined name last", format!("GET / HTTP/1.1\r\nUser-Agent: x\r\n{ANY}X-Api-Key: k\r\n\r\n"), Some(false)),
             ("a declined name between", format!("GET / HTTP/1.1\r\n{ANY}X-Api-Key: k\r\nUser-Agent: x\r\n\r\n"), Some(false)),
             ("a read's type", format!("GET / HTTP/1.1\r\n{ANY}Content-Type: a/b\r\n\r\n"), Some(false)),

@@ -788,11 +788,15 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     #[derive(crate::Route)]
     #[route("/api/lines")]
     struct Lines;
+    #[derive(crate::Route)]
+    #[route("/api/long")]
+    struct Long;
     let app = App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
         api.route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move { crate::Json(at.id) }))
             .route::<Lines>(crate::route::get(|headers: http::HeaderMap| async move {
                 headers.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect::<String>()
             }))
+            .route::<Long>(crate::route::get(|| async move { crate::Json("long ".repeat(1000)) }))
     });
     let served = Served::start(app, true).await;
     let counts = || (DEFERRED_HEADS.get(), FILLED_HEADS.get());
@@ -815,6 +819,14 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     for (label, request, deferred, filled, status, answer) in [
         ("a planned read", head("GET /api/read/7", &[]), 1, 0, 200, "7".to_owned()),
         ("a route off the plan", head("GET /api/lines", &[]), 1, 1, 200, made.clone()),
+        (
+            "a planned read offered a coding",
+            head("GET /api/read/7", &["Accept-Encoding: gzip, deflate, br, zstd"]),
+            1,
+            0,
+            200,
+            "7".to_owned(),
+        ),
         ("a read the plan declines on a value", head("GET /api/read/7", &["Accept: text/html"]), 1, 1, 200, "7".to_owned()),
         ("a line both plans decline on", head("GET /api/read/7", &["X-Api-Key: k"]), 0, 0, 200, "7".to_owned()),
         ("a write where no write is planned", head("POST /api/read/7", &["Content-Length: 0"]), 0, 0, 501, String::new()),
@@ -826,6 +838,16 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
             assert_eq!(body(&reply), answer, "{label}");
         }
         assert_eq!((counts().0 - before.0, counts().1 - before.1), (deferred, filled), "{label}");
+    }
+    // A planned answer long enough to code takes the coding the lines offer, as from the map.
+    #[cfg(feature = "compress-rust")]
+    for (offer, coding) in [("gzip", Some("gzip")), ("identity", None), ("gzip;q=0", None)] {
+        let before = counts();
+        let reply = served.closed(head("GET /api/long", &[&format!("Accept-Encoding: {offer}")])).await;
+        assert_eq!(statuses(&reply), [200], "{offer}: {reply}");
+        let said = reply.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-encoding: ").map(str::to_owned));
+        assert_eq!(said.as_deref(), coding, "{offer}");
+        assert_eq!((counts().0 - before.0, counts().1 - before.1), (1, 0), "{offer}");
     }
     served.stop().await;
 }

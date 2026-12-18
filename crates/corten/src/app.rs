@@ -5032,6 +5032,12 @@ impl Offered for Offer<true> {
     fn read(req: &Request) -> Self::Held {
         #[cfg(test)]
         OFFERS_READ.set(OFFERS_READ.get() + 1);
+        // The lines of a head the connection left outside the map, where it did.
+        if let Some(held) = crate::h1::fields(|fields| {
+            (fields.len() != 1).then(|| crate::compress::negotiate_lines(fields.values(&header::ACCEPT_ENCODING)))
+        }) {
+            return held;
+        }
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]
