@@ -12311,9 +12311,9 @@ rules something out.
     [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
     added native syscall totals, requested and usable allocator bytes, and a two-worker
     placement workload for changes to locks or shared atomics. A change that keeps an existing
-    atomic's operations, orderings, shared locations, call sites and counts per request, and changes
-    only its type or the arithmetic around it, is not one (decided 2026-12-18 by the maintainer, on
-    [#3446 Let an app set the compressed-stream
+    atomic's operations, orderings, shared locations, call sites and counts per request, moves no
+    operation to a path that runs more often, and changes only its type or the arithmetic around it,
+    is not one (decided 2026-12-18 by the maintainer, on [#3446 Let an app set the compressed-stream
     budget](https://github.com/corten-run/corten/pull/3446), which swapped a count of bytes held for
     a count of room left): a second worker contends on the same locations through the same
     operations as before, so a two-worker run has no new contention to find, and the reviewer checks
