@@ -60,7 +60,7 @@ pub(crate) async fn accept_tcp(
     }
 }
 
-async fn retry_tcp_accept(error: io::Error, stopping: impl FnOnce() -> bool) {
+pub(crate) async fn retry_tcp_accept(error: io::Error, stopping: impl FnOnce() -> bool) {
     if stopping() {
         // `serve` notified the worker before stopping its socket. Let that notification end
         // the accept loop, even if it arrived after the worker's first stop poll.

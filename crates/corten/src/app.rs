@@ -2835,13 +2835,12 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    let WorkerPlan { listeners: ready, owned, siblings, watch, own } = prepare(listeners, workers, watch, queues);
+    let WorkerPlan { listeners: ready, owned, siblings, watch, own, peers } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings, own };
     let turn = if own { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
     // Workers that share a socket see each other's open connections, so the one holding fewer
-    // takes the next ([`Balance`]). Each worker's own socket has nobody else to take it.
-    let peers = (!own && workers.len() > 1).then(|| peers(workers.len()));
+    // takes the next ([`Balance`]): each publishes its count here.
     for (n, (listener, worker)) in ready.into_iter().zip(workers).enumerate() {
         // Each worker answers with its own copy of what every answer writes a count on.
         let (wrap, service, held, watch) = (wrap.clone(), service.for_worker(), held.clone(), watch.clone());
@@ -3065,6 +3064,15 @@ pub(crate) struct WorkerPlan<I, A> {
     pub(crate) watch: ClosingWatch,
     /// Each worker accepts from a queue of its own: Corten opened `siblings` for the others.
     pub(crate) own: bool,
+    /// Where workers sharing TCP sockets publish their open connections ([`Balance`]).
+    pub(crate) peers: Option<Peers>,
+}
+
+fn accepting<L: Listener>(listener: L) -> stream::BoxStream<'static, (L::Io, L::Addr)>
+where
+    L::Addr: 'static,
+{
+    stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
 }
 
 fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr>
@@ -3072,9 +3080,7 @@ where
     L::Addr: 'static,
 {
     // Keep one pending accept per address; one address becoming ready does not cancel another.
-    stream::select_all(listeners.into_iter().map(|listener| {
-        stream::unfold(listener, |mut listener| async move { Some((listener.accept().await, listener)) }).boxed()
-    }))
+    stream::select_all(listeners.into_iter().map(accepting))
 }
 
 fn shared_accepts<L: Listener>(listeners: Vec<L>, count: usize) -> Vec<WorkerListener<L::Io, L::Addr>>
@@ -3095,7 +3101,7 @@ where
     L::Addr: 'static,
 {
     #[cfg(target_os = "linux")]
-    if let Some((local, siblings)) = supplied_tcp(&listeners, workers, &watch, queues) {
+    if let Some((local, siblings, peers)) = supplied_tcp(&listeners, workers, &watch, queues) {
         let own = !siblings.is_empty();
         return WorkerPlan {
             listeners: local.into_iter().map(WorkerListener::Local).collect(),
@@ -3103,14 +3109,23 @@ where
             siblings,
             watch,
             own,
+            peers,
         };
     }
-    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
+    WorkerPlan {
+        listeners: shared_accepts(listeners, workers.len()),
+        owned: Vec::new(),
+        siblings: Vec::new(),
+        watch,
+        own: false,
+        peers: None,
+    }
 }
 
-/// Each worker's accepts, and the listening sockets Corten opened for them.
+/// Each worker's accepts, the listening sockets Corten opened for them, and where workers
+/// sharing sockets publish their connections.
 #[cfg(target_os = "linux")]
-type WorkerAccepts<I, A> = (Vec<Accepts<I, A>>, Vec<std::net::TcpListener>);
+type WorkerAccepts<I, A> = (Vec<Accepts<I, A>>, Vec<std::net::TcpListener>, Option<Peers>);
 
 /// Each worker's accepts from supplied Tokio TCP listeners ([`worker_tcp`]), with the sockets
 /// Corten opened for them. An accept that fails once shutdown has begun waits for the worker to
@@ -3129,15 +3144,46 @@ where
     use tokio::net::TcpListener;
     let sockets = listeners.iter().map(|l| (l as &dyn Any).downcast_ref::<TcpListener>()).collect::<Option<Vec<_>>>()?;
     let (local, siblings) = worker_tcp(sockets.into_iter(), workers, queues)?;
+    let (local, peers) = local_accepts(local, !siblings.is_empty(), workers, watch);
     let local = local
         .into_iter()
-        .map(|sockets| {
-            let stopping = sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect();
-            let accepts: Box<dyn Any> = Box::new(accepts(stopping));
+        .map(|accepts| {
+            let accepts: Box<dyn Any> = Box::new(accepts);
             accepts.downcast::<Accepts<L::Io, L::Addr>>().ok().map(|accepts| *accepts)
         })
         .collect::<Option<_>>()?;
-    Some((local, siblings))
+    Some((local, siblings, peers))
+}
+
+/// Each worker's accepts from its copies of the TCP sockets. Where every worker accepts from the
+/// same sockets, each accepts through a [`BalancedTcp`], and the workers publish their
+/// connections in the [`Peers`] returned.
+#[cfg(target_os = "linux")]
+fn local_accepts(
+    local: Vec<Vec<tokio::net::TcpListener>>,
+    own: bool,
+    workers: &[tokio::runtime::Handle],
+    watch: &ClosingWatch,
+) -> (Vec<Accepts<tokio::net::TcpStream, std::net::SocketAddr>>, Option<Peers>) {
+    let peers = (!own && workers.len() > 1).then(|| peers(workers.len()));
+    let accepts = local
+        .into_iter()
+        .zip(workers)
+        .enumerate()
+        .map(|(n, (sockets, worker))| {
+            stream::select_all(sockets.into_iter().map(|socket| {
+                let stop = watch.clone();
+                match &peers {
+                    Some(peers) => {
+                        let _runtime = worker.enter();
+                        BalancedTcp::open(socket, Balance { peers: peers.clone(), n }, stop)
+                    }
+                    None => accepting(OwnedTcp { socket, stop }),
+                }
+            }))
+        })
+        .collect();
+    (accepts, peers)
 }
 
 /// Only `serve` can stop the original sockets; it supplies this typed plan on Linux.
@@ -3161,24 +3207,133 @@ pub(crate) fn prepare_owned_tcp_with(
     let local = duplicate(&listeners, workers);
     let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
-    let (listeners, siblings) = match local {
-        Some((local, siblings)) => (
-            local
-                .into_iter()
-                .map(|sockets| {
-                    WorkerListener::Local(accepts(
-                        sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect(),
-                    ))
-                })
-                .collect(),
-            siblings,
-        ),
+    let (listeners, siblings, peers) = match local {
+        Some((local, siblings)) => {
+            let (local, peers) = local_accepts(local, own, workers, &watch);
+            (local.into_iter().map(WorkerListener::Local).collect(), siblings, peers)
+        }
         None => {
             let shared = owned.iter().map(|socket| OwnedTcp { socket: socket.clone(), stop: watch.clone() }).collect();
-            (shared_accepts(shared, workers.len()), Vec::new())
+            (shared_accepts(shared, workers.len()), Vec::new(), None)
         }
     };
-    WorkerPlan { listeners, owned, siblings, watch, own }
+    WorkerPlan { listeners, owned, siblings, watch, own, peers }
+}
+
+/// A worker's copy of a TCP socket every worker accepts from. Every worker's reactor wakes for
+/// each new connection; this one takes it only if no other worker holds fewer connections by
+/// more than an eighth ([`Balance`]). Otherwise it leaves the connection to the others and waits
+/// for the next arrival, or [`BALANCE_WAIT`] at most, after which it takes one if any is still
+/// waiting: a less loaded worker that is busy or blocked does not hold connections back longer.
+/// The decision is made when a connection is ready, from the counts then, so a worker that
+/// waived one stays ready for the next.
+#[cfg(target_os = "linux")]
+pub(crate) struct BalancedTcp {
+    socket: tokio::io::unix::AsyncFd<std::net::TcpListener>,
+    stop: ClosingWatch,
+    balance: Balance,
+}
+
+#[cfg(target_os = "linux")]
+impl BalancedTcp {
+    /// Moves `socket` to an [`AsyncFd`](tokio::io::unix::AsyncFd) on the current runtime, so its
+    /// readiness can be seen without accepting. If that fails it accepts as [`OwnedTcp`] does.
+    fn open(
+        socket: tokio::net::TcpListener,
+        balance: Balance,
+        stop: ClosingWatch,
+    ) -> stream::BoxStream<'static, (tokio::net::TcpStream, std::net::SocketAddr)> {
+        let plain = match socket.into_std() {
+            Ok(plain) => plain,
+            Err(error) => {
+                tracing::warn!(%error, "corten: could not move a worker's copy of a socket; that worker does not accept from it");
+                return stream::pending().boxed();
+            }
+        };
+        // PROTOTYPE: Tokio 1.54 deprecates its safe constructors for `unsafe fn register` (#8587),
+        // whose condition an owned `std::net::TcpListener` meets; a shipped change needs a safe
+        // way to see a listener's readiness (none in Tokio's `TcpListener`).
+        #[allow(deprecated)]
+        let registered = tokio::io::unix::AsyncFd::try_new(plain);
+        match registered {
+            Ok(socket) => accepting(BalancedTcp { socket, stop, balance }),
+            Err(error) => {
+                let (plain, error) = error.into_parts();
+                tracing::warn!(%error, "corten: could not register a worker's copy of a socket for balancing");
+                match tokio::net::TcpListener::from_std(plain) {
+                    Ok(socket) => accepting(OwnedTcp { socket, stop }),
+                    Err(_) => stream::pending().boxed(),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Listener for BalancedTcp {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (socket, stop, balance) = (&self.socket, &self.stop, &self.balance);
+        let stopping = || stop.has_changed().is_err() || stop.borrow().is_some();
+        // When this worker first left a ready connection to the others, still unanswered.
+        let mut left: Option<tokio::time::Instant> = None;
+        loop {
+            let escape = async {
+                match left {
+                    Some(at) => tokio::time::sleep_until(at + BALANCE_WAIT).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let accepted = tokio::select! {
+                biased;
+                ready = socket.readable() => {
+                    let mut ready = match ready {
+                        Ok(ready) => ready,
+                        Err(error) => {
+                            crate::listener::retry_tcp_accept(error, stopping).await;
+                            continue;
+                        }
+                    };
+                    if balance.ahead() {
+                        ready.clear_ready();
+                        left.get_or_insert_with(tokio::time::Instant::now);
+                        continue;
+                    }
+                    match ready.try_io(|socket| socket.get_ref().accept()) {
+                        Ok(accepted) => accepted,
+                        // Another worker took it.
+                        Err(_) => {
+                            left = None;
+                            continue;
+                        }
+                    }
+                }
+                () = escape => {
+                    left = None;
+                    match socket.get_ref().accept() {
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        accepted => accepted,
+                    }
+                }
+            };
+            match accepted {
+                Ok((stream, addr)) => {
+                    let Ok(stream) = stream.set_nonblocking(true).and_then(|()| tokio::net::TcpStream::from_std(stream)) else {
+                        continue;
+                    };
+                    let _ = stream.set_nodelay(true);
+                    return (stream, addr);
+                }
+                Err(error) => crate::listener::retry_tcp_accept(error, stopping).await,
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.socket.get_ref().local_addr()
+    }
 }
 
 /// A worker's TCP socket: an accept that fails once shutdown has begun, as one does on a socket
@@ -3614,7 +3769,7 @@ const ACCEPTS_PER_TURN: usize = 8;
 const OWN_ACCEPTS_PER_TURN: usize = 64;
 
 /// How long a worker ahead of another on a shared socket leaves a ready connection to the others
-/// ([`Balance`]) before it may take it itself.
+/// ([`BalancedTcp`]) before it takes it itself, if it is still waiting.
 const BALANCE_WAIT: Duration = Duration::from_millis(1);
 
 /// Each worker's open connections on one server's shared sockets, read as the strong count of the
@@ -3629,6 +3784,8 @@ fn peers(workers: usize) -> Peers {
 /// Worker `n`'s view of the others sharing its sockets. Every worker wakes for each connection,
 /// so one holding more than the fewest any other holds, by more than an eighth of that, leaves
 /// it to the others (nginx's `ngx_accept_disabled` keeps the same eighth of its connections).
+/// The accept loop publishes the count ([`Balance::publish`]); the socket reads it
+/// ([`BalancedTcp`]).
 pub(crate) struct Balance {
     peers: Peers,
     n: usize,
@@ -3709,12 +3866,6 @@ where
             // Leave the worker to its connection tasks before taking more ready accepts.
             if accepts == turn {
                 tokio::task::yield_now().await;
-                accepts = 0;
-            }
-            if balance.as_ref().is_some_and(Balance::ahead) {
-                // Leave the next connection to a worker holding fewer, which the socket woke
-                // too; if none has taken it by then, this one may.
-                tokio::time::sleep(BALANCE_WAIT).await;
                 accepts = 0;
             }
             let mut next = std::pin::pin!(async { admit!() });
