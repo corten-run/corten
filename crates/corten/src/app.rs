@@ -5126,7 +5126,15 @@ where
         self.run_offered(req, route, crate::router::UNREAD)
     }
 
-    fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {
+    fn run_offered(
+        self: Arc<Self>,
+        mut req: Request,
+        route: &Route,
+        offered: crate::router::Negotiated,
+    ) -> crate::router::Answering {
+        // The lines of a head the connection held outside its map, which nothing past here reads
+        // anywhere else (`crate::router`).
+        crate::h1::fill(req.headers_mut());
         // A declined plan's offer, read once for the plan and the ordinary stages both.
         #[cfg(feature = "compress-rust")]
         let offered = <Offer<PLANNED> as Offered>::held(offered);

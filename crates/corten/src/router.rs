@@ -1448,16 +1448,6 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
-    /// Puts the field lines a head a plan may answer came with outside its map in it
-    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: none came
-    /// so to a router with no plan.
-    #[inline(always)]
-    fn fill(&self, req: &mut Request) {
-        if self.plans != 0 {
-            crate::h1::fill(req.headers_mut());
-        }
-    }
-
     /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
     /// for all of them, and its own paths' tree and policies, which no request writes a count on
     /// but which the router reads in place.
@@ -1500,12 +1490,13 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
-            self.fill(&mut req);
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
         // A head a plan may answer came with its field lines outside its map, which only the
-        // plan's own checks read there: they go in the map before anything else reads it.
+        // plan's own checks read there: they go in the map before anything else reads it, as the
+        // stages (`Stages::run`, `Stages::run_offered`), a route without them (below) and
+        // `Dispatch::unrouted` begin.
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
@@ -1514,17 +1505,11 @@ impl Dispatch {
                     crate::h1::planned();
                     answer(req, offer)
                 }
-                Err((route, offered)) => {
-                    self.fill(&mut req);
-                    stages.clone().run_offered(req, route, offered)
-                }
+                Err((route, offered)) => stages.clone().run_offered(req, route, offered),
             },
-            Some(stages) => {
-                self.fill(&mut req);
-                stages.clone().run(req, route)
-            }
+            Some(stages) => stages.clone().run(req, route),
             None => {
-                self.fill(&mut req);
+                crate::h1::fill(req.headers_mut());
                 route.call(req)
             }
         };
@@ -1540,6 +1525,7 @@ impl Dispatch {
     #[cold]
     #[inline(never)]
     fn unrouted(&self, mut req: Request, fix: Fix) -> RouterFuture {
+        crate::h1::fill(req.headers_mut());
         let star;
         let tunnel = match *req.method() {
             Method::CONNECT
