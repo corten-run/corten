@@ -25,7 +25,7 @@ const SCRIPTED: [(&str, &str, &str, &str); 6] = [
 ];
 
 /// The components with no script: a Rust function, and a stylesheet where they have one.
-const PLAIN: [&str; 18] = [
+const PLAIN: [&str; 19] = [
     "Layout",
     "Shared",
     "Bar",
@@ -43,9 +43,9 @@ const PLAIN: [&str; 18] = [
     "Readout",
     "Host",
     "Certificate",
+    "Examples",
     "After",
 ];
-
 #[component(css)]
 pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
     let (lines, bytes) =
@@ -130,7 +130,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
             <div class={Slab {}}>
                 <h3>"The browser acts on what it has"</h3>
                 <p>
-                    "These 1,000 samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is."
+                    {format!("These {} samples arrived as HTML, each with a reading. The browser has all it needs to put them in order, so no request is sent: the count at the bottom of the window stays where it is.", t.number(SAMPLES as usize))}
                 </p>
                 <p>
                     "The same control is a link: with no script, the server puts them in order and draws the page again."
@@ -143,7 +143,7 @@ pub fn Surface<'a>(here: Here<'a>, t: Msg) -> impl Render {
 }
 
 /// How many samples the wall holds.
-const SAMPLES: u16 = 1000;
+pub(crate) const SAMPLES: u16 = 1000;
 
 /// The readings 0 to 999 in an order that looks like none: shuffled once, the same for every
 /// page, so the wall costs a render nothing but writing it.
@@ -228,6 +228,14 @@ pub(crate) fn Wall<'a>(here: Here<'a>, t: Msg) -> impl Render {
 
 #[cfg(test)]
 mod tests {
+    /// The wall's label is shown as written on the seam page, so it is typed, not drawn: it
+    /// must count the samples the wall holds.
+    #[test]
+    fn the_walls_label_counts_its_samples() {
+        let label = format!("aria-label=\"{},{:03} samples, each colored", SAMPLES / 1000, SAMPLES % 1000);
+        assert!(include_str!("surface.rs").contains(&label), "the wall's label is not {label}");
+    }
+
     use super::*;
 
     /// The files in `src/` whose names end with `ending`.

@@ -57,7 +57,6 @@ export function connect(root, select, input, popup, list, empty, terms, signal) 
     b.words.push([option.text, ...words].map((w) => w.toLocaleLowerCase()));
   }
   mark(b);
-  anchor(popup, input);
 }
 
 /** @param {HTMLElement} root */
@@ -207,7 +206,7 @@ function open(parts, typed) {
     }
   }
   empty.hidden = parts.shown.length > 0;
-  if (!popup.matches(":popover-open")) popup.showPopover();
+  if (!popup.matches(":popover-open")) popup.showPopover({ source: input });
   input.setAttribute("aria-expanded", "true");
   const selected = parts.shown.findIndex((el) => el.getAttribute("aria-selected") === "true");
   highlight(parts, typed && query !== "" ? (parts.shown.length ? 0 : -1) : selected);
@@ -268,17 +267,4 @@ function set(parts, value) {
 /** @param {Parts} parts */
 function mark(parts) {
   for (const el of options(parts)) el.setAttribute("aria-selected", String(el.dataset.value === parts.select.value));
-}
-
-/**
- * Makes `el` the popup's anchor, so the design system places the popup with CSS anchor
- * positioning (`position-area`, `anchor-size()`): the browser keeps it in place on scroll and
- * resize, with no script.
- * @param {HTMLElement} popup
- * @param {HTMLElement} el
- */
-function anchor(popup, el) {
-  const name = `--${CSS.escape(el.id)}`;
-  el.style.setProperty("anchor-name", name);
-  popup.style.setProperty("position-anchor", name);
 }
