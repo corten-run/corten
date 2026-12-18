@@ -14,37 +14,37 @@ struct Example {
 const EXAMPLES: [Example; 6] = [
     Example {
         name: "watchlist",
-        description: "A stock watchlist: the stocks you follow with their prices live, the market's news, price alerts and your account.",
+        description: "A stock watchlist with live prices, market news, alerts and an account.",
         live: links::watchlist_live,
         source: links::watchlist,
     },
     Example {
         name: "card-market",
-        description: "A trading card store: popular cards, categories, and an item page with listings, offers and a price alert.",
+        description: "A trading card store with popular cards, categories, listings, offers and price alerts.",
         live: links::card_market_live,
         source: links::card_market,
     },
     Example {
         name: "seller-desk",
-        description: "A seller's inventory screen: a client-heavy grid with selection, filtering, sorting, inline price edits, live stock levels, and a statement of what the stock is worth.",
+        description: "A seller's inventory screen with selection, filtering, sorting, inline price edits, live stock and its value.",
         live: links::seller_desk_live,
         source: links::seller_desk,
     },
     Example {
         name: "deck-builder",
-        description: "A deck builder: a player's collection on one side, the deck they build from it on the other.",
+        description: "A deck builder with a collection on one side and the deck on the other.",
         live: links::deck_builder_live,
         source: links::deck_builder,
     },
     Example {
         name: "ui-gallery",
-        description: "A seller's draft listing for one card, built from every corten-ui component.",
+        description: "A seller's draft listing built from every corten-ui component.",
         live: links::ui_gallery_live,
         source: links::ui_gallery,
     },
     Example {
         name: "auction-room",
-        description: "A live card auction. People sign in and bid on the same lots at once; everyone watching a lot sees its price, its latest bids and the time left change as they happen, and a bidder who is outbid is told on every page they have open, and no one else is.",
+        description: "A live card auction where signed-in bidders see shared prices, bids, time left and outbid notices.",
         live: links::auction_room_live,
         source: links::auction_room,
     },
@@ -56,7 +56,7 @@ pub fn Examples() -> impl Render {
         <section class={Examples}>
             <h2 class={Heading}>"Examples"</h2>
             <p class={Intro}>
-                "Six live apps show Corten from a stock watchlist to a real-time auction. Open one or read its source."
+                "Six live apps show Corten in practice. Open one or read its source."
             </p>
             <div class={Grid}>
                 for example in EXAMPLES {
