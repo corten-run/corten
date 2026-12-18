@@ -92,13 +92,20 @@ pub fn After() -> impl Render {
                     <Code file="from a checkout" lang={Lang::Shell} source={CHECKOUT} />
                 </div>
                 <div class={Words}>
-                    <p>"The CLI needs Rust, a C compiler for compression, and Node.js with TypeScript for checks. " <code>"corten new"</code> " writes the app, tests and Dockerfile; the " <a href={links::getting_started()}>"getting started guide"</a> " has the details."</p>
+                    <p>
+                        "The CLI needs Rust, a C compiler for compression, and Node.js with TypeScript for checks. "
+                        <code>"corten new"</code> " writes the app, tests and Dockerfile; the "
+                        <a href={links::getting_started()}>"getting started guide"</a> " has the details."
+                    </p>
                     <p>"Corten is usable and tested; the " <a href={links::changelog()}>"changelog"</a> " lists each release."</p>
                     <p class={Ways}>
                         <a href={links::getting_started()} class={Way}>"Read the getting started guide"</a>
                         <a href={links::repository()} class={Way}>"Open the repository"</a>
                     </p>
-                    <p class={Next}>"Try the examples above, then read the " <a href={links::deploying()}>"deploying guide"</a> " before serving anyone."</p>
+                    <p class={Next}>
+                        "Try the examples above, then read the " <a href={links::deploying()}>"deploying guide"</a>
+                        " before serving anyone."
+                    </p>
                 </div>
             </div>
         </section>
