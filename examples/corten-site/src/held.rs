@@ -6,6 +6,7 @@ use crate::cert;
 const README: &str = include_str!("../../../README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
+const CATALOG_REPORT: &str = include_str!("../../../bench/results/catalog-page/report.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -28,7 +29,7 @@ const PAGE_SOURCES: [(&str, &str); 11] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 10] = [
+const HELD: [(&str, &str, &str, &str); 11] = [
     (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
     (AFTER, "Performance at the user's end", README, "2. Performance at the user's end."),
     (AFTER, "Developer convenience", README, "4. Developer convenience."),
@@ -54,6 +55,12 @@ const HELD: [(&str, &str, &str, &str); 10] = [
     (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
+    (
+        AFTER,
+        "In the latest Catalog Page run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP.",
+        CATALOG_REPORT,
+        "64 users",
+    ),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
