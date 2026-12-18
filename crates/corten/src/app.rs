@@ -2737,7 +2737,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
             service.clone(),
             held.clone(),
             watch.clone(),
-            ACCEPTS_PER_TURN,
+            (ACCEPTS_PER_TURN, None),
             ClosingWatch::clone,
         )
     });
@@ -2839,12 +2839,25 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings, own };
     let turn = if own { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
-    for (listener, worker) in ready.into_iter().zip(workers) {
+    // Workers that share a socket see each other's open connections, so the one holding fewer
+    // takes the next ([`Balance`]). Each worker's own socket has nobody else to take it.
+    let peers = (!own && workers.len() > 1).then(|| peers(workers.len()));
+    for (n, (listener, worker)) in ready.into_iter().zip(workers).enumerate() {
         // Each worker answers with its own copy of what every answer writes a count on.
         let (wrap, service, held, watch) = (wrap.clone(), service.for_worker(), held.clone(), watch.clone());
+        let balance = peers.clone().map(|peers| Balance { peers, n });
         loops.spawn_on(
             async move {
-                serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn, ClosingWatch::clone).await
+                serve_listener::<true, _, _, _, _, _, _, _>(
+                    listener,
+                    wrap,
+                    service,
+                    held,
+                    watch,
+                    (turn, balance),
+                    ClosingWatch::clone,
+                )
+                .await
             },
             worker,
         );
@@ -3407,7 +3420,8 @@ where
     // connection is taken (`stopped`; a stop ends the accepts).
     let (told, tell) = tokio::sync::watch::channel(None);
     let tell = move |_: &ClosingWatch| tell.clone();
-    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
+    let serving =
+        serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, (ACCEPTS_PER_TURN, None), tell);
     let close = async {
         let _ = all_taken.await;
         let _ = stopped.send(Some(closing));
@@ -3599,6 +3613,41 @@ const ACCEPTS_PER_TURN: usize = 8;
 /// the requests (`docs/design.md#choice-per-core`).
 const OWN_ACCEPTS_PER_TURN: usize = 64;
 
+/// How long a worker ahead of another on a shared socket leaves a ready connection to the others
+/// ([`Balance`]) before it may take it itself.
+const BALANCE_WAIT: Duration = Duration::from_millis(1);
+
+/// Each worker's open connections on one server's shared sockets, read as the strong count of the
+/// channel its connections hold (one sender each, and its accept loop's), which they already
+/// change as they open and close.
+type Peers = Arc<[std::sync::OnceLock<tokio::sync::mpsc::WeakSender<()>>]>;
+
+fn peers(workers: usize) -> Peers {
+    (0..workers).map(|_| std::sync::OnceLock::new()).collect()
+}
+
+/// Worker `n`'s view of the others sharing its sockets. Every worker wakes for each connection,
+/// so one holding more than the fewest any other holds, by more than an eighth of that, leaves
+/// it to the others (nginx's `ngx_accept_disabled` keeps the same eighth of its connections).
+pub(crate) struct Balance {
+    peers: Peers,
+    n: usize,
+}
+
+impl Balance {
+    fn publish(&self, alive: &tokio::sync::mpsc::Sender<()>) {
+        let _ = self.peers[self.n].set(alive.downgrade());
+    }
+
+    fn ahead(&self) -> bool {
+        let count = |slot: &std::sync::OnceLock<tokio::sync::mpsc::WeakSender<()>>| slot.get().map(|alive| alive.strong_count());
+        let Some(mine) = count(&self.peers[self.n]) else { return false };
+        let others = self.peers.iter().enumerate().filter(|&(i, _)| i != self.n);
+        let fewest = others.filter_map(|(_, slot)| count(slot)).min();
+        fewest.is_some_and(|fewest| mine > fewest + fewest / 8)
+    }
+}
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -3614,7 +3663,7 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
-    turn: usize,
+    (turn, balance): (usize, Option<Balance>),
     tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
 where
@@ -3630,6 +3679,9 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    if let Some(balance) = &balance {
+        balance.publish(&alive);
+    }
     // Only a worker needs a future around both selects to observe every wait. Expand
     // the same admission rules directly in the caller's loop, without that extra poll.
     macro_rules! admit {
@@ -3657,6 +3709,12 @@ where
             // Leave the worker to its connection tasks before taking more ready accepts.
             if accepts == turn {
                 tokio::task::yield_now().await;
+                accepts = 0;
+            }
+            if balance.as_ref().is_some_and(Balance::ahead) {
+                // Leave the next connection to a worker holding fewer, which the socket woke
+                // too; if none has taken it by then, this one may.
+                tokio::time::sleep(BALANCE_WAIT).await;
                 accepts = 0;
             }
             let mut next = std::pin::pin!(async { admit!() });
