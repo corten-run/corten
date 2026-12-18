@@ -26,13 +26,13 @@ const EXAMPLES: [Example; 6] = [
     },
     Example {
         name: "seller-desk",
-        description: "A seller's inventory screen: a grid of 500 cards with selection, shift-click ranges, select all, filter, sort, inline price edits, a confirm dialog before archiving, live stock levels, and a statement of what the stock is worth.",
+        description: "A seller's inventory screen: a client-heavy grid with selection, filtering, sorting, inline price edits, live stock levels, and a statement of what the stock is worth.",
         live: links::seller_desk_live,
         source: links::seller_desk,
     },
     Example {
         name: "deck-builder",
-        description: "A deck builder: a player's collection of 240 cards on one side, the deck they build from it on the other.",
+        description: "A deck builder: a player's collection on one side, the deck they build from it on the other.",
         live: links::deck_builder_live,
         source: links::deck_builder,
     },

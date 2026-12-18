@@ -25,7 +25,7 @@ const SCRIPTED: [(&str, &str, &str, &str); 6] = [
 ];
 
 /// The components with no script: a Rust function, and a stylesheet where they have one.
-const PLAIN: [&str; 18] = [
+const PLAIN: [&str; 19] = [
     "Layout",
     "Shared",
     "Bar",
@@ -43,6 +43,7 @@ const PLAIN: [&str; 18] = [
     "Readout",
     "Host",
     "Certificate",
+    "Examples",
     "After",
 ];
 
