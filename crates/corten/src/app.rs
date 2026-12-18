@@ -2684,9 +2684,10 @@ const BACKLOG: u32 = 1024;
 
 /// The depth [`listen`] asks for when `workers` per-core workers would accept from the socket:
 /// [`BACKLOG`] for each, since below [`OWN_SOCKETS_FROM`] (and off Linux at any number) they
-/// all take from this one queue, so a burst that fits the queues of their own from 32 fits
-/// here too; [`BACKLOG`] from [`OWN_SOCKETS_FROM`] on Linux, where this socket is the first
-/// worker's own. The system caps it (Linux at `net.core.somaxconn`), silently.
+/// all take from this one queue, as many as their sockets of their own hold from
+/// [`OWN_SOCKETS_FROM`]; [`BACKLOG`] from [`OWN_SOCKETS_FROM`] on Linux, where this socket is
+/// the first worker's own. The system lowers it to its cap without an error (Linux to
+/// `net.core.somaxconn`).
 pub(crate) fn backlog(workers: usize) -> u32 {
     if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {
         return BACKLOG;
@@ -3300,9 +3301,8 @@ fn register_tcp<'a>(
 
 /// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with its
 /// IPv6-only setting and bound device, and Corten's [`BACKLOG`] for the one worker it is for.
-/// Without the device, a sibling
-/// of a listener bound to one interface (`SO_BINDTODEVICE`, a VRF, systemd's `BindToDevice=`)
-/// would listen on every interface.
+/// Without the device, a sibling of a listener bound to one interface (`SO_BINDTODEVICE`, a
+/// VRF, systemd's `BindToDevice=`) would listen on every interface.
 #[cfg(target_os = "linux")]
 pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockRef, Socket, Type};
