@@ -10,6 +10,7 @@ const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const RESULTS: &str = include_str!("../../../bench/results/README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -30,7 +31,7 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 44] = [
+const HELD: [(&str, &str, &str, &str); 45] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -190,10 +191,13 @@ const HELD: [(&str, &str, &str, &str); 44] = [
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
     (CERT, "updating every 10th row", PERFORMANCE, "Update every 10th of 1,000"),
+    (CERT, "Both trees predate the 0.2.0 release", CHANGELOG, "- [0.2.0](CHANGELOG.0.2.0.md)"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
 /// and why its number is structural, generated, or an example rather than a factual sentence.
+/// An entry excuses only the numbers it contains, and an entry that is a bare number excuses only
+/// a string that is exactly that number.
 const ALLOWED: [(&str, &str, &str); 27] = [
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{}.{:02}", "the memory value is formatted from live bytes"),
@@ -311,14 +315,23 @@ fn numbers(text: &str) -> Vec<&str> {
 fn held_number(file: &str, literal: &str, number: &str) -> bool {
     let Some(file) = page_source(file) else { return false };
     HELD.iter().any(|(held_file, said, document, source)| {
-        *held_file == file && literal.contains(said) && flat_contains(document, source) && numbers(said).contains(&number)
+        *held_file == file
+            && literal.contains(said)
+            && flat_contains(document, source)
+            && numbers(said).contains(&number)
+            && numbers(source).contains(&number)
     })
 }
 
-fn allowed_number(file: &str, literal: &str) -> Option<&'static str> {
+fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static str> {
     ALLOWED
         .iter()
-        .find(|(allowed_file, allowed, _)| *allowed_file == file && literal.contains(allowed))
+        .find(|(allowed_file, allowed, _)| {
+            let bare = allowed.bytes().all(|byte| byte.is_ascii_digit());
+            *allowed_file == file
+                && numbers(allowed).contains(&number)
+                && if bare { literal == *allowed } else { literal.contains(allowed) }
+        })
         .map(|(_, _, reason)| *reason)
 }
 
@@ -329,10 +342,7 @@ fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str
     if held_number(file, literal, number) {
         return Some("held sentence");
     }
-    if allowed_number(file, literal).is_some() {
-        return allowed_number(file, literal);
-    }
-    None
+    allowed_number(file, literal, number)
 }
 
 /// A text with each run of white space made one space, so a sentence a document wraps is found.
@@ -380,6 +390,14 @@ fn every_page_number_has_a_source_or_an_honest_exception() {
 fn a_new_number_is_not_held_by_an_unrelated_sentence() {
     assert!(!held_number("after.rs", "A new 123 claim.", "123"));
     assert!(held_number("after.rs", "The API will change before 1.0.", "1.0"));
+}
+
+#[test]
+fn an_exception_excuses_only_its_own_number() {
+    assert!(allowed_number("steel.rs", "0", "0").is_some());
+    assert!(allowed_number("steel.rs", "Served 10,000 pages.", "10,000").is_none());
+    assert!(allowed_number("seam.rs", "Layer 2 of 3, 400 ms", "400").is_none());
+    assert!(allowed_number("seam.rs", "Layer 2 of 3", "3").is_some());
 }
 
 #[test]

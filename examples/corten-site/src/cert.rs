@@ -382,7 +382,7 @@ const LEPTOS_SCRIPT: Ahead = (SCRIPT.0, "Leptos 0.8", "7.0 KB + 305 KB WASM");
 
 /// Every certificate value that is written into the page, kept together so a prose check can
 /// distinguish measured data from a number typed into a sentence.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn number_data() -> Vec<&'static str> {
     let mut data = Vec::new();
     for group in &GROUPS {
@@ -576,7 +576,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
             <section class={Part}>
                 <h3 class={Heading}>"Earlier rounds"</h3>
                 <p class={Lede}>
-                    "Two rounds from November 2026, kept as they were measured: an older marketplace workload on the server, and a client-heavy round in the browser. Both trees predate the release named above, and neither round is compared with the groups above."
+                    "Two rounds from November 2026, kept as they were measured: an older marketplace workload on the server, and a client-heavy round in the browser. Both trees predate the 0.2.0 release, and neither round is compared with the groups above."
                 </p>
             </section>
             <section class={Part}>
