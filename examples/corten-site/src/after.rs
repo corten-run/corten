@@ -28,9 +28,9 @@ cd my-app
 corten dev
 ";
 
-const FITS = "Stores, marketplaces, dashboards, rich editing and live content, for teams that want Rust on the server and the platform's JavaScript in the browser.";
-const ELSEWHERE = "Offline-first data, server-side component rendering, static sites, or a framework that also supplies the data layer, jobs and mail.";
-const LIMITS = "Corten speaks HTTP/1.1, older browsers load pages in full, a native shell is planned, and the API changes before 1.0.";
+const FITS: &str = "Stores, marketplaces, dashboards, rich editing and live content, for teams that want Rust on the server and the platform's JavaScript in the browser.";
+const ELSEWHERE: &str = "Offline-first data, server-side component rendering, static sites, or a framework that also supplies the data layer, jobs and mail.";
+const LIMITS: &str = "Corten speaks HTTP/1.1, older browsers load pages in full, a native shell is planned, and the API changes before 1.0.";
 
 /// The README's order for when two values conflict, first deciding.
 const ORDER: [(&str, &str); 4] = [
