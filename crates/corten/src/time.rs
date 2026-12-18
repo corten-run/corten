@@ -2,9 +2,12 @@
 //! [`interval_at`], on Tokio's [`Instant`], for an app's own waits.
 //!
 //! Anywhere Tokio's timer works these do too, and off a per-core worker they are Tokio's. On a
-//! [per-core worker](crate::App::per_core) on Linux they are the worker's own, as are the timers
-//! Corten keeps for a connection there (its deadlines, its send and body-read timeouts, its
-//! event-stream keep-alive). Tokio's timer counts whole milliseconds: it rounds a deadline up to
+//! [per-core worker](crate::App::per_core) on Linux they are the worker's own. The timers Corten
+//! keeps for a connection (its deadlines, its send and body-read timeouts, its event-stream
+//! keep-alive) stay on Tokio's timer everywhere: they need no finer time than Tokio's, and a
+//! worker's queue would cost every request they guard (`docs/design.md#choice-worker-timer`).
+//!
+//! Tokio's timer counts whole milliseconds: it rounds a deadline up to
 //! the next one, and a runtime with nothing to run sleeps whole milliseconds counted from the one
 //! it went idle in, so a wait ends about a millisecond late, and on a busy runtime all the waits
 //! due in one millisecond end at once and then run one after another. A worker keeps its waits in
@@ -448,10 +451,11 @@ mod worker {
 #[cfg(target_os = "linux")]
 mod worker {
     use super::{GRAIN, STEP};
+    use rustix::time::{timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::OwnedFd;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::sync::{Arc, Mutex, OnceLock};
@@ -1017,13 +1021,7 @@ mod worker {
     }
 
     fn timerfd() -> io::Result<OwnedFd> {
-        // SAFETY: no pointers are passed; a non-negative result is a new descriptor of ours.
-        let fd = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `fd` was just opened and nothing else owns it.
-        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+        Ok(timerfd_create(TimerfdClockId::Monotonic, TimerfdFlags::NONBLOCK | TimerfdFlags::CLOEXEC)?)
     }
 
     /// Sets the timer to go off once, `after` from now (`CLOCK_MONOTONIC`, as `Instant`), or
@@ -1033,19 +1031,15 @@ mod worker {
         if FAIL_SET.get() {
             return Err(io::ErrorKind::Other.into());
         }
-        let value = libc::itimerspec {
-            it_interval: libc::timespec { tv_sec: 0, tv_nsec: 0 },
-            it_value: libc::timespec {
-                tv_sec: after.as_secs().try_into().unwrap_or(libc::time_t::MAX),
-                // Under a billion, which an `i32` holds, and so every target's `c_long`.
+        let value = Itimerspec {
+            it_interval: Timespec { tv_sec: 0, tv_nsec: 0 },
+            it_value: Timespec {
+                tv_sec: after.as_secs().try_into().unwrap_or(i64::MAX),
+                // Under a billion, which an `i32` holds, and so every target's nanoseconds.
                 tv_nsec: i32::try_from(after.subsec_nanos()).unwrap_or(999_999_999).into(),
             },
         };
-        // SAFETY: `timer` is an open timerfd, `value` lives across the call, and no old value
-        // is asked for.
-        if unsafe { libc::timerfd_settime(timer.as_raw_fd(), 0, &value, std::ptr::null_mut()) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        timerfd_settime(timer, TimerfdTimerFlags::empty(), &value)?;
         Ok(())
     }
 }

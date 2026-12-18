@@ -17,7 +17,6 @@
 //! whose only request waits (a proxy that opens a connection for each request) makes none: a
 //! timer no later request used cost that request more than any other the change touches.
 
-use crate::time::{Instant, Sleep};
 use std::{
     cell::Cell,
     future::Future,
@@ -26,6 +25,7 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
+use tokio::time::{Instant, Sleep};
 
 /// No connection is being polled on the thread.
 const NOWHERE: u64 = 0;
@@ -161,11 +161,7 @@ impl<C: Future> Future for Keeps<C> {
     // lends it and takes it back in every poll, whatever it is serving: a request that does not
     // wait then costs about 25 instructions more. A timer left set costs every connection of
     // its runtime: about 190 instructions each time the runtime's driver parks, as a timer of
-    // the app's own does (`docs/design.md#choice-deadline-timer`, cost 1). On a per-core worker
-    // on Linux the timer is `corten::time`'s, in the worker's own queue
-    // (`docs/design.md#choice-worker-timer`): there one left set costs each park a look at the
-    // queue's earliest wait, and a system call when the step that wait falls in changes, not
-    // the wheel's park; that was not counted.
+    // the app's own does (`docs/design.md#choice-deadline-timer`, cost 1).
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<C::Output> {
         let this = self.project();
         // A connection that has made no timer tells the thread only how many of its deadlines
@@ -202,7 +198,7 @@ fn asked(id: u64) -> Mine {
     if id == UNNAMED {
         return Mine { id: WAITED, timer: None };
     }
-    let timer = std::panic::catch_unwind(|| Box::pin(crate::time::sleep(Duration::MAX))).ok().map(Held);
+    let timer = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(Duration::MAX))).ok().map(Held);
     #[cfg(test)]
     LIVE.with(|live| live.set(live.get() + isize::from(timer.is_some())));
     #[cfg(test)]
@@ -283,7 +279,7 @@ impl Timer {
             let timer = match Kept::take(limit) {
                 Some(kept) => Timer::Kept { kept },
                 None => {
-                    let timer = crate::time::sleep(limit);
+                    let timer = tokio::time::sleep(limit);
                     // After the timer is made, which panics on a runtime with no clock.
                     ask();
                     Timer::Own { timer }
