@@ -1499,6 +1499,15 @@ impl RequestTarget {
     pub(crate) fn of(req: &Request) -> Self {
         Self { method: req.method().clone(), uri: req.uri().clone() }
     }
+
+    /// [`Self::of`] for a request whose handler reads nothing of its URI: the URI is moved here
+    /// rather than copied, and the request keeps `/`. A planned read's
+    /// ([`crate::app::PlannedRead::run`]), whose handler reads only the route the router matched
+    /// ([`crate::router::MatchedPath`], which holds the path it matched). A copy would add a
+    /// count on the request's bytes, an atomic write and another when it is dropped.
+    pub(crate) fn taken(req: &mut Request) -> Self {
+        Self { method: req.method().clone(), uri: std::mem::take(req.uri_mut()) }
+    }
 }
 
 /// What the stages know about the page before dispatch. A handler or its extractors see the
