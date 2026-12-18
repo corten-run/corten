@@ -2019,6 +2019,21 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
     assert!(!own_sockets(None, 64, true), "a connection limit");
 }
 
+/// A listener asks for 1,024 queued connections for each worker that would take from it: every
+/// worker below 32, one from 32 on Linux, where each worker has a socket of its own with 1,024
+/// (`docs/design.md#choice-listen-backlog`).
+#[test]
+fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
+    use crate::app::backlog;
+    assert_eq!(backlog(0), 1_024, "at least one worker");
+    assert_eq!(backlog(1), 1_024);
+    assert_eq!(backlog(4), 4_096);
+    assert_eq!(backlog(31), 31_744);
+    let own = if cfg!(target_os = "linux") { 1_024 } else { 32 * 1_024 };
+    assert_eq!(backlog(32), own, "from 32, on Linux, each worker's socket is its own");
+    assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
+}
+
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
 /// get a socket of their own, and both serve. The workers are one runtime given 31 or 32 times,
 /// so the test does not start 63 threads beside the others.
@@ -2626,12 +2641,13 @@ fn has_ipv6_loopback() -> bool {
 
 /// A burst finishes connecting before the server accepts one, on a listener bound to an
 /// explicit host and on each of the loopback pair. Linux queues one more than the effective
-/// backlog, so this checks the largest burst the requested depth and the OS cap allow.
+/// backlog, so this checks the largest burst the requested depth (1,024 for each worker below
+/// 32) and the OS cap allow.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    let burst = somaxconn.min(1_024) + 1;
+    let burst = somaxconn.min(crate::app::backlog(crate::app::cores()) as usize) + 1;
     for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
