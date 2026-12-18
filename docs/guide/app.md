@@ -1473,7 +1473,7 @@ idle worker, and never early. A busy worker runs no park hooks and checks its I/
 timer, between runs of up to 61 tasks, so there a wait can end later, by as long as those tasks
 take.
 
-The price is the wakes for waits no I/O was going to end, and it falls only on an app that waits.
+The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
 14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
 Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
@@ -1481,9 +1481,12 @@ connections, where the workers were saturated, answers a second moved -1.2% and 
 +1.9% and +2.2%, and the p99 at 8,000 rose 18%, since a wait due behind a long run of tasks ends
 after it. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
 less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
-cycles on two workers at 64 connections, the same wait took 1.4% fewer cycles a request than
-Tokio's timer, with more user time and less kernel time (a placement reading;
-[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake.
+cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
+margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
+[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake. A worker
+that has never waited has no queue, timer or task of its own: its hooks find nothing to look at.
+On two workers that never waited, serving a short answer, the hooks' cost was within the same
++2% margin (+0.18% cycles a request, a placement reading).
 
 Two more costs come with a worker's waits. A wait made on a worker and polled, before it has ended,
 on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
