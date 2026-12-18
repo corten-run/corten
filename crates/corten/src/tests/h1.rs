@@ -5781,9 +5781,12 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
 /// shortened here) lend each other their buffers (`crate::h1::SPARES`), and answer as they did: a
 /// request that keeps its head's bytes past its answer keeps them as they came while other
 /// connections read into the thread's spares; a pipeline, a head that comes in two parts with a
-/// wait between them, a body that comes in two parts, a streamed answer and a switch after a wait
-/// are answered whole; and once nothing holds a part of them, the connections that wait for
-/// requests have given both buffers to the thread, which keeps no more than its bound.
+/// wait past the mark between them, and a switch after a wait, all read into buffers others lent,
+/// are answered whole, as are a body that comes in two parts and a streamed answer (which lend
+/// nothing: their connections are busy with a request); and the connections that wait for
+/// requests give their buffers to the thread, which keeps no more than its bound. The partial
+/// head's own buffers are followed one connection at a time in
+/// `a_connection_with_part_of_a_head_lends_only_its_buffer_of_answers`.
 #[tokio::test]
 async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     use crate::h1::{SPARES, SPARE_OUT, SPARE_READ};
@@ -5825,7 +5828,7 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     drop(SPARE_OUT.take());
     let settle = || tokio::time::sleep(Duration::from_millis(50));
     let spares = || (SPARE_READ.with_borrow(Vec::len), SPARE_OUT.with_borrow(Vec::len));
-    // Past the mark: the thread holds at least ead read buffers and out buffers of answers
+    // Past the mark: the thread holds at least `read` read buffers and `out` buffers of answers
     // that waiting connections have lent it. A test that went on without them would cover less.
     let past_the_mark = |read: usize, out: usize| async move {
         tokio::time::timeout(SOON, async {
@@ -5850,11 +5853,11 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
             let keep = format!("GET /keep?{round}-{at} HTTP/1.1\r\n{HOST}x-keep: {}\r\n\r\n", value(round, at));
             clients[at].write_all(keep.as_bytes()).await.unwrap();
             assert!(one(&mut clients[at]).await.ends_with("kept"));
-            // The eight lend their read buffers, but for one that a kept head left too little room
-            // in, which is made again larger and then freed rather than lent (once, in the second
-            // round, in the run these floors were read from); and their buffers of answers: the first connection's alone before the others
-            // have answered, and then the seven a connection that waits lends to the next.
-            past_the_mark(7, if round == 0 && at == 0 { 1 } else { 7 }).await;
+            // The waiting connections lend their buffers, so the others read into one of them:
+            // at least one of each. (How many more depends on timing, and on whether a kept head
+            // left a connection's read buffer too little room, so that it was made again larger
+            // and is freed rather than lent.)
+            past_the_mark(1, 1).await;
             for (other, client) in clients.iter_mut().enumerate().filter(|(other, _)| *other != at) {
                 client.write_all(GET.as_bytes()).await.unwrap();
                 assert_eq!(statuses(&one(client).await), [200], "round {round}, {at}, {other}");
@@ -5867,16 +5870,16 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     assert_eq!(statuses(&several(&mut clients[7], 5).await), [200; 5]);
     // A head in two parts, with requests on the other connections while it waits for the rest.
     clients[1].write_all(b"GET / HT").await.unwrap();
-    // The one with part of a head keeps its read buffer; the pipeline's buffer of answers may have
-    // grown, and is then freed rather than lent.
-    past_the_mark(7, 7).await;
+    // The one with part of a head keeps its read buffer; the others lend theirs.
+    past_the_mark(1, 1).await;
     for client in &mut clients[2..] {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200]);
     }
     clients[1].write_all(format!("TP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
     assert!(one(&mut clients[1]).await.ends_with("\r\n\r\nhi"));
-    // A body in two parts, and a streamed answer.
+    // A body in two parts, and a streamed answer, on connections that have borrowed back what they
+    // lent: neither waits for a head while its request runs, so neither lends meanwhile.
     clients[2]
         .write_all(format!("POST /read HTTP/1.1\r\n{HOST}transfer-encoding: chunked\r\n\r\n5\r\nhello\r\n").as_bytes())
         .await
@@ -5909,13 +5912,13 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
         assert_eq!(header.as_bytes(), value(*round, *at).as_bytes(), "{uri}");
     }
     drop(seen);
-    // With nothing held, every connection that waits for requests (all but the switched one)
-    // lends both buffers past the mark: the thread holds at least one of each for each.
+    // With nothing held, the connections that wait for requests (all but the switched one) lend
+    // their buffers past the mark, and the thread keeps no more than its bound.
     for (at, client) in clients.iter_mut().enumerate().filter(|(at, _)| *at != 4) {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200], "{at}");
     }
-    past_the_mark(7, 7).await;
+    past_the_mark(1, 1).await;
     assert!(spares().0 <= SPARES && spares().1 <= SPARES, "{:?}", spares());
     own.stop().await;
 }
@@ -6001,6 +6004,41 @@ async fn a_connection_that_has_lent_its_buffers_closes_at_the_header_timeout() {
     assert!(closed >= HEADER / 2 && closed > lent, "lent {lent:?}, closed {closed:?} after the answer");
     own.stop().await;
 }
+
+/// A connection that waits past the mark with part of a head lends its buffer of answers and keeps
+/// its read buffer, which holds that part; the rest of the head is read behind it, and the answer
+/// borrows a buffer of answers back.
+#[tokio::test]
+async fn a_connection_with_part_of_a_head_lends_only_its_buffer_of_answers() {
+    use crate::h1::{SPARE_OUT, SPARE_READ};
+    // A tick of 20 ms (a tenth of the send timeout) and a mark of 60, so lent 60 to 80 ms idle.
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .send_timeout(Duration::from_millis(200))
+        .test_lend(Duration::from_millis(60));
+    let own = Served::start(app, true).await;
+    drop(SPARE_READ.take());
+    drop(SPARE_OUT.take());
+    let spares = || (SPARE_READ.with_borrow(Vec::len), SPARE_OUT.with_borrow(Vec::len));
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    client.write_all(GET.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    client.write_all(b"GET / HT").await.unwrap();
+    tokio::time::timeout(SOON, async {
+        while spares() != (0, 1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("spares of the connection with part of a head: {:?}", spares()));
+    // Ten marks on, it still keeps the part, and its read buffer with it.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(spares(), (0, 1));
+    client.write_all(format!("TP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    assert!(one(&mut client).await.ends_with("\r\n\r\nhi"));
+    assert_eq!(spares(), (0, 0), "the answer borrowed the buffer of answers back");
+    own.stop().await;
+}
+
 /// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
 /// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
 /// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three

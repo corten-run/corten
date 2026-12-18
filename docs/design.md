@@ -14701,8 +14701,11 @@ rules something out.
     connection's own would cost more again, as hyper's header timer did (`watch.rs`).
     A connection's idle time runs from the clock's last tick before its answer flushed, up to a
     tick before the flush, so the clock lends once it has counted `LEND` and a tick: 6 to 7
-    seconds after the flush with the clock's coarsest tick of a second, and a little more when
-    the clock's thread runs late. That keeps lending out of Request Cost's idle reading, which an
+    seconds after the flush with the clock's coarsest tick of a second. A clock thread that runs
+    late moves that either way: a tick late after the flush lends later, and one that was late
+    before it left the time the connection went idle further back, so the clock lends sooner,
+    by as much as the tick was late (as the header timeout comes sooner then too). That keeps
+    lending out of Request Cost's idle reading, which an
     earlier version reached (2 seconds by the clock alone, so 1 to 2 seconds after the flush: one
     of head's 18 runs read 18,551,584 bytes live where base's read 34,698,400, as connections
     lent before the allocator was read, and a base run that did so would have widened the span
@@ -14714,29 +14717,39 @@ rules something out.
     the allocator is read, and 6 seconds leaves room for an opening twice the slowest seen. The
     kit refuses an idle reading that ends more than 5 seconds after its first connection opened
     (`IDLE_READ_WITHIN` in `bench/request-cost/figures.mjs`), so one that came near the mark
-    would fail rather than read lent buffers.
-    Request Cost at `8a3da400ab` against `f357a37284` (three windows a case, one build directory)
-    counted -46 to +43 instructions a request in the 99 kept readings, +9 to +11 in 85 of them
-    (`unstaged` 9,913 to 9,922, `get` 13,040 to 13,050, `page` 27,320 to 27,329; at most 0.14%,
-    +43 in the head that comes in two parts, `unstaged-any-long-split`, and -46 in `page-browser`,
-    neither traced), 0 or +1 in the 5 sent 16 at a time, the same allocations in all 94 kept
-    allocation readings, and +38 to +101 in the 30 turnover readings, a connection for each request
-    (at most 0.40%, `short-method-head`), where a connection's first read and first answer look in
-    the thread's lists and its close gives its buffer of answers to one, with the same allocations.
-    No kit case waits past the mark, so these count the look at the mark and not the lending: the
-    clock's wake, the give-back and the borrow back are run by the tests (`tests/h1.rs`) and by
-    no kit case or placement class. No structure a kept request touches changed size: `Inbox`'s
-    `made` takes the byte of the flag it replaced, the clock's production layout is unchanged (its
-    mark is a constant there), and the thread's two lists, the new one of read buffers and the
-    one of answers that held a single spare at base, are reached at a connection's first read and
-    first answer, at its close and past the mark, never by a kept request. The look at the mark,
+    would fail rather than read lent buffers. Counting from the opening, so does a reading over
+    the 65,536 connections that a host with 65,536-byte pages needs
+    ([Choice 76](#choice-counted-or-measured)) wherever opening them takes more than about four
+    seconds, which at the rates above it would mostly take (1.6 to 30 seconds, estimated from the
+    5,000): such a host's idle readings would then have no figure. None has been taken in such
+    pages, and the hosted job leaves them not decided.
+    Request Cost at `3c803650a6` against `f357a37284` (three windows a case, one build directory)
+    counted -15 to +44 instructions a request in the 99 kept readings, +9 to +11 in 78 of them
+    (`unstaged` 9,913 to 9,923, `get` 13,040 to 13,050, `page` 27,319 to 27,330; at most 0.14%,
+    +44 in the head that comes in two parts, `unstaged-any-long-split`, and -15 in `page-browser`,
+    neither traced), -1 to +2 in the 5 sent 16 at a time, the same allocations in all 94 kept
+    allocation readings, and +29 to +105 in the 30 turnover readings, a connection for each
+    request (at most 0.42%, `short-method-head`), where a connection's first read and first answer
+    look in the thread's lists and its close gives its buffer of answers to one, with the same
+    allocations. No kit case waits past the mark, so these count the look at the mark and not the
+    lending: the clock's wake, the give-back and the borrow back are run by the tests
+    (`tests/h1.rs`) and by no kit case or placement class. No structure a kept request touches
+    changed size: `Inbox`'s `made` takes the byte of the flag it replaced, and the clock's
+    production layout is unchanged (its mark is a constant there). The thread's two lists did
+    change, the new one of read buffers and the one of answers, a `Cell` of a single spare at base
+    and now a list behind a `RefCell`, and every connection reaches them, at its first read and
+    first answer and at its close (and past the mark), though no kept request does: that is a
+    change to what a request on a new connection touches, counted by the turnover readings above
+    and read across placements on a connection for each request (below). The look at the mark,
     a load of a word the clock thread writes, and the clock's compare of every watch at each tick
     were read across placements (a plan 2, class `ordinary-shuffled`, declared under the tag
     `evidence/idle-buffers-plans` and run under `evidence/idle-buffers-run`, `3c803650a6`
     against `f357a37284` on one 8-CPU host): on two per-core workers, -0.22% user and kernel
     cycles a request (bound +0.47%), and on one, -0.34% (bound +0.14%), with both A/As resolved,
     within the +2% margin.
-    Its idle readings, taken a second after the last answer as the kit takes them, are base's:
+    The idle readings, taken at `8a3da400ab` (whose production code differs from `3c803650a6`'s
+    in a comment alone; the three a reading at `3c803650a6` have base's medians) a second after the last
+    answer as the kit takes them, are base's:
     nine runs of each of the six on each side (the kit's three and six more, base and head in
     turn) read 30,698,400 bytes live for 5,000 connections after one request, 34,698,400 after
     three of a browser's and 21,347,168 before any byte, every run alike but one of the nine before
@@ -14772,7 +14785,10 @@ rules something out.
     past the mark mostly waits on until the header timeout, 30 seconds unless set, closes it,
     and lends its buffers for 23 of those 30 seconds; no reading of real clients' idle times
     backs that. A connection with no clock (neither a header timeout nor a send timeout) never
-    lends, and holds both as before. A connection that waits out the header timeout is woken
+    lends, and holds both as it waits as before; but its thread now keeps up to 32 buffers of
+    answers that closed connections gave it, where it kept one, so a server without a clock holds
+    up to 31,744 bytes more a thread once that many more of its connections have closed than new
+    ones have answered since (the new ones reuse them, as they reused the one). A connection that waits out the header timeout is woken
     twice, at the mark and at expiry, where it was woken once before; both wakes come from the
     clock's tick, under its lock on its list of watches.
     A read buffer goes back as it is, with the room it has left: what a request still holds of it
@@ -14785,7 +14801,10 @@ rules something out.
     with how many there are. A connection allocates where the thread has nothing to lend, so one
     that comes back after the mark to a thread whose list is empty pays an allocation for each
     buffer it lent, and a connection that closes gives its buffer of answers to the list, as it
-    gave it to the thread's one spare before. That trade is this Choice's to keep: memory held by
+    gave it to the thread's one spare before. A connection that lent its buffers and then ends
+    (its client closes, or the header timeout closes it) borrows a read buffer for the read that
+    finds the end, and frees it as it closes, where it could give it back: a spare less for the
+    thread, which the next connection to need one allocates, as each did before. That trade is this Choice's to keep: memory held by
     connections that wait for their client, which the app guide budgets, for the work of a
     connection that comes back after the mark. Every other buffer is kept as before: a grown read
     buffer or one started larger after a long head is given up when the connection waits, part of
@@ -14831,9 +14850,9 @@ rules something out.
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
     measured (request-cost's kept and turnover counts, allocations and idle readings of
-    `8a3da400ab`, which lends the buffers of connections idle past `LEND` to their thread, against
-    `f357a37284`, three runs each and six more idle runs a reading, and the idle readings past the
-    mark, as reported above); measured (the time the kit took to open its idle connections in six
+    `3c803650a6`, which lends the buffers of connections idle past `LEND` to their thread, against
+    `f357a37284`, three runs each, and of `8a3da400ab`, the same production code, six more idle
+    runs a reading and the idle readings past the mark, as reported above); measured (the time the kit took to open its idle connections in six
     hosted runs and locally, as reported above); measured (Chromium 160's gaps between an answer
     and the next request on one connection, on the watchlist example at `83cb5c0896`, as reported
     above); platform (Chromium keeps a used idle connection 300 seconds,
@@ -14929,8 +14948,8 @@ rules something out.
     a client that apps serve, are found sending requests on one connection more than half of
     `LEND` (3 seconds) apart while a page is in use, the header timeout's default comes near the
     mark, or Request Cost's idle reading comes to need more than 5 seconds after the first of its
-    connections was answered (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later
-    one), any of which reopens `LEND`; a Request Cost reading of a kept case counts the lending's
+    connections opened (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later one), as a
+    reading in 65,536-byte pages would, any of which reopens `LEND`; a Request Cost reading of a kept case counts the lending's
     look at the clock's mark as more than 0.5%;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement

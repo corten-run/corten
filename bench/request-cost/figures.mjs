@@ -84,11 +84,14 @@ export function held({ connections, before, after, closed, accepted }) {
 }
 
 /**
- * The longest after the first of a run's connections was answered that its idle memory may be
- * read, in seconds. A connection of Corten's own HTTP/1.1 lends its buffers to its thread once it
- * has waited `LEND`, 6 seconds (crates/corten/src/watch.rs): a reading taken later can find some
- * connections lent and others not, and one binary's runs would differ by what they lent
- * (docs/design.md#choice-own-http1). Five seconds leaves a second for the clock's tick.
+ * The longest after the first of a run's connections was opened (before any was answered) that
+ * its idle memory may be read, in seconds. A connection of Corten's own HTTP/1.1 lends its buffers
+ * to its thread once it has waited `LEND`, 6 seconds after its last answer
+ * (crates/corten/src/watch.rs): a reading taken later can find some connections lent and others
+ * not, and one binary's runs would differ by what they lent (docs/design.md#choice-own-http1).
+ * Counting from the opening, which comes before the answer, five seconds leaves a second for the
+ * clock's tick. A reading over 65,536 connections, which a host with 65,536-byte pages needs, is
+ * refused where opening them takes more than about four seconds.
  */
 export const IDLE_READ_WITHIN = 5;
 

@@ -51,11 +51,12 @@ const NEVER: u64 = u64::MAX;
 /// while its `since` is from here up to twice this. A head that arrives stores [`BUSY`] over it.
 const LENT: u64 = 1 << 62;
 /// How long a connection waits for a request before it lends its buffers to its thread
-/// (`crate::h1::SPARES`): 6 seconds at least. The clock lends once it counts this and a tick more
-/// from the tick before the last answer's flush, so between 6 and 7 seconds with its coarsest tick
-/// (a second). Request Cost reads its idle connections a second after the last of 5,000 was
-/// answered, and opening them took at most 2.3 seconds on a hosted runner: this leaves room for
-/// twice that. A browser's requests on one connection while a page loads come a round trip or so
+/// (`crate::h1::SPARES`): 6 seconds. The clock lends once it counts this and a tick more from the
+/// tick before the last answer's flush, so between 6 and 7 seconds with its coarsest tick (a
+/// second); a tick that runs late after the flush lends later, and one that ran late before it
+/// lends sooner, by as much as it was late, as the header timeout comes sooner then. Request Cost
+/// reads its idle connections a second after the last of 5,000 was answered, and opening them took
+/// at most 2.3 seconds on a hosted runner: this leaves room for twice that. A browser's requests on one connection while a page loads come a round trip or so
 /// apart (`docs/design.md`, Choices).
 pub(crate) const LEND: Duration = Duration::from_secs(6);
 /// A connection whose writes are going through (`Watch::stalled`).
