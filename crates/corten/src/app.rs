@@ -1847,7 +1847,8 @@ impl<M: Middleware> App<M> {
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
     /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
-    /// of workers alone (1,024 for each below 32, 1,024 from 32), whichever way this is set.
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set: it was
+    /// bound before the app was known.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -2421,10 +2422,13 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// ([`serve_wrapped`]), or whose own default port is not 3000
 /// (`corten::serve_on(corten::listeners(8320).await?, app)`, with no `PORT` to set from the
 /// program). Each asks the system to queue 1,024 connections that have finished their TCP
-/// handshake but have not been accepted for each CPU the process may use, where
-/// `TcpListener::bind` asks for 128: below 32 CPUs, [`App::per_core`]'s workers all accept from
-/// this one queue. From 32 on Linux, where each worker has a queue of its own
-/// ([`App::per_core_sockets`]), it asks for 1,024. The system may hold fewer: Linux caps it at
+/// handshake but have not been accepted for each CPU the process may use below 32, where
+/// `TcpListener::bind` asks for 128: there every connection comes through this one queue, on
+/// the default runtime, on [`App::per_core`] and with [`App::max_connections`]. From 32 CPUs on
+/// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
+/// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
+/// `per_core_sockets(false)` share that one queue of 1,024 among every worker. Off Linux it is
+/// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
 /// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
 /// Windows 11 held 200 in an earlier loopback test that asked for 511.
 pub async fn listeners(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
@@ -2682,12 +2686,14 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
 /// accepts (`docs/design.md#choice-listen-backlog`).
 const BACKLOG: u32 = 1024;
 
-/// The depth [`listen`] asks for when `workers` per-core workers would accept from the socket:
-/// [`BACKLOG`] for each, since below [`OWN_SOCKETS_FROM`] (and off Linux at any number) they
-/// all take from this one queue, as many as their sockets of their own hold from
-/// [`OWN_SOCKETS_FROM`]; [`BACKLOG`] from [`OWN_SOCKETS_FROM`] on Linux, where this socket is
-/// the first worker's own. The system lowers it to its cap without an error (Linux to
-/// `net.core.somaxconn`).
+/// The depth [`listen`] asks for when `workers` workers may serve what the socket queues:
+/// [`BACKLOG`] for each below [`OWN_SOCKETS_FROM`], and off Linux at any number, where every
+/// connection comes through this one queue. From [`OWN_SOCKETS_FROM`] on Linux, [`BACKLOG`]:
+/// `per_core` gives each worker a socket of its own there, and this one is the first worker's.
+/// A listener is bound before the app that serves it is known, so from [`OWN_SOCKETS_FROM`] the
+/// default runtime, [`App::max_connections`] and `per_core_sockets(false)`, which share this
+/// socket among every worker, have [`BACKLOG`] in all (`docs/design.md#choice-listen-backlog`).
+/// The system lowers it to its cap without an error (Linux to `net.core.somaxconn`).
 pub(crate) fn backlog(workers: usize) -> u32 {
     if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {
         return BACKLOG;
@@ -2695,7 +2701,8 @@ pub(crate) fn backlog(workers: usize) -> u32 {
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
 }
 
-/// How many per-core workers this process starts ([`workers`]): the CPUs it may use.
+/// The CPUs this process may use: how many per-core workers it starts ([`workers`]), and how
+/// many threads Tokio's default runtime starts unless told otherwise.
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get())
 }

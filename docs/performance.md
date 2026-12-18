@@ -44,8 +44,8 @@ Packet counts move with latency as well as with work. Once replies wait longer t
 acknowledgement rides on its reply, and each request then gets a pure ACK of its own (reasoned
 from counters, not traced). On HttpArena's `async` load against `main` at `1609f40bcf`, with the
 server on 4 CPUs, outgoing TCP segments per response were 2.1 at a mean latency of 13 to 17 ms,
-2.3 at 37 ms and 3.3 at 90 ms (measured, 2026-12-18, the run in
-[design Choice 34](design.md#choice-listen-backlog)). Read a rise in segments or kernel time
+2.3 at 37 ms and 3.3 at 90 ms (measured, 2026-12-18; the counts per load are recorded in
+[design Choice 34](design.md#choice-listen-backlog), Revisited 2026-12-18). Read a rise in segments or kernel time
 per response at those latencies with that in mind.
 
 Features are a different question from speed. The [highlights](../README.md#highlights) link

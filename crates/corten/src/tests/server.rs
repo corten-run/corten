@@ -2020,7 +2020,8 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
 }
 
 /// A listener asks for 1,024 queued connections for each worker that would take from it: every
-/// worker below 32, one from 32 on Linux, where each worker has a socket of its own with 1,024
+/// worker below 32, one from 32 on Linux, where `per_core` gives each worker a socket of its own
+/// with 1,024. The default runtime and a connection limit share that one socket from 32 too
 /// (`docs/design.md#choice-listen-backlog`).
 #[test]
 fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
@@ -2030,7 +2031,7 @@ fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
     assert_eq!(backlog(4), 4_096);
     assert_eq!(backlog(31), 31_744);
     let own = if cfg!(target_os = "linux") { 1_024 } else { 32 * 1_024 };
-    assert_eq!(backlog(32), own, "from 32, on Linux, each worker's socket is its own");
+    assert_eq!(backlog(32), own, "from 32, on Linux, each per-core worker's socket is its own");
     assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
 }
 
@@ -2641,13 +2642,20 @@ fn has_ipv6_loopback() -> bool {
 
 /// A burst finishes connecting before the server accepts one, on a listener bound to an
 /// explicit host and on each of the loopback pair. Linux queues one more than the effective
-/// backlog, so this checks the largest burst the requested depth (1,024 for each worker below
-/// 32) and the OS cap allow.
+/// backlog, so this checks the largest burst the requested depth (1,024 for each CPU below 32),
+/// the OS cap and the client ports allow: each connection holds one, and a machine with many CPUs and
+/// a raised `somaxconn` could queue more than the range has, so the burst leaves a quarter of
+/// it for the rest of the machine.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    let burst = somaxconn.min(crate::app::backlog(crate::app::cores()) as usize) + 1;
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+    let ports = match range.split_whitespace().map(|n| n.parse::<usize>().unwrap()).collect::<Vec<_>>()[..] {
+        [low, high] => high + 1 - low,
+        _ => panic!("ip_local_port_range: {range}"),
+    };
+    let burst = (somaxconn.min(crate::app::backlog(crate::app::cores()) as usize) + 1).min(ports * 3 / 4);
     for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();

@@ -1260,10 +1260,18 @@ that implements `corten::Listener`, with `serve`'s shutdown across all of them
 socket, or a socket a supervisor hands over, is a listener of the app's own.
 Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
 TCP handshake but have not been accepted for each CPU the process may use, rather than the
-standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)): below 32 CPUs,
-`App::per_core`'s workers all accept from that one socket, so 4 CPUs ask for 4,096. From 32 on
-Linux each worker has a socket of its own and each asks for 1,024. A burst that fits can wait in
-the queue rather than about a second for a TCP retry. Linux caps the requested depth at
+standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
+so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
+runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
+sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
+The socket is opened before the app that serves it is known, so from 32 the default runtime,
+`App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
+worker; an app on such a host that sees bursts overflow it can open its own listener with a
+deeper backlog. Off Linux it is 1,024 for each CPU at any count. A burst that fits can wait in
+the queue rather than about a second for a TCP retry. The cost falls on clients already
+connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
+retried are let in at once, and the established clients' slowest requests during the burst wait
+longer (1.7 to 2.7 times the p99 in the measured bursts of 2,048 and 4,096 on 4 CPUs). Linux caps the requested depth at
 `net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
 deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
@@ -1494,7 +1502,8 @@ The sockets Corten opens take your listener's address, its IPv6-only setting and
 is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
 backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
 `TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened keeps the depth it
-asked for by the number of CPUs alone, whichever way `per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
+asked for by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way
+`per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
 one socket, because a worker takes its permit before it accepts. Where Linux refuses the
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
