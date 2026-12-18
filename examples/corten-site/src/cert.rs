@@ -131,14 +131,7 @@ pub const TRAILING: [(Workload, &str, Behind); 5] = [
     (
         Workload::RecoverableLive,
         "In Recoverable Live, Phoenix had a lower p95 at one client (26.3 ms against Corten's 29.1).",
-        &[
-            (
-                "",
-                "p95 ms (1 client)",
-                "Phoenix had a lower p95 at one client",
-                &["phoenix"],
-            ),
-        ],
+        &[("", "p95 ms (1 client)", "Phoenix had a lower p95 at one client", &["phoenix"])],
     ),
     (
         Workload::LiveDelivery,
