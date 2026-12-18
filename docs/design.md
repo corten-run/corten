@@ -14738,7 +14738,8 @@ rules something out.
     Past the mark, the same readings taken 10 seconds after the last answer, by a copy of
     `idle.mjs` whose one-second wait reads `IDLE_WAIT_MS`, made with
     `sed 's/  await sleep(1000);/  await sleep(Number(process.env.IDLE_WAIT_MS ?? 1000));/'`
-    and run as the kit's own-connection readings with `--json --allocator` and
+    (and, since `idle.mjs` refuses a reading past 5 seconds, with a second expression,
+    `s/timely((performance.now() - began) \/ 1000);/0;/`, that takes the refusal out) and run as the kit's own-connection readings with `--json --allocator` and
     `IDLE_WAIT_MS=10000`, two runs a side,
     hold 12,655,680 bytes live for the 5,000 after one request, 3,608 less a connection, with the
     thread's two lists full at 32 each among them; 16,655,680 after three of a browser's; and
