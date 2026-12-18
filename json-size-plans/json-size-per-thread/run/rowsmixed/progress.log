@@ -1,0 +1,3 @@
+== run sealed-v2-938ea45c-d867-4b41-8ed9-68f7e1115746: gated rowsmixed, plan 386e83ad33e1e593ca0827b37bcaa42e465fe69f16fdd9a0f767ce0400a1deec; verify start 01:56:06
+RUN-ENDED verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log)
+ALL-DONE

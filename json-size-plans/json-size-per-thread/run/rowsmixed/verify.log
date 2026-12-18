@@ -1,0 +1,4 @@
+two starts of base: every header the plan masks differs between them (none masked)
+starts sealed-v2-938ea45c-d867-4b41-8ed9-68f7e1115746 2538f3a5a269d0165871a2a9e9e523976d7ecea56b5047bf47056225a6cc01cf sha256 5ba9fff598ade78782d609afad1b94ee9ba80923f0deda8e584b8104459571ec d24433ef061bba135eda5c74de56066d50e546f5ef3b734dc485d10b98a1e0a8
+turns: rowsmixed: two answers of A differ in their bodies: /root/work/rowsmixed/results/verify/base-p25824/answers/A*.body
+VERIFY FAILED: base-p25824 against base

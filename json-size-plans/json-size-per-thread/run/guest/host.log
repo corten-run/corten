@@ -1,0 +1,16 @@
+00:17:03 START setup
+00:17:37 READY
+00:18:47 GO
+00:18:47 PLAN rowstwo
+00:18:47 BUILD rowstwo
+00:22:18 RUN rowstwo
+01:52:34 RUN-ENDED complete: every comparison complete; results/report.md rowstwo
+01:52:34 PLAN rowsmixed
+01:52:34 BUILD rowsmixed
+01:56:05 RUN rowsmixed
+01:56:11 RUN-ENDED verify-failed: a placement does not answer as its unpadded binary, or the plan's mask does not hold (results/verify.log) rowsmixed
+01:56:12 PLAN rowsone
+01:56:12 BUILD rowsone
+01:59:42 RUN rowsone
+03:23:58 RUN-ENDED complete: every comparison complete; results/report.md rowsone
+03:23:59 END complete
