@@ -4964,6 +4964,15 @@ rules something out.
     outlast the retry they replace: with plain HTTP (`async` above), where admission is cheap,
     the retries went away and the p99 held to 2x.
 
+    The maintainer decided the trade (2026-12-18, recorded in
+    [#3449 Size the shared listener's backlog by the workers that drain it (Choice 34)](https://github.com/corten-run/corten/pull/3449)).
+    Asked "#3449: keep the deeper queue, accepting the 1.7 to 2.7x p99 rise for clients already
+    connected during bursts above 1,024? I recommend yes.", they answered "Yes to both, go with
+    your recommendations". It covers the trade measured above on the default runtime: the
+    established clients' p99 during the burst at 1.69 times with 2,048 newcomers and 2.71 times
+    with 4,096, no change at 1,024, and no overflows or resets with the deeper queue. It does
+    not cover the shared socket from 32 CPUs on Linux (below), which stays a separate change.
+
     The premises of the depth, for the shared queue:
     - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
       by default since 5.4), so on a default kernel the shared queue stops growing at 4 CPUs.
@@ -4984,7 +4993,7 @@ rules something out.
     listener asks for 1,024 for `per_core`'s sockets of their own, and the default runtime,
     `App::max_connections` and `per_core_sockets(false)`, which share it among every worker
     there, get 1,024 in all, as before this rule. Sizing that shared socket by its workers too
-    would extend the trade above to those hosts; it waits on a decision on that trade and a
+    would extend the trade above to those hosts; it is left to a separate change with a
     measurement there. With `App::per_core_sockets(true)` below 32 the first worker's socket
     keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
@@ -5008,12 +5017,13 @@ rules something out.
     below 32; why the p99.9 rose at 2x `async`; that a queued socket is charged to the
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
-    default with no setting to find, Values 7, at the established clients' cost measured above).
+    default with no setting to find, Values 7, at the established clients' cost measured above,
+    which the maintainer accepted).
 
     Revisit when: a round or app sees listen overflows at 1,024 per worker in a burst the server
     should take; the tested full-queue memory cost or delay to established clients is shown to
-    outweigh the benefit in a deploy, or a decision weighs the established clients' p99 in the
-    synchronized bursts above over the newcomers' retries; the shared socket from 32 CPUs (the
+    outweigh the benefit in a deploy, or the established clients' p99 in a burst rises past the
+    1.7 to 2.7 times the maintainer accepted; the shared socket from 32 CPUs (the
     default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
     burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
     `available_parallelism` stops counting the cgroup quota or affinity; or a platform's cap
