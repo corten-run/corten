@@ -2421,8 +2421,9 @@ fn asked<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, bo
 }
 
 #[inline]
-fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, bool), hosts: Option<&[String]>) -> Asked {
+fn read<H: AsRef<[u8]>>(req: &Request, lines: impl FnOnce() -> (Option<H>, bool), hosts: Option<&[String]>) -> Asked {
     let (host, more) = lines();
+    let host = host.as_ref().map(|host| -> &[u8] { host.as_ref() });
     if more {
         return Asked::Malformed;
     }
@@ -2439,8 +2440,8 @@ fn read<'h>(req: &Request, lines: impl FnOnce() -> (Option<&'h HeaderValue>, boo
                 }
             }
             match (host, hosts) {
-                (Some(host), Some(names)) => among(host.as_bytes(), names),
-                (Some(host), None) => any(host.as_bytes()),
+                (Some(host), Some(names)) => among(host, names),
+                (Some(host), None) => any(host),
                 (None, _) => unnamed(req),
             }
         }
@@ -2654,7 +2655,9 @@ pub(crate) struct Unnamed;
 /// builds still call it from hyper's reference connection as well as Corten's own (`crate::h1`).
 #[inline(always)]
 pub(crate) fn mark_unnamed(req: &mut Request) {
-    if req.headers().keys().next() != Some(&header::HOST) {
+    // A head Corten's connection left outside its request's map has a `Host` line
+    // ([`crate::h1::fields`]), which the map has once it is filled.
+    if req.headers().keys().next() != Some(&header::HOST) && !crate::h1::deferred() {
         mark_if_unnamed(req);
     }
 }
@@ -2697,7 +2700,7 @@ fn unnamed(req: &Request) -> Asked {
 /// 15.5.20 forbids a proxy to generate a 421.
 #[cold]
 #[inline(never)]
-fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Option<&[String]>) -> Asked {
+fn targeted(target: &str, host: Option<&[u8]>, req: &Request, hosts: Option<&[String]>) -> Asked {
     let tunnel = *req.method() == Method::CONNECT && req.uri().scheme().is_none();
     if !tunnel {
         if wire_connect(req) {
@@ -2708,7 +2711,7 @@ fn targeted(target: &str, host: Option<&HeaderValue>, req: &Request, hosts: Opti
         }
     }
     let line = match host {
-        Some(host) => named(host.as_bytes(), None),
+        Some(host) => named(host, None),
         None => unnamed(req),
     };
     match line {
@@ -3015,8 +3018,18 @@ impl HostCheck {
     /// that there is one. Its target may name the host instead, but HTTP/1.1 still needs the line,
     /// and a request [`Self::asked`] answers as the app's without one (HTTP/1.0, or one Corten's
     /// server did not read) stays the stages' to answer.
+    ///
+    /// A head Corten's connection left outside its request's map gives its `Host` lines from
+    /// there ([`crate::h1::fields`]), and its refusal is not logged here: it is the stages' to
+    /// answer, which log it as they find it.
     #[inline(always)]
     pub(crate) fn here_with_line(&self, req: &Request) -> bool {
+        if let Some(here) = crate::h1::fields(|fields| {
+            let (host, more) = fields.host();
+            host.is_some() && read(req, || (host, more), self.0.as_deref()) == Asked::Here
+        }) {
+            return here;
+        }
         let (host, more) = host_lines(req.headers());
         host.is_some()
             && match self.0.as_deref() {

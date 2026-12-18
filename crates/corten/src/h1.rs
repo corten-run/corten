@@ -146,7 +146,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{header, HeaderMap, Method, StatusCode, Version};
+use http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
@@ -547,14 +547,15 @@ pub(crate) fn names() -> u8 {
 /// The note of a head's names ([`NAMES`]) for its service's call with the request: made only
 /// from the names [`head::build`] gives with the request it made (`Head::names`), so a refused
 /// head notes nothing, and cleared when it is dropped, once the call has returned or unwound. A
-/// note left behind would admit another request's names.
-struct Forget;
+/// note left behind would admit another request's names. With `true`, the request's field lines
+/// are the thread's ([`FIELDS`]) for the call, and go with the note.
+struct Forget(bool);
 
 impl Forget {
     #[inline(always)]
-    fn note(names: u8) -> Forget {
+    fn note(names: u8, fields: bool) -> Forget {
         NAMES.set(names);
-        Forget
+        Forget(fields)
     }
 }
 
@@ -562,6 +563,78 @@ impl Drop for Forget {
     #[inline(always)]
     fn drop(&mut self) {
         NAMES.set(0);
+        if self.0 {
+            FIELDS.with_borrow_mut(head::Fields::clear);
+        }
+    }
+}
+
+std::thread_local! {
+    /// While its connection calls its service with a request a plan may answer: the field lines
+    /// of its head, which are not in its header map yet ([`head::Fields`]). Filled by
+    /// [`head::build`], and emptied as the call ends ([`Forget`]) or as the lines go in the map
+    /// ([`fill`]). The room for the lines is the thread's, kept from one request to the next.
+    static FIELDS: std::cell::RefCell<head::Fields> = const { std::cell::RefCell::new(head::Fields::new()) };
+}
+
+/// Whether the request this thread's connection is calling its service with has field lines
+/// that are not in its header map ([`FIELDS`]).
+#[inline]
+pub(crate) fn deferred() -> bool {
+    FIELDS.with_borrow(|fields| fields.held)
+}
+
+/// `read` of the field lines the request has outside its header map ([`FIELDS`]), or `None`
+/// where it has none there: every line is in its map.
+#[inline]
+pub(crate) fn fields<R>(read: impl FnOnce(&head::Fields) -> R) -> Option<R> {
+    FIELDS.with_borrow(|fields| fields.held.then(|| read(fields)))
+}
+
+/// Puts the field lines the request has outside `headers`, its header map, in it, in the head's
+/// order, as the connection would have put them as it read the head: what the router does before
+/// anything but a plan's own checks reads the request.
+#[inline]
+pub(crate) fn fill(headers: &mut HeaderMap) {
+    if deferred() {
+        fill_held(headers);
+    }
+}
+
+#[inline(never)]
+fn fill_held(headers: &mut HeaderMap) {
+    FIELDS.with_borrow_mut(|fields| fields.fill(headers));
+}
+
+/// Puts the request's `Content-Type` lines alone in `headers`, its empty header map, where its
+/// field lines are outside it: the one field a planned write's reader reads (`Json<T>`), handed
+/// the map with nothing else in it, which goes to the answer emptied
+/// (`crate::app::ReadOutput::prepare`) once the body is read.
+#[inline]
+pub(crate) fn fill_planned(headers: &mut HeaderMap) {
+    if deferred() {
+        FIELDS.with_borrow(|fields| fields.fill_type(headers));
+    }
+}
+
+/// `read` of the request's field lines in a header map: its own, or one made of the lines it has
+/// outside it. For the plans' debug checks, which compare the note with the lines.
+pub(crate) fn whole<R>(headers: &HeaderMap, read: impl FnOnce(&HeaderMap) -> R) -> R {
+    match FIELDS.with_borrow(|fields| {
+        fields.held.then(|| {
+            let mut whole = HeaderMap::new();
+            for name in fields.names() {
+                if !whole.contains_key(name) {
+                    for value in fields.values(name) {
+                        whole.append(name.clone(), HeaderValue::from_bytes(value).expect("the parser let it through"));
+                    }
+                }
+            }
+            whole
+        })
+    }) {
+        Some(whole) => read(&whole),
+        None => read(headers),
     }
 }
 
@@ -609,6 +682,10 @@ struct Conn<I> {
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
     tunnels: bool,
+    /// Its service answers some requests with a plan, and fills a request's header map where
+    /// anything else reads it: a head a plan may answer is given with its lines outside its map
+    /// ([`FIELDS`], `Readiness::defers`).
+    defers: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -817,6 +894,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             together: false,
             http11: true,
             tunnels: false,
+            defers: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -950,15 +1028,26 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take_head(length);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body)
-            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // A service that answers some requests with a plan is given a head a plan may answer
+        // with its field lines outside its map, which it fills where anything else reads it
+        // ([`FIELDS`]).
+        let built = if self.defers {
+            FIELDS.with_borrow_mut(|fields| {
+                head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body, Some(fields))
+                    .map(|head| (head, fields.held))
+            })
+        } else {
+            head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body, None).map(|head| (head, false))
+        };
+        let (mut head, deferred) = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         // The thread's spare map, which a request before this one gave back. One the head already
         // put a value in (an HTTP/1.0 request's) keeps its own.
         if head.parts.extensions.is_empty() {
             head.parts.extensions = head::spare_extensions();
         }
-        // Noted for the service's call with the request alone, until it returns or unwinds.
-        let _forget = Forget::note(head.names);
+        // Noted for the service's call with the request alone, until it returns or unwinds, and
+        // the field lines with it.
+        let _forget = Forget::note(head.names, deferred);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -2461,6 +2550,12 @@ pub(crate) trait Readiness<S> {
     fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
+    /// Whether the service is given a head a plan may answer with its field lines outside its
+    /// header map ([`FIELDS`]): one that answers some requests with a plan, and puts the lines in
+    /// the map ([`fill`]) before anything but a plan's own checks reads the request.
+    fn defers(_: &S) -> bool {
+        false
+    }
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
@@ -2678,6 +2773,7 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
+    conn.defers = R::defers(&service);
     // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
     conn.unkept = http.closes;
     let serve = async move {
@@ -3128,7 +3224,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let mut made = head::build(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
+        let mut made = head::build(bytes.clone(), scanned, &conn.indices, &mut None, &mut said, None).unwrap();
         made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());

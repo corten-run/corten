@@ -1112,6 +1112,10 @@ struct Dispatch {
     known: Known,
     /// Held here, as `paths` is.
     policies: crate::security::WirePolicies,
+    /// Some route has a planned method ([`Entry::plans`]): Corten's connection gives a head a
+    /// plan may answer with its field lines outside its map, which [`Dispatch::answer`] fills
+    /// where the plan does not answer it (`crate::h1::fill`).
+    plans: bool,
 }
 
 /// A path's handlers, ready to answer.
@@ -1218,7 +1222,11 @@ where
         // The note's classes (`PlannedRead::names`) and the write's own list
         // (`PlannedWrite::accepts_fields`) are kept by hand: every request a debug build serves
         // checks that they agree.
-        debug_assert!(names == 0 || admitted == crate::app::PlannedWrite::accepts_fields(req.headers()), "{:?}", req.headers());
+        debug_assert!(
+            names == 0 || crate::h1::whole(req.headers(), |headers| admitted == crate::app::PlannedWrite::accepts_fields(headers)),
+            "{:?}",
+            req.headers()
+        );
         admitted
     }
 
@@ -1330,7 +1338,8 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
+        let plans = routes.iter().any(|entry| entry.plans);
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies, plans };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1343,6 +1352,15 @@ impl Router {
         match &self.inner {
             Inner::Routes(dispatch) => Router { inner: Inner::Routes(Arc::new(dispatch.for_worker())), edge: self.edge },
             Inner::Layered(_) => self.clone(),
+        }
+    }
+
+    /// Whether some route has a planned method, outside every layer: such a router fills a
+    /// request's header map where its plan does not answer it ([`Dispatch::answer`]).
+    pub(crate) fn plans(&self) -> bool {
+        match &self.inner {
+            Inner::Routes(dispatch) => dispatch.plans,
+            Inner::Layered(_) => false,
         }
     }
 
@@ -1430,6 +1448,7 @@ impl Dispatch {
             not_implemented: self.not_implemented.clone(),
             known: self.known,
             policies: self.policies.clone(),
+            plans: self.plans,
         }
     }
 
@@ -1457,18 +1476,33 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
+            crate::h1::fill(req.headers_mut());
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
+        // A head a plan may answer came with its field lines outside its map, which only the
+        // plan's own checks read there: they go in the map before anything else reads it.
         let answering = match stages {
             // Asked of the entry and the route first: the request is moved into the stages' look
             // only for a route with a plan.
             Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
-                Ok((answer, offer)) => answer(req, offer),
-                Err((route, offered)) => stages.clone().run_offered(req, route, offered),
+                Ok((answer, offer)) => {
+                    crate::h1::fill_planned(req.headers_mut());
+                    answer(req, offer)
+                }
+                Err((route, offered)) => {
+                    crate::h1::fill(req.headers_mut());
+                    stages.clone().run_offered(req, route, offered)
+                }
             },
-            Some(stages) => stages.clone().run(req, route),
-            None => route.call(req),
+            Some(stages) => {
+                crate::h1::fill(req.headers_mut());
+                stages.clone().run(req, route)
+            }
+            None => {
+                crate::h1::fill(req.headers_mut());
+                route.call(req)
+            }
         };
         RouterFuture { answering, fix: Some(fix) }
     }
