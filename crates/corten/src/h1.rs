@@ -357,7 +357,16 @@ impl Made {
 
 impl Inbox {
     pub(crate) fn new() -> Inbox {
-        Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, made: Made::Nothing, head_room: 0, raised: false, filled: false }
+        Inbox {
+            buf: BytesMut::new(),
+            room: FIRST,
+            small: 0,
+            most: 0,
+            made: Made::Nothing,
+            head_room: 0,
+            raised: false,
+            filled: false,
+        }
     }
 
     /// With nothing unread, give up an allocation larger than [`KEPT_READ`] or one started larger

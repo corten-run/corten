@@ -4702,7 +4702,11 @@ async fn a_closing_drain_gives_back_the_connections_buffers_as_it_begins() {
     assert!(poll_once(serving.as_mut()).await.is_pending(), "the drain waits for the client");
     assert!(writes.lock().unwrap().drained > 0, "the drain has begun");
     let spares = crate::h1::SPARE_OUT.take();
-    assert_eq!(spares.iter().map(Vec::capacity).collect::<Vec<_>>(), [crate::h1::OUT_FIRST], "the buffer of answers was given back");
+    assert_eq!(
+        spares.iter().map(Vec::capacity).collect::<Vec<_>>(),
+        [crate::h1::OUT_FIRST],
+        "the buffer of answers was given back"
+    );
     tokio::time::advance(Duration::from_millis(51)).await;
     assert!(matches!(poll_once(serving.as_mut()).await, std::task::Poll::Ready(None)), "the drain's time ran out");
     let mut got = String::new();
@@ -5821,7 +5825,9 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     for _ in 0..8 {
         clients.push(TcpStream::connect(own.addr).await.unwrap());
     }
-    let value = |round: usize, at: usize| format!("{}-{round}-{at}", char::from(b'a' + (round * 8 + at) as u8 % 26).to_string().repeat(300));
+    let value = |round: usize, at: usize| {
+        format!("{}-{round}-{at}", char::from(b'a' + (round * 8 + at) as u8 % 26).to_string().repeat(300))
+    };
     // Each round, each connection's request keeps its head; the others read in between.
     for round in 0..3 {
         for at in 0..8 {
@@ -5848,7 +5854,10 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     clients[1].write_all(format!("TP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
     assert!(one(&mut clients[1]).await.ends_with("\r\n\r\nhi"));
     // A body in two parts, and a streamed answer.
-    clients[2].write_all(format!("POST /read HTTP/1.1\r\n{HOST}transfer-encoding: chunked\r\n\r\n5\r\nhello\r\n").as_bytes()).await.unwrap();
+    clients[2]
+        .write_all(format!("POST /read HTTP/1.1\r\n{HOST}transfer-encoding: chunked\r\n\r\n5\r\nhello\r\n").as_bytes())
+        .await
+        .unwrap();
     settle().await;
     clients[2].write_all(b"6\r\n world\r\n0\r\n\r\n").await.unwrap();
     assert!(one(&mut clients[2]).await.ends_with("read 11"));
@@ -5858,7 +5867,10 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     let body = String::from_utf8(X.to_vec()).unwrap();
     assert!(streamed.contains("first") && streamed.contains(&body) && streamed.ends_with("last\r\n0\r\n\r\n"), "{streamed:.300}");
     // A switch after a wait, with bytes of the new protocol behind its head.
-    clients[4].write_all(format!("GET /upgrade HTTP/1.1\r\n{HOST}connection: upgrade\r\nupgrade: echo\r\n\r\nbehind").as_bytes()).await.unwrap();
+    clients[4]
+        .write_all(format!("GET /upgrade HTTP/1.1\r\n{HOST}connection: upgrade\r\nupgrade: echo\r\n\r\nbehind").as_bytes())
+        .await
+        .unwrap();
     let switched = until(&mut clients[4], "behind").await;
     assert_eq!(statuses(&switched), [101], "{switched}");
     clients[4].write_all(b"and more").await.unwrap();
