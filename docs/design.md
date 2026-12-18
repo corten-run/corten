@@ -4878,9 +4878,9 @@ rules something out.
     queue (neither held a measured burst that 1,024 did not, but full-queue memory was about twice
     and four times as high, respectively; the 2026-12-18 revisit below sizes the shared queue by
     the CPUs below 32, which reaches those depths on 2 and 4 CPUs, for bursts that grow with the
-    CPUs, and measures what that costs established clients); the system's maximum (which may queue even more without a demonstrated
-    benefit); a setting on `App` (an app that needs another depth can already set it on a listener
-    of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
+    CPUs, and measures what that costs established clients); the system's maximum (which may
+    queue even more without a demonstrated benefit); a setting on `App` (an app that needs
+    another depth can already set it on a listener of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
     minimum for every burst.
 
     Revisited 2026-12-15: with `per_core` and every worker accepting from one socket, HttpArena's
@@ -4919,8 +4919,8 @@ rules something out.
     connect, which gcannon's request latency leaves out (it times a request from its send), and
     now connects at once and waits behind the others. At 2x the p99.9 rose 2.60 times
     [2.33-2.90] while the p99 held (1.006 [0.962-1.052]): by the counters (reasoned), because
-    the first requests of all 4,000 connections arrived in the same instant. At 4x the p99 rose 1.145 times
-    [1.029-1.273] and the p99.9 fell to 0.249 [0.121-0.511]. The container's peak memory held
+    the first requests of all 4,000 connections arrived in the same instant. At 4x the p99 rose
+    1.145 times [1.029-1.273] and the p99.9 fell to 0.249 [0.121-0.511]. The container's peak memory held
     at 1x to 4x and rose 7.9% [4.0-12.0%] at 8x (195.4 to 212.9 MiB), serving 1,418 more
     connections; by Linux's source (reasoned), a queued socket is charged to the container's
     memory only once accepted, so that peak leaves out what the queue held. Outgoing TCP
@@ -4928,12 +4928,12 @@ rules something out.
     over the rounds) were 2.12 at 1x (mean latency 12.5 ms), 2.09 at 2x (16.8 ms), 2.31 at 4x
     (36.7 ms) and 3.34 at 8x (90.0 ms), the figures [Performance](performance.md) cites.
 
-    Choice 34's own burst was then run on the default runtime, which the arena does not use: on
-    a c-8 with the server on 4 CPUs (so `main` asked for 1,024 and this rule for 4,096; `ss`
+    The synchronized burst above was then run on the default runtime, which the arena does not
+    use: on a c-8 with the server on 4 CPUs (so `main` asked for 1,024 and this rule for 4,096; `ss`
     checked each trial), 192 established HTTPS clients requested JSON from one client CPU while
     one process on each of the other three opened its share of the newcomers over TLS. Each
     newcomer process issued all its connects at the release before any handshake, so the SYNs
-    went out within 7 to 43 ms of it, as from Choice 34's 32 generator CPUs; a first version that
+    went out within 7 to 43 ms of it, as from the 32 generator CPUs above; a first version that
     handshook as each connect finished spread them over two seconds and never filled `main`'s
     queue. Twelve interleaved rounds, a fresh server each trial; established p99 counts requests
     started in the second after the release; median [min-max] over the rounds, and the ratio
@@ -4945,8 +4945,8 @@ rules something out.
     | 2,048 | 752 [323-970] / 0 | 194.9 [156.5-414.2] | 376.8 [266.5-410.4] | 1.694 [1.427-2.011] | 774 / 702 | 1,384 / 895 |
     | 4,096 | 3,980 [2,967-4,155] / 0 | 230.8 [190.1-282.5] | 649.8 [492.4-800.5] | 2.707 [2.369-3.093] | 1,447 / 1,364 | 2,161 / 1,785 |
 
-    At Choice 34's 1,024 newcomers neither queue overflowed and the established p99 was 0.918
-    times. Past it, the newcomers `main`'s full queue turned away retried their SYN after a
+    At the earlier burst's 1,024 newcomers neither queue overflowed and the established p99 was
+    0.918 times. Past it, the newcomers `main`'s full queue turned away retried their SYN after a
     second (751 and 2,730 a trial), and this rule let all of them in at once, so the established
     clients' p99 during the burst rose 1.7 times at 2,048 and 2.7 times at 4,096 (p99.9 1.46
     [1.23-1.73] and 2.53 [2.28-2.82] times; median from about 0.32 to 0.43 ms). The newcomers
@@ -4959,10 +4959,10 @@ rules something out.
     requests. `main` also reset 2 to 14 newcomers in 7 of its 12 trials at 4,096 (left out of
     its times), this rule none. The container's peak memory rose 13.7% at 2,048 and 7.0% at
     4,096. `per_core` gave the same shape (established p99 0.957 [0.758-1.209], 1.551
-    [1.289-1.866] and 3.009 [2.395-3.782] times). The established clients' cost is the one Choice 34 accepted from
-    511 to 1,024 (6.60 to 13.79 ms), larger here because these bursts outlast the retry they
-    replace: with plain HTTP (`async` above), where admission is cheap, the retries went away
-    and the p99 held to 2x.
+    [1.289-1.866] and 3.009 [2.395-3.782] times). The established clients' cost is the one this
+    Choice accepted from 511 to 1,024 (6.60 to 13.79 ms), larger here because these bursts
+    outlast the retry they replace: with plain HTTP (`async` above), where admission is cheap,
+    the retries went away and the p99 held to 2x.
 
     The premises of the depth, for the shared queue:
     - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
@@ -5026,9 +5026,9 @@ rules something out.
     network on 4 CPUs), the arena entry without PGO serving TLS on `corten::listeners(8081)`
     with HttpArena's RSA-2048 test certificate and choosing its runtime by an environment
     variable, at `main` `1609f40bcf` against `db7fdb75ea`, the generator a Python 3.14 `asyncio`
-    script not in the Corten repository; `available_parallelism` on Linux 7.0 with cgroup v2,
-    Rust 1.100.1; 2026-12-15, the `limited-conn` and `async` rounds in [Choice 79](#choice-per-core) of
-    `6ab6a7d699` and `62de700fb9` (Linux 7.0,
+    script not in the Corten repository; 2026-12-18, `available_parallelism` on Linux 7.0 with
+    cgroup v2, Rust 1.100.1; 2026-12-15, the `limited-conn` and `async` rounds in
+    [Choice 79](#choice-per-core) of `6ab6a7d699` and `62de700fb9` (Linux 7.0,
     `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
