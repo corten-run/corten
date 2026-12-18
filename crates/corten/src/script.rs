@@ -1843,8 +1843,11 @@ use std::{
 };
 
 pub use corten_macros::{event, script};
+pub use runtime::{Runtime, HANDLERS_EXPORTS};
 
 use crate::Component;
+
+mod runtime;
 
 /// A script module: the handlers of a `#[component(js)]` or a [`script!`] module.
 #[derive(Clone, Copy, Debug)]
@@ -2280,9 +2283,8 @@ pub fn views_module(components: &[Component]) -> Result<Option<String>, String> 
 /// runtime (a `corten:module` event on `document`), so the page can load it with a module script
 /// and the runtime finds it without an `import()`. The runtime exports nothing for this: it takes
 /// the event only from the module the page's own script tag for that name loaded, once, while the
-/// page loads. The
-/// bench uses it for the same reason.
-#[doc(hidden)]
+/// page loads. Those lines import the runtime as `corten`, so a page that serves the result
+/// itself passes it through [`link`] as Corten does.
 pub fn served(name: &str, source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 200 + 2 * name.len());
     out.push_str(source);
@@ -2296,6 +2298,300 @@ pub fn served(name: &str, source: &str) -> String {
     out.push_str(name);
     out.push_str("\", url: import.meta.url, exports: __corten_self } }));\n");
     out
+}
+
+/// `source`, a JavaScript module, with each import of one of Corten's modules pointing at the URL
+/// `url` gives for its name, so the page needs no import map (an inline script, which a strict
+/// `script-src 'self'` refuses). Corten links every script it serves at startup: `corten` becomes
+/// the runtime's URL, `corten/views` the views module's. A page served some other way (a static
+/// build) links its own scripts with the URLs it serves them at:
+///
+/// ```
+/// let linked = corten::script::link(
+///     "import { keep } from \"corten\";\nimport { Row, rows } from 'corten/views';\n",
+///     |name| match name {
+///         "corten" => Some("./corten.js".into()),
+///         "corten/views" => Some("./views.js".into()),
+///         _ => None,
+///     },
+/// );
+/// assert_eq!(linked, "import { keep } from \"./corten.js\";\nimport { Row, rows } from './views.js';\n");
+/// ```
+///
+/// An import is the string after `from` or `import` (`import "corten"`, `export { a } from
+/// "corten"`, `import("corten")` with a literal), read the way the browser does: a name in a comment,
+/// another string, a template literal or a regular expression is none. Only `corten` and the names
+/// under it are asked about, and a name `url` gives no URL for is left as written.
+///
+/// It reads tokens, not the grammar, so three forms are misread, and an import after one may be
+/// left as written or a string that is no import linked: a regular expression after `)` (`if (x)
+/// /"/.test(s)` reads as a division, so its quote opens a string), a string continued over a CRLF
+/// line break (a `\` before `\r\n` leaves the string ended at the line feed), and a `}` in a
+/// regular expression inside a template's `${..}` (it ends the expression). `App` warns at startup
+/// about a served module that still names one of Corten's modules in a string after linking.
+pub fn link(source: &str, url: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    scan_imports(source, |found| {
+        let Found::Named { at, name, .. } = found else { return };
+        let ours = name == "corten" || name.starts_with("corten/");
+        if let Some(to) = ours.then(|| url(name)).flatten() {
+            out.push_str(&source[copied..at]);
+            out.push_str(&to);
+            copied = at + name.len();
+        }
+    });
+    if copied == 0 {
+        return source.to_string();
+    }
+    out.push_str(&source[copied..]);
+    out
+}
+
+/// What a module imports, read as [`link`] reads it: the names it takes from `corten` (`*` for a
+/// namespace, a default or a dynamic import of it), the other modules it names, statically or by a
+/// literal `import(..)`, and whether it has a dynamic import whose name it computes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Imports<'a> {
+    pub from_corten: Vec<&'a str>,
+    pub modules: Vec<&'a str>,
+    pub computed: bool,
+}
+
+/// [`Imports`] of `source`.
+pub(crate) fn imports_of(source: &str) -> Imports<'_> {
+    let mut imports = Imports::default();
+    scan_imports(source, |found| match found {
+        Found::Named { name: "corten", clause, .. } => match clause {
+            None => imports.from_corten.push("*"),
+            Some(clause) => imports.from_corten.extend(clause_names(clause)),
+        },
+        Found::Named { name, .. } => imports.modules.push(name),
+        Found::Computed => imports.computed = true,
+    });
+    imports
+}
+
+/// The names an import or export clause takes (`{ keep, ready as r }` is `keep` and `ready`), with
+/// `*` for a namespace (`* as c`) and `default` for a default binding.
+fn clause_names(clause: &str) -> Vec<&str> {
+    let clause = clause.trim();
+    if clause.contains('*') {
+        return vec!["*"];
+    }
+    let (before, braces) = clause.split_once('{').unwrap_or((clause, ""));
+    let mut names = Vec::new();
+    if !before.trim().trim_end_matches(',').trim().is_empty() {
+        names.push("default");
+    }
+    let braces = braces.split('}').next().unwrap_or("");
+    names.extend(braces.split(',').filter_map(|part| part.split_whitespace().next()));
+    names
+}
+
+/// An import [`scan_imports`] found.
+enum Found<'a> {
+    /// A module named by a string: `at` is where the name starts in the source. `clause` is what a
+    /// static `import` or `export .. from` takes (empty for `import "x"`), None for `import("x")`.
+    Named { at: usize, name: &'a str, clause: Option<&'a str> },
+    /// An `import(..)` whose name is not a literal.
+    Computed,
+}
+
+/// Calls `each` for every import in `source`, read the way the browser does: a name in a comment,
+/// another string, a template literal or a regular expression is none.
+fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
+    let bytes = source.as_bytes();
+    let mut last = Token::Start;
+    // Just past the last `import` or `export` keyword, and where the last `from` starts: the clause
+    // between them is what a static import takes.
+    let mut statement = 0;
+    let mut from_at = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if last == Token::ImportCall && !matches!(b, b'"' | b'\'' | b'`') && !b.is_ascii_whitespace() && b != b'/' {
+            each(Found::Computed);
+            last = Token::Punct;
+        }
+        match b {
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i = bytes[i..].iter().position(|&c| c == b'\n').map_or(bytes.len(), |at| i + at);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = source[i + 2..].find("*/").map_or(bytes.len(), |at| i + 2 + at + 2);
+            }
+            b'"' | b'\'' | b'`' => {
+                let end = if b == b'`' { template_end(bytes, i) } else { string_end(bytes, i) };
+                let closed = end > i + 1 && bytes[end - 1] == b;
+                // A template literal names a module only in `import(..)`, and only without `${..}`.
+                let literal = b != b'`' || !source[i..end].contains("${");
+                let named = match b {
+                    b'`' => last == Token::ImportCall,
+                    _ => matches!(last, Token::From | Token::Import | Token::ImportCall),
+                };
+                // `import(..)` names the literal only when the literal is its whole first argument:
+                // `import("./x.js" + suffix)` computes its name.
+                let whole = last != Token::ImportCall
+                    || matches!(bytes[end..].iter().find(|c| !c.is_ascii_whitespace()), Some(b')' | b','));
+                if named && closed && literal && whole {
+                    let clause = match last {
+                        Token::From => Some(&source[statement..from_at]),
+                        Token::Import => Some(""),
+                        _ => None,
+                    };
+                    each(Found::Named { at: i + 1, name: &source[i + 1..end - 1], clause });
+                } else if last == Token::ImportCall {
+                    each(Found::Computed);
+                }
+                last = Token::Value;
+                i = end;
+            }
+            b'/' if last.starts_expression() => {
+                i = regex_end(bytes, i);
+                last = Token::Value;
+            }
+            b'(' => {
+                last = if last == Token::Import { Token::ImportCall } else { Token::Punct };
+                i += 1;
+            }
+            b')' | b']' => {
+                last = Token::Value;
+                i += 1;
+            }
+            _ if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80 => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80)
+                {
+                    i += 1;
+                }
+                // `a.import(..)` and `a.from` are properties, not the keywords.
+                let property = source[..start].trim_end().ends_with('.') && !source[..start].trim_end().ends_with("...");
+                last = match &source[start..i] {
+                    _ if property => Token::Value,
+                    "from" => {
+                        from_at = start;
+                        Token::From
+                    }
+                    "import" => {
+                        statement = i;
+                        Token::Import
+                    }
+                    "export" => {
+                        statement = i;
+                        Token::Punct
+                    }
+                    "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
+                    | "else" | "yield" | "await" => Token::Punct,
+                    _ => Token::Value,
+                };
+            }
+            _ if b.is_ascii_whitespace() => i += 1,
+            _ => {
+                last = Token::Punct;
+                i += 1;
+            }
+        }
+    }
+}
+/// What came before, for [`link`]: what a `/` starts, and whether a string is an import's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Token {
+    Start,
+    /// An operator, punctuation or a keyword an expression follows: a `/` starts a regular expression.
+    Punct,
+    /// A name, number, literal or closing bracket: a `/` divides.
+    Value,
+    From,
+    Import,
+    /// `import(`: a literal next is the name of a dynamic import.
+    ImportCall,
+}
+
+impl Token {
+    fn starts_expression(self) -> bool {
+        !matches!(self, Token::Value)
+    }
+}
+
+/// Just past the string literal that starts at `at`, or at the line feed that ends one left open.
+fn string_end(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the template literal that starts at `at`, its `${..}` expressions included.
+fn template_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return i + 1,
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                let mut depth = 0usize;
+                i += 2;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'"' | b'\'' => i = string_end(bytes, i),
+                        b'`' => i = template_end(bytes, i),
+                        b'{' => {
+                            depth += 1;
+                            i += 1;
+                        }
+                        b'}' if depth == 0 => {
+                            i += 1;
+                            break;
+                        }
+                        b'}' => {
+                            depth -= 1;
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Just past the regular expression literal (and its flags) that starts at `at`.
+fn regex_end(bytes: &[u8], at: usize) -> usize {
+    let mut i = at + 1;
+    let mut class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => return i,
+            b'[' => {
+                class = true;
+                i += 1;
+            }
+            b']' => {
+                class = false;
+                i += 1;
+            }
+            b'/' if !class => {
+                i += 1;
+                while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return i;
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
 }
 
 /// A Rust type that is a DOM event: [`event`] implements it.
@@ -3619,7 +3915,7 @@ pub(crate) const READ_MODULE: &str = "corten-read";
 pub(crate) const READ_JS: &str = include_str!("../js/dist/read.js");
 
 /// Corten's modules a script imports by name, each served with the app's scripts only when a
-/// listed script imports it (the import map names it then), and preloaded with each script that
+/// listed script imports it (its scripts are linked to it then), and preloaded with each script that
 /// does: (the name scripts import, the module it is served as, its source, what it is called in
 /// an error). `corten-macros` writes the module's name into such a script's imports.
 pub(crate) const IMPORTED: &[(&str, &str, &str, &str)] =

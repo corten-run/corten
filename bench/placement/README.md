@@ -23,7 +23,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 
 | Field | What it is |
 | --- | --- |
-| `plan` | `1`, the format this kit reads. |
+| `plan` | `2` for a new plan, whose every K is a fixed PR class. `1` is a plan declared before the [shuffled classes](#link-order), which keeps the class it declared and replays as it did, or a standing or trend plan. A plan 1 that declares a fixed PR class is refused by `plan.mjs` and on replay where its base's kit already has plan 2 (the base's `plan.mjs` defines `PLAN_VERSIONS`) or the checkout cannot read the base. A new pull request's plan written as plan 1 with `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request reading. |
 | `name` | The run's name: lowercase letters, digits and hyphens. |
 | `base`, `head` | The two commits the plan reads, each a full 40-digit id. A plan without them is not declared, and `plan.mjs` refuses it. |
 | `probe.dir` | The probe's crate, a path from the plan file. Its binary is named `probe`, and its `Cargo.toml` takes Corten from `../work/crates/corten`: `build.sh` puts each side's tree at `../work`, and each side's `Cargo.lock` in the crate's copy, so the directory holds none of its own. It holds no symbolic link and is not one: `plan.mjs` refuses a link, since what it points at lies outside what the plan names. |
@@ -46,7 +46,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].K` | In a new plan, a [shuffled class](#link-order), or `"brotli"`; a class of pads alone only where a side has code aligned beyond 16 bytes. For a previously declared plan or standing trend (plan 1), `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
 | `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
@@ -62,7 +62,7 @@ answer check. Timed turns use [`get.lua`](get.lua) unless the plan counts an exa
 with [`refusal.lua`](refusal.lua). To time a 304, set `status` and `request.countStatus` both to
 304, declare `request.method: "GET"` and `If-None-Match` or `If-Modified-Since`, and omit the request body.
 [`not-modified.lua`](not-modified.lua) then counts each 304 and refuses a different status or
-incomplete accounting. Historical uncounted 304 plans are still readable as saved, but do not
+incomplete accounting. Historical uncounted 304 plans are readable with `--legacy`, but do not
 establish the status of each timed reply. To read a POST, for
 example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method":"POST","body":"ok"}`.
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
@@ -96,15 +96,15 @@ the body lengths and digests in `diff.txt` and `bodies.txt` describe the ordered
 with each body prefixed by its decimal length and a newline. This keeps even a difference
 only in the order or boundaries from passing. The handoff additionally seals the generated
 script's digest and reply count; replay requires that proof for both unpadded verification
-and the placement comparisons. When the plan masks headers, replay also checks the original
+and the placement comparisons. For new runs, replay also checks the original
 ordered headers and raw bodies from both starts. Each start's manifest pairs each header
 block with its raw body's SHA-256. The manifest digests are in `verify/starts.txt` and
 `verify.log`. At each reply position the masked values must differ and the raw bodies must
 match across starts. Different positions may have different bodies. Use the original kit
-for older batches with header-only manifests. Earlier default GET results still
-use their saved verdicts; this does not re-prove their two-start mask check.
+for older batches with header-only manifests. For earlier default GET results, `report.mjs --legacy`
+uses their saved verdicts; this does not re-prove their two-start mask check.
 
-No saved result is rewritten. An archived run that used an opaque Lua script can still be
+Replay on a copy to preserve the original report. An archived run that used an opaque Lua script can still be
 inspected with its original kit, but this kit will not report it as qualified answer parity.
 The new check does not establish that an earlier POST or pipeline run answered the measured
 request as intended.
@@ -135,13 +135,77 @@ applies without digest evidence. A difference stays raw in `diff.txt`. After two
 of one binary answer alike, `bodies.txt` uses the marker for the separate check against
 other placements: even when base and head are identical, the pads differ.
 
-Raw captures stay intact. At capture, A and A-again must have identical raw bodies
-and the same original key. Replay checks their sealed verdict, not that equality again.
-The key must stay fixed within each batch. Startup requires the same key or no key
-on both starts of one binary, even without a mask. The report rechecks this proof
-only for masked workloads with a wire or sealed GET proof.
-Ordinary GET starts bind only headers; wire starts also bind raw bodies by position.
-See [#3354 The placement kit's GET starts compare headers only, and replay trusts capture for A and A-again being equal](https://github.com/corten-run/corten/issues/3354).
+Raw captures stay intact. At capture, A and A-again must agree after masking the
+headers and have identical raw bodies and the same original key. V2 seals the
+raw header and body SHA-256s of A, A-again and B at each reply position. Replay
+checks each capture against its own seal, so even a masked header cannot change
+after capture. It compares A's masked headers again, checks that A repeats its
+raw body and key and that each batch keeps one key. B need not equal A: replay
+checks the masked headers and comparison bodies against the verdict, including
+the header edits and full body digests of an expected difference. For a 304
+the handoff seals all three header dumps and the two A keys (the digest of
+empty bytes for an absent key); all three
+saved body files must exist and be empty. Even without a plan, standalone
+verification requires the same final status for every reply of A, A-again and B.
+
+**Threat model.** Replay checks for accidental corruption, tool defects and
+mixed or stale evidence. It does not defend against someone deliberately
+rewriting digests consistently across files: that person could also rewrite
+`report.json`.
+
+Default replay requires a `sealed-v2-` run ID and gives
+the v2 guarantees below. It never guesses the format from other files.
+Verification and placement handoffs require a repeat proof, as do trend
+prechecks and standalone verification. V2 checks the run ID (one final LF)
+and its records, rejects duplicate binary names, and requires v2 references
+for sizing, phase admission and retry. V2 replay applies the same plan checks as
+a fresh run, including `countStatus: 304` for a timed 304. Fresh plans and v2 text records require
+UTF-8 without a leading BOM or NUL bytes and unique JSON keys. Verification
+and confirmation records must be complete, unique and newline-terminated.
+The verification count must match the planned binaries, and each binary's
+confirmation must match its own verified handoff.
+The host identity must have unique keys and one nonempty CPU model matching
+the plan. The dry-run markers in any retained `host.txt`, `built-for.txt`,
+`plan/resolved.sh` and run reports must agree with `DRYRUN` and the resolved plan.
+The saved reports and shell settings must agree with the plan on K and
+whether the kit checked it. A dry run cannot size another run or give a
+standalone sizing recommendation.
+
+For runs made before v2 (bare IDs and `sealed-v1-`), **the operator must
+explicitly choose** `node report.mjs --legacy <results dir>` or
+`node report.mjs --legacy --recompute-digest <results dir>`. The same
+option is `{ legacy: true }` for programmatic replay. This choice is visible
+on stderr, not in the report or digest. It gives only
+[main's checks at fe86a7594f](https://github.com/corten-run/corten/commit/fe86a7594ff4608433e8be10a6b515c72d15d45e),
+gaps included. A v1 GET seal covers headers alone. Legacy replay does not
+prove raw repeat equality or scan for evidence of a rewritten run ID.
+It refuses a v2 ID, but cannot authenticate a relabelled directory. Check
+the archive SHA-256 in the evidence tag: it binds the published run.
+Fresh plans never accept legacy sources, even with explicit opt-in.
+
+Both starts of one binary must keep the same key or both omit it, and repeat the
+raw body at each position, even without a mask. For an ordinary GET the start seal
+hashes the two SHA-256s in order, headers then body. The report rechecks both starts
+for every `sealed-v2-` workload. At capture and on v2 replay, both GET starts and all
+three answers in each GET handoff need one complete HTTP/1.0 or HTTP/1.1 final response of
+the planned status. Each block, interim or final, can use either version and must
+end in its own CRLF blank line. A status line can end at the three digits or
+have a space followed by an optional reason phrase. A GET's 101 ends the HTTP
+blocks. For compatibility with real upgrades the kit accepts one
+`Content-Length: 0` on a GET 101, never a nonzero length or transfer coding.
+That zero does not frame the switched bytes. Other 1xx responses must be
+followed by another complete block.
+Folded fields, conflicting framing and duplicate lengths refuse the answer.
+Ordinary GETs may be close-delimited. Only HTTP/1.1 permits chunked responses,
+and only a chunked GET may have trailer fields after the block. Curl saves its body
+decoded; where a length is given it must match the saved bytes. A 204 has no
+body or framing. An ordinary GET's 304 has no body, but may describe the
+representation's length or, in HTTP/1.1, its chunked transfer coding.
+The stricter framing rule above applies to exact 304s.
+Both exact 304 starts must have empty bodies and pass the capture checks.
+Every v2 handoff requires both the raw headers and the body file for every
+reply of A, A-again and B, even when the body is empty.
+
 The same comparison applies to the unpadded check, verification of every pad, pilots,
 A/As and changes.
 
@@ -161,10 +225,17 @@ alone differed, not to the bodies.
 For a change to a lock or shared atomic, include a two-worker reading on a request that
 reaches it, **beside** the applicable controls. [The multiworker plan](multiworker/plan.json)
 uses the example's short, unstaged GET with 64 kept connections to one shared
-[`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). The example compares
+[`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). Its probe also serves an
+API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and takes
+`1` after the port to serve one worker on one server CPU. The example compares
 one commit to itself. Set the base, head and CPU assignments before declaring a change.
-Adapt the probe and request if the short GET misses the changed work. This GET is
+Adapt the probe and request if these GETs miss the changed work. This GET is
 `ordinary` (no deliberate wait, pipelining or compression); classify other work by what it does.
+[The turnover plan](turnover/plan.json) is that adaptation for accepting: the same GET with
+`Connection: close`, so each request opens a connection, served from the shared queue
+(`App::per_core`) on a side whose Corten lacks `App::per_core_sockets` and with a socket for each
+worker on a side that has it (its probe's `build.rs` chooses). `wrk` does not count
+connections, so the turnover is what the request asks for, not a count ([item 15](#what-it-does-not-do)).
 
 From `bench/placement`, select it just like any other [gated part](#the-commands-in-order):
 
@@ -203,8 +274,13 @@ by completed requests once. Compare the change against its own two-direction
 
 ## Fixed PR classes
 
-For a new measured PR, use `"K": "ordinary"`, `"delay"`, `"pipeline"` or `"brotli"` as
-[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Set `R` to 4 and use
+For a new measured PR, declare `"plan": 2` and use `"K": "ordinary-shuffled"`,
+`"delay-shuffled"`, `"pipeline-shuffled"` ([Link order](#link-order)) or `"brotli"` as
+[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Use `"ordinary"`, `"delay"`
+or `"pipeline"`, the classes of pads alone, only where a side has code aligned beyond 16 bytes:
+for a plan 2, `build.sh` stops before any placement is linked, and `report.mjs` refuses the
+results, when neither side's `record-<side>.json` has such code. A plan 1, declared before the
+shuffled classes, keeps the class it declared, and its readings replay as before. Set `R` to 4 and use
 three-second turns of `wrk -t2 -c64`. For one host set `host.cpuModel` to `null` and report
 its recorded model. A split plan still records the assigned hosts and their common model.
 Declare `"margin"` in `reads`, with `"reduction"` as well
@@ -220,9 +296,46 @@ incomplete run goes to the maintainer. The retry plan differs only by `retry: tr
 workload; its K is 1.5 times the class K, rounded up. Pass `--retry-from <first run results dir>`
 to `plan.mjs` for a non-dry retry. It replays the first run, checks that the plan and inputs match,
 and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
-checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
+checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>` (add `--legacy` for pre-v2 reports).
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
 Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
+
+### Link order
+
+`"ordinary-shuffled"`, `"pipeline-shuffled"` and `"delay-shuffled"` are the same classes read
+across placements that differ in link order as well as in pad
+([Choice 72](../../docs/design.md#choice-placement-runs) gives their K and why). Everything above
+applies to them. A placement is then a pad and a link order: `build.sh` relinks it with the pad
+first, as before, and every `.text.*` input section after it in the order LLD's
+`--shuffle-sections=.text.*=<seed>` gives for that pad's link seed. The seed is derived from the
+workload's `seed` and the pad's size (`links.mjs`), so base and head at one pad share a link
+seed, the A/A's two sides never do, and a plan names every link it makes. A seed orders a side's
+own list of `.text.*` sections: base and head get one order only when their lists match, and a
+change that adds, removes or renames a section gives them unrelated orders. `plan.mjs` writes the
+seeds to `plan/link-seeds.txt` and prints their SHA-256 in the declaration.
+
+For each placement `build.sh` links it twice and refuses two links that differ, then checks it
+with `layout.mjs --shuffled` against its side's unpadded binary and map: the same functions and
+the pad, the pad first and nothing before its end, each function at its unpadded address modulo
+16, or modulo its input section's alignment when that is less (LLD may place a section aligned to
+1, 4 or 8 bytes at any multiple of its alignment), and at most half of the unpadded binary's
+neighbours still next to each other in order. `verify.sh` then checks every placement's answers
+against its unpadded binary, as for any class. `report.mjs` refuses a placement whose recorded
+link seed is not its pad's or whose layout check was not the shuffled one. These classes take no
+second pad: `build.sh` refuses (`REFUSED`, exit 3) a side with code aligned beyond 16 bytes,
+which is read with a class of pads alone. A fixed class's report says which order it read,
+"Link order: shuffled" or "Link order: pads alone" (a `--legacy` replay prints the page it
+always did). Brotli has no shuffled class: no shuffled Brotli run has
+been made to check one, and the K the model asks for it (113, 170 for a retry) would take
+about 150 minutes of turns.
+
+A shuffled class runs more placements, so a gated part takes longer. With the kit at
+`eddf416f6a`, whose shuffled classes had K = 51 and 60, on c-16 hosts a `multiworker` part of
+`ordinary-shuffled` took 82 to 86 minutes of turns and a `pipelined` part of
+`pipeline-shuffled` took 95, each with 3 to 4.5 minutes to build and link and 4 to 5 to verify
+(measured). The same `pipelined` part read with `pipeline` (K = 33) on the same host took 52
+minutes of turns, 3 to build and 2.5 to verify. At this kit's K of 53 and 62, the same
+per-placement times give about 85 to 89 and 98 minutes of turns (estimated).
 
 ## Balanced-phase blocks
 
@@ -246,6 +359,7 @@ The kit checks the declared digest against the source plan, inputs, run and host
 placement receipts and counter CSVs. It checks matching setup, workload and R, eligibility,
 no K through 254 and a positive screen, and saves the admission with the result. To re-verify
 it, use `node report.mjs <balanced results dir> --phase-from <ordinary pilot results dir>`.
+For a pre-v2 diagnostic or replay, add `--legacy`; both parts must be pre-v2.
 Without the source, replay labels the admission as recorded at resolution and not re-verified
 (`phaseAdmission.reverified: false` in JSON). Trend does not run balanced blocks.
 Cite the pilot, its sizing refusal and diagnostic, and the approval in the declaration before
@@ -315,7 +429,12 @@ space outside the checkout.
    [Benchmark results](../../CONTRIBUTING.md#benchmark-results) asks, and a file left out of both
    because a commit holds it (such as the probe's source) is listed with how to restore it.
    `node report.mjs <results dir>` prints the page again and writes `report.json` again, from the
-   same files.
+   same files. For pre-v2 runs add `--legacy` and work on a copy. The checkout must be able to
+   read the plan's base commit: a plan 1 with a fixed PR class whose base it cannot read is
+   refused, and the fix is to fetch the plan's base commit, never to edit a plan whose digest
+   the results record.
+   An incomplete or refused replay never replaces an existing
+   `report.json`: its run identity is evidence for the next read.
 
 A part is run once. `run.sh` refuses a work directory that already holds results, and the rule's
 "no placement is rerun, replaced or dropped for its result" goes further than a script can see:
@@ -345,16 +464,19 @@ With a number for K the plan's `sizedFrom` says which A/A it was sized from. Whe
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
 must pass at that K itself, and the A/A's request, start command, load, mask, build command,
 build's environment, probe and request script must be this plan's, or `plan.mjs` refuses (item 11
-of [what it does not do](#what-it-does-not-do) lists what is not compared). The report takes
-what `plan.mjs` saved of that check (`sized` in `plan/resolved.json`) as written, since the A/A is
-not among a run's results: a reviewer checks it by running the same `node plan.mjs <plan.json>
+of [what it does not do](#what-it-does-not-do) lists what is not compared). V2 replay refuses
+a `sized` record in `plan/resolved.json` unless it names a different run on the same CPU model
+and gives the resolved K and a passing count at its rank for each kept model (smoothed alone,
+or normal and smoothed). It cannot recompute the counts or model selection without the source
+A/A. A reviewer checks them by running the same `node plan.mjs <plan.json>
 gated <workload> <a new directory> --sized-from <the A/A's results>` and comparing the counts it
 prints with the report's. Without `--sized-from` nothing checks the
 number, as when it was sized from an earlier kit's A/A: `report.json` then has `"sized": null`,
 and every reading on the page is followed by "K not checked by the kit", so the page never prints
 a bare pass for a K the kit did not check. Showing that such a K meets the sizing rule is the
 author's. `node size.mjs <results dir>/<comparison>` prints the chance that an A/A fails at each K
-under each model, for an A/A of this kit or of an earlier one.
+under each model for a complete v2 comparison. For older results use `size.mjs --legacy`
+(the original CSV-only check) or `pilot.mjs --legacy` for a historical pilot report.
 
 `DRYRUN=1 node plan.mjs ...` makes the work directory a dry run: 6 placements (6 blocks for a
 balanced-phase workload), 2 pairs per placement and 1 s turns (`DRY_K`, `DRY_R`, `DRY_TURN`),
@@ -363,8 +485,8 @@ it to find a plan's mistakes before the run that counts. Its turns are still tur
 placements of the plan's commits: where the Choice ties a pull request's next plan to any further
 such turn, stop after `build.sh`, which starts nothing.
 
-A dry run does not reach the path a gated part takes at a sized K: it takes its K from `DRY_K`
-and ignores `--sized-from`, so it sizes nothing and checks no K, and nothing of it shows that a
+A dry run checks that a supplied `--sized-from` names a sealed-v2 run, then ignores its sizing
+result and takes K from `DRY_K`. It sizes nothing and checks no K, so it does not show that a
 gated part binds to its pilot, that the K passes, or that `build.sh`, `run.sh` and `report.mjs`
 take a part of that size. Resolving the gated part without `DRYRUN` shows the first two and
 builds nothing. Only a run shows the third, and a part that is read is run once, so a fault met
@@ -530,8 +652,9 @@ step is one of the commands above with its output in the pair's `log/`:
    it opens a port after that check, it is not seen. The start command must be, or exec, the
    server. `turns.sh` prints, after that stop, one line `turns: <workload>: handoff sha256
    <SHA-256>` naming `answers/handoff.json`, which `answers.mjs` wrote with the outcome (the
-   same, as expected, or differ) and the SHA-256s of `diff.txt` and `bodies.txt`, in one form
-   (those three keys in that order, as `JSON.stringify` writes them, and a newline), which is read
+   same, as expected, or differ), the SHA-256s of `diff.txt` and `bodies.txt`, the applicable
+   request and run bindings and the repeat digests, in one form
+   (fixed key order, as `JSON.stringify` writes it, and a newline), which is read
    only when its bytes are exactly that form again, so a key given twice is refused; the trend reads
    the outcome, the difference and the bodies line only from files whose bytes have those
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
@@ -554,7 +677,7 @@ step is one of the commands above with its output in the pair's `log/`:
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    body recorded for the pair's base.
 
-   New `run-id` values start with `sealed-v1-`, and every placement records and must match that
+   New `run-id` values start with `sealed-v2-`, and every placement records and must match that
    same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
    digests as well as the run. After the timed child exits successfully, the placement receipt
    binds the closed counts file to that same slot and answer seal. The runner reads the
@@ -572,12 +695,10 @@ step is one of the commands above with its output in the pair's `log/`:
    response mask and checked wrk script. The initial check refuses effective inputs that differ
    from the plan; the measured turns use those verified header lines. The report refuses changed
    saved headers, mask or status before reading counts. For a declared request, new seals
-   bind the script, reply count, expected status and mask. For either kind with a mask,
-   replay checks both stopped starts' captured headers against their hashes, the planned
-   status and mask, and the matching record in this run's verification log. Historical known-GET runs
-   with bare IDs still read their saved verdicts; historical declarative runs still require
-   their existing request-bound proof. These checks detect mismatched evidence; they are not
-   signatures or evidence that a wholly rewritten results tree is genuine.
+   bind the script, reply count, expected status and mask. For either kind, even without a mask,
+   replay checks both stopped starts' captured headers and raw bodies against their seals,
+   the planned status and mask, and the matching record in this run's verification log. The trend never opts into legacy replay.
+   To inspect a historical part separately, use `report.mjs --legacy` on a copy.
 4. It recomputes each part's report from its saved evidence and checks it against the exact
    saved `report.json` bytes before using the figures. It refuses non-regular evidence files and
    gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
@@ -653,11 +774,12 @@ while it ran.
 | The record from the unpadded map | `map.mjs record` | Each input section of `.text` aligned beyond 16 bytes and each side's list, for the report. |
 | The three refusals | `map.mjs refuse`, `build.sh` | A side the fifth point gives no reading across placements stops before anything is turned: for a section aligned beyond 64 bytes or a Rust-named section, before any placement is linked; for a placement none of the four second pads fits, as the placements are linked. |
 | Functions moved by the pad | `layout.mjs` | A placement has its side's functions and the pad, the pad first, each moved by the pad, neighbours in order. |
+| A shuffled link order | `links.mjs`, `relink.mjs`, `build.sh`, `layout.mjs --shuffled`, `report.mjs` | For a [shuffled class](#link-order), each placement is linked from its pad's seed, the same link run twice is byte-identical, and it has its side's functions after the pad, each at its unpadded address modulo its step, in an order other than the unshuffled one. |
 | The second pad | `build.sh`, `map.mjs data` | With aligned code, the smallest of 16, 32, 48 and 64 bytes that puts `.data` where the rule says, with a line a placement. |
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, a machine and boot record in `results/host-id.txt`, and every counter above zero and at 100% for an attached process, before any turn. |
-| The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
+| The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer, including every reply of both starts. Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
 | Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU or CPU pair, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
@@ -704,7 +826,7 @@ for its eligibility and sizing checks. The shadow does not predict failures or d
 suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
 refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
 
-For gates that now get a shadow section, `report.mjs --recompute-digest` will not match stock
+For gates that now get a shadow section, `report.mjs --legacy --recompute-digest` will not match stock
 report digests published before the section was added. Use the original kit version to verify
 those digests.
 
@@ -793,8 +915,12 @@ those digests.
     the legacy GET form accepts `Connection: upgrade` with `Upgrade: websocket`, or
     `Connection: close`, and can name status 101. `turns.sh` passes those headers to `wrk`.
     The declarative request form refuses these connection headers and requires a final status
-    that allows HTTP content, so it rejects 101. The legacy curl capture can record status 101
-    and the bytes that follow, but does not check what follows the switch. It does not prove
+    that allows HTTP content, so it rejects 101. Curl can record status 101
+    and the bytes that follow. Fresh capture and v2 replay refuse another HTTP
+    response block after the 101, even inside the switched stream: a status line,
+    well-formed fields and a terminating blank line. Otherwise those bytes are opaque:
+    v2 compares them between starts
+    and between A and A-again, but does not validate WebSocket frames. It does not prove
     one connection per request under load. `wrk` supplies no count of
     requests per actual connection. In the measured trial with `wrk` 4.1.0 and the
     request-cost kit at `db10054bd` built against `304b5841d`, the WebSocket handshake to
@@ -822,7 +948,7 @@ results. `get.lua` and the generated request script are `wrk`'s Lua.
 The ordinary pad lists and the models still match the sizing kit's; `pads.mjs` now also generates
 balanced lists and `size.mjs` refuses to treat a block run as individual placements. These files keep
 what this kit does not use: `pads.mjs --check` and its header speak of that kit's `plan.env`, and
-`size.mjs --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
+`size.mjs --legacy --reproduce` needs that tag's `prior/` files. `stats.mjs` and `pilot.mjs` began as the
 files of those names under the tag `evidence/deadline-timer-2`; about a fifth of each is carried.
 
 ## Tests
@@ -832,7 +958,10 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 fixture that runs the full dry-run pipeline skips without a valid `/etc/machine-id`. Two test
 files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
-`git fetch` that brings them ([`tags.mjs`](tags.mjs)).
+`git fetch` that brings them ([`tags.mjs`](tags.mjs)). The tests also read their fixtures'
+historical base commits, such as the example plan's `e2d0c464e`, from the checkout, since the kit
+refuses a fixed-class plan 1 whose base it cannot read: run them in a full clone, or fetch those
+commits first.
 
 `trend.test.mjs` keeps a full-size mock schedule for the end-to-end run. The malformed-report
 and single-record refusal cases use smaller valid schedules, with the same saved-evidence readers.
@@ -929,17 +1058,17 @@ probe, and nothing else.
 1. Under the tag `evidence/placement-kit-3`, by the kit at `556b23d53`: the selftest's seven
    cases, and a gated part built and turned at a K that `plan.mjs` sized from an A/A. It was
    not a dry run: K = 93, 186 placements of 4 recorded pairs and 2 s turns, declared in its plan
-   as a test of the kit and not a reading, ended `complete`. `node report.mjs` reads its
+   as a test of the kit and not a reading, ended `complete`. `node report.mjs --legacy` reads its
    results and prints the page kept there.
 2. Under `evidence/placement-kit-2`, by the kit at `2839ccda6`: a dry run of a pilot part and of
    a gated part, the selftest, a masked header with a range through `verify.sh` behind a
    stand-in, and one part that was not a dry run, a 30-placement A/A declared as a test of the
-   kit, from which the K of 93 above was sized. `node report.mjs` reads its three complete
+   kit, from which the K of 93 above was sized. `node report.mjs --legacy` reads its three complete
    results (`a-pilot`, `a-gated`, `t-pilot`) and refuses the fourth (`alike`), which ended
    `verify-failed`, as its plan was written to.
 3. Under `evidence/placement-kit`, by the kit at `88c4e26cd`: a dry run from before a run's
    results held the list of files the plan names by path. The `report.mjs` of that commit reads
-   its results, and this one refuses them, as it refuses any results without that list.
+   its results, and this one even with `--legacy` refuses them, as it refuses any results without that list.
 
 Apart from those tests, the kit has made four [trend runs](#the-trend) that read workloads.
 The first, kept under `evidence/trend-2026-11-26`, read `056aba61c` against `v0.2.0`. Both

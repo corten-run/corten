@@ -227,7 +227,7 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 |---|---|---|---|
 | `<title>`'s text | yes | yes | yes, as `"title"` |
 | an expression or component in `<head>` (`{head}`): the page's own tags | yes | yes, each marked `data-corten-head` so the next page's replace them | no |
-| `<Corten />`: the runtime, the import map, the page's scripts and stylesheets | yes | the area stylesheets the page needs | no |
+| `<Corten />`: the runtime, the page's scripts and stylesheets | yes | the area stylesheets the page needs | no |
 | `<main>`'s children: the page | yes | yes | no |
 | an element of the layout marked `page` (`<nav page id={SectionNavId}>`): the page's, beside `<main>` | yes | yes, put in place of the one on screen by its id | no |
 | everything else: the header, the footer, the layout's own tags | yes | no: the runtime keeps what the page has (after a write that redirects, it draws again what changed: below) | no |

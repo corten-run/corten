@@ -95,10 +95,35 @@ const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => 
   "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
   ...after(port), "", "20",
 ].join("\r\n"), "latin1");
-const post = (path, type, body, absolute = false) => (port) => {
+const post = (path, type, body, absolute = false, more = /** @type {string[]} */ ([]), after = /** @type {string[]} */ ([])) => (port) => {
   const origin = `http://localhost:${port}`;
-  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
+  return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...more, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, ...after, "", body].join("\r\n"), "latin1");
 };
+
+/**
+ * A JSON document read whole as a `serde_json::Value`, as an app that takes JSON of no fixed
+ * shape reads it: an array of 17 records with nested objects and arrays, integers, fractions,
+ * strings with escapes (a quote, a backslash, a tab and a control character written `\u0007`) and
+ * text beyond ASCII, booleans and null, 7,295 bytes of UTF-8 and eight levels deep, as the
+ * HttpArena `json` profile's documents are. With its head it fits one of the connection's 8,192-byte
+ * reads, so every request's body is settled the same way and the count is the `Value` read, not
+ * the connection taking the body in two reads by turns. `VALUE_WIRE` is its UTF-8 bytes as the
+ * Latin-1 string the requests are built from.
+ */
+export const VALUE_RECORDS = 17;
+export const VALUE_DOCUMENT = JSON.stringify(Array.from({ length: VALUE_RECORDS }, (_, i) => ({
+  id: 100000000 + i * 7919,
+  name: `Record ${i} of the value case`,
+  label: i % 2 ? "Café crème, naïve façade" : "東京の天気 · Größe ±5 °C",
+  active: i % 3 !== 0,
+  score: i + 0.25,
+  tags: ["alpha", `beta-${i}`, "gamma"],
+  owner: { id: 4000 + i, handle: `owner_${i}`, verified: i % 2 === 0, note: null },
+  history: [{ at: 1700000000 + i, change: -1.5 }, { at: 1700003600 + i, change: 2.75 }],
+  text: 'A "quoted" word, a back\\slash, a tab\tand a bell\u0007 here',
+  nested: { level: { deeper: { deepest: [i, [i + 1, [i + 2]]] } } },
+})));
+export const VALUE_WIRE = Buffer.from(VALUE_DOCUMENT, "utf8").latin1Slice();
 
 /** Frame a body whose validated positive chunk sizes add up to its byte length.
  * @param {Buffer} body @param {number[]} sizes @param {boolean} [extensions] */
@@ -162,9 +187,26 @@ const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<
 // This probe renders a literal body/main/label. Only complete double-quoted attributes
 // may vary in its generated head tags; the two setup scripts contain no literal '<'.
 const PREFILL_START = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Number field prefill<\/title>/;
-const PREFILL_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main><label>Amount/;
+const GENERATED_HEAD = /(?:(?:<meta|<link)(?: [a-z][a-z0-9-]*="[^"<>]*")+>|<script(?: [a-z][a-z0-9-]*="[^"<>]*")*>[^<]*<\/script>)*<\/head><body><main>/;
 const PREFILL_END = /<\/label><\/main><\/body><\/html>$/;
-export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + PREFILL_HEAD.source + input.source + PREFILL_END.source);
+export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START.source + GENERATED_HEAD.source + "<label>Amount" + input.source + PREFILL_END.source);
+
+// The same four descriptions in both answers. Only the last needs escaping.
+const descriptions = [
+  "The oak writing desk has two shallow drawers and a shelf under the top for notebooks. " +
+    "There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even.",
+  "This brass reading lamp clips to the edge of a shelf or a desk. The arm holds its position " +
+    "at any angle and the felt pads on the clamp are new. A spare warm white bulb comes with it.",
+  "The set of three linen storage boxes fits on a narrow bookcase. Each lid lifts off and the " +
+    "boxes nest inside one another for transport. The largest has a small ink mark on the lining.",
+  "I used this folding chair at a sewing table for several years. The hinges move freely and " +
+    'the seat still has its original blue canvas. The paper label underneath reads "Hale & Sons".',
+];
+export const PROSE_MAIN = "<h1>Items</h1>" + descriptions.map(text =>
+  `<p>${text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}</p>`).join("");
+const PROSE_START = /^<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items<\/title>/;
+const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
+  PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$");
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
@@ -190,7 +232,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -199,7 +241,8 @@ const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
 const off = {
-  // A staged route in an API: typed query parameters in, a short String out.
+  // A route in an API: typed query parameters in, a short String out. The GET takes the stages,
+  // and the POST, which reads its body as a String, the planned write on a native connection.
   get: { configuration: "api", request: get("/baseline11?a=1&b=2"), body: "3" },
   post: { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "post-absolute": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", true), body: "23" },
@@ -209,6 +252,7 @@ const off = {
   // In an app without an API: a short text answer and a page.
   text: { configuration: "pages", request: get("/text"), body: "ok" },
   page: { configuration: "pages", request: get("/page"), body: PAGE },
+  "page-prose": { configuration: "prose", request: get("/prose"), type: "text/html; charset=utf-8", body: PROSE_PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
   "prefill-f32": {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
@@ -256,6 +300,7 @@ const off = {
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
+  "json-prose": { configuration: "prose", request: get("/json-prose"), type: "application/json", body: JSON.stringify(descriptions) },
   "json-read-host": { ...jsonRead, request: get("/read/7") },
   "json-read-curl": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*"]) },
   // docs/guide/deploy.md#nginx, location /: preserve Host, add the client address, and send
@@ -313,6 +358,25 @@ const off = {
     `Origin: http://localhost:${port}`, "Connection: keep-alive", "Cookie: probe=1", "Sec-Fetch-Dest: empty",
     "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
+  // A JSON body of no fixed shape, read whole as a `Value` (`Json<serde_json::Value>`) by a
+  // handler that takes nothing else, which answers how many records the document holds.
+  "json-value": {
+    configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS),
+    request: post("/value/count", "application/json", VALUE_WIRE),
+  },
+  // `post` from a traced service client, with `FIELDS` after `Host`: a `String` write whose
+  // request no planned write admits, so it takes the stages whatever plan `post` takes.
+  "post-fields": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, FIELDS), body: "23" },
+  // `post` from curl with an app's own key after its type and length, as `json-write-api-key`
+  // sends it: a name outside the plan's list, sent last, which the write declines from the
+  // connection's note of the names however late it comes.
+  "post-api-key": {
+    configuration: "api", body: "23",
+    request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["User-Agent: curl/8.23.0", "Accept: */*"], ["X-Api-Key: probe"]),
+  },
+  // `post` with a client's coding offer: the write declines on it and the stages answer, the
+  // two-byte answer below the compression threshold.
+  "post-coding": { configuration: "api", request: post("/baseline11?a=1&b=2", "text/plain", "20", false, ["Accept-Encoding: gzip, deflate"]), body: "23" },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

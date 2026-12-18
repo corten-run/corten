@@ -54,6 +54,8 @@
 //! declarations from Rust types), `agent` (MCP tools), `compress` (or `compress-rust`, the same
 //! without zstd, for a build with no C compiler), `log` (a log subscriber in [`serve`]).
 
+#![forbid(unsafe_code)]
+
 // So the code `html!` generates (`::corten::view::...`) also compiles inside this crate.
 extern crate self as corten;
 
@@ -834,6 +836,13 @@ pub mod prelude {
 /// (`npm run check` fails if it is stale), so the documented source costs the browser nothing.
 pub const RUNTIME_JS: &str = include_str!("../js/dist/corten.js");
 
+/// The runtime for a page that says `<Corten handlers />` ([`script::Runtime::Handlers`]):
+/// `js/handlers.js`, the same source as [`RUNTIME_JS`] built without navigation, patch submits,
+/// patches, live fragments, feeds and part reads (its forms submit as documents, with an empty
+/// submit key filled). Served at [`handlers_path`] in place of the
+/// whole runtime to such a page, unless what it renders needs the rest.
+pub const HANDLERS_JS: &str = include_str!("../js/dist/handlers.js");
+
 /// The reads of the parts a page waits for (`ReadAgain::now`): `js/part.js` minified by
 /// `scripts/build-js.mjs`, served beside the runtime at [`part_path`] and loaded only by a page
 /// that draws such a part.
@@ -847,6 +856,9 @@ pub(crate) const DEV_ON_JS: &str = include_str!("../js/on.js");
 /// How the runtime finds a form field a handler is given (`js/field.js`), which `dev.js` imports,
 /// at `/corten/field.js`.
 pub(crate) const DEV_FIELD_JS: &str = include_str!("../js/field.js");
+/// The marks only the whole runtime acts on (`js/marks.js`), which `dev.js` imports, at
+/// `/corten/marks.js`.
+pub(crate) const DEV_MARKS_JS: &str = include_str!("../js/marks.js");
 
 /// FNV-1a, 64 bit: a stable content hash for versioned URLs (not for security).
 pub(crate) mod fnv {
@@ -865,9 +877,10 @@ pub(crate) mod fnv {
     }
 }
 
-const CLIENT_HASH: u64 = fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes());
+const CLIENT_HASH: u64 = fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes());
 static CLIENT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{:012x}", CLIENT_HASH >> 16));
 static RUNTIME_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/corten.js", runtime_version()));
+static HANDLERS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/handlers.js", runtime_version()));
 static PART_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/part.js", runtime_version()));
 
 /// Content hash of the client code Corten serves; it changes whenever the runtime does.
@@ -876,24 +889,39 @@ pub fn runtime_version() -> &'static str {
 }
 
 /// URL the runtime is served from by [`routes`]: `/corten/{version}/corten.js`, cached forever.
+/// A page that says `<Corten handlers />` and asks for it as it renders (an inline module script
+/// importing the runtime) gets the whole runtime (docs/design.md#choice-runtime-per-page); such a
+/// script imports [`handlers_path`] to keep the handlers runtime.
 pub fn runtime_path() -> &'static str {
+    page::drew_whole(page::Drew::Runtime);
+    runtime_url()
+}
+
+/// [`runtime_path`], for Corten's own use: asking for it says nothing about the page.
+pub(crate) fn runtime_url() -> &'static str {
     &RUNTIME_URL
+}
+
+/// URL the handlers runtime ([`HANDLERS_JS`]) is served from by [`routes`]:
+/// `/corten/{version}/handlers.js`, cached forever.
+pub fn handlers_path() -> &'static str {
+    &HANDLERS_URL
+}
+
+impl script::Runtime {
+    /// The URL Corten serves the build at: [`runtime_path`] or [`handlers_path`].
+    pub fn path(self) -> &'static str {
+        match self {
+            script::Runtime::Handlers => handlers_path(),
+            script::Runtime::Whole => runtime_url(),
+        }
+    }
 }
 
 /// URL of the part module ([`PART_JS`]), beside the runtime, which imports it from there:
 /// `/corten/{version}/part.js`, cached forever.
 pub(crate) fn part_path() -> &'static str {
     &PART_URL
-}
-
-/// The import map's JSON: `corten`, `corten/events` (the app's typed events) when `events` is the
-/// URL of their module, `corten/views` (the app's view classes) when `views` is, and each of
-/// Corten's modules the app's scripts import (`corten/keys`, `corten/read`) at its URL in `own`.
-pub(crate) fn import_map(events: Option<&str>, views: Option<&str>, own: &[(&str, String)]) -> String {
-    let events = events.map(|url| format!(r#","corten/events":"{url}""#)).unwrap_or_default();
-    let views = views.map(|url| format!(r#","corten/views":"{url}""#)).unwrap_or_default();
-    let own: String = own.iter().map(|(specifier, url)| format!(r#","{specifier}":"{url}""#)).collect();
-    format!(r#"{{"imports":{{"corten":"{}"{events}{views}{own}}}}}"#, runtime_path())
 }
 
 /// Streams fragments to `<corten-live src="...">` as server-sent events. Each item is applied like a
@@ -1148,11 +1176,12 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// The runtime's route, at [`runtime_path`], and its part module's, at [`part_path`], versioned
-/// and cached forever.
+/// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], and the
+/// part module's, at [`part_path`], versioned and cached forever.
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
-        .route(runtime_path(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
+        .route(runtime_url(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
+        .route(handlers_path(), router::get(|headers: HeaderMap| async move { HANDLERS.respond(&headers) }))
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
 }
 
@@ -1166,6 +1195,7 @@ struct Served {
 }
 
 static RUNTIME: Served = Served::new(RUNTIME_JS);
+static HANDLERS: Served = Served::new(HANDLERS_JS);
 static PART: Served = Served::new(PART_JS);
 
 impl Served {

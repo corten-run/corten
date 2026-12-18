@@ -1,0 +1,8 @@
+# What each example's reset timer starts (corten-<example>-reset.timer): a restart, which drops
+# what visitors wrote to it.
+[Unit]
+Description=Restart the Corten %i example, dropping what visitors wrote
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart corten-%i.service

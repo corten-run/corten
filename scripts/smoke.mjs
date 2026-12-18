@@ -1,7 +1,7 @@
 // Browser smoke test of every runtime behavior, against the watchlist example, in Chromium, Firefox
 // and WebKit (Playwright's builds: `npx playwright install chromium firefox webkit`).
 // Usage: node scripts/smoke.mjs [http://localhost:18480] [chromium|firefox|webkit ...]
-import { runSmoke } from "./smoke/helpers.mjs";
+import { runSmoke, withCleanup } from "./smoke/helpers.mjs";
 import { namedFormNavigation, generatedFormViews, formFailures, submitKeys, formSubmission } from "./smoke/forms.mjs";
 import { patchParsing, patchFixtures } from "./smoke/patch-parsing.mjs";
 import { openWatchlist } from "./smoke/fixtures.mjs";
@@ -19,7 +19,7 @@ import { busyForms } from "./smoke/busy.mjs";
 import { sectionNavigation, redirects, guardedNavigation, shellChanges, navigationMarks, currentLinks, fragmentTargets, earlyNavigation } from "./smoke/navigation.mjs";
 import { scroll } from "./smoke/scroll.mjs";
 import { appendPatches, retainedPatchState } from "./smoke/patches.mjs";
-import { history } from "./smoke/history.mjs";
+import { history, backToLink } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
 import { feedRecovery, idleFeedDisconnect } from "./smoke/feeds.mjs";
@@ -29,18 +29,24 @@ import { pageRefresh } from "./smoke/page-refresh.mjs";
 import { dataClients } from "./smoke/data-clients.mjs";
 import { svgNavigation } from "./smoke/svg-nav.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
+import { runtimeBuilds } from "./smoke/runtime-builds.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
 await runSmoke(async (browser) => {
   await namedFormNavigation(browser);
   await generatedFormViews(browser);
   await patchParsing(browser);
-  const { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests } = await openWatchlist(browser);
+  const fixture = await openWatchlist(browser);
+  await withCleanup(() => sharedCases(browser, fixture), fixture.close);
+});
+
+async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSources, signsIn, failWatch, openFeeds, holdWatch, bug, cut, abandoned, openStreams, located, navRequests }) {
   await handlerEncoding(page);
   await patchFixtures(page, browser);
   await handlerArguments(browser);
   await opaqueHandlerScope(browser);
   await screenRead(browser);
+  await runtimeBuilds(browser);
   await styles(browser, errors, swaps, noSwaps);
   await viewHelpers(page, browser);
   const { prices } = await modules(browser, live, page);
@@ -60,6 +66,7 @@ await runSmoke(async (browser) => {
   await appendPatches(browser, swaps, noSwaps);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);
   await history(swaps, browser, noSwaps, errors);
+  await backToLink(swaps, browser, noSwaps);
   const { formatLoaded } = await guardedNavigation(page, browser, bug);
   await pageWrites(page, browser);
   await writeFailures(browser);
@@ -86,4 +93,4 @@ await runSmoke(async (browser) => {
   await withoutJs(browser, signsIn);
   await earlyNavigation(browser);
   await formSubmission(browser);
-});
+}

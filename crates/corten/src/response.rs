@@ -287,6 +287,18 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
     }
 }
 
+/// Corten's typed answers put the type first, so read it without hashing. The map holds one
+/// entry per name and yields an entry's first value first, so a leading `Content-Type` is the
+/// value `get` returns; if a layer moved it, ask the map.
+#[inline]
+pub(crate) fn content_type(headers: &HeaderMap) -> Option<&HeaderValue> {
+    match headers.iter().next() {
+        None => None,
+        Some((name, value)) if name == header::CONTENT_TYPE => Some(value),
+        _ => headers.get(header::CONTENT_TYPE),
+    }
+}
+
 /// `body` as a response with `content_type`.
 #[inline]
 pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
@@ -303,7 +315,15 @@ fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Re
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    if !COMPACT {
+    if COMPACT {
+        // A map a request on this thread gave back with a compact answer's room, or one with
+        // none, which this header gives that room ([`COMPACT_HEADERS`]). The map it replaces is
+        // the one `Response::new` just made, `HeaderMap::new()`, which allocates nothing, so
+        // letting it go frees nothing in any build. Checking that here, on every compact answer,
+        // cost 14 instructions a request (Request Cost's `pipeline` and `unstaged`).
+        debug_assert_eq!(headers.capacity(), 0);
+        std::mem::forget(std::mem::replace(headers, crate::h1::head::compact_headers()));
+    } else {
         room_for_app_headers(headers);
     }
     headers.insert(header::CONTENT_TYPE, content_type);
@@ -330,6 +350,11 @@ pub(crate) fn room_for_app_headers(headers: &mut HeaderMap) {
 /// `Access-Control-Allow-Origin`) grows the map once, as the security headers grew every such
 /// answer's before.
 pub(crate) const APP_HEADERS: usize = 12;
+
+/// The room a compact answer's header map has once its first header is in it: the least a
+/// `HeaderMap` gives itself, which holds an unstaged route's answer with its `Content-Type` and
+/// the headers its lane adds.
+pub(crate) const COMPACT_HEADERS: usize = 6;
 
 pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
@@ -636,6 +661,21 @@ tuples!(T1, T2, T3, T4, T5, T6, T7, T8);
 mod tests {
     use super::*;
     use http::header::LOCATION;
+
+    #[test]
+    fn the_response_type_is_the_maps_first_value() {
+        for before in [false, true] {
+            let mut headers = HeaderMap::new();
+            if before {
+                headers.insert(LOCATION, HeaderValue::from_static("/"));
+            }
+            assert_eq!(content_type(&headers), None);
+            for kind in ["text/html", "application/json"] {
+                headers.append(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                assert_eq!(content_type(&headers), headers.get(header::CONTENT_TYPE));
+            }
+        }
+    }
 
     #[test]
     fn a_status_with_parts_sets_the_status_and_the_headers() {

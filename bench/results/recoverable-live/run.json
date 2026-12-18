@@ -1,10 +1,10 @@
 {
   "group": "recoverable-live",
-  "commit": "0406f3a290b09f719f75d88473f1574206e3f3ed",
+  "commit": "57a2267bc72621e51dc2961a495634b5de2e269b",
   "size": "c-8",
   "region": "sfo2",
-  "startedAt": "2026-12-15T04:59:16Z",
+  "startedAt": "2026-12-17T04:59:31Z",
   "exitCode": 0,
-  "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+  "cpuModel": "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz",
   "architecture": "x86_64"
 }

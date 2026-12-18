@@ -167,7 +167,12 @@ such value, a `ToJson` struct holding the list and typed by its generated declar
 the page about its JSON's size; double-quoted, each `&quot;` added 88% to 300 products
 ([why `data-on` is single-quoted](../design.md#choice-data-on-single-quoted)). One listener per event type on the
 document runs the handlers, innermost element first, and `event.stopPropagation()` stops the
-walk as it would stop bubbling. Nothing runs per element until an event reaches it. Script
+walk as it would stop bubbling. Nothing runs per element until an event reaches it, and a
+`data-on` text is parsed once for all the elements that carry it (as a list's rows drawn from
+one template do), unless an argument is a JSON object or array, which each element keeps its own
+copy of. The runtime shares up to 256 different texts' parses, the first 256 it meets, for the
+page's life; a text that comes after those, as on a first screen with more texts than that, is
+parsed for each element that carries it, never more often. Script
 modules are compiled into the binary, served at versioned URLs, loaded as module scripts by the
 pages that render them and imported when markup that names them joins later. They are served
 without their comments, each line where it was, so DevTools and a stack trace show the line you
@@ -320,14 +325,16 @@ test when the same cases must agree with the server, as above. Import the source
 component script that calls it. This needs no Corten loader, fake `corten` package or DOM stubs.
 
 Test behavior that uses `corten`, `corten/views`, refs, events or `signal` in a browser on a page
-the app serves. The page's import map resolves the real runtime and its generated view classes;
+the app serves. Its scripts import the real runtime and its generated view classes by URL;
 opening a source file in Node does not. Mapping the names alone is not enough: the runtime
 starts listeners and scans the document as it loads, and views use the browser's DOM prototypes.
 Corten ships no Node loader or stub runtime. A fake `keep` or `rows` would not test the behavior
 the page runs.
 
 Use a browser runner such as Playwright, start the app as for a browser smoke test, and interact
-with its rendered controls. For example, against the seller-desk example:
+with its rendered controls. A page has no import map, so a probe that runs code in the page (a
+test's `page.evaluate`, the browser console) imports the runtime by its URL, the `src` of the
+page's `corten.js` module script. For example, against the seller-desk example:
 
 ```js
 import assert from "node:assert/strict";
@@ -342,8 +349,11 @@ try {
     if (message.type() === "error") errors.push(message.text());
   });
   await page.goto(process.argv[2]);
+  // The page has no import map, so code run in it imports the runtime by the URL of the page's
+  // own module script, never by the name `corten`.
   await page.evaluate(async () => {
-    const { ready } = await import("corten");
+    const runtime = document.querySelector('script[type="module"][src$="/corten.js"]').src;
+    const { ready } = await import(runtime);
     await ready;
   });
   await page.locator("tbody input[type=checkbox]").first().click();
@@ -476,8 +486,9 @@ Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
 
 The [document key](requests-and-forms.md) includes the document's own declared
-root. When Corten can read the executable at startup, a different build invalidates
-the retained layout, including changes to nested roots in Rust-only markup.
+root. When Corten can read the executable at startup, it uses the GNU build ID
+on Linux if available, otherwise a hash of the executable. A change to that identity
+invalidates the retained layout, including nested roots in Rust-only markup.
 Each [document expansion](views.md#the-document) identifies a separate layout.
 A navigation within one build
 does not inspect or render skipped components. Do not vary their roots by
@@ -935,6 +946,90 @@ other event gets the browser's default and asks for it, so a later one finds it.
 in the console. A module that throws as it runs fails the same way every time, so its element's
 handler never runs and its error is in the console again at each try.
 
+## Pages that use only handlers
+
+A page whose scripts need only handlers says so where Corten writes its tags,
+`<Corten handlers />`, and loads a smaller build of the runtime,
+`handlers.js` (11,829 bytes, 4,911 gzipped), in place of the whole one, and its scripts from
+`corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
+linked to that runtime:
+
+```rust
+use corten::prelude::*;
+
+#[component]
+fn Counter() -> impl Document {
+    html! {
+        <html lang="en">
+            <head><title>"Count"</title><Corten handlers /></head>
+            <body><main>
+                <button type="button">"Add"</button>
+                <form method="get"><button>"Search"</button></form>
+            </main></body>
+        </html>
+    }
+}
+```
+
+The handlers runtime has handlers, refs, `keep()`, views, typed events, the page's notice, the
+checks under `corten dev`, the client zone, the service worker and the fill of an empty submit
+key (`SubmitKey::template_field`) as a form is sent. It has no navigation, `data-patch` submits,
+patches, live fragments, feeds or part reads, and exports only `keep` and `ready` from
+`corten`. Nothing loads on first use: a page has what it said it needs when it loads. A page
+that says `<Corten />` loads the whole runtime, as every page does unless it says otherwise.
+
+Links and forms on such a page work as plain HTML: a link loads a whole page and a form submits
+as a document, which the server answers as it answers a page without JavaScript, whether the
+page's markup wrote them or a script made them. A navigation from a page that loaded the whole
+runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
+has.
+
+What has no plain HTML to fall back to needs the whole runtime, and gets it:
+
+1. `html!` refuses the document when its own markup has a `<corten-live>` or a `data-corten-`
+   attribute, and when `handlers` is given anything but `handlers`, `handlers={true}` or
+   `handlers={false}`. A spread is not refused: a typed one such as `{..req.nav(&News)}` writes
+   none of the runtime's attributes.
+2. A page that says `<Corten handlers />` loads the whole runtime when, as it renders, it draws
+   through its components and expressions a `<corten-live>`, a part or page to read again
+   (`ReadAgain`), a layout read's place, or a `data-corten-` attribute from a spread of pairs;
+   writes or formats the URL of a script module of its own that needs the whole runtime
+   (`req.asset`, below); or asks for
+   `corten::runtime_path()`, as an inline module script importing the runtime does (such a script
+   imports `corten::handlers_path()` to keep the handlers runtime). Nothing is scanned: the page
+   notes each as it renders it, so a URL formatted in a handler before the page renders is not
+   seen; format it in the view.
+3. The same page loads the whole runtime when its handlers call a script module that needs it.
+   At startup Corten reads the imports of every module it serves, in one pass over them and one
+   back along their imports, and follows each relative path
+   (`./x.js`, `./lib/x.js`, `../x.js`) and Corten's own modules, through static imports, `export
+   .. from` and `import(..)` with a literal name. A module needs the whole runtime when it, or a
+   module it reaches, takes a name from `corten` other than `keep` and `ready` (a namespace, a
+   default or a dynamic import of `corten` takes all of it), calls `import(..)` with a name it
+   computes, or names a module Corten does not serve beside it (another site, an absolute path, a
+   bare name, a query): what cannot be followed counts as needing it.
+4. The handlers runtime looks once, as it starts, for what only the whole runtime acts on that the
+   server did not see as the page rendered: a `<corten-live>`, a part or page to read again or a
+   part waiting, written as raw HTML (`raw`), by an app's own `Attrs` spread or as a component's
+   own attribute, and the whole runtime's script after its own. When it finds one it loads the
+   whole runtime and hands the page to it, a second request the page would not have made had
+   the server seen it.
+5. Under `corten dev`, the server logs a warning naming what it found, and the runtime's checks
+   warn in the console of a hand-over, of such a mark a script draws later, which nothing then
+   acts on, and of a script on the page that loads the whole runtime as well. A second runtime on
+   a page runs nothing: the first to load runs, and the second's `keep()` and `ready` are the
+   first's, so a script works whichever build it imports. A call the handlers runtime has no
+   export for (`subscribe()` from a module whose URL was formatted in a handler) throws an error
+   that says the page loaded the handlers-only runtime and to write the module's URL with
+   `req.asset` in the page's markup, not in the handler.
+
+A module under `corten-handlers/` that has no copy of its own (one that imports nothing from
+`corten`, and any other file beside a script, such as a `.wasm`, JSON or CSS file it loads by a
+relative URL) is the same file as the one outside it, so a script's relative URLs work there.
+The service worker (`Pwa`) precaches both runtimes but nothing under `corten-handlers/`: it
+caches each file there as a page first fetches it, so a handlers page whose scripts were never
+fetched online does not run them offline.
+
 ## Events anywhere on the page
 
 A screen's shortcuts act wherever focus is: on the page's background after a click, after a
@@ -972,8 +1067,7 @@ The handler hears every key, so it asks `shortcut(event)` whether the key is the
 of its listed scripts imports it (a component's or a `script!` module, not a static file's), and
 a page whose handlers are in that script fetches it with the script, on a full load and on a page
 the runtime swaps in (not a patch).
-Pages without shortcuts fetch nothing more; the import map names it on every page of such an app
-(about 60 B). It is `null` when the key belongs to something else:
+Pages without shortcuts fetch nothing more, and their markup does not name it. It is `null` when the key belongs to something else:
 
 1. a key a handler already took (`defaultPrevented`), an IME composing a character, or a
    character typed with AltGr;
@@ -1505,6 +1599,5 @@ Data the page needs when it loads is a handler argument, which costs no request;
 need, or that a choice the user makes picks, is a read; a change to what the server draws is a
 `data-patch` form. `corten/read` is a module of its own (767 bytes, 493 gzipped), served only to
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
-not download it and the runtime is unchanged; such an app's import map names it on every page (60
-bytes, under 10 compressed)
+not download it and the runtime is unchanged
 ([why a read and not a data block](../design.md#choice-screen-read)).

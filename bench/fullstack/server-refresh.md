@@ -5,6 +5,39 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix LiveView security refresh, 2026-12-17
+
+Both the item-page and Live Delivery apps lock
+[Phoenix LiveView 1.2.17](https://hex.pm/packages/phoenix_live_view/1.2.17), the
+fixed 1.2 release for [EEF-CVE-2026-147458](https://osv.dev/vulnerability/EEF-CVE-2026-147458)
+(swapped session and static join tokens skip `live_session` `on_mount` hooks),
+[EEF-CVE-2026-144882](https://osv.dev/vulnerability/EEF-CVE-2026-144882) (a
+client `sticky` join parameter survives `push_navigate/2`) and
+[EEF-CVE-2026-134907](https://osv.dev/vulnerability/EEF-CVE-2026-134907)
+(quadratic upload entry registration). Hex lists the same requirements for
+1.2.16 and 1.2.17, so only the `phoenix_live_view` lock entry changes, and both
+`mix.exs` floors rise to `~> 1.2.17` so a lock refresh cannot fall back. The published package matches the
+`v1.2.17` tag and was published by the same GitHub Actions workflow as 1.2.16,
+with no new dependency or build step. It also carries bug fixes the advisories
+do not explain (HTML formatter, tag parser, component cleanup, client DOM
+patching), so under the [security fix rule](../../CONTRIBUTING.md#security-fixes)
+it takes the ordinary [waiting period](../../CONTRIBUTING.md#waiting-period):
+published at 18:38 UTC on December 14, it is past the wait from 18:38 UTC on
+December 17. [1.2.18](https://hex.pm/packages/phoenix_live_view/1.2.18), published
+at 15:26 UTC on December 15, is not.
+Neither app defines an `on_mount` hook, calls `push_navigate` or allows
+uploads, so by code reading neither reaches the fixed paths. Earlier results keep
+their measured inputs; this is not a speed comparison.
+
+## Fullstack SvelteKit and ntex dependencies, 2026-12-16
+
+Future SvelteKit builds use [Svelte 5.61.0](https://registry.npmjs.org/svelte/5.61.0)
+with Kit 3.5.2 and Vite 8.4.2. The standalone JSON adapter uses
+[ntex 4.12.4](https://crates.io/crates/ntex/4.12.4) and
+[Hyper 1.13.1](https://crates.io/crates/hyper/1.13.1) for its upstream client.
+These releases were at least 72 hours old at 09:48 UTC on December 16.
+Earlier results keep their measured inputs.
+
 ## Fullstack and Live Gin dependencies, 2026-12-15
 
 Future Fullstack builds use [FastAPI 0.168.0](https://pypi.org/project/fastapi/0.168.0/),

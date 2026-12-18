@@ -1,5 +1,5 @@
 import http from "node:http";
-import { base, shadowing, engine, skip, check, steps, pollFor, cleanUp } from "./helpers.mjs";
+import { withPage, withCleanup, withRoutes, driverStep, expectedBadGateway, base, shadowing, engine, skip, check, steps, pollFor, cleanUp } from "./helpers.mjs";
 import { liveRegion } from "./live-region.mjs";
 
 /**
@@ -10,31 +10,31 @@ import { liveRegion } from "./live-region.mjs";
 export async function namedFormNavigation(browser) {
   for (const names of [["parentElement"], ["parentNode"], shadowing]) {
     const label = names.length === 1 ? `a control named ${names[0]}` : "controls named after DOM members";
-    const page = await browser.newPage();
-    let timer;
-    try {
-      await page.goto(base);
-      const patched = await Promise.race([
-        page.evaluate(async (names) => {
-          const { patch, ready } = await import("corten");
-          await ready;
-          const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
-          document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
-          await patch(__html('<p id="named-output">After</p>'));
-          await patch(__html(`<form id="named-form">${controls}<p id="named-output">Replaced</p></form>`));
-          await patch(__html('<template id="named-form" data-append><span id="named-appended">Appended</span></template>'));
-          await new Promise((done) => setTimeout(done, 0));
-          return document.getElementById("named-output")?.textContent === "Replaced" && document.getElementById("named-appended")?.textContent === "Appended";
-        }, names),
-        new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("tab did not answer within 6 s")), 6000))),
-      ]);
-      check(`patching a form with ${label} applies and leaves the tab responsive`, patched === true);
-    } catch (error) {
-      check(`patching a form with ${label} applies and leaves the tab responsive`, false, String(error));
-    } finally {
-      clearTimeout(timer);
-      await page.context().close();
-    }
+    await withPage(browser, `named form navigation: ${label}`, async (page) => {
+      let timer;
+      try {
+        await page.goto(base);
+        const patched = await Promise.race([
+          page.evaluate(async (names) => {
+            const { patch, ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
+            await ready;
+            const controls = names.map((name) => `<input type="hidden" name="${name}">`).join("");
+            document.querySelector("main")?.insertAdjacentHTML("beforeend", __html(`<form id="named-form">${controls}<p id="named-output">Before</p></form>`));
+            await patch(__html('<p id="named-output">After</p>'));
+            await patch(__html(`<form id="named-form">${controls}<p id="named-output">Replaced</p></form>`));
+            await patch(__html('<template id="named-form" data-append><span id="named-appended">Appended</span></template>'));
+            await new Promise((done) => setTimeout(done, 0));
+            return document.getElementById("named-output")?.textContent === "Replaced" && document.getElementById("named-appended")?.textContent === "Appended";
+          }, names),
+          new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("tab did not answer within 6 s")), 6000))),
+        ]);
+        check(`patching a form with ${label} applies and leaves the tab responsive`, patched === true);
+      } catch (error) {
+        check(`patching a form with ${label} applies and leaves the tab responsive`, false, String(error));
+      } finally {
+        clearTimeout(timer);
+      }
+    });
   }
 }
 
@@ -47,11 +47,10 @@ export async function namedFormNavigation(browser) {
  * @param {import("@playwright/test").Browser} browser
  */
 export async function generatedFormViews(browser) {
-  const page = await browser.newPage();
-  try {
+  await withPage(browser, "generated form views", async (page) => {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -165,9 +164,7 @@ export async function generatedFormViews(browser) {
     check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
     check("a #[local] property keeps a retained row's value through a refill and a reorder, takes the template's on a new row or one brought back after a replace dropped it, and fill leaves it alone", seen.picks === "true", seen.picks);
     check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
-  } finally {
-    await page.context().close();
-  }
+  });
 }
 
 export async function formFailures(page, failWatch, openFeeds) {
@@ -313,7 +310,7 @@ export async function formFailures(page, failWatch, openFeeds) {
   // goes to the new form when that field is gone, and to the element around it when a patch
   // removes it.
   const ways = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const w = /** @type {any} */ (window);
     const own = Element.prototype;
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
@@ -418,7 +415,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
    * Listens for the first `corten:error` the form at `selector` dispatches, from before its press.
    * `seen` waits at most 6 s from when it is called (once the press has returned, or the held
    * answer is let go) and gives its status, or null if none came within them, a late one included.
-   * `stop` ends the listening, and goes in the case's `finally`, so a press that throws does not
+   * `stop` ends the listening, and goes in the case's cleanup, so a press that throws does not
    * leave it behind; `seen` stops it too.
    * @param {string} selector
    */
@@ -437,17 +434,15 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
         { signal: stop.signal },
       );
     }, selector);
-    const stop = () => page.evaluate(() => /** @type {any} */ (window).__formError?.stop.abort()).catch(() => {});
+    const stop = () => page.evaluate(() => /** @type {any} */ (window).__formError?.stop.abort());
     return {
       stop,
       /** @returns {Promise<number | null>} */
       async seen() {
-        try {
+        return withCleanup(async () => {
           // Polled on a timer: a loaded browser may not be delivering animation frames.
           return await pollFor(6000, () => page.evaluate(() => /** @type {number | undefined} */ (/** @type {any} */ (window).__formError.status)));
-        } finally {
-          await stop();
-        }
+        }, stop);
       },
     };
   };
@@ -470,7 +465,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   let posts = 0;
   const failedAgain = await formError("#watch-form");
   page.on("request", onRetry);
-  try {
+  await withCleanup(async () => {
     let releaseWatch = () => {};
     holdWatch.value = new Promise((resolve) => (releaseWatch = () => resolve(undefined)));
     failWatch.value = true;
@@ -506,11 +501,11 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
     // Time in which the waiting submit, which must not go, would be seen; none if the failure did not come.
     if (watchFailed !== null) await page.waitForTimeout(500);
     posts = afterFailure;
-  } finally {
+  }, async () => {
     page.off("request", onRetry);
-    await failedAgain.stop();
-    await page.evaluate(() => /** @type {any} */ (window).__failedPressCount?.abort()).catch(() => {});
-  }
+    await cleanUp(failedAgain.stop,
+      () => page.evaluate(() => /** @type {any} */ (window).__failedPressCount?.abort()));
+  });
   check(
     "a submit that waited for a write the network failed is not sent",
     watchWasSent && watchPresses === 2 && watchFailed === 0 && posts === 1,
@@ -542,7 +537,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   let keysSent = "";
   const keyedFailed = await formError("#keyed");
   page.on("request", keyOf);
-  try {
+  await withCleanup(async () => {
     failWatch.value = true;
     try {
       await press("#keyed button");
@@ -561,10 +556,10 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
       );
     }
     keysSent = keys.join(", ");
-  } finally {
+  }, async () => {
     page.off("request", keyOf);
     await keyedFailed.stop();
-  }
+  });
   check(
     "a submit key is sent again after a failed submit and renewed once the submit is answered",
     keyedStatus === 0 && kept === zero && keys.length === 2 && keys.every((k) => k === zero) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(renewed ?? "") && renewed !== zero,
@@ -582,7 +577,8 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   /** @type {(string | null)[]} */
   const upstreamKeys = [];
   let upstreamFails = true;
-  await page.route("**/watch-upstream", (route) => {
+  /** @param {import("@playwright/test").Route} route */
+  const upstream = (route) => {
     upstreamKeys.push(new URLSearchParams(route.request().postData() ?? "").get("submit"));
     const fail = upstreamFails;
     upstreamFails = false;
@@ -592,7 +588,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
       headers: { "content-type": "text/html; charset=utf-8", "corten-patch": "1" },
       body: `<form id="keyed" method="post" action="/watch-upstream" data-patch><input type="hidden" name="submit" data-submit value="${other}"><p id="upstream-said">${fail ? "The carrier did not answer." : "Watching."}</p><button>Watch</button></form>`,
     });
-  });
+  };
   const upstreamLogged = errors.length;
   /** Each answer's patch drawn within 5 s, and the key then. @type {string | null} */
   let afterUpstream = null;
@@ -606,16 +602,15 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
         said,
       ),
     );
-  try {
+  await withRoutes(page, "submit key retry", async (routes) => {
+    await routes.install("**/watch-upstream", upstream);
     await press("#keyed button");
     afterUpstream = await drawnThen("The carrier did not answer.");
     if (afterUpstream !== null) {
       await press("#keyed button");
       afterAnswer = await drawnThen("Watching.");
     }
-  } finally {
-    await page.unroute("**/watch-upstream");
-  }
+  });
   check(
     "a 5xx patch keeps the form's submit key, and the retry sends it",
     afterUpstream === zero && upstreamKeys.length === 2 && upstreamKeys.every((k) => k === zero) && afterAnswer !== null && afterAnswer !== zero && afterAnswer !== "11111111-1111-4111-8111-111111111111",
@@ -623,7 +618,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   );
   await page.evaluate(() => document.querySelector("#keyed")?.remove());
   // The browser logs the 502.
-  errors.splice(upstreamLogged, errors.length, ...errors.slice(upstreamLogged).filter((e) => !/502|Bad Gateway/i.test(e)));
+  errors.splice(upstreamLogged, errors.length, ...errors.slice(upstreamLogged).filter((e) => !expectedBadGateway(e)));
 
   // So is one whose answer's body is cut off on the way: its headers came, but the write it answers
   // may be the one a retry must not repeat. A server of the smoke's own sends the headers and part
@@ -647,13 +642,13 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
     const cutSeen = [];
     // The server, the route and the form go however the case ends, set up in full or not, and each
     // goes even when removing another fails.
-    try {
-      await new Promise((resolve, reject) => {
+    await withRoutes(page, "truncated answer", async (routes) => {
+      await driverStep("truncated answer: start server", new Promise((resolve, reject) => {
         cutServer.once("error", reject);
         cutServer.listen(0, "127.0.0.1", () => resolve(undefined));
-      });
-      const cutPort = /** @type {import("node:net").AddressInfo} */ (cutServer.address()).port;
-      await page.route("**/watch-cut*", (route) => route.continue({ url: `http://127.0.0.1:${cutPort}${new URL(route.request().url()).pathname}` }));
+      }));
+      const { address, port } = /** @type {import("node:net").AddressInfo} */ (cutServer.address());
+      await routes.install("**/watch-cut*", (route) => route.continue({ url: `http://${address}:${port}${new URL(route.request().url()).pathname}` }));
       // A form whose failure does not come within 6 s of its press stops the case.
       for (const action of ["/watch-cut", "/watch-cut-plain"]) {
         await page.evaluate(
@@ -667,24 +662,24 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
         const cutFailed = await formError("#cut");
         /** @type {number | null} */
         let cutStatus = null;
-        try {
+        await withCleanup(async () => {
           await press("#cut button");
           cutStatus = await cutFailed.seen();
-        } finally {
+        }, async () => {
           await cutFailed.stop();
-        }
+        });
         const cutKey = await page.inputValue("#cut [name=submit]");
         cutSeen.push(`${action}: status ${cutStatus ?? "none within 6 s"}, key ${cutKey === zero ? "kept" : cutKey}`);
         await page.evaluate(() => document.querySelector("#cut")?.remove());
         if (cutStatus === null) break;
       }
-    } finally {
-      await cleanUp(
-        () => page.unroute("**/watch-cut*"),
-        () => cutServer.close(),
-        () => page.evaluate(() => document.querySelector("#cut")?.remove()),
-      );
-    }
+    },
+      () => driverStep("truncated answer: close server", new Promise((resolve, reject) => {
+        cutServer.close((error) => error && error.code !== "ERR_SERVER_NOT_RUNNING" ? reject(error) : resolve(undefined));
+        cutServer.closeAllConnections();
+      })),
+      () => page.evaluate(() => document.querySelector("#cut")?.remove()),
+    );
     check(cutName, cutSeen.length === 2 && cutSeen.every((seen) => seen.endsWith("status 0, key kept")), cutSeen.join("; "));
     // The browser logs the answer it could not read.
     errors.splice(cutLogged, errors.length, ...errors.slice(cutLogged).filter((e) => !/Failed to load resource|ERR_|NetworkError|network connection was lost/i.test(e)));
@@ -773,17 +768,17 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
     const saidBy = (row) => pollFor(5000, () => page.evaluate((row) => document.getElementById(`count-row-${row}-said`)?.textContent || undefined, row));
     // The routes, the copies and the failure's listener go however the case ends, set up in full or
     // not, and each goes even when removing another fails.
-    try {
-      await page.route("**/scripts/read-key.js", readKey);
-      await page.route("**/count-row", countRow);
+    await withRoutes(page, "copied form keys", async (routes) => {
+      await routes.install("**/scripts/read-key.js", readKey);
+      await routes.install("**/count-row", countRow);
       await copies(page, ["a", "b"]);
       const failed = await formError("#count-row-a");
-      try {
+      await withCleanup(async () => {
         await press("#count-row-a button");
         failedA = await failed.seen();
-      } finally {
+      }, async () => {
         await failed.stop();
-      }
+      });
       if (failedA === null) stopped = "no corten:error within 6 s of a's first press, so no retry was made";
       else {
         kept = await keyOf("a");
@@ -797,25 +792,15 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
           if (saidB === null) stopped = "b not answered within 5 s";
         }
       }
-    } finally {
-      await cleanUp(
-        () => page.unroute("**/count-row", countRow),
-        () => page.unroute("**/scripts/read-key.js", readKey),
-        () => page.evaluate(() => (document.getElementById("count-rows")?.remove(), document.getElementById("count-row-list")?.remove())),
-      );
-    }
+    }, () => page.evaluate(() => (document.getElementById("count-rows")?.remove(), document.getElementById("count-row-list")?.remove())));
     // The browser logs the 502.
-    errors.splice(logged, errors.length, ...errors.slice(logged).filter((e) => !/502|Bad Gateway/i.test(e)));
+    errors.splice(logged, errors.length, ...errors.slice(logged).filter((e) => !expectedBadGateway(e)));
     /** @type {string[]} */
     const plainSent = [];
     /** @type {string | null} */
     let readPlain = null;
     if (!stopped) {
-      const plainContext = await browser.newContext();
-      // Closed however the case ends, a page that could not be opened included, which takes its
-      // routes with it.
-      try {
-        const plainPage = await plainContext.newPage();
+      await withPage(browser, "plain submit key", async (plainPage) => {
         plainPage.on("console", (m) => {
           const text = m.type() === "error" ? m.text() : "";
           if (text && !bug(text) && !cut.test(text)) errors.push(`plain post: ${text}`);
@@ -833,9 +818,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
         // The post's page, within 5 s of the press.
         if (!(await pollFor(5000, async () => plainSent.length > 0 && new URL(plainPage.url()).pathname === "/count-row"))) stopped = "the plain copy's post did not land within 5 s";
         else readPlain = await plainPage.evaluate(() => sessionStorage.getItem("read-key")).catch(() => null);
-      } finally {
-        await plainContext.close();
-      }
+      });
     }
     const [plainKey = "(none)"] = plainSent;
     const [a1, a2, b, ...more] = sent.map((s) => s.split(" ")[1]);
@@ -910,7 +893,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   // control named getAttribute shadows.
   const { stayed: watchRegionStayed } = await liveRegion(page, "watch-message");
   await page.evaluate(() => /** @type {HTMLButtonElement} */ (document.querySelector("#shadowed button")).click());
-  await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Globex"), null, { timeout: 4000 }).catch(() => {});
+  await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Globex"), null, { timeout: 4000 });
   check("a watch answer keeps the live region even when it replaces the form", await watchRegionStayed());
   page.off("request", onShadowed);
   check(
@@ -925,7 +908,7 @@ export async function submitKeys(page, holdWatch, failWatch, errors, browser, bu
   // And an answer that carries such controls itself, as the server's would for a form that has
   // them: drawn as any other, its reads of the new form go through Element's own methods too.
   const carried = await page.evaluate(async (names) => {
-    const { patch } = await import("corten");
+    const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
     const form = /** @type {HTMLFormElement} */ (document.getElementById("watch-form"));
     const inputs = names.map((name) => `<input type="hidden" name="${name}" value="x">`).join("");
     // With a custom property of its own (`style={..}`), which the runtime sets through the
@@ -961,7 +944,11 @@ export async function formSubmission(browser) {
   // A navigating form goes the way its submit button says, as without the runtime (#190):
   // Chromium's NavigateEvent.formData follows the form's own method, not the button's.
   // Not in WebKit with the Navigation API: Playwright loses its page there (see the probe above).
-  const forms = await browser.newPage();
+  return withPage(browser, "form submission", submissionCases);
+}
+
+/** @param {import("@playwright/test").Page} forms */
+async function submissionCases(forms) {
   await forms.goto(`${base}/news`);
   if (engine !== "webkit" && (await forms.evaluate(() => "navigation" in window))) {
     /** @type {string[]} */
@@ -983,8 +970,7 @@ export async function formSubmission(browser) {
     // The address changes as the navigation is taken over, before the page is fetched: wait for
     // the new page itself.
     await forms
-      .waitForFunction(() => document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 })
-      .catch(() => {});
+      .waitForFunction(() => document.getElementById("stories-title")?.textContent === "Stories about your stocks", null, { timeout: 5000 });
     const swapped = await forms.evaluate(() => (/** @type {any} */ (window)).__forms === 1);
     check("a GET button in a POST form is a GET, swapped in place", sent.join() === "GET /news?mine=on" && swapped, `${sent.join()} kept=${swapped}`);
     sent.length = 0;
@@ -1133,5 +1119,4 @@ export async function formSubmission(browser) {
     );
     check("a POST form sent without a button posts its fields", unsent === "POST /watch id=ACME", unsent);
   }
-  await forms.close();
 }

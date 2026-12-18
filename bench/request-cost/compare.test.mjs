@@ -17,7 +17,7 @@ import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readin
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
-import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
+import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, IMPORT_MAP_REMOVED, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
 import { HSTS, cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
@@ -545,7 +545,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 118 slots \(96 distinct configurations\)/);
+  assert.match(found.markdown, /all 124 slots \(102 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -950,25 +950,70 @@ test("intentional release wire differences cannot hide unrelated headers or body
 });
 
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
-  function markPages(paths, alter = (text) => text) {
+  // `mapped` names the sides whose pages carry an import map, as builds did before scripts
+  // imported Corten's modules by URL.
+  // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
+  // when `worse` (four more bytes on the wire for the same page).
+  function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false) {
     for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
       const asset = `/corten/${digit.repeat(12)}/corten.js`;
       const shell = digit.repeat(16);
       const map = JSON.stringify({ imports: { corten: asset } });
       const hash = createHash("sha256").update(map).digest("base64");
-      const buildMarkers = `<meta name="corten-shell" content="${shell}"><script type="importmap">${map}</script><script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "prefill-f32", "prefill-f64"]) {
+      const withMap = mapped.includes(side);
+      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
+      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser"]) {
         const file = join(paths[side], "answers", `${name}.http`);
-        const [head, page] = readFileSync(file, "latin1").split("\r\n\r\n");
-        const body = name === "page" ? page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`)
-          : page.replace("</head>", `${buildMarkers}</head>`);
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; script-src 'self' 'sha256-${hash}';\r\n\r\n${body}`;
-        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured);
+        const raw = readFileSync(file);
+        const end = raw.indexOf("\r\n\r\n");
+        const head = raw.latin1Slice(0, end);
+        const coded = name === "page-browser";
+        const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
+        const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
+          : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
+        const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
+        const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
+        const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
+        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${body}`;
+        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
       }
     }
   }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
-  assert.deepEqual(releaseReport(at.root, RELEASE).buildMarkerDifferences.map((row) => row.case), ["page"]);
+  const report = releaseReport(at.root, RELEASE);
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.equal(report.importMap, undefined);
+  // A release with the import map and a candidate without it: the declared change, and the pages
+  // compare equal once the map, its hash and the length it took are out.
+  const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
+  const removed = releaseReport(unmapped.root, RELEASE);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser"]);
+  assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
+  // Not the other way round: a candidate that brings a map back is not the declared change.
+  const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
+  assert.throws(() => releaseReport(remapped.root, RELEASE), /import map its release's do not/);
+  // A zstd page keeps its encoded length but across the map's removal: a candidate that sends the
+  // same page in more bytes is a wire difference, with the map on both sides or on neither.
+  for (const mapped of [["base", "head"], []]) {
+    const worse = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, mapped, true) });
+    assert.throws(() => releaseReport(worse.root, RELEASE), /page-browser: unexplained wire difference/);
+  }
+  for (const alter of [
+    // A hash left in script-src, or the map's tag left in the page, is not the change.
+    (text) => text.replace("script-src 'self';", "script-src 'self' 'sha256-left';"),
+    (text) => {
+      const tag = '<script type="importmap">{"imports":{}}</script>';
+      return text.replace("<script type=\"module\"", `${tag}<script type="module"`)
+        .replace(/content-length: (\d+)/, (_, length) => `content-length: ${Number(length) + tag.length}`);
+    },
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, ["base"]) });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page: (unexplained wire difference|.*import map)/);
+  }
   const identity = { ...RELEASE, base: "c".repeat(40), historical: { base: [], head: [] } };
   const identical = releaseBuilds(t, { baseOwn: true, sameProbe: true, identity, beforeAnswers: markPages });
   assert.throws(identical.seal, /page: identical probes produced different answers/);
@@ -992,7 +1037,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const all = readings();
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
-  for (const name of ["media", "media-stream", "json", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
+  for (const name of ["page-prose", "media", "media-stream", "json", "json-prose", "json-value", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
     assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],
@@ -1481,7 +1526,7 @@ test("a change inside the budget passes as counted, and the table gives every ru
   const record = markdown.split("\n").filter((line) => /^(base|head), .*, run [1-3]: /.test(line));
   assert.equal(record.length, 2 * READINGS * 3, markdown);
   assert.ok(record.includes("base, after one request, run 2: 42110976 live bytes; resident 8422 bytes a connection (5000 that answered 1 pipeline, from 1 address; 7577600 before, 49688576 after, 42110976 grown, in 4096-byte pages)"), record.join("\n"));
-  assert.doesNotMatch(markdown, /no figure|over the budget|rose|not decided/);
+  assert.doesNotMatch(markdown, /no figure|over the budget|\brose\b|not decided/);
   assert.match(markdown, /Only live growth decides/);
 });
 
@@ -2114,6 +2159,17 @@ test("matching public pages with Age on both builds are not unkept readings", (t
   const { markdown, status, holds } = compare(base, head, { description: counting });
   assert.deepEqual([status, holds], [1, false]);
   assert.ok(verdict(markdown).includes("`page-public` has no answer on base and head (`a kept public page (Age header)`)"));
+});
+
+test("matching mistakes in escaped prose cannot qualify a counted comparison", (t) => {
+  const { base, head } = builds(t);
+  for (const name of ["page-prose", "json-prose"]) {
+    const wrong = answer(name).latin1Slice().replace("Hale", "Dale");
+    for (const side of [base, head]) writeFileSync(join(side, "answers", `${name}.http`), wrong, "latin1");
+  }
+  const { markdown, status, holds } = compare(base, head, { description: counting });
+  assert.deepEqual([status, holds], [1, false]);
+  for (const name of ["page-prose", "json-prose"]) assert.ok(verdict(markdown).includes(`\`${name}\` has no answer on base and head (\`not the body`));
 });
 
 test("matching off-grid prefills cannot qualify a counted comparison", (t) => {

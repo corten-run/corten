@@ -78,9 +78,84 @@ dependencies. This gives a bad release time to be noticed and yanked, not a guar
 versions are safe. It does not reject versions already in `Cargo.lock`, cover versions without a
 registry publish time, or apply to an install from the registry (`cargo install corten-cli`);
 `cargo install --path` and an app inside the checkout do read it. A new resolution fails when no
-version old enough meets a requirement. For an urgent fix, set
-`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for that resolution only, and review the lockfile
-diff. Cargo 1.89 ignores the setting; Cargo 1.99.1 ignores it with a warning.
+version old enough meets a requirement. Cargo 1.89 ignores the setting; Cargo 1.99.1 ignores it
+with a warning.
+
+<a id="waiting-period"></a>**Waiting period.** A refresh in any ecosystem takes only versions
+published at least three days earlier, and, for ecosystems checked by hand, its pull request gives
+each new version's publish time. Cargo enforces this through `.cargo/config.toml`. npm, PyPI, NuGet,
+Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
+Actions are checked by hand. Unpinned OS packages installed at build time and the `stable` toolchain
+installs are not covered. The wait gives a compromised or broken release time to be noticed and
+pulled; it does not show that an older version is safe. A security fix under the conditions below is
+the standing exception. An upstream fix with no advisory, for data loss or a broken installation,
+waits too unless the maintainer authorized to make the merge decision approves skipping the wait in
+its pull request. It then meets items 3, 4 and 6 below, with the upstream release notes in place of
+the advisory, and its title and description say it skips the wait without an advisory.
+
+<a id="security-fixes"></a>**Security fixes.** A version that fixes a published vulnerability
+skips the wait when all of these hold:
+
+1. An advisory from a source the package's publisher cannot write alone names the vulnerability
+   and the fixed version: a GitHub-reviewed entry in the GitHub Advisory Database, a RustSec
+   advisory, or an entry in the ecosystem's own advisory database (PyPA, Go vulndb, RubySec). A
+   repository advisory, CVE or release note from the project alone does not count until one of
+   those has published it.
+2. You take the fixed version the advisory names, or a later release in the same line that is
+   itself past the wait, not simply the newest release.
+3. The release checks out against its source. It is tagged in the project's own repository and,
+   where the registry records a publisher or provenance, was published by an account that published
+   earlier releases. The diff of the package as published (not only the repository) from the version
+   you leave holds the fix and release bookkeeping only. The tag and publisher checks catch a new
+   publisher, not a hijacked account; the diff review is what catches that. A new install or build
+   script, a new dependency or a change the advisory does not explain sends the release back to the
+   full wait, and the pull request says why. A runtime or base image (Node, Debian, OTP) whose
+   security release bundles other changes qualifies instead as an image from the vendor's official
+   namespace, pinned by digest, whose release notes name the advisory.
+4. Only what the fix needs moves. For Cargo, set `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for
+   the one command `cargo update -p <crate> --precise <version>`; elsewhere, use the ecosystem's
+   exact-version update. Read the whole lockfile diff. Other packages move only where the fixed
+   version requires it, each to a version past the wait and named in the pull request; anything
+   else that moves waits for an ordinary refresh.
+5. The pull request title says it is a security fix. The description links the advisory, records
+   the checks in item 3, and says which of Corten's code reaches the vulnerable path, or that none
+   does.
+6. The independent reviewer repeats the checks in item 3.
+
+Start the fix the day the repository learns of the advisory (an alert, a scan or a report), and
+merge it as soon as its review and checks pass. A move confined to the workspace `Cargo.lock` is a
+[compatible lock refresh](#compatible-lock-refreshes) and is counted. A raised requirement is
+outside that exception and is counted or measured by the kinds in [Pull requests](#pull-requests)
+item 2, like any change. A miss can merge under [accepting a correctness
+cost](#accepting-a-correctness-cost), including its recorded decision. When the vulnerable code is
+reachable through a published Corten crate, also raise that crate's minimum version requirement past
+the vulnerable releases and ship it as an [urgent patch](RELEASING.md#urgent-patches). An app's own
+`cargo update` already picks up the fix; the raised requirement keeps a vulnerable version from
+staying in an app's lock when it updates Corten. If the fixed version needs a newer compiler,
+[Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
+in a new major line, say so in Corten's security advisory and track the move. Benchmark apps,
+examples and tools take the fix by the same rule and need no release.
+
+<a id="compromised-releases"></a>**Compromised releases.** When a version in any of the
+repository's locks, pins or images is reported malicious, or pulled because its publisher was
+compromised:
+
+1. Go back to the newest release published before the compromise began, or remove the dependency,
+   in one pull request that merges as soon as its review and checks pass. That release is past the
+   wait.
+2. Find every CI run and image build that installed it since it entered a lock, and tell the
+   maintainers which secrets those environments could read, so they can rotate them. Ask
+   contributors and agents who built in that window to report it; the repository cannot find
+   local builds itself.
+3. Delete what was built from it: built images, and every CI cache saved while it was in a lock,
+   not only entries that name it.
+4. If a published Corten release shipped it (a release binary, or the `Cargo.lock` packaged with
+   `corten-cli`), publish a [security advisory](SECURITY.md) and a patch release built without it,
+   delete the affected binaries from their GitHub release and say so in its notes, and yank the
+   affected `corten-cli` version on crates.io. If the site was deployed from a lock that held it,
+   replace its machine through the Site machine workflow and rotate its deploy key. Raise a
+   requirement only when a later clean release exists and the registry still serves the bad one.
+5. Record the timeline, what ran it and what was rotated in an issue once the fix has merged.
 
 A workspace `Cargo.lock` refresh also moves the standalone Corten benchmark locks
 (`bench/catalog/corten`, `bench/marketplace/corten`, `bench/live/apps/corten` and `bench/nodelay/app`),
@@ -91,12 +166,13 @@ then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmar
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
 forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
 [release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
+benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
-Fix Cargo's unused dependency warnings from the stable, all-feature, all-target check below.
-Cargo 1.100's `unused_dependencies` lint does not cover dev-dependencies. These Cargo lints
-remain warnings: setting them to `deny` in the manifests would introduce warnings on the
-supported Rust floor, and `-D warnings` here applies to rustc and Clippy, not Cargo.
-Revisit `deny` when the Rust floor reaches 1.100.
+CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target Clippy step
+so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
+fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
+`unused_dependencies` lint does not cover dev-dependencies.
 
 ## Checks
 
@@ -243,12 +319,16 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The placement tests (`bench/placement/*.test.mjs`) read their fixtures' historical base commits,
+such as the example plan's, from the checkout, since the kit refuses a fixed-class plan 1 whose
+base it cannot read. Run them in a full clone, or fetch those commits first.
+
 The hosted Rust checks also build the public API docs with warnings denied. Run the same check
 on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -256,7 +336,7 @@ docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
 docker run -d --name corten-watchlist -p 18480:8080 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 npm run smoke -- http://localhost:18480
 docker rm -f corten-watchlist
-docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
 node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
 docker rm -f corten-watchlist-dev
 docker build --build-arg CARD_MARKET_SMOKE=1 -f examples/card-market/Dockerfile -t corten-card-market .
@@ -374,10 +454,10 @@ connection reports the seed, stream counts and listed-difference totals from its
 The same step logs a numeric trace for each listed difference. Compare the tested base and
 candidate logs by `stream=` rather than line order, which can vary with worker scheduling.
 The test pins those totals class by class, exactly, with the refusals a replay held, for both
-feature sets. Behind an unused `Upgrade` hyper drops the part of
-a refusal it has not flushed, and `compress` changes the bytes of the answers before it, so the two
-builds list different totals. Each set's current totals were measured in a Linux container held
-to four CPUs and in this job, on its hosted runner; no other CPU count was run. After it the job
+feature sets. Since hyper 1.13.1 the two builds list the same totals: hyper 1.12.0 dropped the
+part of a refusal it had not flushed behind an unused `Upgrade`, and `compress` changed the
+bytes of the answers before it. The current totals were measured for both builds on a Linux host
+with 32 CPUs, and are checked again in this job on its hosted runner. After it the job
 runs the same gate at nine more fixed seeds, 30,000 streams made at random at each, and requires
 one passing test and one report of 30,000 streams for each of those seeds and no other: no
 failure at any seed, the bound of the head-limit and switch classes at each and the stricter
@@ -662,7 +742,8 @@ feed patch over TLS. It does not test TLS discovery or failover.
 
 Set `CORTEN_TEST_NATS_CAPPED_URL` to a separate JetStream broker configured with
 `max_subscriptions: 3` to also check that the relay retires a partially acknowledged batch
-after reconnecting with a 64-entry subscription queue.
+after reconnecting with a 64-entry subscription queue. CI's `rust-checks` job runs this test against
+such a broker; the other broker-backed integration tests remain opt-in.
 
 The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its header.
 
@@ -803,7 +884,8 @@ establish a general ranking.
       rules it was declared under. Keep it with the description; do not redeclare it or use
       a later count to erase its verdict.
 
-      A change is measured when it is any of these, which a count cannot judge:
+      A count cannot judge these kinds of change. Take the measured way, except as
+      noted below for [compatible lock refreshes](#compatible-lock-refreshes):
 
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
@@ -821,8 +903,9 @@ establish a general ranking.
          for the exact base and the checked candidate tree. Pull request CI checks the
          merge tree, not the PR head in isolation; name what you compared and use the
          same compiler, target, profile and features on both sides. If a matching run
-         is unavailable, run locally on x86-64 Linux:
-         `cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
+         is unavailable, run locally on x86-64 Linux with the codegen units CI's release job uses
+         (its summary names them):
+         `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=32 cargo test --locked --release --workspace --all-features --lib -- router::tests::staged_page_future_sizes --exact --nocapture`.
          A future that test does not print is taken as unchanged.
       4. A change of allocator, toolchain or build profile.
       5. A change whose changed code no case of the kit runs as the requests it is for do.
@@ -849,6 +932,26 @@ establish a general ranking.
          change that claims only fewer instructions a request, as the kit counts them, is not
          this kind: it is counted when it is none of the others, and claims its saving in
          instructions (Counted, below). It claims no cycle, time or throughput win.
+
+      <a id="compatible-lock-refreshes"></a>**Compatible lock refreshes.** A pull request
+      that only takes compatible releases into the workspace `Cargo.lock`, with the matching
+      [benchmark lock moves](#tooling) that refresh requires, is counted with
+      Request Cost. For each upstream change of kind 1, 2, 3 or 5, name the change and
+      the kind in the description. Leave the cycle reading to the next
+      [standing trend row](bench/placement/trend/README.md) on `main` instead of running
+      placements for the refresh. An app resolves its own lock, so waiting delays Corten's
+      checks without keeping the release from the app. If the row shows a regression traced
+      to the refresh, file it against the refresh. You can hold back that crate with a reason.
+
+      A counted miss still takes the measured way: a count over budget, a rise in allocations
+      or idle memory, or a case the kit cannot count (kind 6). The exception does not cover
+      a pull request that changes a version requirement in any manifest, adds a dependency,
+      changes features or Corten source, or changes the allocator, toolchain or build
+      profile (kind 4), or one whose reason is a win in cycles, time or throughput (kind 7).
+      One source change stays inside it: lowering a test's pinned measurement, such as a
+      future size, to what the refreshed crates give, as that test directs, with its
+      assertions, margins and logic unchanged. The description gives each measurement's base
+      and head figures. A measurement that would have to rise takes the measured way.
 
       **Counted.** The hosted `Request Cost` workflow takes these counts for a pull request that
       changes what the probe is built from or counted with, pairing base and head on the same CPU
@@ -903,7 +1006,8 @@ establish a general ranking.
       `observed` total, with nothing to compare. If either build of a case is `unavailable`,
       run the report again once; a case still without both figures decides nothing, except that
       a change to how a connection's socket is read, written, polled, timed or closed then takes
-      the measured way. The description gives the totals the run printed, `unavailable` where
+      the measured way. Both triggers follow the same [lock refresh exception](#compatible-lock-refreshes)
+      as the rest of kind 2. The description gives the totals the run printed, `unavailable` where
       it printed that. Allocator bytes decide nothing; the description names a rise in a case's
       usable bytes a request and its cause.
       [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
@@ -920,7 +1024,9 @@ establish a general ranking.
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
       the counted way applies, which the review accepts. To get the hosted table, native syscall
       totals and requested and usable allocator bytes for the description, run
-      `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
+      `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with an authenticated GitHub CLI.
+      It reads the latest attempt by default and lists commands for the run's other attempts.
+      Give an attempt number to read that attempt instead.
       It prints the table whether it passed or missed and appends both reports from the same
       attempt, without editing the PR. It checks each against the checksum of the runner's
       summary file before GitHub processes it for display. A mismatch stops the record.
@@ -929,7 +1035,7 @@ establish a general ranking.
       actually checked out, not from the potentially older base on the run's PR link.
       For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
-      If there are multiple runs or attempts, report them individually rather than picking one.
+      Report each run and attempt separately.
       No run is taken again for its result. A run the kit refuses gave no figure, so
       it may be taken again, and the description gives the refusal and the kit's reason for
       it; a case that still cannot be counted sends the change to measured. A cost inside the
@@ -946,8 +1052,15 @@ establish a general ranking.
 
       <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
       the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
-      server work fit the class. The
+      [Choice 72](docs/design.md#choice-placement-runs). A new plan is `"plan": 2` and declares
+      a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
+      `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
+      where a side has code aligned beyond 16 bytes, which the kit checks from each side's
+      record and refuses otherwise. A plan 1 with a fixed class is refused where its base's kit
+      already has plan 2 or the checkout cannot read the base. A plan written as plan 1 with
+      `"pilot"` or a number reads at the trend's +1% margin and is not a counted pull request
+      reading. A reading already decided stands under the class it was read with.
+      State why the actual request and server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -1036,8 +1149,8 @@ establish a general ranking.
       merged pull requests record; a pull request out of Request Cost's scope has none, which is
       missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
       Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
-      its scope, and a lock or
-      atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
+      its scope, and measured changes to locks or shared atomics use
+      [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above.
 
@@ -1318,6 +1431,20 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
+         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         varies the neighbours too: each placement is its pad and a link order, every `.text.*`
+         input section after the pad in the order LLD's seeded shuffle gives for a seed derived
+         from the plan's seed and the pad's size. Base and head at one pad share that seed, which
+         gives them one order only when their lists of `.text.*` sections match (any change to the
+         list gives them unrelated orders), and the A/A's two sides never share one. The kit lays
+         each link twice and stops the build when the two are not byte-identical; the run records
+         each placement's link seed (`link-orders.txt`) and, in place of "every function moved by
+         exactly the pad's size" and every neighbour kept, its layout check: that each function
+         lies after the pad at its unpadded address modulo 16 (or
+         its input section's alignment, when that is less) and that at most half of the
+         neighbours are still next to each other in order. Its other checks stand. Such a class
+         takes no second pad, so a side with code aligned beyond 16 bytes is read with a class of
+         pads alone.
       2. Pairs: R recorded pairs per placement after one that is not, every turn on a freshly
          started build, as above, so a placement and a process start are told apart.
       3. The statistic: per placement, the median of its R per-pair changes in user plus kernel

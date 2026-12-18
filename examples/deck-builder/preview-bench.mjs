@@ -11,7 +11,7 @@ const browser = steady(await chromium.launch({ headless: true }));
 try {
   const page = await browser.newPage();
   await page.goto(base);
-  await page.evaluate(async () => { const { ready } = await import("corten"); await ready; });
+  await page.evaluate(async () => { const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src); await ready; });
   await page.getByText("Deck list", { exact: true }).click();
   await page.getByRole("region", { name: "Plan A", exact: true }).scrollIntoViewIfNeeded();
   const rounds = [];
@@ -19,7 +19,7 @@ try {
     const modes = round % 2 ? ["view", "app"] : ["app", "view"];
     for (const mode of modes) {
       const ms = await page.evaluate(async (mode) => {
-        const { DeckEditor, DeckSummary, view } = await import("corten/views");
+        const { DeckEditor, DeckSummary, view } = await import(new URL("../views.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
         const root = document.querySelector('[aria-label="Plan A"]');
         const [editor, summary] = root.querySelectorAll("template");
         const host = root.querySelector('[id^="preview-editor-"], [id^="preview-summary-"]').parentElement;
@@ -63,7 +63,7 @@ try {
     const assetsPage = await browser.newPage();
     assetsPage.on("request", (r) => ["script", "stylesheet"].includes(r.resourceType()) && assetUrls.add(r.url()));
     await assetsPage.goto(url);
-    await assetsPage.evaluate(async () => { const { ready } = await import("corten"); await ready; });
+    await assetsPage.evaluate(async () => { const { ready } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src); await ready; });
     const assets = { js: { raw: 0, gzip: 0, files: 0 }, css: { raw: 0, gzip: 0, files: 0 } };
     for (const assetUrl of assetUrls) {
       const kind = /\.css(?:\?|$)/.test(assetUrl) ? "css" : "js";

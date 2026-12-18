@@ -1,10 +1,10 @@
 # live-delivery
 
-Measured commit: `0406f3a290b09f719f75d88473f1574206e3f3ed`
+Measured commit: `57a2267bc72621e51dc2961a495634b5de2e269b`
 
 Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz`, architecture: `x86_64`
 
-Started (UTC): 2026-12-15T04:58:31Z
+Started (UTC): 2026-12-17T04:59:50Z
 
 Runner exit: 0
 
@@ -12,11 +12,11 @@ One repeat per fan-out level. p95 is the latency from publication start to the b
 
 | Adapter | Parity (journeys) | Measurements | p95 ms (1 client) | p95 ms (2 clients) | p95 ms (4 clients) | Effects (4 clients) | CPU ms | Current MiB |
 |---|---|---|---|---|---|---|---|---|
-| corten | passed (2/2) | complete | 23.2 | 23.3 | 22.7 | 240/240 | 52.9 | 6.5 |
-| aspnet | passed (2/2) | complete | 23.3 | 25.1 | 32.5 | 240/240 | 373.7 | 40.2 |
-| express | passed (2/2) | complete | 32.3 | 36.1 | 22.6 | 240/240 | 85.0 | 31.9 |
-| phoenix | passed (2/2) | complete | 38.6 | 32.7 | 35.1 | 240/240 | 245.5 | 128.5 |
-| rails | passed (2/2) | complete | 54.5 | 49.4 | 46.0 | 240/240 | 306.6 | 98.6 |
-| gin | passed (2/2) | complete | 26.2 | 29.9 | 21.5 | 240/240 | 70.1 | 7.3 |
-| drogon | passed (2/2) | complete | 31.8 | 33.4 | 23.3 | 240/240 | 75.3 | 14.1 |
-| leptos | passed (2/2) | complete | 32.8 | 28.1 | 22.7 | 240/240 | 52.7 | 9.9 |
+| corten | passed (2/2) | complete | 32.3 | 21.1 | 34.9 | 240/240 | 53.6 | 8.9 |
+| aspnet | passed (2/2) | complete | 30.2 | 27.6 | 23.9 | 240/240 | 741.3 | 42.5 |
+| express | passed (2/2) | complete | 33.9 | 29.0 | 35.1 | 240/240 | 85.9 | 33.5 |
+| phoenix | passed (2/2) | complete | 31.5 | 37.8 | 35.4 | 240/240 | 260.3 | 122.0 |
+| rails | passed (2/2) | complete | 50.5 | 50.3 | 55.4 | 240/240 | 324.0 | 98.3 |
+| gin | passed (2/2) | complete | 21.1 | 31.0 | 21.2 | 240/240 | 67.8 | 7.2 |
+| drogon | passed (2/2) | complete | 23.0 | 35.8 | 33.6 | 240/240 | 76.0 | 13.9 |
+| leptos | passed (2/2) | complete | 36.3 | 35.1 | 30.6 | 240/240 | 52.1 | 9.8 |

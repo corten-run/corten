@@ -531,6 +531,8 @@ pub(crate) struct Connections {
     pub max: Option<usize>,
     /// [`App::per_core`].
     pub per_core: bool,
+    /// [`App::per_core_sockets`]: None chooses by the number of workers ([`OWN_SOCKETS_FROM`]).
+    pub sockets: Option<bool>,
     /// How long a connection may go on once shutdown begins, set by `run` (`App::drain`).
     pub drain: Drain,
     #[cfg(test)]
@@ -618,6 +620,7 @@ impl Default for Connections {
             send_timeout: Some(Duration::from_secs(60)),
             max: None,
             per_core: false,
+            sockets: None,
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
@@ -707,6 +710,15 @@ impl Server {
     /// See [`App::per_core`] for connection affinity, fallbacks, and blocking work.
     pub fn per_core(mut self) -> Self {
         self.0.per_core = true;
+        self
+    }
+
+    /// [`Server::per_core`], with each worker accepting from a TCP listening socket of its own
+    /// (`true`) or every worker from the one socket (`false`), whatever the number of workers.
+    /// See [`App::per_core_sockets`] for the trade.
+    pub fn per_core_sockets(mut self, each: bool) -> Self {
+        self.0.per_core = true;
+        self.0.sockets = Some(each);
         self
     }
 
@@ -974,6 +986,11 @@ pub(crate) trait TransportService: HttpService {
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
+
+    /// The service one per-core worker serves its connections with.
+    fn for_worker(&self) -> Self {
+        self.clone()
+    }
 }
 
 impl TransportService for Router {
@@ -982,6 +999,10 @@ impl TransportService for Router {
 
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
         self.wire_policy(index)
+    }
+
+    fn for_worker(&self) -> Self {
+        Router::for_worker(self)
     }
 }
 
@@ -1774,9 +1795,13 @@ impl<M: Middleware> App<M> {
     /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
-    /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
-    /// sockets, including a single HTTPS listener. A worker yields after at most eight consecutive
-    /// accepts without waiting, giving its connection tasks a chance to run. If workers cannot
+    /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
+    /// With fewer than 32 workers they accept from the same sockets; with 32 or more, on Linux,
+    /// each accepts from a TCP listening socket of its own on each address, since every worker
+    /// waiting on one socket wakes for each connection and contends for its lock
+    /// ([`App::per_core_sockets`] has the trade and sets either way). A worker yields after at most
+    /// eight consecutive accepts without waiting (64 from a socket of its own), giving its
+    /// connection tasks a chance to run. If workers cannot
     /// start, Corten warns and serves on the calling runtime. If only the listening socket cannot
     /// be duplicated or registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
@@ -1790,6 +1815,49 @@ impl<M: Middleware> App<M> {
     /// production traffic before dividing a pool among workers, opening each on its worker.
     pub fn per_core(mut self) -> Self {
         self.connections.per_core = true;
+        self
+    }
+
+    /// [`App::per_core`], with each worker accepting from a TCP listening socket of its own on
+    /// each address (`true`) or every worker from the one socket (`false`), whatever the number
+    /// of workers. Without this, [`App::per_core`] gives workers sockets of their own when there
+    /// are 32 or more. For its own sockets Corten sets `SO_REUSEPORT` on the listener (one it
+    /// opened or one the app supplied) and opens a socket beside it for each other worker, and
+    /// Linux divides new connections among them by a hash of each connection's addresses.
+    ///
+    /// On HttpArena's limited-conn load (a new connection every ten requests, on a 64-CPU
+    /// machine), sockets of their own served 5-9% more requests than one socket with 32 workers,
+    /// at a shorter p99 latency, and three to five times as many with 48 or 56, where every
+    /// worker woke for each connection and one socket's workers spent 89-117 µs of CPU a request.
+    /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
+    /// requests, and with 8 their p99 latency was 50-55 ms against one socket's 20
+    /// (`docs/design.md#choice-per-core`).
+    ///
+    /// The trade of sockets of their own: the share is uneven, since connections go by hash and
+    /// not to an idle worker. A worker that blocks holds the connections hashed to its socket,
+    /// about one in N of the new ones for N workers, until it yields. When the server stops, each
+    /// worker's socket (under `serve`, the first worker's is the one it bound) is emptied and
+    /// closed at once; one that arrives between the two is reset unless the system migrates it
+    /// (`net.ipv4.tcp_migrate_req=1`). Each connection taken has its step (a TLS handshake) and
+    /// waits for its first request, which is answered with `Connection: close`; one that sends
+    /// nothing is closed at the shutdown's grace, or once its worker runs again if it is blocked
+    /// then. A supervisor or a replacement server keeping a listener it supplied gets only those
+    /// waiting in that one.
+    /// Another process of the same user can join the group by binding the address with
+    /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
+    /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
+    /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
+    /// `TCP_FASTOPEN`.
+    ///
+    /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
+    /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
+    /// user opened, such as a systemd socket created as root for a service that runs as another
+    /// user, or a port below 1024 without `CAP_NET_BIND_SERVICE`), Corten warns, restores the
+    /// listener's `SO_REUSEPORT` setting, and every worker accepts from the one socket. Off Linux
+    /// this is [`App::per_core`].
+    pub fn per_core_sockets(mut self, each: bool) -> Self {
+        self.connections.per_core = true;
+        self.connections.sockets = Some(each);
         self
     }
 
@@ -2052,12 +2120,23 @@ impl<M: Middleware> App<M> {
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
-            // production page loads it. With the two runtime modules it imports, so it reads
-            // `data-on` and finds a form field as the runtime does.
+            // production page loads it. With the three runtime modules it imports, so it reads
+            // `data-on`, finds a form field and knows the marks only the whole runtime acts on as the
+            // runtime does. Its import of `corten` is the
+            // runtime's URL, as a page has no import map, so it shares the page's runtime; the
+            // handlers runtime loads the same checks linked to it.
+            static DEV_JS: std::sync::OnceLock<[String; 2]> = std::sync::OnceLock::new();
+            let [dev_js, handlers_dev_js] = DEV_JS.get_or_init(|| {
+                let linked =
+                    |runtime: &str| crate::script::link(crate::DEV_JS, |name| (name == "corten").then(|| runtime.to_string()));
+                [linked(crate::runtime_url()), linked(crate::handlers_path())]
+            });
             for (path, source) in [
-                ("/corten/dev.js", crate::DEV_JS),
+                ("/corten/dev.js", dev_js.as_str()),
+                ("/corten/handlers-dev.js", handlers_dev_js.as_str()),
                 ("/corten/on.js", crate::DEV_ON_JS),
                 ("/corten/field.js", crate::DEV_FIELD_JS),
+                ("/corten/marks.js", crate::DEV_MARKS_JS),
             ] {
                 routes = routes.route(
                     path,
@@ -2206,7 +2285,7 @@ impl<M: Middleware> App<M> {
         for setting in policy.unsent_settings(!area_sources.is_empty()) {
             tracing::warn!("corten: the policy sets {setting} but says without_security_headers, so it has no effect");
         }
-        let policy = Applied::new(policy, &shared.import_map, &area_sources);
+        let policy = Applied::new(policy, &area_sources);
 
         // The routes of the APIs and areas: each is under its prefix, which the compiler checked.
         let mut owned = Vec::with_capacity(self.apis.len() + self.areas.len());
@@ -2653,7 +2732,15 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
     let servers = listeners.into_iter().map(|listener| {
-        serve_listener::<false, _, _, _, _, _, _, _>(listener, wrap.clone(), service.clone(), held.clone(), watch.clone())
+        serve_listener::<false, _, _, _, _, _, _, _>(
+            listener,
+            wrap.clone(),
+            service.clone(),
+            held.clone(),
+            watch.clone(),
+            ACCEPTS_PER_TURN,
+            ClosingWatch::clone,
+        )
     });
     let stopping = async {
         stop.await;
@@ -2675,6 +2762,7 @@ impl Connections {
                 head: self.head,
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
+                closes: false,
             },
             #[cfg(test)]
             reference: self.reference,
@@ -2704,7 +2792,10 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
     match workers(limits.clock.as_deref()) {
-        Ok(workers) => serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare), limits).await,
+        Ok(workers) => {
+            let queues = own_sockets(connections.sockets, workers.len(), limits.open.is_some());
+            serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare, queues), limits).await
+        }
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
             limits.http.clock = crate::h1::has_clock();
@@ -2713,13 +2804,25 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     }
 }
 
+/// The number of per-core workers from which each accepts from a socket of its own unless the app
+/// chose ([`App::per_core_sockets`]): measured in `docs/design.md#choice-per-core`.
+pub(crate) const OWN_SOCKETS_FROM: usize = 32;
+
+/// Whether each of `workers` accepts from a socket of its own: as the app set, or by their
+/// number. Never under a connection limit: a worker takes its permit before it accepts, and one
+/// holding a permit for a queue of its own that stays empty would keep it from the connections
+/// waiting in another's.
+pub(crate) fn own_sockets(set: Option<bool>, workers: usize, limited: bool) -> bool {
+    !limited && set.unwrap_or(workers >= OWN_SOCKETS_FROM)
+}
+
 async fn serve_workers<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
     service: S,
     drain: Drain,
     stop: impl Future<Output = ()>,
-    (workers, prepare): (&[tokio::runtime::Handle], PrepareWorkers<L>),
+    (workers, prepare, queues): (&[tokio::runtime::Handle], PrepareWorkers<L>, bool),
     held: Held,
 ) where
     L: Listener,
@@ -2733,37 +2836,57 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    let WorkerPlan { listeners: ready, owned, watch } = prepare(listeners, workers, watch);
+    let WorkerPlan { listeners: ready, owned, siblings, watch, own } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
-    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
+    let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned, siblings, own };
+    let turn = if own { OWN_ACCEPTS_PER_TURN } else { ACCEPTS_PER_TURN };
     for (listener, worker) in ready.into_iter().zip(workers) {
-        let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
+        // Each worker answers with its own copy of what every answer writes a count on.
+        let (wrap, service, held, watch) = (wrap.clone(), service.for_worker(), held.clone(), watch.clone());
         loops.spawn_on(
-            async move { serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch).await },
+            async move {
+                serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, watch, turn, ClosingWatch::clone).await
+            },
             worker,
         );
     }
     let stopping = async {
         stop.await;
         let closing = Closing { began: std::time::Instant::now().into(), drain };
-        shutdown.begin(closing);
-        closing
+        let emptied = shutdown.begin(closing);
+        (closing, emptied)
     };
-    let mut cut = 0;
+    // The connections taken from the workers' own sockets as they closed, served apart.
+    let mut emptied_loops = tokio::task::JoinSet::new();
+    let cut = std::sync::atomic::AtomicUsize::new(0);
     {
+        let ended = |ended: Result<usize, tokio::task::JoinError>| match ended {
+            Ok(n) => _ = cut.fetch_add(n, std::sync::atomic::Ordering::Relaxed),
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(error) => panic!("corten: connection worker ended: {error}"),
+        };
         let serving = async {
-            while let Some(ended) = loops.join_next().await {
-                match ended {
-                    Ok(n) => cut += n,
-                    Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                    Err(error) => panic!("corten: connection worker ended: {error}"),
-                }
+            while let Some(done) = loops.join_next().await {
+                ended(done);
             }
         };
         tokio::pin!(serving);
-        let closing = tokio::select! {
-            closing = stopping => closing,
+        let (closing, emptied) = tokio::select! {
+            stopped = stopping => stopped,
             () = &mut serving => unreachable!("workers drain only after shutdown begins"),
+        };
+        for (n, accepted) in emptied.into_iter().enumerate().filter(|(_, accepted)| !accepted.is_empty()) {
+            let (wrap, service, held) = (wrap.clone(), service.clone(), held.clone());
+            let worker = &workers[n % workers.len()];
+            let serving =
+                async move { serve_emptied::<L::Io, L::Addr, _, _, _, _, _, _>(accepted, wrap, service, held, closing).await };
+            emptied_loops.spawn_on(serving, worker);
+        }
+        let serving = async {
+            while let Some(done) = emptied_loops.join_next().await {
+                ended(done);
+            }
+            serving.await;
         };
         // Give worker timers time to wake their connections and report cuts before dropping the
         // remaining loops. This margin is for collecting the result, not for serving requests.
@@ -2777,7 +2900,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
             }
         }
     }
-    report_drain(drain, cut);
+    report_drain(drain, cut.into_inner());
 }
 
 type ThreadBody = Box<dyn FnOnce() + Send>;
@@ -2921,15 +3044,21 @@ impl Drop for WorkerPool {
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
 type ClosingWatch = tokio::sync::watch::Receiver<Option<Closing>>;
+/// The last argument: each worker may accept from a queue of its own ([`worker_tcp`]).
 type PrepareWorkers<L> =
-    fn(Vec<L>, &[tokio::runtime::Handle], ClosingWatch) -> WorkerPlan<<L as Listener>::Io, <L as Listener>::Addr>;
+    fn(Vec<L>, &[tokio::runtime::Handle], ClosingWatch, bool) -> WorkerPlan<<L as Listener>::Io, <L as Listener>::Addr>;
 
 pub(crate) struct WorkerPlan<I, A> {
     pub(crate) listeners: Vec<WorkerListener<I, A>>,
     /// Only the TCP sockets opened by `serve`, including when workers share accepts.
     pub(crate) owned: Vec<Arc<tokio::net::TcpListener>>,
+    /// The listening sockets Corten opened beside each TCP socket for the other workers
+    /// ([`worker_tcp`]): Corten's own whoever supplied the socket, so shutdown stops them.
+    pub(crate) siblings: Vec<std::net::TcpListener>,
     /// The connection loops watch the same notification as the owned TCP accepts.
     pub(crate) watch: ClosingWatch,
+    /// Each worker accepts from a queue of its own: Corten opened `siblings` for the others.
+    pub(crate) own: bool,
 }
 
 fn accepts<L: Listener>(listeners: Vec<L>) -> Accepts<L::Io, L::Addr>
@@ -2954,38 +3083,55 @@ pub(crate) fn prepare_supplied<L: Listener>(
     listeners: Vec<L>,
     workers: &[tokio::runtime::Handle],
     watch: ClosingWatch,
+    queues: bool,
 ) -> WorkerPlan<L::Io, L::Addr>
 where
     L::Addr: 'static,
 {
     #[cfg(target_os = "linux")]
-    if let Some(local) = supplied_tcp(&listeners, workers) {
+    if let Some((local, siblings)) = supplied_tcp(&listeners, workers, &watch, queues) {
+        let own = !siblings.is_empty();
         return WorkerPlan {
-            listeners: local.into_iter().map(|sockets| WorkerListener::Local(accepts(sockets))).collect(),
+            listeners: local.into_iter().map(WorkerListener::Local).collect(),
             owned: Vec::new(),
+            siblings,
             watch,
+            own,
         };
     }
-    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), watch }
+    WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
 }
 
+/// Each worker's accepts, and the listening sockets Corten opened for them.
 #[cfg(target_os = "linux")]
-fn supplied_tcp<L: Listener>(listeners: &[L], workers: &[tokio::runtime::Handle]) -> Option<Vec<Vec<L>>> {
+type WorkerAccepts<I, A> = (Vec<Accepts<I, A>>, Vec<std::net::TcpListener>);
+
+/// Each worker's accepts from supplied Tokio TCP listeners ([`worker_tcp`]), with the sockets
+/// Corten opened for them. An accept that fails once shutdown has begun waits for the worker to
+/// stop, as `serve`'s own sockets' do: those Corten opened are stopped then.
+#[cfg(target_os = "linux")]
+fn supplied_tcp<L: Listener>(
+    listeners: &[L],
+    workers: &[tokio::runtime::Handle],
+    watch: &ClosingWatch,
+    queues: bool,
+) -> Option<WorkerAccepts<L::Io, L::Addr>>
+where
+    L::Addr: 'static,
+{
     use std::any::Any;
     use tokio::net::TcpListener;
     let sockets = listeners.iter().map(|l| (l as &dyn Any).downcast_ref::<TcpListener>()).collect::<Option<Vec<_>>>()?;
-    duplicate_tcp(sockets.into_iter(), workers)?
+    let (local, siblings) = worker_tcp(sockets.into_iter(), workers, queues)?;
+    let local = local
         .into_iter()
         .map(|sockets| {
-            sockets
-                .into_iter()
-                .map(|socket| {
-                    let socket: Box<dyn Any> = Box::new(socket);
-                    socket.downcast::<L>().ok().map(|socket| *socket)
-                })
-                .collect()
+            let stopping = sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect();
+            let accepts: Box<dyn Any> = Box::new(accepts(stopping));
+            accepts.downcast::<Accepts<L::Io, L::Addr>>().ok().map(|accepts| *accepts)
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some((local, siblings))
 }
 
 /// Only `serve` can stop the original sockets; it supplies this typed plan on Linux.
@@ -2994,8 +3140,9 @@ pub(crate) fn prepare_owned_tcp(
     listeners: Vec<tokio::net::TcpListener>,
     workers: &[tokio::runtime::Handle],
     watch: ClosingWatch,
+    queues: bool,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
-    prepare_owned_tcp_with(listeners, workers, watch, |sockets, workers| duplicate_tcp(sockets.iter(), workers))
+    prepare_owned_tcp_with(listeners, workers, watch, |sockets, workers| worker_tcp(sockets.iter(), workers, queues))
 }
 
 #[cfg(target_os = "linux")]
@@ -3003,27 +3150,33 @@ pub(crate) fn prepare_owned_tcp_with(
     listeners: Vec<tokio::net::TcpListener>,
     workers: &[tokio::runtime::Handle],
     watch: ClosingWatch,
-    duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<Vec<Vec<tokio::net::TcpListener>>>,
+    duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<WorkerTcp<tokio::net::TcpListener>>,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
     let local = duplicate(&listeners, workers);
+    let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
-    let listeners = match local {
-        Some(local) => local
-            .into_iter()
-            .map(|sockets| {
-                WorkerListener::Local(accepts(
-                    sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect(),
-                ))
-            })
-            .collect(),
+    let (listeners, siblings) = match local {
+        Some((local, siblings)) => (
+            local
+                .into_iter()
+                .map(|sockets| {
+                    WorkerListener::Local(accepts(
+                        sockets.into_iter().map(|socket| OwnedTcp { socket, stop: watch.clone() }).collect(),
+                    ))
+                })
+                .collect(),
+            siblings,
+        ),
         None => {
             let shared = owned.iter().map(|socket| OwnedTcp { socket: socket.clone(), stop: watch.clone() }).collect();
-            shared_accepts(shared, workers.len())
+            (shared_accepts(shared, workers.len()), Vec::new())
         }
     };
-    WorkerPlan { listeners, owned, watch }
+    WorkerPlan { listeners, owned, siblings, watch, own }
 }
 
+/// A worker's TCP socket: an accept that fails once shutdown has begun, as one does on a socket
+/// shutdown stopped, waits for the worker to stop instead of logging.
 #[cfg(target_os = "linux")]
 struct OwnedTcp<S> {
     socket: S,
@@ -3045,42 +3198,263 @@ impl<S: std::borrow::Borrow<tokio::net::TcpListener> + Send + Sync + 'static> Li
     }
 }
 
-/// Duplicate the descriptor, not the listening socket: each worker registers the same backlog
-/// on its own reactor. All copies are discarded if one registration fails.
+/// Each worker's sockets, one per TCP listener, and the descriptors of the listening sockets
+/// Corten opened for them ([`WorkerPlan::siblings`]).
 #[cfg(target_os = "linux")]
-fn duplicate_tcp<'a>(
+pub(crate) type WorkerTcp<L> = (Vec<Vec<L>>, Vec<std::net::TcpListener>);
+
+/// A queue of its own for each worker on each TCP listener. The first worker registers a copy of
+/// the listener's descriptor on its reactor; each other worker a listening socket of its own on
+/// the same address, which `SO_REUSEPORT` (set on the listener too) joins to the listener's, so
+/// the system divides new connections among the queues and wakes one worker for each. A copy of
+/// one descriptor on every reactor woke every worker for each connection, and all but one found
+/// none to accept (#2835). A connection the system gave to a worker's queue waits for that
+/// worker, as its connections do. Without `queues` ([`own_sockets`]), or where a listener cannot
+/// be shared that way, every worker registers a
+/// copy of its descriptor instead; all are discarded if one registration fails.
+#[cfg(target_os = "linux")]
+fn worker_tcp<'a>(
     sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
     workers: &[tokio::runtime::Handle],
-) -> Option<Vec<Vec<tokio::net::TcpListener>>> {
-    use std::os::fd::AsFd;
-    use tokio::net::TcpListener;
-    workers
-        .iter()
-        .map(|worker| {
-            let _runtime = worker.enter();
-            sockets
-                .clone()
-                .map(|socket| TcpListener::from_std(socket.as_fd().try_clone_to_owned()?.into()))
-                .collect::<std::io::Result<Vec<_>>>()
-        })
-        .collect::<std::io::Result<Vec<_>>>()
+    queues: bool,
+) -> Option<WorkerTcp<tokio::net::TcpListener>> {
+    worker_tcp_with(sockets, workers, queues, sibling)
+}
+
+/// [`worker_tcp`], opening each worker's own socket with `open` (a test fails it).
+#[cfg(target_os = "linux")]
+pub(crate) fn worker_tcp_with<'a>(
+    sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
+    workers: &[tokio::runtime::Handle],
+    queues: bool,
+    open: impl FnMut(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>,
+) -> Option<WorkerTcp<tokio::net::TcpListener>> {
+    if queues && workers.len() > 1 {
+        let had: Vec<_> = sockets.clone().map(|socket| socket2::SockRef::from(socket).reuse_port().unwrap_or(false)).collect();
+        // A socket opened before one failed is closed with the rest, resetting any connection
+        // the system had already given it in that moment.
+        match register_tcp(sockets.clone(), workers, Some(open)) {
+            Ok(registered) => return Some(registered),
+            Err(error) => {
+                for (socket, had) in sockets.clone().zip(had) {
+                    let _ = socket2::SockRef::from(socket).set_reuse_port(had);
+                }
+                tracing::warn!(%error, "corten: could not open a TCP listening socket for each worker; every worker accepts from one");
+            }
+        }
+    }
+    register_tcp(sockets, workers, None::<fn(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>>)
         .map_err(|error| {
             tracing::warn!(%error, "corten: could not register TCP listeners on every worker; sharing accepts instead");
         })
         .ok()
 }
 
+#[cfg(target_os = "linux")]
+fn register_tcp<'a>(
+    sockets: impl Iterator<Item = &'a tokio::net::TcpListener> + Clone,
+    workers: &[tokio::runtime::Handle],
+    mut own: Option<impl FnMut(&tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener>>,
+) -> std::io::Result<WorkerTcp<tokio::net::TcpListener>> {
+    use std::os::fd::AsFd;
+    use tokio::net::TcpListener;
+    if own.is_some() {
+        for socket in sockets.clone() {
+            socket2::SockRef::from(socket).set_reuse_port(true)?;
+        }
+    }
+    let mut siblings = Vec::new();
+    let local = workers
+        .iter()
+        .enumerate()
+        .map(|(n, worker)| {
+            let _runtime = worker.enter();
+            sockets
+                .clone()
+                .map(|socket| {
+                    let Some(open) = own.as_mut().filter(|_| n > 0) else {
+                        return TcpListener::from_std(socket.as_fd().try_clone_to_owned()?.into());
+                    };
+                    let sibling = open(socket)?;
+                    siblings.push(sibling.try_clone()?);
+                    TcpListener::from_std(sibling)
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    Ok((local, siblings))
+}
+
+/// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with its
+/// IPv6-only setting and bound device, and Corten's [`BACKLOG`]. Without the device, a sibling
+/// of a listener bound to one interface (`SO_BINDTODEVICE`, a VRF, systemd's `BindToDevice=`)
+/// would listen on every interface.
+#[cfg(target_os = "linux")]
+pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
+    use socket2::{Domain, Protocol, SockRef, Socket, Type};
+    let addr = socket.local_addr()?;
+    let original = SockRef::from(socket);
+    let own = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    own.set_reuse_address(true)?;
+    own.set_reuse_port(true)?;
+    if addr.is_ipv6() {
+        own.set_only_v6(original.only_v6()?)?;
+    }
+    // Binding to the device the listener's owner chose needs no privilege beyond theirs; a
+    // failure stops the sibling, and the workers share the listener's queue instead.
+    if let Some(device) = original.device()? {
+        own.bind_device(Some(&device))?;
+    }
+    own.bind(&addr.into())?;
+    own.listen(BACKLOG as i32)?;
+    own.set_nonblocking(true)?;
+    Ok(own.into())
+}
+
 struct WorkerShutdown {
     stopped: Option<tokio::sync::watch::Sender<Option<Closing>>>,
     owned: Vec<Arc<tokio::net::TcpListener>>,
+    siblings: Vec<std::net::TcpListener>,
+    /// Each worker has a queue of its own ([`WorkerPlan::own`]): the first's is an owned socket.
+    own: bool,
 }
 
 impl WorkerShutdown {
-    fn begin(&mut self, closing: Closing) {
+    /// Tells the workers, then stops the sockets `serve` opened and those Corten opened for the
+    /// workers. Closing a socket resets the connections waiting in it, so where each worker has a
+    /// queue of its own, each socket is emptied just before it closes, and what each held is
+    /// returned, to be served apart ([`serve_emptied`]); one that arrives between the two is reset
+    /// unless the system migrates it. One socket shared by every worker is the supplied one, or
+    /// `serve`'s, whose queue is reset as before.
+    fn begin(&mut self, closing: Closing) -> Vec<Vec<(std::net::TcpStream, std::net::SocketAddr)>> {
         if let Some(stopped) = &self.stopped {
             let _ = stopped.send(Some(closing));
         }
-        stop_worker_sockets(&std::mem::take(&mut self.owned));
+        let (owned, siblings) = (std::mem::take(&mut self.owned), std::mem::take(&mut self.siblings));
+        let mut emptied = Vec::with_capacity(siblings.len() + owned.len());
+        for socket in &owned {
+            if self.own {
+                emptied.push(empty_queue(socket2::SockRef::from(socket.as_ref())));
+            }
+            stop_worker_sockets(std::slice::from_ref(socket));
+        }
+        for socket in &siblings {
+            emptied.push(empty_queue(socket2::SockRef::from(socket)));
+            stop_siblings(std::slice::from_ref(socket));
+        }
+        emptied
+    }
+}
+
+/// The connections waiting in a worker's own socket, taken without waiting. One its client gave
+/// up on, or reset, before it was taken is skipped; the queue ends at `WouldBlock`, and any other
+/// error (out of file descriptors, say) ends the taking.
+fn empty_queue(socket: socket2::SockRef<'_>) -> Vec<(std::net::TcpStream, std::net::SocketAddr)> {
+    use std::io::ErrorKind::{ConnectionAborted, ConnectionRefused, ConnectionReset, Interrupted, WouldBlock};
+    let mut accepted = Vec::new();
+    loop {
+        match socket.accept() {
+            Ok((stream, addr)) => {
+                if let Some(addr) = addr.as_socket() {
+                    accepted.push((stream.into(), addr));
+                }
+            }
+            Err(error) if matches!(error.kind(), Interrupted | ConnectionAborted | ConnectionRefused | ConnectionReset) => {}
+            Err(error) if error.kind() == WouldBlock => return accepted,
+            Err(error) => {
+                tracing::warn!(%error, "corten: could not take the connections waiting in a per-core TCP listening socket at shutdown; closing it resets them");
+                return accepted;
+            }
+        }
+    }
+}
+
+/// Serves on a worker the connections taken from a worker's own socket as it closed, under the
+/// server's shutdown. Each has its step (a TLS handshake) and answers its client's request with
+/// `Connection: close` ([`OwnHttp1::closes`]), and is told of the shutdown at the drain's grace,
+/// the time a connection with no request is given: then a step still running ends, one still
+/// silent closes, and the rest have the drain's time. Returns once all have ended, with how many
+/// it cut.
+async fn serve_emptied<I, A, W, F, Io, E, D, S>(
+    accepted: Vec<(std::net::TcpStream, std::net::SocketAddr)>,
+    wrap: Arc<W>,
+    service: S,
+    held: Held,
+    closing: Closing,
+) -> usize
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    A: Send + 'static,
+    W: Fn(I) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
+{
+    use std::any::Any;
+    let connections: std::collections::VecDeque<_> = accepted
+        .into_iter()
+        .filter_map(|(stream, addr)| {
+            stream.set_nonblocking(true).ok()?;
+            let stream = tokio::net::TcpStream::from_std(stream).ok()?;
+            let _ = stream.set_nodelay(true);
+            let (stream, addr): (Box<dyn Any>, Box<dyn Any>) = (Box::new(stream), Box::new(addr));
+            Some((*stream.downcast::<I>().ok()?, *addr.downcast::<A>().ok()?))
+        })
+        .collect();
+    let (taken, all_taken) = tokio::sync::oneshot::channel();
+    let (stopped, stop) = tokio::sync::watch::channel(None);
+    let listener = Emptied { connections, taken: Some(taken) };
+    let held = Held { http: OwnHttp1 { closes: true, ..held.http }, ..held };
+    // The same step and connection as any listener's, so the connection's code is not made
+    // twice. Told of the shutdown before its request is read, a connection would close as an
+    // idle one does; told after its answer, it would have answered without `Connection: close`.
+    // So the connections are told at the grace (`told`), and the accepts stop once every
+    // connection is taken (`stopped`; a stop ends the accepts).
+    let (told, tell) = tokio::sync::watch::channel(None);
+    let tell = move |_: &ClosingWatch| tell.clone();
+    let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
+    let close = async {
+        let _ = all_taken.await;
+        let _ = stopped.send(Some(closing));
+        if let Some(by) = closing.began.checked_add(closing.drain.grace) {
+            tokio::time::sleep_until(by).await;
+            let _ = told.send(Some(closing));
+        }
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        cut = serving => cut,
+        () = close => unreachable!(),
+    }
+}
+
+/// [`serve_emptied`]'s connections, then none, saying so with `taken`.
+struct Emptied<I, A> {
+    connections: std::collections::VecDeque<(I, A)>,
+    taken: Option<tokio::sync::oneshot::Sender<()>>,
+}
+impl<I, A> Listener for Emptied<I, A>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    A: Send + 'static,
+{
+    type Io = I;
+    type Addr = A;
+
+    async fn accept(&mut self) -> (I, A) {
+        if let Some(connection) = self.connections.pop_front() {
+            return connection;
+        }
+        if let Some(taken) = self.taken.take() {
+            let _ = taken.send(());
+        }
+        std::future::pending().await
+    }
+
+    fn local_addr(&self) -> std::io::Result<A> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -3089,6 +3463,17 @@ impl Drop for WorkerShutdown {
         // Preserve cancellation (not a graceful drain) and quiet any racing accept error.
         drop(self.stopped.take());
         stop_worker_sockets(&self.owned);
+        stop_siblings(&self.siblings);
+    }
+}
+
+/// Stop the sockets Corten opened for workers, so connections go to the listener's other
+/// sockets (a supervisor's) even while a worker that holds one is blocked.
+fn stop_siblings(siblings: &[std::net::TcpListener]) {
+    for socket in siblings {
+        if let Err(error) = socket2::SockRef::from(socket).shutdown(std::net::Shutdown::Both) {
+            tracing::warn!(%error, "corten: could not stop a per-core TCP listening socket");
+        }
     }
 }
 
@@ -3153,6 +3538,12 @@ pub(crate) struct OwnHttp1 {
     pub clock: bool,
     /// Answers that can finish before a flush ([`App::strict_pipelining`]).
     pub ahead: u8,
+    /// The connection ends after its first answer, which says so (`Connection: close`) except
+    /// where a request body left unread is given up, as on any connection (`Conn::pass`): a
+    /// connection taken at shutdown ([`serve_emptied`]), told of the shutdown only at the grace,
+    /// so one whose client has not sent its request yet waits for it rather than closing as an
+    /// idle one does.
+    pub closes: bool,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -3206,7 +3597,14 @@ impl std::task::Wake for Heard {
     }
 }
 
+/// How many connections a worker accepts in a row from a socket others accept from too, before
+/// its connection tasks run.
 const ACCEPTS_PER_TURN: usize = 8;
+
+/// The same from a socket of its own, where a connection left waiting waits for this worker
+/// alone: on limited-conn with 32 workers this halved the p99 latency of eight, at about 1% of
+/// the requests (`docs/design.md#choice-per-core`).
+const OWN_ACCEPTS_PER_TURN: usize = 64;
 
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
@@ -3214,13 +3612,17 @@ const ACCEPTS_PER_TURN: usize = 8;
 /// closed, with how many it closed. Each connection's step `wrap` runs in its own task before
 /// HTTP, then `http` (its limits) serves it. With `held.clock`, a connection waits for a
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
-/// connection is accepted only once one of its permits is free.
+/// connection is accepted only once one of its permits is free. A worker (`PER_CORE`) accepts at
+/// most `turn` in a row before letting its connections run. Each connection hears of shutdown
+/// from what `tell` makes of `stop`: `stop` itself, or for [`serve_emptied`] a later one.
 async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     mut listener: L,
     wrap: Arc<W>,
     service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    turn: usize,
+    tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
 where
     L: Listener,
@@ -3260,7 +3662,7 @@ where
     loop {
         let next = if PER_CORE {
             // Leave the worker to its connection tasks before taking more ready accepts.
-            if accepts == ACCEPTS_PER_TURN {
+            if accepts == turn {
                 tokio::task::yield_now().await;
                 accepts = 0;
             }
@@ -3289,7 +3691,7 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
+        let (alive, stop, wrap) = (alive.clone(), tell(&stop), wrap.clone());
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
@@ -3976,6 +4378,11 @@ impl ReadFields {
         &self.0.encoded
     }
 
+    /// The same fields in a copy of their own ([`PlannedRead::for_worker`]).
+    fn for_worker(&self) -> Self {
+        Self(Arc::new(CompiledRead { encoded: self.0.encoded.clone(), headers: self.0.headers.clone() }))
+    }
+
     /// Restore the same fields before the ordinary writer handles a changed response.
     #[cold]
     pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
@@ -3992,8 +4399,8 @@ pub(crate) type ReadOffer = Option<crate::compress::Winner>;
 #[cfg(not(feature = "compress-rust"))]
 pub(crate) type ReadOffer = Option<std::convert::Infallible>;
 
-/// The read plans offered to the methods in one scope, and the JSON write plan where the app
-/// counts no writes, used only at startup: the planned shapes of the scope's stack
+/// The read plans offered to the methods in one scope, and the JSON and text write plans where
+/// the app counts no writes, used only at startup: the planned shapes of the scope's stack
 /// (`stack::Stack::staged`, which decides whether it has them).
 #[derive(Clone)]
 pub(crate) struct ReadPlans {
@@ -4001,6 +4408,9 @@ pub(crate) struct ReadPlans {
     json: Arc<PlannedRead>,
     #[cfg(feature = "json")]
     write: Option<Arc<PlannedWrite>>,
+    /// The write plan for a buffered text answer, beside `write`: built without the `json`
+    /// feature too, since a `String` or `Bytes` reader needs none.
+    write_text: Option<Arc<PlannedWrite>>,
     text: Arc<PlannedRead>,
     pub(crate) stages: Arc<dyn crate::router::Stages>,
 }
@@ -4016,12 +4426,13 @@ impl ReadPlans {
         }
     }
 
-    /// The write plan for a handler whose answer is `kind`: buffered JSON alone.
-    #[cfg(feature = "json")]
+    /// The write plan for a handler whose answer is `kind`: buffered JSON or text.
     pub(crate) fn for_write(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedWrite>> {
         match kind {
+            #[cfg(feature = "json")]
             crate::answer::sealed::Read::Json => self.write.as_ref(),
-            _ => None,
+            crate::answer::sealed::Read::Text => self.write_text.as_ref(),
+            crate::answer::sealed::Read::Ordinary => None,
         }
     }
 }
@@ -4033,7 +4444,7 @@ pub(crate) struct PlannedRead {
     // bounds field: the plan and its compiled fields keep their sizes.
     flags: u8,
     scope: Arc<Scope>,
-    failure: Box<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
+    failure: Arc<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl PlannedRead {
@@ -4069,7 +4480,7 @@ impl PlannedRead {
         let (fields, varies) = ReadFields::new(lines, content_type, code)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
-            Box::new(move |res, _offer: ReadOffer| {
+            Arc::new(move |res, _offer: ReadOffer| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
@@ -4095,6 +4506,19 @@ impl PlannedRead {
         }))
     }
 
+    /// The same plan with its own fields, for one per-core worker's copy of the routes
+    /// (`Router::for_worker`, through [`WorkerPlans`]): each answer writes a count on the plan
+    /// and on its fields.
+    fn for_worker(&self) -> Arc<Self> {
+        Arc::new(Self {
+            fields: self.fields.for_worker(),
+            host: self.host.clone(),
+            flags: self.flags,
+            scope: self.scope.clone(),
+            failure: self.failure.clone(),
+        })
+    }
+
     /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
     pub(crate) const DECLINES: u8 = 1;
     /// One whose values it reads: `Accept`, `Connection` and, without compression,
@@ -4105,6 +4529,20 @@ impl PlannedRead {
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
     pub(crate) const READ: u8 = 16;
+    /// What the write plan makes of a name ([`PlannedWrite::accepts_noted`]), beside the read's
+    /// classes, which it ignores: one the write declines too, outside both lists, and not a
+    /// write's type, framing or `Origin`, which only the read declines.
+    pub(crate) const WRITE_DECLINES: u8 = 32;
+    /// Set by Corten's connection beside the names' classes for an `Accept-Encoding` line other
+    /// than `identity`, as it reads the line: an offer of a coding, which the write declines, as
+    /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
+    /// neither plan reads the offer again to decline it.
+    pub(crate) const CODED: u8 = 64;
+    /// Set by Corten's connection beside the names' classes for an `Origin` or `Sec-Fetch-Site`
+    /// line, as it reads the name: what the write's same-origin check reads. A mark, as
+    /// [`Self::CODED`] is, that neither plan's list classes a name by, so [`Self::names`] never
+    /// gives it. A write without it has nothing for the check to read, which then admits it.
+    pub(crate) const SITED: u8 = 128;
 
     /// `names`: what the connection found of the request's field names as it read its head, or
     /// 0 for a request it did not read, whose names the plan reads itself.
@@ -4117,13 +4555,12 @@ impl PlannedRead {
         } else {
             // The note is of this request's names: nothing between the head's read and here
             // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
-            debug_assert_eq!(names, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
+            debug_assert_eq!(names & !(Self::CODED | Self::SITED), headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
             // The ordinary host check also rejects repeated Host lines.
-            && headers.contains_key(header::HOST)
-            && self.host.asked(req) == crate::security::Asked::Here
+            && self.host.here_with_line(req)
     }
 
     const VALUED: u8 = Self::ACCEPT | Self::CONNECTION | Self::ENCODING;
@@ -4142,7 +4579,7 @@ impl PlannedRead {
             }
             valued |= class;
         }
-        valued == 0 || Self::accepts_valued(headers, valued)
+        valued & Self::VALUED == 0 || Self::accepts_valued(headers, valued)
     }
 
     /// The one list of the names a plan admits. An API does not negotiate a page mode or locale,
@@ -4173,10 +4610,12 @@ impl PlannedRead {
             header::ACCEPT_ENCODING => Self::ENCODING,
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
+            // A write's own fields, which only a read declines.
+            header::CONTENT_TYPE | header::CONTENT_LENGTH | header::TRANSFER_ENCODING | header::ORIGIN => Self::DECLINES,
             // The usual refusals, by the standard name's tag without spelling the name.
-            header::ORIGIN | header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES,
+            header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES | Self::WRITE_DECLINES,
             _ if Self::accepts_other(name) => 0,
-            _ => Self::DECLINES,
+            _ => Self::DECLINES | Self::WRITE_DECLINES,
         }
     }
 
@@ -4261,13 +4700,13 @@ impl PlannedRead {
     }
 }
 
-/// A `POST` whose arguments are URL readers and Corten's buffered `Json<T>` body, answered with
-/// buffered JSON: the planned JSON read's fixed fields, deadline and failures, admitted only past
+/// A `POST` whose arguments are URL readers and one of Corten's whole-body readers (`Json<T>`,
+/// `String`, `Bytes`), answered with buffered JSON or text: the planned read's fixed fields,
+/// deadline and failures for that answer, admitted only past
 /// the host check and the same-origin check the stages make for every write. A request the host
 /// check refuses, or with a field off the list, takes the stages, which answer it as before. One
 /// the same-origin check refuses gets the stages' own refusal ([`PlannedWrite::refuse`]); the
 /// handler never runs for either.
-#[cfg(feature = "json")]
 pub(crate) struct PlannedWrite {
     read: Arc<PlannedRead>,
     /// The other origins `Policy::allow_origin` lets write, as the stages compare them.
@@ -4276,7 +4715,7 @@ pub(crate) struct PlannedWrite {
     hsts: bool,
 }
 
-#[cfg(all(test, feature = "json"))]
+#[cfg(test)]
 std::thread_local! {
     /// Requests the write plan took, failures included: none for a write the stages refuse.
     pub(crate) static PLANNED_WRITE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -4284,22 +4723,65 @@ std::thread_local! {
     pub(crate) static PLANNED_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(feature = "json")]
+/// One per-core worker's copies of the plans its routes bind (`Router::for_worker`), each made
+/// once: the routes of a scope share their scope's plans, and a worker's copies of them share
+/// that worker's copy of each, so a copy of the routes holds one copy of each plan, not one for
+/// each route. Keyed by the address of the plan copied, which the app's routes hold while the
+/// copy is made.
+#[derive(Default)]
+pub(crate) struct WorkerPlans {
+    reads: std::collections::HashMap<*const PlannedRead, Arc<PlannedRead>>,
+    writes: std::collections::HashMap<*const PlannedWrite, Arc<PlannedWrite>>,
+}
+
+impl WorkerPlans {
+    /// This worker's copy of `plan`.
+    pub(crate) fn read(&mut self, plan: &Arc<PlannedRead>) -> Arc<PlannedRead> {
+        self.reads.entry(Arc::as_ptr(plan)).or_insert_with(|| plan.for_worker()).clone()
+    }
+
+    /// This worker's copy of `plan`, whose read plan is this worker's copy of its own.
+    pub(crate) fn write(&mut self, plan: &Arc<PlannedWrite>) -> Arc<PlannedWrite> {
+        if let Some(copy) = self.writes.get(&Arc::as_ptr(plan)) {
+            return copy.clone();
+        }
+        let copy = Arc::new(PlannedWrite { read: self.read(&plan.read), allowed: plan.allowed.clone(), hsts: plan.hsts });
+        self.writes.insert(Arc::as_ptr(plan), copy.clone());
+        copy
+    }
+}
+
 impl PlannedWrite {
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
+    /// `names` is what Corten's connection noted of the request's field names as it read the head
+    /// ([`crate::h1::names`]), whose fields the router has already checked with
+    /// [`Self::accepts_noted`] before it took the plan (`Endpoint::plans`), or 0 for a request
+    /// that connection did not read, whose fields are read here.
     #[inline(always)]
-    pub(crate) fn admits(&self, req: &Request) -> Option<bool> {
+    pub(crate) fn admits(&self, req: &Request, names: u8) -> Option<bool> {
         let headers = req.headers();
+        // The note is of this request's names: nothing between the head's read and here changes
+        // its fields (docs/design.md#choice-fixed-stages, Revisit when).
+        debug_assert!(
+            names == 0
+                || names & !(PlannedRead::CODED | PlannedRead::SITED)
+                    == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
+        );
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
-            && Self::accepts_fields(headers)
+            && (names != 0 || Self::accepts_fields(headers))
             // The ordinary host check also rejects repeated Host lines.
-            && headers.contains_key(header::HOST)
-            && self.read.host.asked(req) == crate::security::Asked::Here;
+            && self.read.host.here_with_line(req);
         // The stages' same-origin check (`Applied::refuse`), with the same origins, after the
-        // host check and before any of the app's code runs.
-        planned.then(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
+        // host check and before any of the app's code runs. A write whose head Corten's
+        // connection read without an `Origin` or `Sec-Fetch-Site` line gives it nothing to read:
+        // it admits the write, so neither is looked up.
+        planned.then(|| {
+            let unsited = names != 0 && names & PlannedRead::SITED == 0;
+            debug_assert!(!unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers));
+            unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+        })
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
@@ -4319,16 +4801,18 @@ impl PlannedWrite {
     }
 
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
-    /// a JSON write brings: its type and framing, which the native parser has already checked and
-    /// the body reader reads, and `Origin`, which the same-origin check reads.
-    /// Neither `Params` nor `Json` can read `Cookie` or `Authorization`, and no stage before or
-    /// after this handler shape answers differently for them: with no CORS origins the
-    /// same-origin check does not read them, a buffered `Json<T>` carries no `Cache` mark, so
+    /// a write brings: its type and framing, which the native parser has already checked and the
+    /// body reader reads (`Json<T>` the type, `String` and `Bytes` neither), and `Origin`, which
+    /// the same-origin check reads.
+    /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
+    /// `Authorization`, and no stage before or after this handler shape answers differently for them:
+    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
+    /// answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
     #[inline(always)]
-    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+    pub(crate) fn accepts_fields(headers: &http::HeaderMap) -> bool {
         let mut valued = 0;
         for name in headers.keys() {
             match *name {
@@ -4354,6 +4838,17 @@ impl PlannedWrite {
             }
         }
         valued == 0 || PlannedRead::accepts_valued(headers, valued)
+    }
+
+    /// [`Self::accepts_fields`] from what Corten's connection noted as it read the head (`names`,
+    /// not 0, [`PlannedRead::names`] and [`PlannedRead::CODED`]), so a declined write takes the
+    /// stages before the plan is asked, without reading a name or the coding offer: only the
+    /// values of `Accept` and `Connection` are read, when the request has them.
+    #[inline(always)]
+    pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
+        const VALUED: u8 = PlannedRead::ACCEPT | PlannedRead::CONNECTION;
+        names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
+            && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(
@@ -4454,6 +4949,11 @@ trait Offered {
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
+    /// The offer as a declined plan hands it on to the ordinary stages.
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated;
+    /// The offer the ordinary stages were handed, `None` where none was read.
+    #[cfg(feature = "compress-rust")]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held;
 }
 
 impl Offered for Offer<false> {
@@ -4475,6 +4975,19 @@ impl Offered for Offer<false> {
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
         crate::compress::negotiate(req.headers())
     }
+    #[inline(always)]
+    fn negotiated((): ()) -> crate::router::Negotiated {
+        Default::default()
+    }
+    #[cfg(feature = "compress-rust")]
+    #[inline(always)]
+    fn held(_: crate::router::Negotiated) {}
+}
+
+#[cfg(all(test, feature = "compress-rust"))]
+std::thread_local! {
+    /// Coding offers the planned stages read before their plan (`Offer::<true>::read`).
+    pub(crate) static OFFERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(feature = "compress-rust")]
@@ -4482,6 +4995,8 @@ impl Offered for Offer<true> {
     type Held = Option<crate::compress::Accepts>;
     #[inline(always)]
     fn read(req: &Request) -> Self::Held {
+        #[cfg(test)]
+        OFFERS_READ.set(OFFERS_READ.get() + 1);
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]
@@ -4499,6 +5014,14 @@ impl Offered for Offer<true> {
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+    }
+    #[inline(always)]
+    fn negotiated(held: Self::Held) -> crate::router::Negotiated {
+        held
+    }
+    #[inline(always)]
+    fn held(negotiated: crate::router::Negotiated) -> Self::Held {
+        negotiated
     }
 }
 
@@ -4518,6 +5041,8 @@ impl Offered for Offer<true> {
     fn coded((): ()) -> bool {
         false
     }
+    #[inline(always)]
+    fn negotiated((): ()) {}
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
@@ -4527,24 +5052,45 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
 where
     Offer<PLANNED>: Offered,
 {
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        // Another field may offer a coding. Negotiate it once: an admitted read is answered with
-        // the winning coding, and the ordinary stages reuse the offer. A name outside the plan's
-        // list that the connection found as it read the head declines the read before the plan
-        // reads a field, whatever coding it offers.
+    // Another field may offer a coding. Read it once for a route with a plan: an admitted read is
+    // answered with the winning coding. A name outside the plan's list that the connection found
+    // as it read the head declines the read before the plan reads a field, whatever coding it
+    // offers. A declined read takes the stages with its route, whose ordinary handler answers.
+    #[inline]
+    fn planned<'r>(
+        &self,
+        req: &Request,
+        route: &'r Route,
+    ) -> Result<(&'r crate::router::ReadWriter, ReadOffer), (&'r Route, crate::router::Negotiated)> {
+        if !PLANNED {
+            return Err((route, crate::router::UNREAD));
+        }
         // A route that says `without(compression)` reads no offer here and codes no answer (outside
-        // an API `Layer::secure` still reads it for the page's tag).
-        let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
-        let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
-        let route = if PLANNED {
-            match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
-                Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
-                // Use this same stage Arc on a declined read, not a second Arc around it.
-                Err(ordinary) => ordinary.unwrap_or(route),
-            }
-        } else {
-            route
-        };
+        // an API `Layer::secure` still reads it for the page's tag). Nor is one read that Corten's
+        // connection found no coding in as it read the head (`PlannedRead::CODED`, set for every
+        // `Accept-Encoding` line but `identity`): its answer is identity whatever the stages
+        // negotiate, and a declined plan leaves the offer to them unread.
+        let names = crate::h1::names();
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION) || (names != 0 && names & PlannedRead::CODED == 0);
+        let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(req) };
+        match route.planned(req, names, <Offer<PLANNED> as Offered>::coded(offered)) {
+            Ok(answer) => Ok((answer, <Offer<PLANNED> as Offered>::planned(offered))),
+            Err(ordinary) => Err((ordinary.unwrap_or(route), <Offer<PLANNED> as Offered>::negotiated(offered))),
+        }
+    }
+
+    #[inline]
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        // No offer read yet: the stages negotiate it as they answer.
+        self.run_offered(req, route, crate::router::UNREAD)
+    }
+
+    fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {
+        // A declined plan's offer, read once for the plan and the ordinary stages both.
+        #[cfg(feature = "compress-rust")]
+        let offered = <Offer<PLANNED> as Offered>::held(offered);
+        #[cfg(not(feature = "compress-rust"))]
+        let () = offered;
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it. The future is
         // built here, not in a helper: passing the request to one copied it once more.
@@ -5243,7 +5789,7 @@ mod tests {
         use crate::handler::Handler;
         use std::mem::{size_of, size_of_val};
 
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
         let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
         let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
         let (fields, varies) = ReadFields::new(&scopes.app.lines, crate::api::JSON, true).unwrap();
@@ -5252,7 +5798,7 @@ mod tests {
             host: policy.host_check(),
             flags: u8::from(varies) * PlannedRead::VARIES,
             scope: scopes.app,
-            failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
+            failure: std::sync::Arc::new(|res, _| Box::pin(std::future::ready(res))),
         };
         let request = || {
             crate::http::Request::builder()
@@ -5278,14 +5824,15 @@ mod tests {
         assert_eq!(fields_size, 8);
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1, all features: 1,736 bytes for
-        // the stage future and 128 for the handler's, in debug and release builds. As in
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features:
+        // 1,400 bytes for the stage future and 80 for the handler's, in debug and release builds,
+        // with a request of 192 bytes. As in
         // `router::tests::staged_page_future_sizes`, each is held within the size of one request
         // of that: a future that grew by a request or more holds something that size again, and
         // one that shrank that far, or another rustc that moved the layout, needs both profiles
         // measured again and the figures moved with them.
         const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
-        for (name, size, measured) in [("stage", stage_size, 1736), ("handler", handler_size, 128)] {
+        for (name, size, measured) in [("stage", stage_size, 1400), ("handler", handler_size, 80)] {
             assert!(
                 size < measured + REQUEST && size + REQUEST > measured,
                 "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
@@ -5342,7 +5889,7 @@ mod tests {
             area("/shop/desk", None, None, Sources::default().script_src("https://js.example")),
         ];
         let sources: Vec<_> = areas.iter().map(|area| (area.prefix, &area.sources)).collect();
-        let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &sources);
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &sources);
         #[derive(crate::Route)]
         #[route("/shop/api")]
         struct ShopApi;

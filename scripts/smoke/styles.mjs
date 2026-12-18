@@ -1,12 +1,11 @@
-import { base, skip, check, steps } from "./helpers.mjs";
+import { driverStep, withPage, base, skip, check, steps } from "./helpers.mjs";
 
 export async function styles(browser, errors, swaps, noSwaps) {
   // A data-patch form on a page outside an area whose handler is in it (Area::components): the
   // patch links the area's stylesheet, which the runtime loads before it puts the patch in place,
   // as a navigation into the area does. One that fails to load leaves the patch in place
   // unstyled, and the next patch that links it tries again.
-  {
-    const styled = await browser.newPage();
+  await withPage(browser, "styled patch", async (styled) => {
     styled.on("pageerror", (e) => errors.push(`styled patch: ${e.message}`));
     // What the runtime says of the patch (a runtime that does not take the link out of the patch
     // says it has no id); the failed load is the browser's, not the runtime's.
@@ -38,7 +37,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
       await styled.dispatchEvent("#styled-form button", "click");
       const drawn = await styled
         .waitForFunction(() => (/** @type {any} */ (window)).__styled, undefined, { timeout: 5000 })
-        .then((got) => got.jsonValue(), () => "not drawn");
+        .then((got) => driverStep("styles: drawn: jsonValue", got.jsonValue()), () => "not drawn");
       const links = await styled.$$eval('link[data-corten-style][href*="/sections/smoke"]', (all) => all.length);
       return `${drawn}, ${links} link`;
     };
@@ -55,12 +54,10 @@ export async function styles(browser, errors, swaps, noSwaps) {
     check("a patch from another area's handler loads that area's stylesheet before it is put in place", first === "Saved 5px, 1 link", first);
     const second = await save();
     check("the next patch from that area does not link its stylesheet again", second === "Saved 5px, 1 link" && said.length === 0, [second, ...said].join("; "));
-    await styled.close();
-  }
+  });
   // Two patches that link a stylesheet still loading: the second waits for the same load rather
   // than take the link the first put in the head for a loaded stylesheet.
-  {
-    const raced = await browser.newPage();
+  await withPage(browser, "raced patches", async (raced) => {
     raced.on("pageerror", (e) => errors.push(`raced patches: ${e.message}`));
     await raced.goto(base);
     await raced.route("**/sections/**", async (route) => {
@@ -68,7 +65,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
       await route.continue();
     });
     const drawn = await raced.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const answer = await fetch("/smoke/styled", { method: "POST", headers: { corten: "action" } }).then((r) => r.text());
       document.querySelector("main")?.insertAdjacentHTML("beforeend", __html('<p id="styled-note"></p>'));
       // The note's border each time a patch puts it in the page.
@@ -84,8 +81,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
       return `${seen.join(" ")}, ${document.head.querySelectorAll('link[data-corten-style][href*="/sections/smoke"]').length} link`;
     });
     check("a patch sent while another's area stylesheet is loading waits for that load", /^5px( 5px)*, 1 link$/.test(drawn), drawn);
-    await raced.close();
-  }
+  });
   // A navigation into an area while a patch's load of the area's stylesheet is in flight shares
   // that load, rather than take the link the patch put in the head for a loaded stylesheet: the
   // news area's Load more patch, sent on the home page, then a link to the news. The patch's
@@ -108,9 +104,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
     const name = fails
       ? "a navigation into an area while a patch's load of its stylesheet fails loads the page in full"
       : "a navigation into an area while a patch is loading its stylesheet waits for that load";
-    const entered = await browser.newPage();
-    // Closed however the case ends, which takes its route with it.
-    try {
+    await withPage(browser, name, async (entered) => {
       entered.on("pageerror", (e) => errors.push(`navigation during a patch's load: ${e.message}`));
       await entered.goto(base);
       /** The stylesheet the patch links, by its URL. */
@@ -149,7 +143,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
         await setup.step(() => entered.route((url) => url.href === sheet, hold));
         await setup.step(() =>
           entered.evaluate(async () => {
-            const { patch } = await import("corten");
+            const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
             // The elements the patch replaces, outside <main> so the swap leaves them.
             const stories = document.createElement("ul");
             stories.id = "stories";
@@ -250,9 +244,7 @@ export async function styles(browser, errors, swaps, noSwaps) {
         }
         check(name, early === null && requestedHeld === 1 && ended === "loaded in full", `${whileHeld}; ${ended}`);
       }
-    } finally {
-      await entered.close().catch(() => {});
-    }
+    });
   };
   if (swaps) {
     await sharedLoad(false);

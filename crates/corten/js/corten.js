@@ -33,6 +33,57 @@
 import { patchOf, snapshotOf } from "./feed.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
+import { FULL } from "./full.js";
+import { WHOLE_ONLY } from "./marks.js";
+
+// One runtime a page. The first puts `{ exports }` under `Symbol.for("corten.runtime")` on
+// `globalThis`: its exports by name, frozen. Another loaded beside it (a script imported after a
+// deploy that changed the runtime names the new one's URL, a script linked to the other build, or
+// an inline script that imports one by its URL) adds no listener, policy or element, and each of
+// its exports hands the call to the first's of the same name. A runtime from before the slot left
+// none, only its `<corten-live>` definition: then, as when the first has no export of that name
+// (another version), a call throws, asking for a reload. The handlers build says it is one
+// (`handlers: true`): beside it a call it has no export for (it has only `keep` and `ready`) is a
+// module the server did not see the page write, and the error says to format its URL in the view.
+/** @typedef {{ exports: Readonly<Record<string, unknown>>, handlers?: true }} RuntimeSlot */
+const RUNNING = Symbol.for("corten.runtime");
+const SHARED = /** @type {Record<symbol, RuntimeSlot | null | undefined>} */ (/** @type {unknown} */ (globalThis));
+const FIRST = SHARED[RUNNING];
+/** The whole runtime, beside this build: a variable, so the build leaves it a module of its own. */
+const WHOLE = "./corten.js";
+// The handlers build on a page with a mark only the whole runtime acts on, which the server did not
+// see as it rendered the page (marks.js), or on a page that loads the whole runtime after it (an
+// inline script that imports this build ran first): it loads the whole runtime and hands the page
+// to it, as a runtime loaded beside it would. It leaves the slot null, so the whole runtime knows
+// the page's modules may have run before it. The script check finds only a `<script src>` that
+// names the whole runtime beside this build by its path, as Corten writes it: not one written as a
+// whole URL (with the origin), one of another version, a `modulepreload` link or a script's
+// dynamic import, which load the whole runtime as a second runtime that hands its calls to this one
+// (a call it has no export for throws); `corten dev` warns of each script that loads it.
+const HANDOVER = !FULL && !FIRST && !!document.querySelector(`${WHOLE_ONLY},script[src="${new URL(WHOLE, import.meta.url).pathname}"]`);
+if (HANDOVER) SHARED[RUNNING] = null;
+const HANDED = FIRST === null;
+const ALONE = !HANDOVER && !FIRST && !globalThis.customElements?.get("corten-live");
+/** This runtime's exports, for another loaded beside it; filled once `ready` is made. @type {Record<string, unknown>} */
+const OWN = {};
+if (ALONE) SHARED[RUNNING] = Object.freeze(FULL ? { exports: OWN } : { exports: OWN, handlers: true });
+else if (!HANDOVER) console.warn("corten: another runtime runs this page; this one starts nothing");
+
+/**
+ * The first runtime's export `name`, which this one's hands a call to: read when called, so the
+ * handlers build that handed the page over finds the whole runtime it loaded.
+ * @param {string} name
+ */
+function first(name) {
+  // Handed over (the handlers build only): the slot is null until the whole runtime it loads fills
+  // it, so it is read when called. Otherwise the slot as this runtime found it.
+  const slot = HANDOVER ? SHARED[RUNNING] : FIRST;
+  if (!FULL && slot === null) throw new Error(`corten: ${name} before ready: this page is handed over to the whole runtime, which is still loading`);
+  const to = slot?.exports?.[name];
+  const why = FULL && slot?.handlers ? ": this page loaded the handlers-only runtime; write the module's URL with req.asset in the page's markup, not in the handler" : "; reload the page";
+  if (to === undefined) throw new Error(`corten: no ${name} in this page's runtime${why}`);
+  return to;
+}
 
 // Trusted Types (the CSP's `require-trusted-types-for 'script'`, `trusted-types corten`): markup and
 // the worker's URL reach the DOM only through this policy, which only this module holds, so it
@@ -46,6 +97,8 @@ import { getter } from "./dom.js";
  * @typedef {{ createPolicy(name: string, rules: { createHTML(text: string): string, createScriptURL(url: string): string }): TrustedPolicy }} TrustedTypes
  */
 const trusted = (() => {
+  // The runtime already running holds the policy; a second makes none, which the CSP would refuse.
+  if (!ALONE) return;
   try {
     return /** @type {{ trustedTypes?: TrustedTypes }} */ (globalThis).trustedTypes?.createPolicy("corten", {
       createHTML: (text) => text,
@@ -134,8 +187,10 @@ const untilRetry = (name) => Math.max(0, (failed.get(name)?.[1] ?? 0) - performa
 
 /** Modules the first page loads with its own module scripts, until they arrive. @type {Map<string, () => void>} */
 const arriving = new Map();
-let contentLoaded = false;
-document.addEventListener("DOMContentLoaded", () => {
+// Handed the page by the handlers runtime, which it loaded after the page's modules ran: each is
+// imported the usual way (no request: the browser has it), as their events are past.
+let contentLoaded = HANDED;
+if (ALONE) document.addEventListener("DOMContentLoaded", () => {
   contentLoaded = true;
   // A module script that failed or never arrived: imported the usual way instead.
   for (const done of arriving.values()) done();
@@ -149,7 +204,7 @@ const moduleScript = (name) => /** @type {HTMLScriptElement | null} */ (document
 // name, URL and exports, so a module the page loads with a module script is found without waiting
 // on an import(). It is not an API: the runtime takes exports only from the module the page's own
 // script tag for that name loaded (its URL), once, and only while the page loads.
-document.addEventListener("corten:module", (event) => {
+if (ALONE) document.addEventListener("corten:module", (event) => {
   const { name, url, exports } = /** @type {CustomEvent<{ name: string, url: string, exports: Record<string, unknown> }>} */ (event).detail;
   if (contentLoaded || modules.has(name) || moduleScript(name)?.src !== url) return;
   modules.set(name, exports);
@@ -214,14 +269,15 @@ function load(name) {
  * name: the runtime ships smaller.
  */
 const elementOwn = Element.prototype;
-const parentElementOf = getter(Node.prototype, "parentElement");
-const childNodesOf = getter(Node.prototype, "childNodes");
-const nodeNameOf = getter(Node.prototype, "nodeName");
-const baseURIOf = getter(Node.prototype, "baseURI");
-const textOf = getter(Node.prototype, "textContent");
-const localNameOf = getter(elementOwn, "localName");
-const namespaceOf = getter(elementOwn, "namespaceURI");
-const outerOf = getter(elementOwn, "outerHTML");
+// Pure, so a build that does not use one (dist/handlers.js) leaves it out.
+const parentElementOf = /* @__PURE__ */ getter(Node.prototype, "parentElement");
+const childNodesOf = /* @__PURE__ */ getter(Node.prototype, "childNodes");
+const nodeNameOf = /* @__PURE__ */ getter(Node.prototype, "nodeName");
+const baseURIOf = /* @__PURE__ */ getter(Node.prototype, "baseURI");
+const textOf = /* @__PURE__ */ getter(Node.prototype, "textContent");
+const localNameOf = /* @__PURE__ */ getter(elementOwn, "localName");
+const namespaceOf = /* @__PURE__ */ getter(elementOwn, "namespaceURI");
+const outerOf = /* @__PURE__ */ getter(elementOwn, "outerHTML");
 /** @param {Element} el @param {string} name */
 const attrOf = (el, name) => elementOwn.getAttribute.call(el, name);
 /** @param {Element} el @param {string} name */
@@ -265,26 +321,62 @@ const scrollOf = (el, side) => Reflect.get(elementOwn, side, el);
  */
 const queryAll = (root, selector) => (root instanceof Element ? elementOwn.querySelectorAll.call(root, selector) : root.querySelectorAll(selector));
 
-/** Each element's parsed `data-on`, until the attribute changes. @type {WeakMap<Element, { source: string, list: Binding[] }>} */
+/**
+ * Each element's parsed `data-on`, until the attribute changes, for a text `shared` does not hold:
+ * one with a JSON object or array argument (the handler gets that value itself, so each element
+ * keeps its own), or one that came after `shared` filled.
+ * @type {WeakMap<Element, { source: string, list: Binding[] }>}
+ */
 const parsed = new WeakMap();
+
+/**
+ * The parse of each `data-on` text with no such argument, shared by every element that carries
+ * it: nothing in it reaches a handler that could change it, so rows cloned from one template hold
+ * no parse of their own. It is never emptied: once full, a new text is kept per element, as
+ * every text was before, so no text is parsed more often than that.
+ * @type {Map<string, Binding[]>}
+ */
+const shared = new Map();
+
+/**
+ * Texts `shared` holds, for the page's life. Each holds about 300 bytes (a one-handler text with
+ * two arguments, measured in Chrome), so a full map holds about 77 KB. The largest example app has
+ * 99 handler calls in its markup (deck-builder, with corten-ui's), which leaves each room for
+ * more than one set of arguments; texts that carry a row's own values fill the rest and then stay
+ * per element. The map fills first come, first served: a first screen with more than 256 different
+ * texts takes every place for the page's life, and later texts are kept per element, as on a page
+ * before this map, never parsed more often.
+ */
+const SHARED_TEXTS = 256;
+
+/** Whether an argument, or one in its group, is a JSON object or array. @param {Arg} arg @returns {boolean} */
+const ownValue = (arg) => (arg.kind === "v" ? typeof arg.value === "object" && arg.value !== null : arg.kind === "{" && arg.fields.some(([, part]) => ownValue(part)));
 
 /** @param {Element} el */
 function bindings(el) {
   const source = attrOf(el, "data-on") ?? "";
-  let entry = parsed.get(el);
-  if (!entry || entry.source !== source) {
-    entry = { source, list: parseOn(source) };
-    for (const b of entry.list) {
-      /** @type {string[]} */
-      const extra = [];
-      if (b.args.some(takes("f"))) extra.push(FORMAT);
-      if (b.args.some(takes("~"))) extra.push(FIELD);
-      if (extra.length) needs.set(b, [b.module, ...extra]);
-      if (b.type === PROGRESS) load(UPLOAD);
-    }
-    parsed.set(el, entry);
+  const common = shared.get(source);
+  if (common) {
+    // An entry of the element's from an earlier text it carried.
+    parsed.delete(el);
+    return common;
   }
-  return entry.list;
+  const entry = parsed.get(el);
+  if (entry?.source === source) return entry.list;
+  const list = parseOn(source);
+  for (const b of list) {
+    /** @type {string[]} */
+    const extra = [];
+    if (b.args.some(takes("f"))) extra.push(FORMAT);
+    if (b.args.some(takes("~"))) extra.push(FIELD);
+    if (extra.length) needs.set(b, [b.module, ...extra]);
+    if (FULL && b.type === PROGRESS) load(UPLOAD);
+  }
+  if (shared.size < SHARED_TEXTS && !list.some((b) => b.args.some(ownValue))) {
+    shared.set(source, list);
+    parsed.delete(el);
+  } else parsed.set(el, { source, list });
+  return list;
 }
 
 /**
@@ -405,6 +497,7 @@ let running = null;
  * @returns {T}
  */
 export function keep(init) {
+  if (!ALONE) return /** @type {typeof keep} */ (first("keep"))(init);
   if (!running) throw new Error("corten: keep() outside a handler");
   const root = scopeOf(running[0], running[1].home);
   if (states.has(root)) return /** @type {T} */ (states.get(root));
@@ -439,6 +532,7 @@ let replacements;
  * @internal
  */
 export function patchRoots() {
+  if (!ALONE) return /** @type {typeof patchRoots} */ (first("patchRoots"))();
   const roots = replacements ??= new Map();
   return [(el) => {
     for (; el; el = parentElementOf(el)) {
@@ -680,7 +774,7 @@ function listen(type) {
       if (hasAttr(node, "data-on")) for (const b of bindings(node)) if (b.type === type) run(node, b, event);
       // A handler that stops a submit's propagation keeps it from the page's outer handlers, not
       // from the runtime: a data-patch form is still sent as a patch.
-      if (event.cancelBubble) return type === "submit" && patchSubmit(event);
+      if (event.cancelBubble) return FULL && type === "submit" && patchSubmit(event);
     }
     // Each element's page-wide handlers are a listener of their own on the document: stopping the
     // event does not keep it from another's, and an element that joins during the event waits
@@ -690,7 +784,7 @@ function listen(type) {
       if (!inPage(el)) continue;
       for (const b of bindings(el)) if (b.type === anywhere) run(el, b, event);
     }
-    if (event.cancelBubble && type === "submit") patchSubmit(event);
+    if (FULL && event.cancelBubble && type === "submit") patchSubmit(event);
   });
   document.addEventListener(
     type,
@@ -823,7 +917,7 @@ function observed(records) {
 }
 
 const observer = new MutationObserver(observed);
-observer.observe(document.documentElement, { childList: true, subtree: true });
+if (ALONE) observer.observe(document.documentElement, { childList: true, subtree: true });
 
 /**
  * @template Row
@@ -862,6 +956,7 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
  * @returns {void}
  */
 export function subscribe(url, handlers, { signal } = {}) {
+  if (!ALONE) return /** @type {typeof subscribe} */ (first("subscribe"))(url, handlers, { signal });
   if (signal?.aborted) return;
   // A retained subscription must keep its feed when a same-document navigation changes the URL.
   const base = baseURIOf(document);
@@ -1098,8 +1193,10 @@ function modulesOf(node) {
  * text yourself and passing it to patch() does not. See docs/guide/scripts.md#reading-a-part-again.
  * @param {TrustedHTML} html
  * @param {AbortSignal} [signal] Nothing changes once it aborts.
+ * @returns {Promise<void>}
  */
 export function patch(html, signal) {
+  if (!ALONE) return /** @type {typeof patch} */ (first("patch"))(html, signal);
   // Not through the runtime's policy: under Trusted Types a script's string is refused here as
   // at any other sink, so markup still comes only from the server.
   return apply(html, signal, null, undefined, false);
@@ -1877,12 +1974,14 @@ function drawnAs(was) {
   if (typeof was !== "string") return outerOf(was.copy);
   return was.startsWith("\0") ? null : was;
 }
-for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
-  const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
+if (FULL && ALONE) {
+  for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
+    // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
+    const parent = parentElementOf(el);
+    for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
+  }
+  for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 }
-for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
 /**
  * What a write's page can change only by loading in full, one entry each: the element path from
@@ -1914,7 +2013,7 @@ function frameOf(doc) {
  * order), and must match.
  * @type {{ parts: Set<string>, sent: string | null }}
  */
-let frame = { parts: new Set(frameOf(document)), sent: null };
+let frame = { parts: new Set(FULL ? frameOf(document) : []), sent: null };
 
 /**
  * What `doc`, a whole page, draws around `<main>` otherwise than the server drew it here: at each
@@ -2156,7 +2255,7 @@ function announce(notice) {
 const scrolledIn = new Set();
 /** Of those, the ones scrolled sideways at some point, back to their start too: the rows. @type {Set<Element>} */
 const sideways = new Set();
-document.addEventListener(
+if (FULL && ALONE) document.addEventListener(
   "scroll",
   (event) => {
     const el = event.target;
@@ -2419,9 +2518,9 @@ const isPath = (href) => /^\/(?![/\\\t\n\r])/.test(href);
 
 /** The nav links `markCurrent` has seen. @type {WeakSet<Element>} */
 const seenNav = new WeakSet();
-const scrollWidthOf = getter(Element.prototype, "scrollWidth");
-const clientWidthOf = getter(Element.prototype, "clientWidth");
-const clientLeftOf = getter(Element.prototype, "clientLeft");
+const scrollWidthOf = /* @__PURE__ */ getter(elementOwn, "scrollWidth");
+const clientWidthOf = /* @__PURE__ */ getter(elementOwn, "clientWidth");
+const clientLeftOf = /* @__PURE__ */ getter(elementOwn, "clientLeft");
 
 /**
  * When `el` is shown and not wholly in view in the nearest box around it that overflows sideways
@@ -2457,7 +2556,7 @@ function inView(el, leave) {
 }
 
 /** The shell key the server printed for this document. */
-const shellKey = queryOne(metas, 'meta[name="corten-shell"]')?.getAttribute("content") ?? null;
+const shellKey = FULL ? (queryOne(metas, 'meta[name="corten-shell"]')?.getAttribute("content") ?? null) : null;
 
 /**
  * True when a page response belongs to another shell: the document must be loaded in full.
@@ -2561,13 +2660,15 @@ const afterReads = [];
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let hoverTimer;
-document.addEventListener("pointerover", (event) => {
-  clearTimeout(hoverTimer);
-  // A short dwell, so moving the pointer across a list does not fetch every link.
-  hoverTimer = setTimeout(() => prefetch(event.target), 65);
-});
-document.addEventListener("pointerout", () => clearTimeout(hoverTimer));
-document.addEventListener("touchstart", (event) => prefetch(event.target), { passive: true });
+if (FULL && ALONE) {
+  document.addEventListener("pointerover", (event) => {
+    clearTimeout(hoverTimer);
+    // A short dwell, so moving the pointer across a list does not fetch every link.
+    hoverTimer = setTimeout(() => prefetch(event.target), 65);
+  });
+  document.addEventListener("pointerout", () => clearTimeout(hoverTimer));
+  document.addEventListener("touchstart", (event) => prefetch(event.target), { passive: true });
+}
 
 /**
  * @param {URL} url
@@ -2794,8 +2895,8 @@ function readLater(seconds, wanted, read) {
  * @typedef {{ [REDIRECTED]?: Response, [KEEP_PLACE]?: ReturnType<typeof placeOf>, [LOAD]?: boolean, [SOURCE]?: Element | null, [WRITTEN]?: boolean, [READ_AGAIN]?: boolean }} Info
  * @typedef {Omit<NavigateEvent, "info"> & { readonly info: Info | undefined }} RuntimeNavigateEvent
  */
-// The Navigation API, where the browser has it.
-const navigation = /** @type {Navigation | undefined} */ (window.navigation);
+// The Navigation API, where the browser has it (and the build handles navigations).
+const navigation = FULL ? /** @type {Navigation | undefined} */ (window.navigation) : undefined;
 /** Key of the response a redirected navigation hands to the next one, in its `info`. */
 const REDIRECTED = Symbol("corten.redirected");
 /** Key of the place a `data-keep-place` navigation hands to the one a redirect starts. */
@@ -2886,8 +2987,8 @@ const askedAfter = new WeakMap();
  * document before `navigate` fires, so `readyState` reads "complete" but `load` never comes, and
  * a page taken over then would never load.
  */
-let loaded = document.readyState === "complete";
-if (!loaded) addEventListener("load", () => (loaded = true), { once: true });
+let loaded = FULL && document.readyState === "complete";
+if (FULL && ALONE && !loaded) addEventListener("load", () => (loaded = true), { once: true });
 
 /**
  * How, where and in what encoding `form` goes when `submitter` sends it, read as the browser
@@ -2935,6 +3036,13 @@ function posts(event) {
  */
 const sourceIn = (event, selector) => event.sourceElement instanceof Element && !!closestOf(event.sourceElement, selector);
 
+// The focused link in `<main>` each history entry was left by, by its place among the links there
+// and its address, not the node or its detached page. A replacement history entry (even one with
+// the same key) does not inherit the old entry's link. Back or forward to the entry uses it once.
+/** @type {WeakMap<NavigationHistoryEntry, { nth: number, href: string }>} */
+const followed = new WeakMap();
+const pageLinks = () => document.querySelectorAll("main a[href]");
+
 /**
  * The element a page's `#fragment` names, found as HTML finds the one a full load scrolls to: an
  * id, else an `<a name>`, as written, then percent-decoded. Decoded as HTML does, never throwing: a
@@ -2950,7 +3058,7 @@ function fragmentOf(fragment) {
 }
 
 // Only this module has these symbol keys; another script's info has none of them.
-navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
+if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ event) => {
   // A script's history.pushState or replaceState (a tab that puts itself in the address) is the
   // page's own: nothing to fetch. Back and forward between pages this runtime swapped are
   // same-document traversals too, and do need the page.
@@ -2997,10 +3105,37 @@ navigation?.addEventListener("navigate", (/** @type {RuntimeNavigateEvent} */ ev
   // change): the page changes under the user, who stays where they were reading, on the control
   // they used. Kept across a redirect the server answers with.
   const place = again || sourceIn(event, "[data-keep-place]") ? placeOf(document.activeElement) : event.info?.[KEEP_PLACE];
+  const entry = navigation?.currentEntry;
+  if (entry && event.navigationType === "push") {
+    // Kept once the page is left, when the address changes (a handler runs only then): a link
+    // given up before it (back, another link) leaves the entry's link as it was. The runtime's own
+    // navigation in a link's place (a `corten-location`) carries the link.
+    const link = startedBy(event);
+    const left = place === undefined && link instanceof HTMLAnchorElement && link === document.activeElement && entry.key === drawnFor
+      ? { nth: Array.prototype.indexOf.call(pageLinks(), link), href: link.href }
+      : undefined;
+    event.intercept({ handler: async () => void (left ? followed.set(entry, left) : followed.delete(entry)) });
+  }
   if (place === undefined) {
-    // Back and forward: the browser puts the user back where they were on that entry.
+    // Leave scroll restoration to the browser. A different result in the same slot
+    // must not receive focus, nor does one once anything took focus since back or forward began
+    // (the user in the page still shown, the page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
-      event.intercept({ handler: () => visit(url, event.signal, redirected, false, undefined, undefined, written, through) });
+      let moved = false;
+      const move = () => (moved = true);
+      const stop = () => removeEventListener("focusin", move, true);
+      addEventListener("focusin", move, true);
+      event.signal.addEventListener("abort", stop);
+      event.intercept({ handler: async () => {
+        const back = navigation?.currentEntry;
+        await visit(url, event.signal, redirected, false, undefined, undefined, written, through).finally(stop);
+        const saved = back && followed.get(back);
+        if (!saved || event.signal.aborted) return;
+        followed.delete(back);
+        if (moved || back.key !== drawnFor || document.activeElement !== document.body) return;
+        const link = pageLinks()[saved.nth];
+        if (link instanceof HTMLAnchorElement && link.href === saved.href) focusOn(link);
+      } });
       return;
     }
     // A new page starts at its `#id`, else at the top, by the browser's own scroll to the fragment
@@ -3073,7 +3208,7 @@ function go(url, options) {
 }
 
 /** Whether the browser lets a navigation say when its address changes (`precommitHandler`). */
-const PRECOMMIT = "NavigationPrecommitController" in window;
+const PRECOMMIT = FULL && "NavigationPrecommitController" in window;
 
 /**
  * A navigation whose address waits for its answer: `commit` changes the address once the answer
@@ -3184,7 +3319,7 @@ let drawnFor = navigation?.currentEntry?.key ?? "";
  * The address (`pageKey`) of the page `<main>` shows, as the last navigation drew it or a script
  * put it in the address since, and how many times a navigation changed it.
  */
-let shownAt = pageKey(new URL(location.href));
+let shownAt = FULL ? pageKey(new URL(location.href)) : "";
 /** @typedef {{n: number}} Turn */
 let pageTurn = { n: 0 };
 /** Only during a synchronous draw at another address. @type {[HTMLFormElement, Turn][] | null} */
@@ -3192,7 +3327,7 @@ let drawingPresses = null;
 // An entry the runtime did not go to (a link to a fragment, a script's `pushState` or
 // `replaceState`, as a sort in place does) shows the page that was there, at that address: a read
 // of it again is not a turn.
-navigation?.addEventListener("currententrychange", () => {
+if (FULL && ALONE) navigation?.addEventListener("currententrychange", () => {
   if (!navigation?.transition) (drawnFor = navigation?.currentEntry?.key ?? drawnFor), (shownAt = pageKey(new URL(location.href)));
 });
 
@@ -3222,7 +3357,7 @@ function markTyped(field) {
   typedFields.add(field);
 }
 
-if (navigation) for (const type of ["input", "change"])
+if (ALONE && navigation) for (const type of ["input", "change"])
   document.addEventListener(type, (event) => event.target instanceof Element && markTyped(event.target), { capture: true, passive: true });
 
 /**
@@ -3412,7 +3547,7 @@ function reload(notice = null) {
   }
   location.reload();
 }
-addEventListener("pagehide", () => (left += 1));
+if (FULL && ALONE) addEventListener("pagehide", () => (left += 1));
 
 /**
  * The pending submit of each `data-patch` form. The same submit again while it is pending (a
@@ -3447,10 +3582,11 @@ const sentEntries = (data) => {
 // On the window, so it runs after every other handler of the submit (an `on:submit` listens on
 // the document, and calls it itself when one stops the submit's propagation): one that cancels
 // it stops the form, as it would without the runtime.
-addEventListener("submit", patchSubmit);
+if (FULL && ALONE) addEventListener("submit", patchSubmit);
 // An empty submit key is filled first of all, in the window's capture phase: every handler of the
-// submit, and whatever sends the form, sees the key.
-addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
+// submit, and whatever sends the form, sees the key. In the handlers build too, whose forms submit
+// as documents: a key a script's copy left empty would otherwise post empty and be refused.
+if (ALONE) addEventListener("submit", (event) => event.target instanceof HTMLFormElement && fillSubmitKeys(event.target), true);
 
 /** Sends a `data-patch` form's submit as a patch, unless a handler cancelled it. @param {Event} event */
 function patchSubmit(event) {
@@ -3786,7 +3922,7 @@ function liveStatus(el, status) {
 }
 
 /** The fields `<corten-live>` declares, writable. @typedef {{ source: EventSource | null, applied: Promise<void> }} LiveFields */
-customElements.define(
+if (FULL && ALONE) customElements.define(
   "corten-live",
   class extends HTMLElement {
     /** @type {EventSource | null} */
@@ -3838,25 +3974,45 @@ customElements.define(
   },
 );
 
-markCurrent();
+if (FULL && ALONE) markCurrent();
 // No names: nothing counts the first page's as changed (they went into a set nothing read), and a
 // page of rows has thousands.
-scan(document.documentElement, null);
-serve(document);
-readAgainLater();
-{
+if (ALONE) scan(document.documentElement, null);
+if (FULL && ALONE) {
+  serve(document);
+  readAgainLater();
   const main = document.querySelector("main");
   if (main) readPartsAgain(main);
+  // The server marks the part module's preload when the page draws a part waiting.
+  if (metas.querySelector("[data-corten-part]")) readParts();
 }
-// The server marks the part module's preload when the page draws a part waiting.
-if (metas.querySelector("[data-corten-part]")) readParts();
 
-/** Resolves once the script modules the first page's handlers use are imported. */
-export const ready = Promise.all(loading.values()).then(() => undefined);
+/**
+ * Resolves once the script modules the first page's handlers use are imported: in a runtime loaded
+ * beside another, the first's `ready`, and in the handlers build that handed the page over, the
+ * whole runtime's once it loads.
+ * @type {Promise<undefined>}
+ */
+export const ready = ALONE
+  ? Promise.all(loading.values()).then(() => undefined)
+  : HANDOVER
+    ? import(WHOLE).then(
+        () => /** @type {Promise<undefined>} */ (first("ready")),
+        (error) => {
+          console.error("corten: the whole runtime this page needs did not load, so its handlers do not run", error);
+          throw error;
+        },
+      )
+    : new Promise((resolve) => resolve(/** @type {Promise<undefined>} */ (first("ready"))));
+// The handlers build's own exports alone, so the build leaves the rest out.
+if (ALONE) Object.freeze(Object.assign(OWN, FULL ? { keep, patchRoots, subscribe, patch, ready } : { keep, ready }));
+// With nothing to hand to, or a whole runtime that did not load, it rejects, which only an `await`
+// of it reports.
+else ready.catch(() => {});
 
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
-try {
+if (ALONE) try {
   const kept = sessionStorage.getItem(NOTICE);
   if (kept !== null) {
     sessionStorage.removeItem(NOTICE);
@@ -3872,24 +4028,25 @@ try {
 // reconnects to a server that started later, and the page reloads. Its other checks are a module
 // only a dev server serves (js/dev.js).
 const devStart = queryOne(metas, 'meta[name="corten-dev"]')?.getAttribute("content");
-if (devStart) {
+if (ALONE && devStart) {
   new EventSource("/corten/dev").addEventListener("message", (event) => {
     if (/** @type {MessageEvent<string>} */ (event).data !== devStart) reload();
   });
   // A failed load is the browser's own error, which names the URL: a message of the runtime's
   // would be bytes every production page carries.
-  const checks = "/corten/dev.js";
+  // The handlers runtime's are linked to it, so the page loads one runtime.
+  const checks = FULL ? "/corten/dev.js" : "/corten/handlers-dev.js";
   import(checks);
 }
 
 // App::client_zone: the browser's time zone, kept in a cookie for the server's ClientZone. Written
 // on each full load, so a visitor who travels is followed from their next page.
-if (queryOne(metas, 'meta[name="corten-zone"]')) {
+if (ALONE && queryOne(metas, 'meta[name="corten-zone"]')) {
   document.cookie = `corten-zone=${Intl.DateTimeFormat().resolvedOptions().timeZone};path=/;max-age=31536000;samesite=lax`;
 }
 
 const worker = queryOne(metas, 'meta[name="corten-sw"]')?.getAttribute("content");
-if (worker && "serviceWorker" in navigator) {
+if (ALONE && worker && "serviceWorker" in navigator) {
   addEventListener("load", () => {
     navigator.serviceWorker.register(/** @type {string} */ (/** @type {unknown} */ (trusted ? trusted.createScriptURL(worker) : worker))).catch((error) => console.error("corten: service worker registration failed", error));
   });

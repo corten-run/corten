@@ -11,7 +11,7 @@ import { checkIdleSample } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { checkFileRepresentation, connect, sendEach, start } from "./probe.mjs";
 import { cases, casesFor, selectConnection } from "./requests.mjs";
-import { differences, historicalPlan, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
+import { differences, historicalPlan, IMPORT_MAP_REMOVED, MarkerError, mapRemoved, normalizedReleaseAnswer, releaseAnswer, releaseMarkers, verifyDeclaredDifference } from "./release-differences.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
 const COLLECTION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -225,11 +225,17 @@ function checkedRelease(root, identity, expectedCollectionId) {
   const count = [];
   const idle = new Map();
   let markers;
-  const getMarkers = () => markers ??= SIDES.map((side) => {
-    const page = read(side, "answers/page.http");
-    assert.equal(releaseAnswer(identity, side, "page", page, builds[side].native).why, null);
-    return releaseMarkers(page);
-  });
+  // A release with the import map and a candidate without it is that declared change; the other
+  // way round is not, refused as soon as an answer that differs needs the markers.
+  const getMarkers = () => markers ??= (() => {
+    const sides = SIDES.map((side) => {
+      const page = read(side, "answers/page.http");
+      assert.equal(releaseAnswer(identity, side, "page", page, builds[side].native).why, null);
+      return releaseMarkers(page);
+    });
+    if (sides[1].hash !== null && sides[0].hash === null) throw new MarkerError("the candidate's pages have an import map its release's do not");
+    return sides;
+  })();
   for (const name of names) {
     const rows = SIDES.map((side) => {
       const bytes = read(side, `answers/${answerFile(name, builds[side].own)}`);
@@ -254,8 +260,9 @@ function checkedRelease(root, identity, expectedCollectionId) {
         assert.ok(!sameProbe, `${name}: identical probes produced different answers`);
         try {
           const [a, b] = getMarkers();
-          assert.ok(normalizedReleaseAnswer(name, rows[0], a).equals(normalizedReleaseAnswer(name, rows[1], b)));
-        } catch {
+          assert.ok(normalizedReleaseAnswer(name, rows[0], a, mapRemoved([a, b])).equals(normalizedReleaseAnswer(name, rows[1], b, mapRemoved([a, b]))));
+        } catch (error) {
+          if (error instanceof MarkerError) throw error;
           throw new Error(`${name}: unexplained wire difference`);
         }
         buildMarkerDifferences.push({ case: name, answers: rows.map(sha256) });
@@ -263,6 +270,9 @@ function checkedRelease(root, identity, expectedCollectionId) {
       casesCompared.push(name);
     }
   }
+  // Markers are read when some answer differs, as one does when the import map went.
+  const importMap = markers && mapRemoved(markers);
+
   let next = 0;
   for (const { file, expect } of plan) {
     const row = Object.fromEntries(SIDES.map((side) => {
@@ -307,7 +317,7 @@ function checkedRelease(root, identity, expectedCollectionId) {
     probes,
     sameProbe,
     ...(mixed && { connectionComparison: "Unsuffixed slots compare the tag on hyper and the candidate on Corten's native connection; the tag cannot run the -own slots." }),
-    casesCompared, buildMarkerDifferences, notCompared, readings: count,
+    casesCompared, buildMarkerDifferences, ...(importMap && { importMap: IMPORT_MAP_REMOVED }), notCompared, readings: count,
   };
   const files = Object.fromEntries(SIDES.map((side) => [side,
     Object.fromEntries([...accepted[side]].map(([file, bytes]) => [file, sha256(bytes)]))]));

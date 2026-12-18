@@ -7,6 +7,10 @@ sitemap, compression, pages a CDN may keep, a captioned video served by byte ran
 and JSON routes for partners' services and AI agents.
 Read it after [watchlist](../watchlist) when you are taking an app to production.
 
+[Live card-market](https://card-market.corten.run/)
+
+The live demo's writes are public and its in-memory state resets every night at 04:00 UTC.
+
 ## Run it
 
 From this directory:

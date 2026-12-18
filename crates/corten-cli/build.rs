@@ -3,6 +3,8 @@
 //! (`kit/was/`, `was.rs` in `OUT_DIR`). Standard library only, like the CLI: it reads `.git`
 //! itself, or the `.cargo_vcs_info.json` a crates.io package carries.
 
+#![forbid(unsafe_code)]
+
 use std::{
     fs,
     path::{Path, PathBuf},

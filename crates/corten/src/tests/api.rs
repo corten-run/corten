@@ -541,6 +541,107 @@ async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
     assert_eq!(kept(), before + 3, "a planned write gives its map back");
 }
 
+/// The plans take a request with its `Host` line only: one built in the process without the
+/// line, which the host check answers as the app's, is the stages' to answer, with the same
+/// answer.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_without_a_host_line_takes_the_stages() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let read = |host: bool| {
+        let read = Request::builder().uri("/api/read/7");
+        (if host { read.header(header::HOST, "localhost") } else { read }).body(Body::empty()).unwrap()
+    };
+    let reads = planned_read_app().build_router(true);
+    let mut answers = Vec::new();
+    for host in [true, false] {
+        let got = reads.clone().oneshot(read(host)).await.unwrap();
+        assert_eq!(got.body().read_fields().is_some(), host, "host line: {host}");
+        assert_eq!(got.status(), StatusCode::OK, "host line: {host}");
+        answers.push(got.into_body().collect().await.unwrap().to_bytes());
+    }
+    assert_eq!(answers[0], answers[1]);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let writes = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
+    let mut answers = Vec::new();
+    for host in [true, false] {
+        let write = Request::builder().method("POST").uri("/api/write/7").header(header::CONTENT_TYPE, "application/json");
+        let write = if host { write.header(header::HOST, "localhost") } else { write };
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let got = writes.clone().oneshot(write.body(Body::from("20")).unwrap()).await.unwrap();
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, usize::from(host), "host line: {host}");
+        assert_eq!(got.status(), StatusCode::OK, "host line: {host}");
+        answers.push(got.into_body().collect().await.unwrap().to_bytes());
+    }
+    assert_eq!(answers, ["27", "27"]);
+}
+
+/// A per-core worker's copy of the router (`Router::for_worker`) still plans the reads and
+/// writes the app's router plans, with the same answers.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_worker_s_copy_of_the_router_plans_the_same_reads_and_writes() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let read = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let app = planned_read_app().build_router(true);
+    let worker = app.for_worker().for_worker();
+    let (ours, theirs) = (app.oneshot(read()).await.unwrap(), worker.oneshot(read()).await.unwrap());
+    assert_eq!(
+        ours.body().read_fields().map(|fields| fields.bytes().to_vec()),
+        theirs.body().read_fields().map(|f| f.bytes().to_vec())
+    );
+    assert!(theirs.body().read_fields().is_some(), "the worker's read was planned");
+    assert_eq!(ours.into_body().collect().await.unwrap().to_bytes(), theirs.into_body().collect().await.unwrap().to_bytes());
+    let runs = Arc::new(AtomicUsize::new(0));
+    let worker = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true).for_worker();
+    let write = Request::builder()
+        .method("POST")
+        .uri("/api/write/7")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("20"))
+        .unwrap();
+    let plans = crate::app::PLANNED_WRITE_RUNS.get();
+    let got = worker.oneshot(write).await.unwrap();
+    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the worker's write was planned");
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
+}
+
+/// An API whose handler counts its requests in the app state it is given.
+#[cfg(feature = "json")]
+#[crate::routes(api = HitsRoot, state = std::sync::Arc<std::sync::atomic::AtomicUsize>)]
+pub(super) mod hits_api {
+    #[route("/hits")]
+    pub struct HitsRoot;
+
+    #[route("/hits/count", get = count_hit)]
+    pub struct Count;
+}
+
+#[cfg(feature = "json")]
+async fn count_hit(
+    crate::extract::State(hits): crate::extract::State<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+) -> crate::Json<usize> {
+    crate::Json(hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)
+}
+
+/// The per-core workers' copies of the routes (`Router::for_worker`) share the app's state: a
+/// counter in it that each request adds to is one counter for every copy.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn the_workers_copies_of_the_routes_share_the_app_s_state() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let router = App::new(Routes::new()).dev(false).api(|routes| hits_api::api(routes, hits.clone())).build_router(true);
+    let copies = [router.for_worker(), router.for_worker()];
+    for (at, copy) in copies.iter().enumerate() {
+        let req = Request::builder().uri("/hits/count").header("host", "localhost").body(Body::empty()).unwrap();
+        let answer = copy.clone().oneshot(req).await.unwrap();
+        assert_eq!(answer.into_body().collect().await.unwrap().to_bytes(), (at + 1).to_string(), "copy {at}");
+    }
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
 /// A planned read's failures carry the lines the stages give the same failure, under the default
 /// policy and under each opt-out ([`crate::security::Policy::without_default_cache_control`],
 /// [`crate::security::Policy::without_security_headers`]).
@@ -1673,7 +1774,7 @@ async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_
     assert!(!headers["content-security-policy"].to_str().unwrap().contains("nonce"), "a document needs none");
     let (_, headers, _) = call_with(router.clone(), "GET", "/", Some("nav"), None).await;
     let csp = headers["content-security-policy"].to_str().unwrap();
-    assert!(csp.starts_with("default-src 'self'; script-src 'self' 'sha256-") && !csp.contains("nonce"), "{csp}");
+    assert!(csp.starts_with("default-src 'self'; script-src 'self';") && !csp.contains("nonce"), "{csp}");
     let (_, headers, _) = call_with(router, "GET", runtime_path(), None, None).await;
     assert!(!headers["content-security-policy"].to_str().unwrap().contains("nonce"), "nor does a static file");
 }
@@ -1983,6 +2084,155 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
     })
 }
 
+/// Text writes beside [`planned_write_app`]'s JSON one: `/api/text/{id}` reads the body as a
+/// `String` and `/api/bytes/{id}` as `Bytes`, each answering text and counting each run before
+/// anything else. `0` then waits past the deadline and `1` panics. Built without the `json`
+/// feature too: neither reader needs it.
+pub(super) fn planned_text_write_app(
+    runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    policy: crate::security::Policy,
+) -> App {
+    #[derive(crate::Route)]
+    #[route("/api/text/{id}")]
+    struct Text {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/bytes/{id}")]
+    struct Raw {
+        id: u32,
+    }
+    let more = runs.clone();
+    App::new(Routes::new()).dev(false).policy(policy).api::<ApiRoot>(|api| {
+        api.deadline(Duration::from_millis(300))
+            .body_limit(16)
+            .route::<Text>(crate::route::post(move |crate::Params(at): crate::Params<Text>, body: String| async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match at.id {
+                    0 => std::future::pending().await,
+                    1 => panic!("write failed"),
+                    id => format!("{id}:{body}"),
+                }
+            }))
+            .route::<Raw>(crate::route::post(move |crate::Params(at): crate::Params<Raw>, body: crate::http::Bytes| async move {
+                more.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match at.id {
+                    0 => std::future::pending().await,
+                    1 => panic!("write failed"),
+                    id => format!("{id}:{}", body.len()),
+                }
+            }))
+    })
+}
+
+/// A text write is planned as a JSON one is: a handler that reads `Params` and then the body as
+/// `String` or `Bytes`, answering text, takes the write plan, in the app's router and a per-core
+/// worker's copy, with the stages' answer.
+#[tokio::test(flavor = "current_thread")]
+async fn planned_text_write_takes_string_and_bytes_readers() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let write = |path: &str| {
+        Request::builder().method("POST").uri(path).header(header::HOST, "localhost").body(Body::from("20")).unwrap()
+    };
+    let app = || planned_text_write_app(Arc::new(AtomicUsize::new(0)), crate::security::Policy::new().host("localhost"));
+    for (path, answer) in [("/api/text/7", "7:20"), ("/api/bytes/7", "7:2")] {
+        for router in [app().build_router(true), app().build_router(true).for_worker()] {
+            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let got = router.oneshot(write(path)).await.unwrap();
+            assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "{path}: the write was planned");
+            assert!(got.body().read_fields().is_some(), "{path}: the plan's fields");
+            assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), answer);
+        }
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let staged = app().router().oneshot(write(path)).await.unwrap();
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{path}: App::router takes the stages");
+        assert_eq!(staged.into_body().collect().await.unwrap().to_bytes(), answer);
+    }
+}
+
+/// The write plan's cross shapes: `/api/json-text/{id}` reads a `Json<i64>` and answers text,
+/// `/api/string-json/{id}` and `/api/bytes-json/{id}` read the body as `String` and `Bytes` and
+/// answer `Json<String>`, each counting its runs.
+#[cfg(feature = "json")]
+pub(super) fn planned_cross_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> App {
+    use std::sync::atomic::Ordering::SeqCst;
+    #[derive(crate::Route)]
+    #[route("/api/json-text/{id}")]
+    struct JsonText {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/string-json/{id}")]
+    struct StringJson {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/bytes-json/{id}")]
+    struct BytesJson {
+        id: u32,
+    }
+    let (second, third) = (runs.clone(), runs.clone());
+    App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+        api.route::<JsonText>(crate::route::post(
+            move |crate::Params(at): crate::Params<JsonText>, crate::Json(n): crate::Json<i64>| async move {
+                runs.fetch_add(1, SeqCst);
+                format!("sum {}", i64::from(at.id) + n)
+            },
+        ))
+        .route::<StringJson>(crate::route::post(move |crate::Params(at): crate::Params<StringJson>, body: String| async move {
+            second.fetch_add(1, SeqCst);
+            crate::Json(format!("{}:{body}", at.id))
+        }))
+        .route::<BytesJson>(crate::route::post(
+            move |crate::Params(at): crate::Params<BytesJson>, body: crate::http::Bytes| async move {
+                third.fetch_add(1, SeqCst);
+                crate::Json(format!("{}:{}", at.id, body.len()))
+            },
+        ))
+    })
+}
+
+/// Each of Corten's whole-body readers takes the write plan with each buffered answer: a `Json<T>`
+/// reader answering text, and a `String` or `Bytes` reader answering `Json<T>` (the other two shapes
+/// have tests of their own), each with the plan for its answer's type, the stages' answer, and only
+/// on the native router. `planned_cross_write_wire_matches_the_layered_service` compares them on
+/// the wire.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn planned_write_takes_each_whole_body_reader_with_each_answer() {
+    let app = || planned_cross_write_app(Default::default());
+    let write = |path: &str| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("20"))
+            .unwrap()
+    };
+    for (path, answer, kind) in [
+        ("/api/json-text/7", "sum 27", "text/plain; charset=utf-8"),
+        ("/api/string-json/7", "\"7:20\"", "application/json"),
+        ("/api/bytes-json/7", "\"7:2\"", "application/json"),
+    ] {
+        for router in [app().build_router(true), app().build_router(true).for_worker()] {
+            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let got = router.oneshot(write(path)).await.unwrap();
+            assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "{path}: the write was planned");
+            // The plan writes the answer's type from its compiled fields: the text plan's or the JSON one's.
+            let fields = got.body().read_fields().expect("the plan's fields").bytes().to_ascii_lowercase();
+            let typed = format!("content-type: {kind}\r\n");
+            assert!(fields.windows(typed.len()).any(|line| line == typed.as_bytes()), "{path}: {fields:?}");
+            assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), answer, "{path}");
+        }
+        let plans = crate::app::PLANNED_WRITE_RUNS.get();
+        let staged = app().router().oneshot(write(path)).await.unwrap();
+        assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{path}: App::router takes the stages");
+        assert_eq!(staged.headers()[header::CONTENT_TYPE], kind, "{path}");
+        assert_eq!(staged.into_body().collect().await.unwrap().to_bytes(), answer, "{path}");
+    }
+}
+
 /// The write plan admits a write only past the stages' host and same-origin checks. A write either
 /// refuses never reaches the handler, on any target form or policy, and gets the stages' answer:
 /// from the stages for a refused host, and from the plan, with the stages' bytes, for a refused
@@ -2257,8 +2507,9 @@ async fn planned_json_write_refuses_a_cross_site_credentialed_write_before_its_h
     }
 }
 
-/// Only a `POST` whose last reader is Corten's own `Json<T>` and whose others read the URL alone
-/// takes the write plan, and only in a scope the read plan could serve, in an app that counts no
+/// Only a `POST` whose last reader is one of Corten's own whole-body readers (`Json<T>`, `String`,
+/// `Bytes`) and whose others read the URL alone takes the write plan (each with each answer:
+/// `planned_write_takes_each_whole_body_reader_with_each_answer`), and only in a scope the read plan could serve, in an app that counts no
 /// writes against kept answers.
 #[cfg(feature = "json")]
 #[tokio::test]
@@ -2314,7 +2565,14 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
             })
             .build_router(true),
         base()
-            .api::<ApiRoot>(|api| api.route::<Write>(crate::route::post(|_: crate::http::Bytes| async { crate::Json(27_i64) })))
+            .api::<ApiRoot>(|api| api.route::<Write>(crate::route::post(|_: crate::http::Body| async { crate::Json(27_i64) })))
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|r: Result<String, crate::extract::BodyRejection>| async move {
+                    r.unwrap_or_default()
+                }))
+            })
             .build_router(true),
         base()
             .api::<ApiRoot>(|api| {

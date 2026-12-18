@@ -8,3 +8,6 @@ description = "Corten's landing page, served by Corten: the page is the demonstr
 [dependencies]
 corten = { package = "corten-run", path = "../../crates/corten", features = ["types", "compress"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[lints]
+workspace = true

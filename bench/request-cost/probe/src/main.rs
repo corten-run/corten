@@ -1,13 +1,13 @@
 // The probe bench/request-cost counts.
 //
-// Usage: <bin> <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|switch>
+// Usage: <bin> <port> <api|short-head|pages|public-page|answers|prose|response-fields|rebuilt|screen|switch>
 //   api, an app with an API and no pages:
 //     GET, POST /baseline11  typed query parameters in (and a number in the body), a short String out
 //     GET /unstaged11        the same answer from a route that says `unstaged`, which reads no body
 //     GET /pipeline          a route that says `unstaged`, a short str out
-//   pages, an app without an API:
-//     GET /page              a page of about 12 KB
-//     GET /text              a short str out
+//   pages, an app without an API: GET /page (about 12 KB) and /text (a short str).
+//   prose: GET /prose renders four item descriptions as a page.
+//          GET /json-prose returns the same descriptions as JSON.
 //   public-page, with the answer store off: GET /page renders the same document as a Public page.
 //   screen: GET /listing as a document or, with Accept: application/json, its title and data.
 // PROBE_ALLOCATOR=jemalloc (or glibc) makes the probe refuse to start unless /proc/self/maps shows
@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|prose|json-read|json-value|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer|words-api|words-cors|words-pages>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -341,7 +341,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
+        Some("prose") => App::new(prose_routes::router()),
         Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
+        Some("json-value") => App::new(Routes::new()).dev(false).api(json_values::api),
         Some("response-fields") => App::new(response_fields::router()),
         Some("static") => App::new(Routes::new()).assets(Static),
         Some("screen") => App::new(screens::router()),
@@ -431,6 +433,7 @@ fn listen(
     Ok(listener)
 }
 
+mod prose;
 mod requested_bytes;
 // words-api, words-cors, words-pages: routes that name the stages they go without.
 mod words;
@@ -481,6 +484,20 @@ async fn json_read(Params(at): Params<json_reads::Read>) -> Json<u32> {
 /// The id plus the number in the JSON body.
 async fn json_write(Params(at): Params<json_reads::Sum>, Json(n): Json<u32>) -> Json<u32> {
     Json(at.id + n)
+}
+
+#[corten::routes(api = Root)]
+mod json_values {
+    #[route("/value")]
+    pub struct Root;
+
+    #[route("/value/count", post = crate::json_value)]
+    pub struct Count;
+}
+
+/// How many entries the top level of a JSON body read whole as a `Value` holds.
+async fn json_value(Json(document): Json<serde_json::Value>) -> Json<usize> {
+    Json(document.as_array().map_or(0, Vec::len))
 }
 
 #[corten::routes]
@@ -689,4 +706,13 @@ struct JsonRow {
 
 async fn json_rows(Params(asked): Params<planned_json::Rows>) -> Json<[JsonRow; 50]> {
     Json(std::array::from_fn(|id| JsonRow { id, name: "A row of the JSON listing", marker: asked.m.unwrap_or_default() }))
+}
+
+#[corten::routes]
+mod prose_routes {
+    #[route("/prose", get = crate::prose::page)]
+    pub struct Page;
+
+    #[route("/json-prose", get = crate::prose::json)]
+    pub struct JsonValue;
 }

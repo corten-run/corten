@@ -1,0 +1,58 @@
+name: Site drift
+
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_run:
+    workflows: [Site, Site machine, Release]
+    types: [completed]
+  workflow_dispatch:
+  # A change to the check runs its fixtures (no production read, no token beyond reading).
+  pull_request:
+    paths:
+      - scripts/site-drift.sh
+      - scripts/site-drift.test.sh
+      - .github/workflows/site-drift.yml
+      - .github/workflows/site.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-drift-${{ github.event_name == 'pull_request' && github.ref || 'live' }}
+  cancel-in-progress: false
+
+jobs:
+  fixtures:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/site-drift.test.sh
+
+  check:
+    # Site machine also checks pull requests; only its main/dispatch completions should inspect
+    # production. Release's tag push is included because its workflow_run event is not a PR.
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      SITE_HOST: ${{ vars.SITE_HOST }}
+      SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: main
+          persist-credentials: false
+      - name: Compare the live site with main and the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/site-drift.sh

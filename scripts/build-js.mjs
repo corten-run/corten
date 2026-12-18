@@ -1,5 +1,8 @@
 // Builds the client code the corten crate embeds, from the sources in crates/corten/js:
 //   dist/corten.js  the runtime, minified (the source keeps its comments; browsers get none)
+//   dist/handlers.js the same runtime without navigation, form submits, patches, live fragments,
+//                   feeds and part reads: what Corten serves in its place to a page that says
+//                   `<Corten handlers />` (corten::script::Runtime)
 //   dist/format.js  numbers, money and dates for a script (a `%{..}` handler argument): a module of
 //                   its own, which only pages whose handlers take a format load
 //   dist/field.js   finds the control a handler is given for a form field (a `~` handler argument):
@@ -34,11 +37,45 @@ const check = process.argv.includes("--check");
 const common = { bundle: true, format: "esm", minify: true, target: "es2022", legalComments: "none", write: false };
 /** terser's settings: an ES module, so its top-level names are mangled too. */
 const terse = { module: true, ecma: 2022, compress: { passes: 2 } };
+/**
+ * The runtime's `FULL` (full.js) as a constant of the build: the import goes and esbuild defines
+ * the name, so it drops each branch the constant decides as it parses, and the code only those
+ * branches use. An imported constant is folded too late for that.
+ * @param {boolean} full
+ */
+const buildAs = (full) => ({
+  define: { FULL: String(full) },
+  plugins: [
+    {
+      name: "full",
+      setup(/** @type {import("esbuild").PluginBuild} */ build) {
+        build.onLoad({ filter: /[\\/]corten\.js$/ }, ({ path }) => ({
+          contents: readFileSync(path, "utf8").replace('import { FULL } from "./full.js";', ""),
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
 const outputs = [
   {
     name: "corten.js",
     entryPoints: [join(js, "corten.js")],
     banner: { js: "// Corten runtime (MIT). Built from crates/corten/js/corten.js by scripts/build-js.mjs; do not edit." },
+    ...buildAs(true),
+  },
+  {
+    // The same source with `FULL` false, so the build leaves out navigation, form submits,
+    // patches, live fragments, feeds and part reads: the runtime Corten serves a page that says
+    // `<Corten handlers />` (corten::script::Runtime).
+    name: "handlers.js",
+    entryPoints: [join(js, "handlers.js")],
+    banner: { js: "// Corten runtime for handlers and views (MIT). Built from crates/corten/js/handlers.js by scripts/build-js.mjs; do not edit." },
+    ...buildAs(false),
+    // esbuild keeps the source's `/* @__PURE__ */` marks only when it leaves whitespace and names
+    // to terser, which needs them to drop the element readers only the rest uses (`getter(..)`).
+    minify: false,
+    minifySyntax: true,
   },
   {
     name: "format.js",

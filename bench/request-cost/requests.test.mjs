@@ -1,12 +1,12 @@
 // node --test bench/request-cost/requests.test.mjs
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS, VALUE_WIRE } from "./requests.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -249,6 +249,27 @@ test("the stalled offer capture has sixteen ordered answers and no more", () => 
   assert.match(recorded(name, Buffer.concat([answers[1], answers[0], ...answers.slice(2)])).why ?? "", /answer 1: not the body/);
 });
 
+test("prose answers keep four long descriptions and escape the label for each format", async () => {
+  const { answer: fixture } = await import("./test-answer.mjs");
+  const json = fixture("json-prose").latin1Slice().split("\r\n\r\n")[1];
+  assert.ok(json);
+  const descriptions = /** @type {string[]} */ (JSON.parse(json));
+  assert.deepEqual(descriptions.map(text => Buffer.byteLength(text)), [189, 182, 183, 182]);
+  assert.ok(json.includes('\\\"Hale & Sons\\\"'));
+  const paragraphs = descriptions.map(text => `<p>${text.replace('"Hale & Sons"', "&quot;Hale &amp; Sons&quot;")}</p>`).join("");
+  const page = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items</title></head><body><main><h1>Items</h1>${paragraphs}</main></body></html>`;
+  for (const [name, body, type, wrong] of /** @type {const} */ ([
+    ["page-prose", page, "text/html; charset=utf-8", page.replace("&amp;", "&")],
+    ["json-prose", json, "application/json", json.replace(" & ", " &amp; ")],
+  ])) {
+    const headers = `Content-Type: ${type}\r\n`;
+    assert.equal(unexpected(name, answer(body, headers)), null);
+    assert.match(String(unexpected(name, answer(wrong, headers))), /not the body/);
+    assert.match(String(unexpected(name, answer(body.replace("even.", "even!"), headers))), /not the body/);
+    assert.match(String(unexpected(name, answer(body))), /Content-Type/);
+  }
+});
+
 test("prefill cases require HTML with the exact value and rendered bounds", () => {
   const html = "Content-Type: text/html; charset=utf-8\r\n";
   for (const [name, field, value, min, max, step, wrong] of [
@@ -256,7 +277,7 @@ test("prefill cases require HTML with the exact value and rendered bounds", () =
     ["prefill-f32-exact", "gauge", "335545.25", "0", "1000000", "0.05", "335545.24"],
     ["prefill-f64", "amount", "0.35", "0.35", "10", "1", "0.3"],
   ]) {
-    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="importmap">{"imports":{}}</script><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
+    const body = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><script type="module" src="/assets/corten.js"></script></head><body><main><label>Amount<input type="number" name="${field}" value="${value}" min="${min}" max="${max}" step="${step}"></label></main></body></html>`;
     assert.equal(unexpected(name, answer(body, html)), null);
     assert.match(String(unexpected(name, answer(body.replace(`value="${value}"`, `value="${wrong}"`), html))), /not the body/);
     assert.match(String(unexpected(name, answer(body.replace(`step="${step}"`, 'step="any"'), html))), /not the body/);
@@ -441,6 +462,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     pipeline: ["api", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     text: ["pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "page-prose": ["prose", `GET /prose HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
@@ -463,6 +485,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "json-prose": ["prose", `GET /json-prose HTTP/1.1\r\n${host}\r\n`],
     "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
     "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
     "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
@@ -497,6 +520,10 @@ test("each case is its request, byte for byte, to its configuration", () => {
         "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=0\r\n"],
     ].map(([name, field, after = ""]) => [name, ["json-read",
       `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n${after}\r\n20`]])),
+    "json-value": ["json-value", `POST /value/count HTTP/1.1\r\n${host}Content-Type: application/json\r\nContent-Length: 7295\r\n\r\n${VALUE_WIRE}`],
+    "post-fields": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
+    "post-api-key": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nX-Api-Key: probe\r\n\r\n20`],
+    "post-coding": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Accept-Encoding: gzip, deflate\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
@@ -633,6 +660,29 @@ test("a kept HTTP/1.0 answer must keep the connection and frame the byte 3 by le
   }
 });
 
+test("the value case's body is JSON of no fixed shape that fits one of the connection's reads with its head", () => {
+  const document = JSON.parse(VALUE_DOCUMENT);
+  assert.ok(Array.isArray(document));
+  assert.equal(document.length, VALUE_RECORDS);
+  assert.equal(cases["json-value"]?.body, String(VALUE_RECORDS));
+  // The request carries the document's UTF-8 bytes, and its Content-Length counts them.
+  assert.deepEqual(Buffer.from(VALUE_WIRE, "latin1"), Buffer.from(VALUE_DOCUMENT, "utf8"));
+  assert.ok(VALUE_WIRE.length > VALUE_DOCUMENT.length, "text beyond ASCII");
+  assert.equal(VALUE_WIRE.length, 7295);
+  // Head and body together within what a kept connection's read is offered (`READ`, read from
+  // crates/corten/src/h1.rs so a change to it fails here), with the longest port, so no body is
+  // taken in two reads.
+  const h1 = readFileSync(new URL("../../crates/corten/src/h1.rs", import.meta.url), "utf8");
+  const read = Number(/^const READ: usize = (\d+);$/m.exec(h1)?.[1]);
+  assert.equal(read, 8192, "the README's figure");
+  const request = /** @type {(port: number) => Buffer} */ (cases["json-value"]?.request)(65535);
+  assert.ok(request.length <= read, String(request.length));
+  const depth = (/** @type {unknown} */ value) => value !== null && typeof value === "object"
+    ? 1 + Math.max(0, ...Object.values(value).map(depth)) : 0;
+  assert.equal(depth(document), 8);
+  for (const kind of ['\\"', "\\\\", "\\t", "\\u0007", "null", "true", "false", ".25", "-1.5", "東京", "é"]) assert.ok(VALUE_DOCUMENT.includes(kind), kind);
+});
+
 test("a list of cases is refused when it names one that is not a case", () => {
   assert.deepEqual(named("get,page-browser"), ["get", "page-browser"]);
   assert.throws(() => named("get,pages"), /no case "pages"/);
@@ -648,6 +698,14 @@ test("Media and typed JSON answers have the specified bytes and media type", () 
   }
 });
 
+test("the value case's answer is the record count as JSON, and nothing else", () => {
+  const type = "Content-Type: application/json\r\n";
+  assert.equal(unexpected("json-value", answer(String(VALUE_RECORDS), type)), null);
+  for (const wrong of [String(VALUE_RECORDS - 1), String(VALUE_RECORDS + 1), "0", "35", `"${VALUE_RECORDS}"`, ""]) {
+    assert.match(String(unexpected("json-value", answer(wrong, type))), /body/, wrong);
+  }
+  assert.match(String(unexpected("json-value", answer(String(VALUE_RECORDS), "Content-Type: text/plain\r\n"))), /Content-Type/);
+});
 test("each Media case rejects the other handler's answer", () => {
   for (const [name, other] of /** @type {const} */ ([["media", "media-stream"], ["media-stream", "media"]])) {
     const { body, type } = /** @type {typeof cases[string]} */ (cases[other]);
@@ -719,6 +777,9 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "get-log": "3",
     post: "23",
     "post-absolute": "23",
+    "post-fields": "23",
+    "post-api-key": "23",
+    "post-coding": "23",
     "post-chunked": "123456789123456792",
     "post-chunked-own": "123456789123456792",
     "post-chunked-extensions": "123456789123456792",

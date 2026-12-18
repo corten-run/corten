@@ -1,0 +1,38 @@
+{
+  "plan": 1,
+  "name": "placement-turnover-default",
+  "base": "5d34fe2454a75fec70c128c0aae851b39c25b1e9",
+  "head": "c7b4089d5096729ba618b502194270341058d414",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on one shared app with two per-core workers, both sides on App::per_core with nothing else set: with two workers both accept from the shared queue, as almost every app on per_core does. The head decides by the number of workers and passes the accept turn (eight from a shared queue) as a parameter. The load client does not count connections, so turnover is what the request asks for, not a measured count.",
+      "request": { "path": "/unstaged", "headers": ["Connection: close"] },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary",
+      "seed": 2026121502,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}

@@ -1341,14 +1341,22 @@ mod tests {
                 page.text()
             );
             assert_eq!(header(&page, "content-language"), "fr");
-            assert_eq!(header(&page, "vary"), "corten, accept");
+            let vary = if cfg!(feature = "compress-rust") { "corten, accept, accept-encoding" } else { "corten, accept" };
+            assert_eq!(header(&page, "vary"), vary);
             let other = app.get(&url::Listings { lang: en }).header(http::header::ACCEPT_LANGUAGE, "en-US").await;
             assert!(other.text().contains("<main>Listings</main>"), "{}", other.text());
             assert_ne!(header(&page, "corten-shell"), header(&other, "corten-shell"), "another locale, another layout");
             let asked = app.get(&url::Negotiated).header(http::header::ACCEPT_LANGUAGE, "fr-CA").await;
             assert!(asked.text().contains("<main>Annonces</main>"), "{}", asked.text());
             assert_eq!(header(&asked, "content-language"), "fr");
-            assert_eq!(header(&asked, "vary"), "corten, accept, accept-language");
+            assert_eq!(
+                header(&asked, "vary"),
+                if cfg!(feature = "compress-rust") {
+                    "corten, accept, accept-language, accept-encoding"
+                } else {
+                    "corten, accept, accept-language"
+                }
+            );
             let none = app.get(&crate::route::Local::parse("/de/listings").unwrap()).await;
             assert_eq!(
                 none.status(),
@@ -1363,7 +1371,7 @@ mod tests {
             assert_eq!(failed.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
             assert_eq!(header(&failed, "content-language"), "fr", "the error page follows the URL's locale");
             assert!(failed.text().contains(r#"<html lang="fr""#), "{}", failed.text());
-            assert_eq!(header(&failed, "vary"), "corten, accept");
+            assert_eq!(header(&failed, "vary"), vary);
         }
 
         /// Setting the locale after reading one would label the page in one language and draw it in

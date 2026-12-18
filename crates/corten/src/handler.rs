@@ -40,8 +40,9 @@ type ReadUrl<T> = fn(&crate::router::MatchedPath) -> Result<T, crate::route::Par
 #[doc(hidden)]
 pub struct UrlOnly<T>(pub(crate) Option<ReadUrl<T>>);
 
-/// Private-module proof; an app cannot classify its body reader as Corten's buffered JSON, which
-/// a planned write reads with its scope's limit and no request signal.
+/// Private-module proof; an app cannot classify its body reader as one of Corten's whole-body
+/// readers (`Json<T>`, `String`, `Bytes`), which a planned write reads with its scope's limit and no
+/// request signal.
 #[doc(hidden)]
 pub struct PlannedBody(pub(crate) bool);
 
@@ -145,8 +146,8 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     #[doc(hidden)]
     const URL_ONLY: UrlOnly<Self> = UrlOnly(None);
 
-    /// Only Corten's `Json<T>` sets this. Every other reader, an app's own included, may read
-    /// the signal or a field the plan does not admit:
+    /// Only Corten's `Json<T>`, `String` and `Bytes` set this. Every other reader, an app's own
+    /// included, may read the signal or a field the plan does not admit:
     ///
     /// ```compile_fail,E0326
     /// use corten::extract::FromRequest;
@@ -282,10 +283,16 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
     const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
+    const PLANNED_BODY: PlannedBody = PlannedBody(true);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
         crate::extract::whole(crate::extract::into_body(req), limit).await
+    }
+
+    /// The same read with the scope's limit given by the planned write.
+    async fn __from_planned(_: &HeaderMap, body: crate::body::Body, limit: usize, _: &S) -> Result<Self, BodyRejection> {
+        crate::extract::whole(body, limit).await
     }
 }
 
@@ -295,16 +302,24 @@ impl<S: Send + Sync> FromRequest<S> for String {
     const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
+    const PLANNED_BODY: PlannedBody = PlannedBody(true);
+
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
-        let bytes = crate::extract::whole(crate::extract::into_body(req), limit).await?;
-        String::from_utf8(bytes.into()).map_err(|error| {
-            BodyRejection::new(
-                StatusCode::BAD_REQUEST,
-                format!("Request body didn't contain valid UTF-8: {}", error.utf8_error()),
-            )
-        })
+        text(crate::extract::whole(crate::extract::into_body(req), limit).await?)
     }
+
+    /// The same read with the scope's limit given by the planned write.
+    async fn __from_planned(_: &HeaderMap, body: crate::body::Body, limit: usize, _: &S) -> Result<Self, BodyRejection> {
+        text(crate::extract::whole(body, limit).await?)
+    }
+}
+
+/// A whole body as `String`'s text, or its `400`.
+fn text(bytes: bytes::Bytes) -> Result<String, BodyRejection> {
+    String::from_utf8(bytes.into()).map_err(|error| {
+        BodyRejection::new(StatusCode::BAD_REQUEST, format!("Request body didn't contain valid UTF-8: {}", error.utf8_error()))
+    })
 }
 
 /// The body as it comes, unread, for a handler that reads it itself
@@ -372,8 +387,8 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     const URL_ONLY: bool = false;
     const READ: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
-    /// Every argument but the last is a URL reader and the last is Corten's buffered JSON body
-    /// ([`FromRequest::PLANNED_BODY`]).
+    /// Every argument but the last is a URL reader and the last is one of Corten's whole-body
+    /// readers, `Json<T>`, `String` or `Bytes` ([`FromRequest::PLANNED_BODY`]).
     const PLANNED_BODY: bool = false;
     const WRITE: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
     /// Whether startup may bind [`Handler::read`] or [`Handler::write`]. Each is a constant on its
@@ -413,8 +428,8 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         self.call(req, state)
     }
 
-    /// Called only for a startup-proved fixed answer whose arguments are URL readers and Corten's
-    /// buffered JSON body, after the plan's host and same-origin checks admitted the request.
+    /// Called only for a startup-proved fixed answer whose arguments are URL readers and one of
+    /// Corten's whole-body readers, after the plan's host and same-origin checks admitted the request.
     fn write(
         self,
         req: Request,
@@ -474,17 +489,16 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
     #[inline]
     fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
         // Keep narrow replies small. A URL-only handler cannot read the request headers:
-        // reuse their ordinary reservation for a plain reply, but not an oversized map.
-        // The emptied map waits on the thread, not in the future, for the reply to take it
-        // (`answer_headers`, or a new one with the same room); the connection gets it next.
-        let headers = match req.headers().capacity() {
-            0..=6 => UnstagedHeaders::Compact,
-            crate::response::APP_HEADERS if H::URL_ONLY => {
-                crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
-                UnstagedHeaders::Ordinary
-            }
-            _ => UnstagedHeaders::Ordinary,
-        };
+        // reuse their reservation, compact or ordinary, for a plain reply, but not an oversized
+        // map. The emptied map waits on the thread, not in the future, for the reply to take it
+        // (`compact_headers` or `answer_headers`, or a new one with the same room); the
+        // connection gets it next.
+        let capacity = req.headers().capacity();
+        if H::URL_ONLY && matches!(capacity, crate::response::COMPACT_HEADERS | crate::response::APP_HEADERS) {
+            crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
+        }
+        let headers =
+            if capacity <= crate::response::COMPACT_HEADERS { UnstagedHeaders::Compact } else { UnstagedHeaders::Ordinary };
         self.0.call_with_headers(req, state, headers)
     }
 }
@@ -519,7 +533,16 @@ where
 
     #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn call_with_headers(self, _: Request, _: S, headers: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+    fn call_with_headers(
+        self,
+        mut req: Request,
+        _: S,
+        headers: impl AnswerHeaders,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        // Nothing reads the request: its extension map is the next request's on this thread, as
+        // a planned read's is.
+        crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
+        drop(req);
         async move { headers.convert(self().await) }
     }
 }

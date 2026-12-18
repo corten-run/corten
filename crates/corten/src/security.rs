@@ -5,8 +5,10 @@
 //! let app = App::new(routes).policy(corten::security::Policy::new().script_src("https://js.stripe.com"));
 //! ```
 //!
-//! Corten's own inline tag (the import map) is the same on every page of a deploy, so the CSP
-//! allows it by its SHA-256 hash. [`crate::Req::nonce`] gives the layout a nonce for any
+//! Corten writes no inline script of its own (its scripts import its modules by URL, with no
+//! import map) unless the policy lets scripts load from another host: then each page carries one,
+//! the `default` Trusted Types policy that checks those URLs, allowed by its hash. So `script-src`
+//! is `'self'` and the hosts the app adds, with that one hash when it adds any. [`crate::Req::nonce`] gives the layout a nonce for any
 //! inline script the app adds. Nothing else inline runs, so an HTML injection cannot execute
 //! script even if a template escapes wrongly.
 //!
@@ -628,18 +630,19 @@ impl Policy {
 
     /// The CSP header value for one nonce.
     pub fn csp(&self, nonce: &str) -> String {
-        self.csp_with(Some(nonce), &crate::import_map(None, None, &[]))
+        self.csp_with(Some(nonce))
     }
 
-    /// The CSP, with `'nonce-...'` sources only when there is a nonce. `import_map` is the text of
-    /// the page's import map, allowed by its hash.
-    fn csp_with(&self, nonce: Option<&str>, import_map: &str) -> String {
+    /// The CSP, with `'nonce-...'` sources only when there is a nonce. Corten's own pages have no
+    /// inline script but the `default` Trusted Types policy of an app whose scripts load from
+    /// other hosts, allowed by its hash: scripts import Corten's modules by URL
+    /// ([`crate::script::link`]), so there is no import map.
+    fn csp_with(&self, nonce: Option<&str>) -> String {
         let list = |extra: &[String]| extra.iter().fold(String::new(), |acc, s| acc + " " + s);
         let nonce = nonce.map_or_else(String::new, |n| format!(" 'nonce-{n}'"));
-        let import_map = hash_source(import_map);
         let s = &self.sources;
         let mut csp = format!(
-            "default-src 'self'; script-src 'self' {import_map}{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
+            "default-src 'self'; script-src 'self'{}{nonce}{}; style-src 'self'{nonce}{}; img-src 'self'{}; \
              connect-src 'self'{}; font-src 'self'{}; frame-src {}; object-src 'none'; base-uri 'self'; form-action 'self'{}; \
              frame-ancestors {}; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; \
              trusted-types corten{}{}",
@@ -1252,9 +1255,9 @@ pub(crate) struct Csp {
 }
 
 impl Csp {
-    fn new(policy: &Policy, import_map: &str) -> Self {
-        let parts: Vec<String> = policy.csp_with(Some("\0"), import_map).split('\0').map(str::to_string).collect();
-        let text = policy.csp_with(None, import_map);
+    fn new(policy: &Policy) -> Self {
+        let parts: Vec<String> = policy.csp_with(Some("\0")).split('\0').map(str::to_string).collect();
+        let text = policy.csp_with(None);
         let at = text.find(STYLE_AT).expect("every policy writes style-src 'self'") + STYLE_AT.len();
         let (part, offset) = parts
             .iter()
@@ -1432,7 +1435,7 @@ pub(crate) struct PolicyIndex {
     issuer: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct WirePolicies {
     entries: Vec<DeferredPolicy>,
     #[cfg(debug_assertions)]
@@ -1477,6 +1480,7 @@ impl WirePolicies {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
@@ -1605,11 +1609,10 @@ impl Wire {
 }
 
 impl Applied {
-    /// `import_map` is the text of the app's import map, allowed by its hash. `areas` are the
-    /// prefixes of the areas that add to the policy, with what each adds: a page in one gets the
-    /// app's sources, then those of each such area it is under, outermost first.
-    pub fn new(policy: Policy, import_map: &str, areas: &[(&'static str, &Sources)]) -> Self {
-        let csp = Csp::new(&policy, import_map);
+    /// `areas` are the prefixes of the areas that add to the policy, with what each adds: a page
+    /// in one gets the app's sources, then those of each such area it is under, outermost first.
+    pub fn new(policy: Policy, areas: &[(&'static str, &Sources)]) -> Self {
+        let csp = Csp::new(&policy);
         let mut placed: Vec<(&'static str, Arc<Csp>, u64)> = areas
             .iter()
             .filter_map(|&(prefix, _)| {
@@ -1619,7 +1622,7 @@ impl Applied {
                 for (_, sources) in outer {
                     merged.sources.add(sources);
                 }
-                let area = Csp::new(&merged, import_map);
+                let area = Csp::new(&merged);
                 // An area that adds nothing the app lacks keeps the app's policy and shell key.
                 if area.without_nonce == csp.without_nonce
                     && area.opener == csp.opener
@@ -1949,7 +1952,7 @@ impl Applied {
         if swap && (headers.contains_key(crate::page::PAGE_HEADER) || headers.contains_key(crate::page::PATCH_HEADER)) {
             return;
         }
-        if !headers.get(header::CONTENT_TYPE).is_some_and(|kind| html(kind.as_bytes())) {
+        if !crate::response::content_type(headers).is_some_and(|kind| html(kind.as_bytes())) {
             // The service worker's script is held to its CSP too, and takes its endpoints from
             // its own answer.
             if let Some(reporting) = &self.reporting {
@@ -2042,7 +2045,7 @@ impl Policy {
 }
 
 /// The 403 the same-origin check answers a refused write with, before an API or page shapes it:
-/// the stages' ([`Applied::refuse`]) and the JSON write plan's (`crate::app::PlannedWrite`).
+/// the stages' ([`Applied::refuse`]) and the write plan's (`crate::app::PlannedWrite`).
 pub(crate) fn cross_site_refusal() -> Response {
     crate::cache::unshared((StatusCode::FORBIDDEN, "Cross-site request refused.").into_response())
 }
@@ -2074,7 +2077,7 @@ impl<'a> Origin<'a> {
     }
 
     fn site(&mut self) -> Option<&'a HeaderValue> {
-        const SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
+        static SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
         *self.site.get_or_insert_with(|| self.headers.get(&SITE))
     }
 
@@ -2094,17 +2097,22 @@ impl<'a> Origin<'a> {
     }
 
     fn permits(&mut self, allowed: &[String], https_only: bool, uri: &http::Uri) -> bool {
-        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
-        if let Some(origin) = origin {
-            if allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(origin)) {
-                return true;
+        // Only an explicitly allowed origin can override the browser's site classification.
+        // `none`: the user started it (typed URL, bookmark); no other site can cause it.
+        let site = |this: &mut Self| this.site().map(|v| matches!(v.as_bytes(), b"same-origin" | b"none"));
+        if allowed.is_empty() {
+            if let Some(permits) = site(self) {
+                return permits;
             }
         }
-        match self.site().map(HeaderValue::as_bytes) {
-            // `none`: the user started it (typed URL, bookmark); no other site can cause it.
-            Some(b"same-origin" | b"none") => return true,
-            Some(_) => return false,
-            None => {}
+        let origin = self.value().and_then(|v| v.to_str().ok()).map(|o| o.trim_end_matches('/'));
+        if !allowed.is_empty() {
+            if origin.is_some_and(|o| allowed.iter().any(|allowed| allowed.eq_ignore_ascii_case(o))) {
+                return true;
+            }
+            if let Some(permits) = site(self) {
+                return permits;
+            }
         }
         match origin {
             None => true,
@@ -3001,6 +3009,21 @@ impl HostCheck {
             names => asked(req, || host_lines(req.headers()), names),
         }
     }
+
+    /// Whether `req` has a `Host` line and asks for a host the app answers here, what a planned
+    /// read or write admits: [`Self::asked`] with the line it finds, not looked up again to see
+    /// that there is one. Its target may name the host instead, but HTTP/1.1 still needs the line,
+    /// and a request [`Self::asked`] answers as the app's without one (HTTP/1.0, or one Corten's
+    /// server did not read) stays the stages' to answer.
+    #[inline(always)]
+    pub(crate) fn here_with_line(&self, req: &Request) -> bool {
+        let (host, more) = host_lines(req.headers());
+        host.is_some()
+            && match self.0.as_deref() {
+                None => asked(req, || (host, more), None),
+                names => asked(req, || (host, more), names),
+            } == Asked::Here
+    }
 }
 
 /// The `form-action` sources of the app's policy and of each area's that adds to it (innermost
@@ -3310,11 +3333,16 @@ fn source_allows(source: &str, scheme: Option<&str>, page: Option<&str>, host: &
     scheme_ok && host_ok && port_ok
 }
 
-/// Rejects a source that would break out of its directive.
+/// Rejects a source that would break out of its directive, or that a header cannot carry: a
+/// byte outside visible ASCII, which `HeaderValue` refuses and a browser would ignore anyway.
 fn checked(source: &str) -> String {
     assert!(
         !source.is_empty() && !source.contains([';', ',', '\r', '\n', ' ']),
         "a CSP source is one token without ';', ',' or spaces: {source:?}"
+    );
+    assert!(
+        source.bytes().all(|b| b.is_ascii_graphic()),
+        "a CSP source is visible ASCII; write an internationalized host in punycode, such as xn--bcher-kva.example: {source:?}"
     );
     source.to_string()
 }
@@ -4225,7 +4253,7 @@ mod tests {
 
     #[test]
     fn a_style_block_s_hash_joins_style_src_with_or_without_a_nonce() {
-        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"), "{}");
+        let csp = Csp::new(&Policy::new().style_src("https://fonts.example"));
         let plain = csp.with_style(None, "'sha256-X'").unwrap();
         let plain = plain.to_str().unwrap();
         assert!(plain.contains("; style-src 'self' 'sha256-X' https://fonts.example; img-src"), "{plain}");
@@ -4295,6 +4323,11 @@ mod tests {
         assert!(origin.site.is_none() && origin.host.is_none());
         assert!(!origin.permits(&[], false, &http::Uri::default()));
         assert!(origin.site.is_some() && origin.host.is_none());
+
+        let mut origin = Origin::new(&request);
+        assert!(!origin.permits(&[], false, &http::Uri::default()));
+        assert!(origin.value.is_none() && origin.host.is_none());
+        assert!(origin.permits(&allowed, false, &http::Uri::default()));
 
         let request = headers(&[("origin", "http://localhost"), ("host", "localhost")]);
         let mut origin = Origin::new(&request);
@@ -4692,13 +4725,13 @@ mod tests {
     #[test]
     fn csp_carries_the_nonce_and_extra_sources() {
         let csp = Policy::new().script_src("https://js.stripe.com").frame_src("https://js.stripe.com").csp("abc");
-        let import_map = hash_source(&crate::import_map(None, None, &[]));
         // A host to load scripts from: the script that makes the `default` policy is allowed by hash.
         let loads = hash_source(SCRIPT_LOADS);
-        assert!(csp.contains(&format!("script-src 'self' {import_map} {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
+        assert!(csp.contains(&format!("script-src 'self' {loads} 'nonce-abc' https://js.stripe.com;")), "{csp}");
         assert!(csp.contains("style-src 'self' 'nonce-abc';"));
-        let plain = Policy::new().csp_with(None, "{}");
-        assert!(plain.contains(&format!("script-src 'self' {};", hash_source("{}"))) && !plain.contains("nonce"), "{plain}");
+        // No inline script to allow: scripts import Corten's modules by URL.
+        let plain = Policy::new().csp_with(None);
+        assert!(plain.contains("script-src 'self';") && !plain.contains("nonce"), "{plain}");
         assert!(csp.contains("frame-src https://js.stripe.com;"));
         assert!(Policy::new().csp("x").contains("frame-src 'none';"));
         assert!(Policy::new().csp("x").contains("frame-ancestors 'none';"), "no one frames a page by default");
@@ -4825,6 +4858,46 @@ mod tests {
     #[should_panic(expected = "a CSP source is one token")]
     fn sources_cannot_inject_directives() {
         let _ = Policy::new().script_src("https://a.com; script-src *");
+    }
+
+    /// A source outside visible ASCII is refused where it is given, naming it and the punycode
+    /// spelling, by every directive; before, `http` 1.6 refused the whole header later with a
+    /// message that blamed no source.
+    #[test]
+    fn a_source_outside_visible_ascii_is_refused_and_punycode_is_kept() {
+        const PUNYCODE: &str = "write an internationalized host in punycode, such as xn--bcher-kva.example";
+        let refusal = |add: fn(Sources, &str) -> Sources, source: &'static str| {
+            let panic = std::panic::catch_unwind(|| add(Sources::default(), source)).expect_err(source);
+            panic.downcast_ref::<String>().cloned().unwrap_or_default()
+        };
+        let adds: [fn(Sources, &str) -> Sources; 8] = [
+            Sources::script_src,
+            Sources::style_src,
+            Sources::img_src,
+            Sources::connect_src,
+            Sources::frame_src,
+            Sources::font_src,
+            Sources::form_action,
+            Sources::frame_ancestors,
+        ];
+        for add in adds {
+            for source in ["https://b\u{fc}cher.example", "https://a.example\t", "https://a\u{7f}.example"] {
+                let message = refusal(add, source);
+                assert!(message.contains(PUNYCODE) && message.contains(&format!("{source:?}")), "{message}");
+            }
+            // The old refusals keep their words.
+            assert!(refusal(add, "https://a.com; script-src *").starts_with("a CSP source is one token"));
+            assert!(refusal(add, "").starts_with("a CSP source is one token"));
+        }
+        let message = std::panic::catch_unwind(|| Policy::new().img_src("https://b\u{fc}cher.example")).expect_err("refused");
+        assert!(message.downcast_ref::<String>().is_some_and(|m| m.contains(PUNYCODE)));
+
+        let policy = Policy::new().img_src("https://xn--bcher-kva.example").frame_ancestors("https://xn--bcher-kva.example");
+        let csp = Csp::new(&policy);
+        let header = csp.without_nonce.to_str().unwrap();
+        let img = header.split("; ").find(|directive| directive.starts_with("img-src ")).unwrap();
+        assert!(img.ends_with(" https://xn--bcher-kva.example"), "{header}");
+        assert_eq!(csp.ancestors.to_str().unwrap(), "frame-ancestors https://xn--bcher-kva.example");
     }
 
     #[test]

@@ -248,16 +248,36 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo run -q -p corten-cli -- fmt --check crates examples bench
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+        # Fail on Cargo's unused dependency lints too, without adding lint keys the MSRV doesn't know.
+        env:
+          CARGO_BUILD_WARNINGS: deny
       - name: Build public Rust documentation without warnings
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --all-features
       # The corten test harness alone can exceed the runner's RAM with full debug info.
       # Keep file and line backtraces and bound parallel code generation in both builds.
-      - run: cargo test --workspace --all-features
+      - name: Run cargo test --workspace --all-features
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_BUILD_JOBS: "2"
+        run: |
+          cargo test --workspace --all-features
+          # Reuse the workspace build, but give only the capped retry test these brokers.
+          pg=$(docker run --rm -d -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=feeds postgres:19-alpine)
+          trap 'docker rm -f -v "$pg" ${nats:+"$nats"}' EXIT
+          echo 'max_subscriptions: 3' > "$RUNNER_TEMP/capped.conf"
+          nats=$(docker run --rm -d -v "$RUNNER_TEMP/capped.conf:/capped.conf:ro" nats:2-alpine -js -c /capped.conf)
+          ip() { docker inspect --format '{{(index .NetworkSettings.Networks "bridge").IPAddress}}' "$1"; }
+          db=$(ip "$pg")
+          broker=$(ip "$nats")
+          for i in {1..30}; do
+            docker exec "$pg" pg_isready -h "$db" -U postgres && break
+            sleep 1
+          done
+          docker exec "$pg" pg_isready -h "$db" -U postgres
+          CORTEN_TEST_DATABASE_URL="postgres://postgres:postgres@$db/feeds" CORTEN_TEST_NATS_CAPPED_URL="nats://$broker:4222" \
+            cargo test --locked --workspace --all-features --lib -- --test-threads=1 a_partial_timeout
       - run: cargo test -p corten-run --no-default-features
         env:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
@@ -357,6 +377,10 @@ jobs:
       && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
       || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
     runs-on: ubuntu-26.04
+    env:
+      # With four jobs and cached dependencies, one codegen unit for the corten test harness passed
+      # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. Opt-level and LTO stay.
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
     steps:
       - uses: actions/checkout@v7
       # The CLI integration tests run `corten check` (Clippy and rustfmt) and a profile build
@@ -366,6 +390,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked --release --workspace --all-features
+        env:
+          # Keep the build override out of nested Cargo fixtures such as link_clash.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS
       # The gate's totals are pinned for each feature set. The first run keeps the workspace
       # feature selection so Cargo reuses the release suite's library harness; the second builds
       # only corten-run's library tests, with its default features.
@@ -434,7 +461,8 @@ jobs:
             if [ -n "$PR_HEAD" ]; then
               printf 'PR head: `%s` (the sizes are from the checked tree above)\n\n' "$PR_HEAD"
             fi
-            printf 'Build: `--locked --release --workspace --all-features --lib`\n\n'
+            printf 'Build: `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%s cargo test --locked --release --workspace --all-features --lib`\n\n' \
+              "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:?}"
             printf '```text\n%s\n```\n' "$compiler"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -640,6 +668,10 @@ jobs:
             exit 1
           fi
           echo "CORTEN_BENCH_SIZE_BASE=$base" >> "$GITHUB_ENV"
+      # scripts/no-unsafe.mjs reads the workspace with cargo metadata.
+      - name: Rust for npm run check
+        if: contains(env.PARTS, ' npm-check ')
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: npm run check
         if: contains(env.PARTS, ' npm-check ')
         run: npm run check
@@ -763,7 +795,7 @@ jobs:
       - name: watchlist under corten dev
         if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' watchlist-dev ')
         run: |
-          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 corten-watchlist
+          docker run -d --name corten-watchlist-dev -p 18483:8080 -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 corten-watchlist
           timeout 120 sh -c 'until curl -so /dev/null http://localhost:18483/; do sleep 1; done'
           $PLAYWRIGHT_WITH_DOCKER node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev
           docker rm -f corten-watchlist-dev

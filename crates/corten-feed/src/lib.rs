@@ -35,6 +35,8 @@
 //! [`Limiter`] and [`Feed::live_with`]. A page that follows several feeds opens one stream per
 //! feed; over HTTP/2 those share one connection.
 
+#![forbid(unsafe_code)]
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque},

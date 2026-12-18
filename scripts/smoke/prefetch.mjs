@@ -1,4 +1,4 @@
-import { base, skip, check, driverStep, precommits, reportChecksAfter, withPage } from "./helpers.mjs";
+import { withContext, openPage, base, skip, check, driverStep, precommits, reportChecksAfter, withPage, withRoutes } from "./helpers.mjs";
 
 /** @param {import("@playwright/test").Browser} browser */
 export function abandonedPrefetch(browser, before = true) {
@@ -70,15 +70,15 @@ async function runAbandonedPrefetch(page, before, name, record) {
       ]);
     } else {
       await navigate("/news?superseded-prefetch");
-      await page.locator("main[aria-busy=true]").waitFor({ timeout: 5000 });
+      await driverStep("runAbandonedPrefetch: page: waitFor", page.locator("main[aria-busy=true]").waitFor({ timeout: 5000 }), 30_000);
       reused = requests === 1 && !canceled;
       await navigate("/news?replaced-prefetch");
     }
     const canceledByVisit = await aborted;
-    const busy = !before || (await page.locator("main").getAttribute("aria-busy")) === "true";
+    const busy = !before || (await driverStep("runAbandonedPrefetch: busy: getAttribute", page.locator("main").getAttribute("aria-busy"), 30_000)) === "true";
     replacement.resolve();
     await page.waitForURL(replacementUrl, { timeout: 5000 });
-    await page.locator("main:not([aria-busy])").waitFor({ timeout: 5000 });
+    await driverStep("runAbandonedPrefetch: page: waitFor", page.locator("main:not([aria-busy])").waitFor({ timeout: 5000 }), 30_000);
     record(name, reused && canceledByVisit && busy && await page.evaluate(() => performance.timeOrigin) === originalDocument);
   } finally {
     held.resolve();
@@ -231,26 +231,27 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
       /** @type {() => void} */
       let releaseHeld = () => {};
       const heldReleased = new Promise((resolve) => (releaseHeld = () => resolve(undefined)));
-      await page.route(heldPage, async (route) => {
-        await heldReleased;
-        await route.continue().catch(() => {});
-      });
-      navRequests.length = 0;
-      await page.click('header a.hovered[href="/news?p=held"]');
-      await page.mouse.move(0, 0);
-      await page.hover('header a.hovered[href="/news?p=held"]');
-      // The page's own timer, set after the hover's dwell timer, ends after the dwell would have
-      // fetched; only then is the answer let through.
-      await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
-      const heldSearch = await page.evaluate(() => location.search);
-      releaseHeld();
-      await page.waitForFunction(() => location.search === "?p=held");
-      check(
-        "a link followed during its hover's dwell is fetched once, with no prefetch of its page",
-        heldSearch !== "?p=held" && navRequests.length === 1,
-        `${heldSearch === "?p=held" ? "the address changed before the dwell ended: not tested; " : ""}${navRequests.map((u) => u.replace(base, "")).join(" ") || "none"}`,
-      );
-      await page.unroute(heldPage);
+      await withRoutes(page, "prefetch", async (routes) => {
+        await routes.install(heldPage, async (route) => {
+          await heldReleased;
+          await route.continue().catch(() => {});
+        });
+        navRequests.length = 0;
+        await page.click('header a.hovered[href="/news?p=held"]');
+        await driverStep("prefetch: page: move", page.mouse.move(0, 0), 30_000);
+        await page.hover('header a.hovered[href="/news?p=held"]');
+        // The page's own timer, set after the hover's dwell timer, ends after the dwell would have
+        // fetched; only then is the answer let through.
+        await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+        const heldSearch = await page.evaluate(() => location.search);
+        releaseHeld();
+        await page.waitForFunction(() => location.search === "?p=held");
+        check(
+          "a link followed during its hover's dwell is fetched once, with no prefetch of its page",
+          heldSearch !== "?p=held" && navRequests.length === 1,
+          `${heldSearch === "?p=held" ? "the address changed before the dwell ended: not tested; " : ""}${navRequests.map((u) => u.replace(base, "")).join(" ") || "none"}`,
+        );
+      }, releaseHeld);
     } else {
       skip("a link followed during its hover's dwell is fetched once, with no prefetch of its page", "no precommitHandler: the address changes at the click");
     }
@@ -261,24 +262,25 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     /** @type {() => void} */
     let release = () => {};
     const held = new Promise((resolve) => (release = () => resolve(undefined)));
-    await page.route("**/news?q=0", async (route) => {
-      await held;
-      await route.continue().catch(() => {});
-    });
-    const aborted = page.waitForEvent("requestfailed", { predicate: (r) => r.url().endsWith("/news?q=0"), timeout: 5000 }).then(
-      () => true,
-      () => false,
-    );
-    await page.evaluate(() =>
-      document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html(Array.from({ length: 9 }, (_, i) => `<a class="hovered" href="/news?q=${i}">${i}</a>`).join(" "))),
-    );
-    for (let i = 0; i < 9; i += 1) {
-      await page.hover(`header a.hovered[href="/news?q=${i}"]`);
-      await page.waitForTimeout(150);
-    }
-    check("a prefetch dropped before it answers is aborted", await aborted);
-    release();
-    await page.unroute("**/news?q=0");
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?q=0", async (route) => {
+        await held;
+        await route.continue().catch(() => {});
+      });
+      const aborted = page.waitForEvent("requestfailed", { predicate: (r) => r.url().endsWith("/news?q=0"), timeout: 5000 }).then(
+        () => true,
+        () => false,
+      );
+      await page.evaluate(() =>
+        document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html(Array.from({ length: 9 }, (_, i) => `<a class="hovered" href="/news?q=${i}">${i}</a>`).join(" "))),
+      );
+      for (let i = 0; i < 9; i += 1) {
+        await page.hover(`header a.hovered[href="/news?q=${i}"]`);
+        await page.waitForTimeout(150);
+      }
+      check("a prefetch dropped before it answers is aborted", await aborted);
+      release();
+    }, release);
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
     await abandonedPrefetch(browser);
     await abandonedPrefetch(browser, false);
@@ -287,97 +289,101 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     // page too costly to fetch on a hover; the click it is used for is a swap.
     /** @type {string[]} */
     const purposes = [];
-    await page.route("**/news?r=1", async (route) => {
-      purposes.push(route.request().headers()["purpose"] ?? "");
-      await route.continue().catch(() => {});
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=1", async (route) => {
+        purposes.push(route.request().headers()["purpose"] ?? "");
+        await route.continue().catch(() => {});
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=1">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=1"]');
+      for (let waited = 0; purposes.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 6));
+      await page.click('header a.hovered[href="/news?r=1"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=1");
+      const swappedAfterPrefetch = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6);
+      check(
+        "a hover's prefetch says so (purpose: prefetch), and the click uses it",
+        purposes.join() === "prefetch" && swappedAfterPrefetch,
+        `${purposes.join()} ${swappedAfterPrefetch}`,
+      );
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=1">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=1"]');
-    for (let waited = 0; purposes.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 6));
-    await page.click('header a.hovered[href="/news?r=1"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=1");
-    const swappedAfterPrefetch = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 6);
-    check(
-      "a hover's prefetch says so (purpose: prefetch), and the click uses it",
-      purposes.join() === "prefetch" && swappedAfterPrefetch,
-      `${purposes.join()} ${swappedAfterPrefetch}`,
-    );
-    await page.unroute("**/news?r=1");
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
 
     // A prefetch answered with something that is not a page (a proxy's 204) is not handed to the
     // click: it fetches the page again and swaps it in, rather than load the document in full.
     /** @type {string[]} */
     const asked = [];
-    await page.route("**/news?r=2", async (route) => {
-      const purpose = route.request().headers()["purpose"] ?? "";
-      asked.push(purpose || "click");
-      if (purpose === "prefetch") return route.fulfill({ status: 204 });
-      await route.continue().catch(() => {});
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=2", async (route) => {
+        const purpose = route.request().headers()["purpose"] ?? "";
+        asked.push(purpose || "click");
+        if (purpose === "prefetch") return route.fulfill({ status: 204 });
+        await route.continue().catch(() => {});
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=2">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=2"]');
+      for (let waited = 0; asked.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      // Hovered again within the prefetch's 10 s, the refused answer is not asked for again.
+      await page.hover('header a[href="/news"]');
+      await page.waitForTimeout(150);
+      await page.hover('header a.hovered[href="/news?r=2"]');
+      await page.waitForTimeout(300);
+      const askedOnce = asked.join();
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 7));
+      await page.click('header a.hovered[href="/news?r=2"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=2");
+      const swappedAfterNotAPage = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 7);
+      check(
+        "a prefetch answered with no page is not asked for again on a hover, is fetched again on the click, and swapped in",
+        askedOnce === "prefetch" && asked.join() === "prefetch,click" && swappedAfterNotAPage,
+        `${askedOnce} then ${asked.join()} ${swappedAfterNotAPage}`,
+      );
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=2">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=2"]');
-    for (let waited = 0; asked.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    // Hovered again within the prefetch's 10 s, the refused answer is not asked for again.
-    await page.hover('header a[href="/news"]');
-    await page.waitForTimeout(150);
-    await page.hover('header a.hovered[href="/news?r=2"]');
-    await page.waitForTimeout(300);
-    const askedOnce = asked.join();
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 7));
-    await page.click('header a.hovered[href="/news?r=2"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=2");
-    const swappedAfterNotAPage = await page.evaluate(() => (/** @type {any} */ (window)).__marker === 7);
-    check(
-      "a prefetch answered with no page is not asked for again on a hover, is fetched again on the click, and swapped in",
-      askedOnce === "prefetch" && asked.join() === "prefetch,click" && swappedAfterNotAPage,
-      `${askedOnce} then ${asked.join()} ${swappedAfterNotAPage}`,
-    );
-    await page.unroute("**/news?r=2");
     await page.evaluate(() => document.querySelectorAll("header a.hovered").forEach((a) => a.remove()));
 
     // A prefetch answered with Corten's own redirect (`corten-location`, a route to a place on a
     // page or another origin) is the visit: the click follows it with no further request.
     /** @type {string[]} */
     const sent = [];
-    await page.route("**/news?r=3", async (route) => {
-      sent.push(route.request().headers()["purpose"] || "click");
-      return route.fulfill({ status: 204, headers: { "corten-location": "/news?r=4" } });
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/news?r=3", async (route) => {
+        sent.push(route.request().headers()["purpose"] || "click");
+        return route.fulfill({ status: 204, headers: { "corten-location": "/news?r=4" } });
+      });
+      await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=3">r</a>')));
+      await page.hover('header a.hovered[href="/news?r=3"]');
+      for (let waited = 0; sent.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
+      await page.click('header a.hovered[href="/news?r=3"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=4");
+      check("a prefetch answered with Corten's redirect is followed on the click with no further request", sent.join() === "prefetch", sent.join());
     });
-    await page.evaluate(() => document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a class="hovered" href="/news?r=3">r</a>')));
-    await page.hover('header a.hovered[href="/news?r=3"]');
-    for (let waited = 0; sent.length < 1 && waited < 2000; waited += 50) await page.waitForTimeout(50);
-    await page.click('header a.hovered[href="/news?r=3"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && location.search === "?r=4");
-    check("a prefetch answered with Corten's redirect is followed on the click with no further request", sent.join() === "prefetch", sent.join());
-    await page.unroute("**/news?r=3");
 
     // A tap prefetches its link at touchstart, with no dwell: a link nothing hovered is asked for
     // before the tap's click, and the visit uses that answer, so the page sends one request, the
     // prefetch, and is swapped in (#1229). In a context with a touch screen, on a fresh page. A tap
     // also sends pointerover, whose dwell prefetches too: it is stopped before the runtime hears it,
     // so touchstart is the only way the prefetch can come.
-    const touch = await browser.newContext({ hasTouch: true });
-    const tapPage = await touch.newPage();
-    tapPage.on("pageerror", (e) => errors.push(e.message));
-    await tapPage.goto(base);
-    await tapPage.evaluate(() => {
-      addEventListener("pointerover", (e) => e.stopImmediatePropagation(), { capture: true });
-      document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a id="tapped" href="/news?t=1">t</a>'));
-    });
-    /** @type {string[]} */
-    const tapRequests = [];
-    tapPage.on("request", (r) => {
-      if (r.headers()["corten"] === "nav" && new URL(r.url()).search === "?t=1") tapRequests.push(r.headers()["purpose"] === "prefetch" ? "prefetch" : "visit");
-    });
-    await tapPage.evaluate(() => ((/** @type {any} */ (window)).__marker = 8));
-    await tapPage.tap("#tapped");
-    const tappedIn = await tapPage
-      .waitForFunction(() => document.title === "News | Watchlist" && location.search === "?t=1", null, { timeout: 10_000 })
-      .then(() => true, () => false);
-    const swappedAfterTap = tappedIn && (await tapPage.evaluate(() => (/** @type {any} */ (window)).__marker === 8));
-    await touch.close();
+    const { tapRequests, tappedIn, swappedAfterTap } = await withContext(browser, "touch prefetch", async (touch) => {
+      const tapPage = await openPage(touch, "touch prefetch");
+      tapPage.on("pageerror", (e) => errors.push(e.message));
+      await tapPage.goto(base);
+      await tapPage.evaluate(() => {
+        addEventListener("pointerover", (e) => e.stopImmediatePropagation(), { capture: true });
+        document.querySelector("header nav")?.insertAdjacentHTML("beforeend", __html('<a id="tapped" href="/news?t=1">t</a>'));
+      });
+      /** @type {string[]} */
+      const tapRequests = [];
+      tapPage.on("request", (r) => {
+        if (r.headers()["corten"] === "nav" && new URL(r.url()).search === "?t=1") tapRequests.push(r.headers()["purpose"] === "prefetch" ? "prefetch" : "visit");
+      });
+      await tapPage.evaluate(() => ((/** @type {any} */ (window)).__marker = 8));
+      await tapPage.tap("#tapped");
+      const tappedIn = await tapPage
+        .waitForFunction(() => document.title === "News | Watchlist" && location.search === "?t=1", null, { timeout: 10_000 })
+        .then(() => true, () => false);
+      const swappedAfterTap = tappedIn && (await tapPage.evaluate(() => (/** @type {any} */ (window)).__marker === 8));
+      return { tapRequests, tappedIn, swappedAfterTap };
+    }, { hasTouch: true });
     check(
       "a tapped link is prefetched at touchstart, before its click, and the visit uses it",
       tapRequests.join() === "prefetch" && swappedAfterTap,
@@ -388,20 +394,21 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
     // showing it unstyled. A fresh document, so the stylesheet is not already in it.
     await page.goto(base);
     let failStyle = true;
-    await page.route("**/sections/**", (route) => {
-      if (!failStyle) return route.continue();
-      failStyle = false;
-      return route.abort("internetdisconnected");
-    });
     const logged = errors.length;
-    await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
-    await page.click('header a[href="/news"]');
-    await page.waitForFunction(() => document.title === "News | Watchlist" && document.readyState === "complete");
-    check(
-      "a section stylesheet that fails to load makes the page load in full",
-      !failStyle && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined)) && (await noteBorder()) === "4px",
-    );
-    await page.unroute("**/sections/**");
+    await withRoutes(page, "prefetch", async (routes) => {
+      await routes.install("**/sections/**", (route) => {
+        if (!failStyle) return route.continue();
+        failStyle = false;
+        return route.abort("internetdisconnected");
+      });
+      await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 5));
+      await page.click('header a[href="/news"]');
+      await page.waitForFunction(() => document.title === "News | Watchlist" && document.readyState === "complete");
+      check(
+        "a section stylesheet that fails to load makes the page load in full",
+        !failStyle && (await page.evaluate(() => (/** @type {any} */ (window)).__marker === undefined)) && (await noteBorder()) === "4px",
+      );
+    });
     // The browser logs the stylesheet it could not load.
     errors.splice(logged, errors.length, ...errors.slice(logged).filter((e) => !/Failed to load resource|ERR_INTERNET_DISCONNECTED/.test(e)));
   } else {
@@ -424,17 +431,17 @@ export async function prefetch(swaps, page, navRequests, browser, errors, noteBo
   }
 
   // With the browser's data saver on, hovering fetches nothing.
-  const saver = await browser.newContext();
-  await saver.addInitScript(() => Object.defineProperty(Navigator.prototype, "connection", { get: () => ({ saveData: true }) }));
-  const saving = await saver.newPage();
-  /** @type {string[]} */
-  const savingRequests = [];
-  saving.on("request", (request) => request.headers()["corten"] === "nav" && savingRequests.push(request.url()));
-  await saving.goto(`${base}/news`);
-  await saving.hover('header a[href="/"]');
-  await saving.waitForTimeout(300);
-  check("data saver: hovering a link fetches nothing", savingRequests.length === 0, savingRequests.join());
-  await saver.close();
+  await withContext(browser, "data saver", async (saver) => {
+    await driverStep("data saver: install init script", saver.addInitScript(() => Object.defineProperty(Navigator.prototype, "connection", { get: () => ({ saveData: true }) })));
+    const saving = await openPage(saver, "data saver");
+    /** @type {string[]} */
+    const savingRequests = [];
+    saving.on("request", (request) => request.headers()["corten"] === "nav" && savingRequests.push(request.url()));
+    await saving.goto(`${base}/news`);
+    await saving.hover('header a[href="/"]');
+    await saving.waitForTimeout(300);
+    check("data saver: hovering a link fetches nothing", savingRequests.length === 0, savingRequests.join());
+  });
 }
 
 /**
@@ -462,8 +469,10 @@ export async function navAlso(browser, swaps) {
   const not = "a nav entry is not current at an address with an escaped unreserved character, by the server and the runtime alike";
   const team = "in a nav with other addresses a deeper entry's own URL wins in any spelling, and a section's other address holds a page under it, by the server and the runtime alike";
   const engine = browser.browserType().name();
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  return withPage(browser, name, (page) => olderAddresses(browser, page, swaps, name, not, team, engine));
+}
+
+async function olderAddresses(browser, page, swaps, name, not, team, engine) {
   // Each older address as a stored link carries it, with the path the server writes for it.
   const cases = [
     ["/smoke/nav/caf\u00e9", "/smoke/nav/caf%C3%A9"],
@@ -496,7 +505,7 @@ export async function navAlso(browser, swaps) {
     return entry && section;
   };
   /** The same, for a request sent outside the browser. */
-  const served = async (/** @type {string} */ href) => marked(await (await page.request.get(new URL(href, base).href)).text());
+  const served = async (/** @type {string} */ href) => marked(await driverStep("olderAddresses: served: text", (await driverStep("olderAddresses: served: get", page.request.get(new URL(href, base).href), 30_000)).text()));
   /** The aria-current of the nav's section and entry links in one answer, with its status. */
   const navMarks = (/** @type {number} */ status, /** @type {string} */ html) =>
     `${status} ${["Nav", "Here"].map((label) => (new RegExp(`<a [^>]*aria-current="page"[^>]*>${label}</a>`).test(html) ? "page" : "-")).join(" ")}`;
@@ -509,7 +518,7 @@ export async function navAlso(browser, swaps) {
   const teamSeen = [];
   /** @type {string[]} */
   const notSeen = [];
-  const drawn = await (await page.request.get(`${base}/smoke/nav/here`)).text();
+  const drawn = await driverStep("olderAddresses: drawn: text", (await driverStep("olderAddresses: drawn: get", page.request.get(`${base}/smoke/nav/here`), 30_000)).text());
   const written = drawn.match(/<a href="\/smoke\/nav\/here" data-nav data-nav-group="[a-f0-9]{8}(\+?)" data-nav-also="([^"]*)" data-nav-order="0"/);
   if (written?.[1] !== "+" || written[2] !== also) seen.push(`server wrote group mark "${written?.[1]}" and paths "${written?.[2]}"`);
   for (const [href] of cases) {
@@ -520,50 +529,51 @@ export async function navAlso(browser, swaps) {
     // The browser's own request for it, as a stored link's full load sends it: WebKit asks for
     // `%7c` as `%7C`, Chromium for `|` as `%7C`.
     const response = await page.goto(new URL(href, base).href);
-    if (!response || !marked(await response.text())) seen.push(`server at the browser's request for ${href} (${response?.url()}): unmarked`);
+    if (!response || !marked(await driverStep("olderAddresses: response: text", response.text()))) seen.push(`server at the browser's request for ${href} (${response?.url()}): unmarked`);
   }
   for (const href of nots) {
-    const outside = await page.request.get(new URL(href, base).href);
-    const outsideMarks = navMarks(outside.status(), await outside.text());
+    const outside = await driverStep("olderAddresses: outside: get", page.request.get(new URL(href, base).href), 30_000);
+    const outsideMarks = navMarks(outside.status(), await driverStep("olderAddresses: outsideMarks: text", outside.text()));
     if (outsideMarks !== "200 page -") notSeen.push(`server at ${href}: ${outsideMarks}`);
     const response = await page.goto(new URL(href, base).href);
-    const marks = response ? navMarks(response.status(), await response.text()) : "no answer";
+    const marks = response ? navMarks(response.status(), await driverStep("olderAddresses: marks: text", response.text())) : "no answer";
     if (marks !== "200 page -") notSeen.push(`server at the browser's request for ${href} (${response?.url()}): ${marks}`);
   }
   for (const [visit, want] of visits) {
-    const outside = teamMarks(await (await page.request.get(new URL(visit, base).href)).text());
+    const outside = teamMarks(await driverStep("olderAddresses: outside: text", (await driverStep("olderAddresses: outside: get", page.request.get(new URL(visit, base).href), 30_000)).text()));
     if (outside !== want) teamSeen.push(`server at ${visit}: ${outside}`);
     const response = await page.goto(new URL(visit, base).href);
-    const marks = response ? teamMarks(await response.text()) : "no answer";
+    const marks = response ? teamMarks(await driverStep("olderAddresses: marks: text", response.text())) : "no answer";
     if (marks !== want) teamSeen.push(`server at the browser's request for ${visit}: ${marks}`);
   }
   // Each page that only Settings's older address holds, loaded with every mark taken out of the
   // server's answer before the runtime starts: only the runtime's ranking at load, which must match
   // that address as a prefix, can mark Settings.
   for (const [visit, want] of visits.filter(([, want]) => want === "page -")) {
-    const unmarkedContext = await browser.newContext({ serviceWorkers: "block" });
-    const unmarked = await unmarkedContext.newPage();
-    /** How many marks each intercepted answer held before they were taken out. @type {number[]} */
-    const removed = [];
-    // WebKit asks for `%7c` as `%7C`.
-    await unmarked.route(
-      (url) => url.origin === new URL(base).origin && url.pathname.toLowerCase() === visit.toLowerCase(),
-      async (route) => {
-        if (route.request().resourceType() !== "document") return route.continue();
-        // Uncompressed, since Playwright's Firefox hands a zstd body over undecoded.
-        const answer = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-        const html = await answer.text();
-        removed.push((html.match(/\saria-current="page"/g) ?? []).length);
-        return route.fulfill({ response: answer, body: html.replace(/\saria-current="page"/g, "") });
-      },
-    );
-    await unmarked.goto(new URL(visit, base).href);
-    await unmarked.waitForFunction(() => !!document.querySelector("main a[data-nav-group][aria-current]"), null, { timeout: 5000 }).catch(() => {});
-    const reranked = await unmarked.evaluate(() => ({
-      at: location.pathname,
-      marks: Array.from(document.querySelectorAll("main a[data-nav-group]")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "),
-    }));
-    await unmarkedContext.close();
+    const { removed, reranked } = await withContext(browser, "unmarked links", async (context) => {
+      const unmarked = await openPage(context, "unmarked links");
+      /** How many marks each intercepted answer held before they were taken out. @type {number[]} */
+      const removed = [];
+      // WebKit asks for `%7c` as `%7C`.
+      await unmarked.route(
+        (url) => url.origin === new URL(base).origin && url.pathname.toLowerCase() === visit.toLowerCase(),
+        async (route) => {
+          if (route.request().resourceType() !== "document") return route.continue();
+          // Uncompressed, since Playwright's Firefox hands a zstd body over undecoded.
+          const answer = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+          const html = await driverStep("olderAddresses: html: text", answer.text());
+          removed.push((html.match(/\saria-current="page"/g) ?? []).length);
+          return route.fulfill({ response: answer, body: html.replace(/\saria-current="page"/g, "") });
+        },
+      );
+      await unmarked.goto(new URL(visit, base).href);
+      await unmarked.waitForFunction(() => !!document.querySelector("main a[data-nav-group][aria-current]"), null, { timeout: 5000 });
+      const reranked = await unmarked.evaluate(() => ({
+        at: location.pathname,
+        marks: Array.from(document.querySelectorAll("main a[data-nav-group]")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "),
+      }));
+      return { removed, reranked };
+    }, { serviceWorkers: "block" });
     if (removed.length !== 1 || removed[0] < 1) teamSeen.push(`marks taken out of the intercepted answers for ${visit}: ${JSON.stringify(removed)}`);
     if (reranked.marks !== want) teamSeen.push(`runtime at load of ${reranked.at} with the server's marks taken out: ${reranked.marks}`);
   }
@@ -574,7 +584,6 @@ export async function navAlso(browser, swaps) {
     skip(`${not} (runtime)`, "without the Navigation API the browser loads that page in full");
     check(team, teamSeen.length === 0, teamSeen.join("; ") || "server and the runtime's ranking at load only: without swaps a client navigation loads the page in full");
     skip(`${team} (runtime)`, "without the Navigation API the browser loads that page in full");
-    await context.close();
     return;
   }
   for (const [href] of cases) {
@@ -598,7 +607,7 @@ export async function navAlso(browser, swaps) {
     const before = await page.evaluate(() => location.pathname);
     await page.click("#also-older");
     await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav"), before);
-    await page.waitForFunction(() => document.querySelector("#also-copy a[data-nav-also]")?.getAttribute("aria-current") === "page", null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector("#also-copy a[data-nav-also]")?.getAttribute("aria-current") === "page", null, { timeout: 5000 });
     const marks = await page.evaluate(() => Array.from(document.querySelectorAll("#also-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
     const at = await page.evaluate(() => location.pathname);
     if (marks !== "- page") seen.push(`runtime at ${at}: ${marks}`);
@@ -624,7 +633,7 @@ export async function navAlso(browser, swaps) {
     const before = await page.evaluate(() => location.pathname);
     await page.click("#not-other");
     await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav"), before);
-    await page.waitForFunction(() => !!document.querySelector("#not-copy a[aria-current]"), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#not-copy a[aria-current]"), null, { timeout: 5000 });
     const marks = await page.evaluate(() => Array.from(document.querySelectorAll("#not-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
     if (marks !== "page -") notSeen.push(`runtime at ${await page.evaluate(() => location.pathname)}: ${marks}`);
   }
@@ -649,31 +658,28 @@ export async function navAlso(browser, swaps) {
     const before = await page.evaluate(() => location.pathname);
     await page.click("#team-visit");
     await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav team"), before);
-    await page.waitForFunction(() => !!document.querySelector("#team-copy a[aria-current]"), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#team-copy a[aria-current]"), null, { timeout: 5000 });
     const marks = await page.evaluate(() => Array.from(document.querySelectorAll("#team-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
     if (marks !== want) teamSeen.push(`runtime at ${await page.evaluate(() => location.pathname)}: ${marks}`);
   }
   check(team, teamSeen.length === 0, teamSeen.join("; ") || "server and runtime marked People under it and Settings under its older address, in both spellings");
-  await context.close();
 }
 
 export async function navTies(browser, swaps) {
-  const context = await browser.newContext();
-  try {
-    const page = await context.newPage();
+  await withPage(browser, "navigation ties", async (page) => {
     const legacy = "/smoke/nav-tie/legacy";
     const earlier = "/smoke/nav-tie/before";
-    const drawn = await page.request.get(new URL(legacy, base).href);
-    const labels = (await drawn.text()).match(/<a [^>]*aria-current="page"[^>]*>[^<]+<\/a>/g) ?? [];
+    const drawn = await driverStep("navTies: drawn: get", page.request.get(new URL(legacy, base).href), 30_000);
+    const labels = (await driverStep("navTies: labels: text", drawn.text())).match(/<a [^>]*aria-current="page"[^>]*>[^<]+<\/a>/g) ?? [];
     const server = labels.map((tag) => tag.slice(tag.indexOf(">") + 1, -4)).join(", ");
     const expected = "First own, First own, Separate, Independent";
     check("the server breaks ranked nav ties by own URL then entry order", drawn.ok() && server === expected, server);
 
     await page.goto(new URL(legacy, base).href);
-    const current = () => page.locator('main a[aria-current="page"]').allTextContents().then((text) => text.join(", "));
+    const current = () => driverStep("navTies: current: allTextContents", page.locator('main a[aria-current="page"]').allTextContents(), 30_000).then((text) => text.join(", "));
     // Change only the marks, as if a patch was rendered at a different address.
     const afterPatch = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const copies = /** @type {Element} */ (document.getElementById("nav-tie-copies"));
       const replacement = /** @type {Element} */ (copies.cloneNode(true));
       for (const link of replacement.querySelectorAll("a")) {
@@ -689,7 +695,7 @@ export async function navTies(browser, swaps) {
     // Keep one old-markup member in the aliased group. Both copies fall back to the original
     // depth-only rule for that tie, but the unrelated new-format group still picks one entry.
     const mixed = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const copies = /** @type {Element} */ (document.getElementById("nav-tie-copies"));
       const replacement = /** @type {Element} */ (copies.cloneNode(true));
       const old = Array.from(replacement.querySelectorAll("a")).find((link) => link.textContent === "Second own");
@@ -706,7 +712,7 @@ export async function navTies(browser, swaps) {
     await page.reload();
 
     const boundary = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const nav = document.getElementById("nav-tie-separate")?.parentElement;
       if (!nav) throw new Error("the reversed nav pair is missing");
       nav.id = "nav-tie-boundary";
@@ -735,7 +741,7 @@ export async function navTies(browser, swaps) {
     );
 
     const removed = await page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const target = document.getElementById("nav-tie-separate");
       await patch(__html('<span id="nav-tie-separate">No links</span>'));
       return !!target && !target.isConnected;
@@ -753,16 +759,16 @@ export async function navTies(browser, swaps) {
       return;
     }
     // Move one ranked copy outside main. Only the runtime can change the winner on those nodes.
-    const shellLinks = await page.locator("#nav-tie-copies section").first().evaluateHandle(section => {
+    const shellLinks = await driverStep("navTies: shellLinks: evaluateHandle", page.locator("#nav-tie-copies section").first().evaluateHandle(section => {
       document.body.append(section);
       return Array.from(section.querySelectorAll("a"));
-    });
-    const shellWinner = () => shellLinks.evaluate(links => links.every(link => link.isConnected)
+    }), 30_000);
+    const shellWinner = () => driverStep("navTies: shellWinner: evaluate", shellLinks.evaluate(links => links.every(link => link.isConnected)
       ? links.filter(link => link.getAttribute("aria-current") === "page").map(link => link.textContent).join(", ")
-      : "replaced");
+      : "replaced"), 30_000);
     const go = async (/** @type {import("@playwright/test").Locator} */ link, /** @type {string} */ path) => {
-      const before = await page.locator("#nav-tie-copies").elementHandle();
-      await link.click();
+      const before = await driverStep("navTies: before: elementHandle", page.locator("#nav-tie-copies").elementHandle(), 30_000);
+      await driverStep("navTies: go: click", link.click(), 30_000);
       await page.waitForURL((url) => url.pathname === path);
       await page.waitForFunction((old) => !old?.isConnected, before);
       return current();
@@ -774,9 +780,7 @@ export async function navTies(browser, swaps) {
     const backWinner = await shellWinner();
     check(name, old === "Alias, Alias" && back === expected && firstWinner === "First own" && oldWinner === "Alias" && backWinner === "First own",
       old + " -> " + back + "; retained: " + [firstWinner, oldWinner, backWinner].join(" -> "));
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 /**
@@ -793,8 +797,10 @@ export async function navTies(browser, swaps) {
  */
 export async function navFar(browser, swaps) {
   const name = "a nav link that leads off this site is never current, by the server and the runtime alike";
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  return withPage(browser, name, (page) => offSiteLinks(page, swaps, name));
+}
+
+async function offSiteLinks(page, swaps, name) {
   /** What the page threw: the runtime ranking the links must not. @type {string[]} */
   const thrown = [];
   page.on("pageerror", (error) => thrown.push(`${page.url()}: ${error.message}`));
@@ -811,22 +817,21 @@ export async function navFar(browser, swaps) {
     labels.map((label) => (new RegExp(`<a [^>]*aria-current="page"[^>]*>${label}</a>`).test(html) ? "page" : "-")).join(" ");
   /** @type {string[]} */
   const seen = [];
-  const drawn = await (await page.request.get(`${base}/smoke/far/here`)).text();
+  const drawn = await driverStep("offSiteLinks: drawn: text", (await driverStep("offSiteLinks: drawn: get", page.request.get(`${base}/smoke/far/here`), 30_000)).text());
   if (!/<a href="\/\/corten\.invalid\/smoke\/far\/old" data-nav data-nav-group="[a-f0-9]{8}\+" data-nav-order="0">Slashes<\/a>/.test(drawn)) seen.push("server wrote other addresses for the off-site entry, or not its group");
   if (!/<a href="\/smoke\/far\/here" data-nav data-nav-group="[a-f0-9]{8}\+" data-nav-also="\/smoke\/far\/before" data-nav-order="3" aria-current="page">Here<\/a>/.test(drawn)) seen.push("server did not write Here's kept address alone");
   if (!/<a href="\/\/\[" data-nav data-nav-group="[a-f0-9]{8}" data-nav-order="3">Plain malformed<\/a>/.test(drawn)) seen.push("server did not write the malformed link as it is, unmarked");
   for (const [visit, expected] of visits) {
-    const outside = marks(await (await page.request.get(new URL(visit, base).href)).text());
+    const outside = marks(await driverStep("offSiteLinks: outside: text", (await driverStep("offSiteLinks: outside: get", page.request.get(new URL(visit, base).href), 30_000)).text()));
     if (outside !== expected) seen.push(`server at ${visit}: ${outside}`);
     const response = await page.goto(new URL(visit, base).href);
-    const at = response ? marks(await response.text()) : "no answer";
+    const at = response ? marks(await driverStep("offSiteLinks: at: text", response.text())) : "no answer";
     if (at !== expected) seen.push(`server at the browser's request for ${visit}: ${at}`);
   }
   if (!swaps) {
     seen.push(...thrown);
     check(name, seen.length === 0, seen.join("; ") || "server only: without swaps a client navigation loads the page in full");
     skip(`${name} (runtime)`, "without the Navigation API the browser loads that page in full");
-    await context.close();
     return;
   }
   for (const [visit, expected] of visits) {
@@ -850,13 +855,12 @@ export async function navFar(browser, swaps) {
     const before = await page.evaluate(() => location.pathname);
     await page.click("#far-visit");
     await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav far"), before);
-    await page.waitForFunction(() => !!document.querySelector("#far-copy a[aria-current]"), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#far-copy a[aria-current]"), null, { timeout: 5000 });
     const copies = await page.evaluate(() => Array.from(document.querySelectorAll("#far-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
     if (copies !== expected) seen.push(`runtime at ${await page.evaluate(() => location.pathname)}: ${copies}`);
   }
   seen.push(...thrown);
   check(name, seen.length === 0, seen.join("; ") || "server and runtime marked only the sections, and Here at its kept address");
-  await context.close();
 }
 
 /**
@@ -870,8 +874,10 @@ export async function navFar(browser, swaps) {
  */
 export async function navAmp(browser, swaps) {
   const name = "a nav entry is current at an older address with a character HTML escapes, by the server and the runtime alike";
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  return withPage(browser, name, (page) => escapedAddresses(browser, page, swaps, name));
+}
+
+async function escapedAddresses(browser, page, swaps, name) {
   const older = "/smoke/amp/a&copy;";
   /** The aria-current of the nav's section and entry links in the server's answer. */
   const marks = (/** @type {string} */ html) =>
@@ -887,41 +893,41 @@ export async function navAmp(browser, swaps) {
   const response = await page.goto(new URL(older, base).href);
   const at = await page.evaluate(() => location.pathname);
   if (at !== older) seen.push(`the browser shows ${older} as ${at}`);
-  const served = response ? marks(await response.text()) : "no answer";
+  const served = response ? marks(await driverStep("escapedAddresses: served: text", response.text())) : "no answer";
   if (response?.status() !== 200 || served !== "- page") seen.push(`server at the browser's request for ${older} (${response?.url()}): ${response?.status()} ${served}`);
   // The runtime ranks the links again once the page has loaded, by the parsed attribute.
   const loaded = await page.evaluate(() => Array.from(document.querySelectorAll("main a[data-nav-group]")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
   if (loaded !== "- page") seen.push(`page loaded at ${older}: ${loaded}`);
   // That page's links came marked by the server. Load it again with every mark taken out of the
   // server's answer before the runtime starts: only the runtime's ranking at load can put it back.
-  const unmarkedContext = await browser.newContext({ serviceWorkers: "block" });
-  const unmarked = await unmarkedContext.newPage();
-  /** How many marks each intercepted answer for the older address held before they were taken out. @type {number[]} */
-  const removed = [];
-  await unmarked.route(
-    (url) => url.origin === new URL(base).origin && url.pathname === older,
-    async (route) => {
-      if (route.request().resourceType() !== "document") return route.continue();
-      // Uncompressed, since Playwright's Firefox hands a zstd body over undecoded.
-      const answer = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-      const html = await answer.text();
-      removed.push((html.match(/\saria-current="page"/g) ?? []).length);
-      return route.fulfill({ response: answer, body: html.replace(/\saria-current="page"/g, "") });
-    },
-  );
-  await unmarked.goto(new URL(older, base).href);
-  await unmarked.waitForFunction(() => !!document.querySelector("main a[data-nav-group][aria-current]"), null, { timeout: 5000 }).catch(() => {});
-  const reranked = await unmarked.evaluate(() => ({
-    at: location.pathname,
-    marks: Array.from(document.querySelectorAll("main a[data-nav-group]")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "),
-  }));
-  await unmarkedContext.close();
+  const { removed, reranked } = await withContext(browser, "unmarked links", async (context) => {
+    const unmarked = await openPage(context, "unmarked links");
+    /** How many marks each intercepted answer for the older address held before they were taken out. @type {number[]} */
+    const removed = [];
+    await unmarked.route(
+      (url) => url.origin === new URL(base).origin && url.pathname === older,
+      async (route) => {
+        if (route.request().resourceType() !== "document") return route.continue();
+        // Uncompressed, since Playwright's Firefox hands a zstd body over undecoded.
+        const answer = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+        const html = await driverStep("escapedAddresses: html: text", answer.text());
+        removed.push((html.match(/\saria-current="page"/g) ?? []).length);
+        return route.fulfill({ response: answer, body: html.replace(/\saria-current="page"/g, "") });
+      },
+    );
+    await unmarked.goto(new URL(older, base).href);
+    await unmarked.waitForFunction(() => !!document.querySelector("main a[data-nav-group][aria-current]"), null, { timeout: 5000 });
+    const reranked = await unmarked.evaluate(() => ({
+      at: location.pathname,
+      marks: Array.from(document.querySelectorAll("main a[data-nav-group]")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "),
+    }));
+    return { removed, reranked };
+  }, { serviceWorkers: "block" });
   if (removed.length !== 1 || removed[0] < 1) seen.push(`marks taken out of the intercepted answers for ${older}: ${JSON.stringify(removed)}`);
   if (reranked.at !== older || reranked.marks !== "- page") seen.push(`runtime at load of ${reranked.at} with the server's marks taken out: ${reranked.marks}`);
   if (!swaps) {
     check(name, seen.length === 0, seen.join("; ") || "server and the runtime's ranking at load only: without swaps a client navigation loads the page in full");
     skip(`${name} (runtime)`, "without the Navigation API the browser loads that page in full");
-    await context.close();
     return;
   }
   await page.goto(`${base}/smoke/amp/here`);
@@ -944,11 +950,10 @@ export async function navAmp(browser, swaps) {
   const before = await page.evaluate(() => location.pathname);
   await page.click("#amp-older");
   await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav amp"), before);
-  await page.waitForFunction(() => !!document.querySelector("#amp-copy a[aria-current]"), null, { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => !!document.querySelector("#amp-copy a[aria-current]"), null, { timeout: 5000 });
   const copies = await page.evaluate(() => Array.from(document.querySelectorAll("#amp-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
   if (copies !== "- page") seen.push(`runtime at ${await page.evaluate(() => location.pathname)}: ${copies}`);
   check(name, seen.length === 0, seen.join("; ") || `server and runtime marked the entry at ${older}, whose address the link carries as written`);
-  await context.close();
 }
 
 /**
@@ -962,8 +967,10 @@ export async function navAmp(browser, swaps) {
  */
 export async function navNul(browser, swaps) {
   const name = "a nav entry is never current by an older address holding a raw NUL, and is at the escaped one, by the server and the runtime alike";
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  return withPage(browser, name, (page) => nulAddresses(page, swaps, name));
+}
+
+async function nulAddresses(page, swaps, name) {
   const raw = "/smoke/nul/raw\u0000x";
   const escaped = "/smoke/nul/esc%00x";
   /** Each link to follow, with the marks of the section and the entry there. */
@@ -978,13 +985,13 @@ export async function navNul(browser, swaps) {
   const seen = [];
   /** Where each engine's own request for each link went. @type {string[]} */
   const reached = [];
-  const drawn = await (await page.request.get(`${base}/smoke/nul/here`)).text();
+  const drawn = await driverStep("nulAddresses: drawn: text", (await driverStep("nulAddresses: drawn: get", page.request.get(`${base}/smoke/nul/here`), 30_000)).text());
   const written = drawn.match(/<a href="\/smoke\/nul\/here" data-nav data-nav-group="[a-f0-9]{8}(\+?)"(?: data-nav-also="([^"]*)")? data-nav-order="0"/);
   if (written?.[1] !== "+" || written[2] !== escaped) seen.push(`server wrote group mark "${written?.[1]}" and paths "${written?.[2]}"`);
   // Each request an engine sends for the raw address, and the escaped one, outside the browser.
   for (const [href, expected] of [["/smoke/nul/raw%00x", "page -"], ["/smoke/nul/raw", "page -"], [escaped, "- page"]]) {
-    const response = await page.request.get(new URL(href, base).href);
-    const at = `${response.status()} ${marks(await response.text())}`;
+    const response = await driverStep("nulAddresses: response: get", page.request.get(new URL(href, base).href), 30_000);
+    const at = `${response.status()} ${marks(await driverStep("nulAddresses: at: text", response.text()))}`;
     if (at !== `200 ${expected}`) seen.push(`server at ${href}: ${at}`);
   }
   /** Puts a link to `href` in the shell, beside unmarked copies of the nav's links; with `reload` the browser follows it with a full load. */
@@ -1018,14 +1025,13 @@ export async function navNul(browser, swaps) {
     const response = await answer;
     const path = new URL(response.url()).pathname;
     reached.push(path);
-    const at = `${response.status()} ${marks(await response.text())}`;
+    const at = `${response.status()} ${marks(await driverStep("nulAddresses: at: text", response.text()))}`;
     if (at !== `200 ${expected}`) seen.push(`server at the browser's request for ${JSON.stringify(href)} (${path}): ${at}`);
     await page.waitForLoadState();
   }
   if (!swaps) {
     check(name, seen.length === 0, seen.join("; ") || `server only, requests ${reached.join(" ")}: without swaps a client navigation loads the page in full`);
     skip(`${name} (runtime)`, "without the Navigation API the browser loads that page in full");
-    await context.close();
     return;
   }
   for (const [href, expected] of visits) {
@@ -1034,12 +1040,11 @@ export async function navNul(browser, swaps) {
     const before = await page.evaluate(() => location.pathname);
     await page.click("#nul-visit");
     await page.waitForFunction((before) => location.pathname !== before && document.title.startsWith("Nav nul"), before);
-    await page.waitForFunction(() => !!document.querySelector("#nul-copy a[aria-current]"), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector("#nul-copy a[aria-current]"), null, { timeout: 5000 });
     const copies = await page.evaluate(() => Array.from(document.querySelectorAll("#nul-copy a")).map((link) => link.getAttribute("aria-current") ?? "-").join(" "));
     const at = await page.evaluate(() => location.pathname);
     reached.push(at);
     if (copies !== expected) seen.push(`runtime at ${at}: ${copies}`);
   }
   check(name, seen.length === 0, seen.join("; ") || `server and runtime marked the section at the raw address and the entry at the escaped one, at ${reached.join(" ")}`);
-  await context.close();
 }

@@ -2285,6 +2285,13 @@ fn a_view_number_javascript_cannot_hold_exactly_stops_debug_builds() {
     Order { id: u64::MAX }.to_html();
 }
 
+/// The whole URL in `body` that ends with `end`, from the quote before it.
+fn url_in<'a>(body: &'a str, end: &str) -> &'a str {
+    let at = body.find(&format!("{end}\"")).unwrap_or_else(|| panic!("no URL ending {end} in {body}")) + end.len();
+    let start = body[..at].rfind('"').expect("a quoted URL") + 1;
+    &body[start..at]
+}
+
 #[tokio::test]
 async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_for_one_that_imports_them() {
     use crate::body::Body;
@@ -2305,8 +2312,9 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
             }),
         );
     let body = get_page(crate::App::new(Routes::from(handlers)).components(&[LineItem, Badge]).router()).await;
-    let views = body.split_once(r#""corten/views":""#).expect("the import map maps corten/views").1.split_once('"').unwrap().0;
-    assert!(views.ends_with("/views.js"), "{body}");
+    // No import map names the views: their URL is beside the scripts', which carry the assets' version.
+    assert!(!body.contains("importmap"), "{body}");
+    let views = format!("{}views.js", url_in(&body, "scripts/line_item.js").trim_end_matches("scripts/line_item.js"));
     // Its module does not import the views, so the page does not fetch them.
     assert!(!body.contains(&format!(r#"<link rel="modulepreload" href="{views}">"#)), "{body}");
     // The handler module is a module script of the page, and hands its exports to the runtime as it runs.
@@ -2324,11 +2332,15 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
         source.lines().position(|l| l.starts_with("export function confirm")),
         file.lines().position(|l| l.starts_with("export function confirm"))
     );
+    // The lines import the runtime by its URL.
     assert!(
-        source.ends_with(concat!(
-            "import \"corten\";\n",
-            "import * as __corten_self from \"./line_item.js\";\n",
-            "document.dispatchEvent(new CustomEvent(\"corten:module\", { detail: { name: \"line_item\", url: import.meta.url, exports: __corten_self } }));\n"
+        source.ends_with(&format!(
+            concat!(
+                "import \"{}\";\n",
+                "import * as __corten_self from \"./line_item.js\";\n",
+                "document.dispatchEvent(new CustomEvent(\"corten:module\", {{ detail: {{ name: \"line_item\", url: import.meta.url, exports: __corten_self }} }}));\n"
+            ),
+            crate::runtime_path()
         )),
         "{source}"
     );
@@ -2340,7 +2352,7 @@ async fn a_page_loads_its_handler_modules_as_module_scripts_and_the_views_only_f
 }
 
 /// A script that imports a typed event brings it: the app lists the script alone, and a page
-/// whose handlers are in it maps `corten/events` and fetches it with the script, not after it.
+/// whose handlers are in it fetches `corten/events` with the script, not after it.
 #[tokio::test]
 async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it() {
     use crate::body::Body;
@@ -2358,7 +2370,7 @@ async fn a_script_brings_the_events_it_imports_and_its_page_fetches_them_with_it
         get(|req: crate::Req| async move { crate::tests::TestPage::test_page(&req, "Stock", StockGrid { rows: &[("a", 1)] }) }),
     );
     let body = get_page(crate::App::new(Routes::from(grid)).components(&[js::COMPONENT]).router()).await;
-    let events = body.split_once(r#""corten/events":""#).expect("the import map maps corten/events").1.split_once('"').unwrap().0;
+    let events = url_in(&body, "/events.js");
     assert!(events.ends_with("/events.js"), "{body}");
     assert!(body.contains(&format!(r#"<link rel="modulepreload" href="{events}">"#)), "{body}");
     let app = crate::App::new(Routes::new()).components(&[js::COMPONENT]).router();
@@ -2382,8 +2394,8 @@ fn KeyPause() -> impl Render {
     html! { <button on:document:keydown={js::press(event, target)}>"Pause"</button> }
 }
 
-/// `corten/keys` is served only to an app with a script that imports it: the import map names it
-/// then, and a page whose handlers are in that script fetches it with the script, not after it.
+/// `corten/keys` is served only to an app with a script that imports it, which imports it by URL,
+/// and a page whose handlers are in that script fetches it with the script, not after it.
 #[tokio::test]
 async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_with_it() {
     use crate::body::Body;
@@ -2408,7 +2420,7 @@ async fn a_script_that_imports_corten_keys_brings_it_and_its_page_fetches_it_wit
     };
     let app = || crate::App::new(Routes::from(routes())).components(&[KeyPause, LineItem]).router();
     let body = fetch(app(), "/".into()).await;
-    let keys = body.split_once(r#""corten/keys":""#).expect("the import map maps corten/keys").1.split_once('"').unwrap().0;
+    let keys = url_in(&body, "/scripts/corten-keys.js");
     assert!(keys.ends_with("/scripts/corten-keys.js"), "{body}");
     let pause = keys.replace("/corten-keys.js", "/key_pause.js");
     assert!(
@@ -2622,6 +2634,477 @@ async fn a_page_whose_handlers_call_an_unserved_module_fails_in_debug_builds() {
     assert_eq!(res.status(), http::StatusCode::OK, "listed, it is served");
     let body = res.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("line_item.js"));
+}
+
+script::script!(mod feed = "feed.js");
+
+/// A page loads the handlers runtime when its document says `<Corten handlers />`, and the whole
+/// runtime when it says `<Corten />`. The handlers page loads its scripts from the copies linked
+/// to that runtime, with the CSP every page has; the whole page is as every page was. A swap
+/// names no runtime.
+#[tokio::test]
+async fn a_page_loads_the_runtime_its_document_says() {
+    use crate::body::Body;
+    use crate::router::{get, Table};
+    use crate::script::Runtime;
+    use http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    async fn single(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: html! { <Tally /> } })
+    }
+    async fn whole(req: crate::Req) -> crate::HtmlResult {
+        req.page(Bare { req: &req, children: html! { <Tally /> } })
+    }
+    let routes = Table::new().route("/tally", get(single)).route("/whole", get(whole));
+    let components = [Tally];
+    let fetch = |uri: &'static str, nav: bool| {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).router();
+        async move {
+            let mut req = Request::get(uri);
+            if nav {
+                req = req.header("corten", "nav");
+            }
+            let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), http::StatusCode::OK, "{uri}");
+            let csp = res.headers()[http::header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+            (csp, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        }
+    };
+    let mut policies = Vec::new();
+    for (uri, runtime) in [("/tally", Runtime::Handlers), ("/whole", Runtime::Whole)] {
+        let (csp, body) = fetch(uri, false).await;
+        let (loads, other) = match runtime {
+            Runtime::Handlers => (crate::handlers_path(), crate::runtime_path()),
+            Runtime::Whole => (crate::runtime_path(), crate::handlers_path()),
+        };
+        assert!(body.contains(&format!(r#"<script type="module" src="{loads}"></script>"#)), "{uri}: {body}");
+        assert!(!body.contains(other), "{uri} never names the other build: {body}");
+        // Its scripts are the ones linked to the runtime it loads.
+        let handlers_dir = format!("/{}scripts/", crate::assets::HANDLERS_DIR);
+        assert_eq!(body.contains(&format!("{handlers_dir}tally.js")), runtime == Runtime::Handlers, "{uri}: {body}");
+        policies.push(csp.split("'nonce-").next().unwrap().to_string());
+    }
+    // Neither has an inline script, so both have the same policy.
+    assert_eq!(policies[0], policies[1]);
+    // A swap names no runtime: the document it is drawn into keeps the one it loaded.
+    let (_, swap) = fetch("/tally", true).await;
+    assert!(!swap.contains("/corten/"), "{swap}");
+    // Both builds are served, versioned and cached for good.
+    for path in [crate::runtime_path(), crate::handlers_path()] {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).router();
+        let res = app.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), http::StatusCode::OK, "{path}");
+        assert_eq!(res.headers()[http::header::CACHE_CONTROL], "public, max-age=31536000, immutable", "{path}");
+    }
+}
+
+/// A layout that says `<Corten handlers />`, with no link of its own, as a single-screen app's.
+#[component]
+fn Single<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+/// A document that says `<Corten handlers />` after it writes the URL of a module that needs the
+/// whole runtime: the URL is looked up as the page ends, so it counts all the same.
+#[component]
+fn Early<'a>(req: &'a crate::Req) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <link rel="modulepreload" href={req.asset(APP_JS)}>
+                <Corten handlers />
+            </head>
+            <body><main><Tally /></main></body>
+        </html>
+    }
+}
+
+/// A document whose body formats the URL of a module that needs the whole runtime before its
+/// markup, which says `<Corten handlers />`, starts.
+#[component]
+fn Formatted<'a>(req: &'a crate::Req, file: crate::assets::Asset) -> impl crate::Document {
+    let src = req.asset(file).to_string();
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body>
+                <main>
+                    <Tally />
+                    <p>{src}</p>
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// A layout that says `<Corten handlers />` and writes a note it is given.
+#[component]
+fn Noted<'a>(req: &'a crate::Req, note: String, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten handlers />
+            </head>
+            <body>
+                <main>
+                    {children}
+                    <p>{note}</p>
+                </main>
+            </body>
+        </html>
+    }
+}
+
+/// A page component that wraps that layout and gives it a module's URL, formatted, as a prop.
+#[component]
+fn Wrapped<'a>(req: &'a crate::Req, file: crate::assets::Asset) -> impl crate::Document {
+    html! {
+        <Noted req={req} note={req.asset(file).to_string()}>
+            <Tally />
+        </Noted>
+    }
+}
+
+/// The same layout, loading the whole runtime.
+#[component]
+fn Bare<'a>(req: &'a crate::Req, children: impl Render) -> impl crate::Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Page"</title>
+                <Corten />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+fn linked() -> impl Render {
+    html! {
+        <Tally />
+        <a href="https://example.com/">"Elsewhere"</a>
+    }
+}
+
+fn with_form() -> impl Render {
+    html! {
+        <Tally />
+        <form method="post"><button>"Go"</button></form>
+    }
+}
+
+/// A part read later, as `ReadAgain::now` writes one: its route needs a patch handler, which this
+/// test has no use for.
+struct Waiting;
+
+impl Render for Waiting {
+    fn render(&self, out: &mut String) {
+        crate::script::uses(crate::script::PART_MODULE);
+        out.push_str(r#"<template data-corten-read-now data-from="/"></template>"#);
+    }
+}
+
+/// A page that says `<Corten handlers />` keeps that runtime with a link, a typed spread or a form,
+/// which work as plain HTML, and gets the whole runtime when it draws what has none to fall back
+/// to: a `<corten-live>`, a part read later, a page to read again, a `data-corten-` attribute from
+/// a spread of pairs, the URL of a script module of its own that needs it (`req.asset`, written or
+/// formatted, before `<Corten handlers />`, in a document's body before its markup or in a prop a
+/// page gives its layout; one that takes only `keep` and `ready` keeps the handlers runtime), an
+/// inline module script importing the runtime (`corten::runtime_path()`), or a module its handlers
+/// call that imports more from `corten` (`subscribe`). So does a release build: nothing is looked
+/// for but what the render already holds.
+#[tokio::test]
+async fn a_handlers_page_gets_the_whole_runtime_when_it_draws_what_only_that_acts_on() {
+    use crate::body::Body;
+    use crate::router::{get, Table};
+    use http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    macro_rules! single {
+        ($view:expr) => {
+            get(|req: crate::Req| async move {
+                let page: crate::HtmlResult = req.page(Single { req: &req, children: $view });
+                page
+            })
+        };
+    }
+    async fn nav(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: nav_link(&req) })
+    }
+    async fn asset(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: own_module(&req, APP_JS) })
+    }
+    async fn light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: own_module(&req, LIGHT_JS) })
+    }
+    async fn formatted(req: crate::Req) -> crate::HtmlResult {
+        req.page(Single { req: &req, children: formatted_module(&req) })
+    }
+    async fn early(req: crate::Req) -> crate::HtmlResult {
+        req.page(Early { req: &req })
+    }
+    async fn body(req: crate::Req) -> crate::HtmlResult {
+        req.page(Formatted { req: &req, file: APP_JS })
+    }
+    async fn body_light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Formatted { req: &req, file: LIGHT_JS })
+    }
+    async fn prop(req: crate::Req) -> crate::HtmlResult {
+        req.page(Wrapped { req: &req, file: APP_JS })
+    }
+    async fn prop_light(req: crate::Req) -> crate::HtmlResult {
+        req.page(Wrapped { req: &req, file: LIGHT_JS })
+    }
+    let routes = Table::new()
+        .route("/tally", single!(html! { <Tally /> }))
+        .route("/link", single!(linked()))
+        .route("/nav", get(nav))
+        .route("/form", single!(with_form()))
+        .route("/feed", single!(html! { <p on:click={feed::follow()}>"x"</p> }))
+        .route("/live", single!(live()))
+        .route("/part", single!(waiting()))
+        .route("/again", single!(again()))
+        .route("/pairs", single!(pairs()))
+        .route("/asset", get(asset))
+        .route("/light", get(light))
+        .route("/formatted", get(formatted))
+        .route("/early", get(early))
+        .route("/body", get(body))
+        .route("/body-light", get(body_light))
+        .route("/prop", get(prop))
+        .route("/prop-light", get(prop_light))
+        .route("/inline", single!(inline()));
+    let components = [Tally, feed::COMPONENT];
+    let fetch = |uri: &'static str, dev: bool| {
+        let app = crate::App::new(Routes::from(routes.clone())).components(&components).assets(Modules).dev(dev).router();
+        async move {
+            let res = app.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), http::StatusCode::OK, "{uri}");
+            String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        }
+    };
+    let loads = |body: &str, runtime: crate::script::Runtime| {
+        body.contains(&format!(r#"<script type="module" src="{}">"#, runtime.path()))
+    };
+    for dev in [false, true] {
+        for uri in ["/tally", "/link", "/nav", "/form", "/light", "/body-light", "/prop-light"] {
+            let body = fetch(uri, dev).await;
+            assert!(loads(&body, crate::script::Runtime::Handlers), "{uri}: {body}");
+        }
+        let whole =
+            ["/feed", "/live", "/part", "/again", "/pairs", "/asset", "/formatted", "/early", "/body", "/prop", "/inline"];
+        for uri in whole {
+            let body = fetch(uri, dev).await;
+            assert!(loads(&body, crate::script::Runtime::Whole) && !body.contains(crate::handlers_path()), "{uri}: {body}");
+            assert!(!body.contains(crate::assets::HANDLERS_DIR), "{uri}: its scripts are the whole runtime's: {body}");
+        }
+    }
+}
+
+/// The documents `Corten`'s `compile_fail` doctests refuse under `<Corten handlers />` compile
+/// under `<Corten />` and `handlers={false}`, so each is refused for what that runtime lacks alone;
+/// and `handlers={true}` is `handlers`.
+#[test]
+fn the_documents_refused_under_handlers_compile_under_the_whole_runtime() {
+    #[component]
+    fn Board() -> impl crate::Document {
+        html! {
+            <html lang="en">
+                <head>
+                    <title>"Prices"</title>
+                    <Corten />
+                </head>
+                <body><main><corten-live src={Live}></corten-live></main></body>
+            </html>
+        }
+    }
+    #[component]
+    fn Waiting() -> impl crate::Document {
+        html! {
+            <html lang="en">
+                <head>
+                    <title>"Waiting"</title>
+                    <Corten />
+                </head>
+                <body><main><template data-corten-read-now data-from="/"></template></main></body>
+            </html>
+        }
+    }
+    #[component]
+    fn Either(light: bool) -> impl crate::Document {
+        let _ = light;
+        html! {
+            <html lang="en">
+                <head>
+                    <title>"Either"</title>
+                    <Corten handlers={false} />
+                </head>
+                <body><main></main></body>
+            </html>
+        }
+    }
+    #[component]
+    fn Light() -> impl crate::Document {
+        html! {
+            <html lang="en">
+                <head>
+                    <title>"Light"</title>
+                    <Corten handlers={true} />
+                </head>
+                <body><main></main></body>
+            </html>
+        }
+    }
+    let _ = Light {}.to_html();
+    assert!(Board {}.to_html().contains("<corten-live"));
+    assert!(Waiting {}.to_html().contains("data-corten-read-now"));
+    assert!(Either { light: true }.to_html().contains("<main></main>"));
+}
+
+fn live() -> impl Render {
+    html! {
+        <Tally />
+        <corten-live src={Live}></corten-live>
+    }
+}
+
+fn waiting() -> impl Render {
+    html! {
+        <Tally />
+        <p>{Waiting}</p>
+    }
+}
+
+fn again() -> impl Render {
+    html! {
+        <Tally />
+        {crate::page::ReadAgain { after: std::time::Duration::from_secs(2) }}
+    }
+}
+
+fn pairs() -> impl Render {
+    html! {
+        <Tally />
+        <p {..[("data-corten-read-again", "2")]}>"Later"</p>
+    }
+}
+
+/// A static directory with a module that needs the whole runtime (`subscribe`) and one that takes
+/// only what the handlers runtime has.
+struct Modules;
+
+impl crate::assets::Embed for Modules {
+    const DIR: &'static str = "";
+    const OWNER: &'static str = "script::tests::Modules";
+    const FILES: &'static [(&'static str, &'static [u8])] = &[
+        ("app.js", b"import { subscribe } from \"corten\";\nexport const s = subscribe;\n"),
+        ("light.js", b"import { keep } from \"corten\";\nexport const k = keep;\n"),
+    ];
+}
+
+const APP_JS: crate::assets::Asset = crate::assets::Asset::__embedded(&<Modules as crate::assets::Embed>::OWNER, "app.js");
+const LIGHT_JS: crate::assets::Asset = crate::assets::Asset::__embedded(&<Modules as crate::assets::Embed>::OWNER, "light.js");
+
+fn own_module(req: &crate::Req, file: crate::assets::Asset) -> impl Render + '_ {
+    html! {
+        <Tally />
+        <script type="module" src={req.asset(file)}></script>
+    }
+}
+
+fn formatted_module(req: &crate::Req) -> impl Render + '_ {
+    html! {
+        <Tally />
+        <p>{req.asset(APP_JS).to_string()}</p>
+    }
+}
+
+fn nav_link(req: &crate::Req) -> impl Render + '_ {
+    html! {
+        <Tally />
+        <a {..req.nav(&Live)}>"Live"</a>
+    }
+}
+
+fn inline() -> impl Render {
+    html! {
+        <Tally />
+        {InlineModule}
+    }
+}
+
+/// A layout's own inline module script, which imports the runtime by its URL (`html!` keeps a
+/// `<script>` to literal text, so it is written as the layout's own `Render`).
+struct InlineModule;
+
+impl Render for InlineModule {
+    fn render(&self, out: &mut String) {
+        out.push_str("<script type=\"module\">import { ready } from \"");
+        out.push_str(crate::runtime_path());
+        out.push_str("\";</script>");
+    }
+}
+
+/// What each script imports, read at startup as the browser reads it: the names it takes from
+/// `corten`, the modules it names, and whether it computes one.
+#[test]
+fn a_script_says_what_it_imports() {
+    let of = |source: &'static str| crate::script::imports_of(source);
+    assert_eq!(of(Tally.script.unwrap().source).from_corten, ["keep"]);
+    assert_eq!(of(feed::COMPONENT.script.unwrap().source).from_corten, ["subscribe"]);
+    assert_eq!(of(shared::COMPONENT.script.unwrap().source).from_corten, [] as [&str; 0]);
+    let mixed = of(concat!(
+        "import { keep, ready as r } from \"corten\";\n",
+        "export { patch } from 'corten';\n",
+        "import Default, { a } from \"corten\";\n",
+        "import * as all from \"corten\";\n",
+        "import \"./side.js\";\n",
+        "import { x } from \"./lib/x.js\";\n",
+        "const y = await import(\"../y.js\");\n",
+        "const z = import(`./z.js`);\n",
+        "// import { subscribe } from \"corten\";\n",
+        "const s = \"import { navigate } from 'corten'\";\n",
+    ));
+    assert_eq!(mixed.from_corten, ["keep", "ready", "patch", "default", "a", "*"]);
+    assert_eq!(mixed.modules, ["./side.js", "./lib/x.js", "../y.js", "./z.js"]);
+    assert!(!mixed.computed);
+    assert_eq!(of("const c = await import(\"corten\");").from_corten, ["*"]);
+    assert!(of("const m = await import(name);").computed);
+    assert!(of("const m = await import(`./${name}.js`);").computed);
+    // The literal names the module only when it is the whole first argument.
+    let joined = of("const m = await import(\"./x.js\" + suffix);");
+    assert!(joined.computed && joined.modules.is_empty());
+    assert!(of("const c = await import(\"corten\" + v);").from_corten.is_empty());
+    let with_options = of("const j = await import(\"./x.json\", { with: { type: \"json\" } });\nawait import( './y.js' );");
+    assert_eq!((with_options.modules, with_options.computed), (vec!["./x.json", "./y.js"], false));
+    assert_eq!(of("export * from \"corten\";").from_corten, ["*"]);
+    assert!(!of("/** @type {import(\"corten\").Message} */ let m;").computed);
 }
 
 #[test]
@@ -2856,5 +3339,73 @@ fn json_argument_cost() {
             cost.1,
             cost.2
         );
+    }
+}
+
+/// What `script::link` takes for an import of one of Corten's modules, and what it leaves: each
+/// case's source, then what it links to.
+#[test]
+fn link_replaces_only_a_string_that_names_a_module() {
+    let url = |name: &str| match name {
+        "corten" => Some("/rt.js".to_string()),
+        "corten/views" => Some("./views.js".to_string()),
+        _ => None,
+    };
+    let cases = [
+        // `export .. from`, on one line and across lines.
+        ("export { a } from \"corten\";", "export { a } from \"/rt.js\";"),
+        ("export * from 'corten/views';", "export * from './views.js';"),
+        ("export {\n  a,\n} from \"corten\";", "export {\n  a,\n} from \"/rt.js\";"),
+        // A default and named imports together.
+        ("import x, { y as z } from \"corten\";", "import x, { y as z } from \"/rt.js\";"),
+        // A dynamic import in double or single quotes, or a template with no `${..}`.
+        ("const m = await import(\"corten\");", "const m = await import(\"/rt.js\");"),
+        ("import('corten/views').then(f);", "import('./views.js').then(f);"),
+        ("import(`corten`);", "import(`/rt.js`);"),
+        // A property named `import` or `from` is no keyword.
+        (
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+            "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
+        ),
+        ("a\n  .import(\"corten\");", "a\n  .import(\"corten\");"),
+        // A template with `${..}` is computed and stays as written; an import inside a template's
+        // `${..}` is skipped with the template, and the startup warning names its string.
+        ("import(`corten/${name}`);", "import(`corten/${name}`);"),
+        ("const t = `${import(\"corten\")}`;", "const t = `${import(\"corten\")}`;"),
+        // After `)` a `/` divides; after `}` it starts a regular expression.
+        ("const q = (a) / 2, s = \"/\";\nimport \"corten\";", "const q = (a) / 2, s = \"/\";\nimport \"/rt.js\";"),
+        (
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"corten\";",
+            "function f() {}\n/from \"corten\"/.test(s);\nimport \"/rt.js\";",
+        ),
+        ("if (ok) /\"corten\"/.test(s);\nimport \"corten\";", "if (ok) /\"corten\"/.test(s);\nimport \"/rt.js\";"),
+        // A string left open ends at its line, so the next line's import is still read.
+        ("const s = \"open\nimport \"corten\";", "const s = \"open\nimport \"/rt.js\";"),
+        ("const s = 'open\nexport * from 'corten';", "const s = 'open\nexport * from '/rt.js';"),
+        ("import \"corten", "import \"corten"),
+        // Text that is not ASCII, in strings, comments and names.
+        ("const é = \"ü\"; // ö\nimport { a } from \"corten\";", "const é = \"ü\"; // ö\nimport { a } from \"/rt.js\";"),
+        ("importé \"corten\"; ñfrom \"corten\";", "importé \"corten\"; ñfrom \"corten\";"),
+        // A name in a comment is none, and the import after it is read.
+        (
+            "// import \"corten\"\n/* from \"corten\" */ import \"corten\";",
+            "// import \"corten\"\n/* from \"corten\" */ import \"/rt.js\";",
+        ),
+        // An escaped quote does not end a string.
+        (
+            "const s = \"a\\\" import \\\"corten\";\nimport \"corten\";",
+            "const s = \"a\\\" import \\\"corten\";\nimport \"/rt.js\";",
+        ),
+        // A `/` in a regular expression's class does not end it.
+        ("const r = /[/]\"corten\"/;\nimport \"corten\";", "const r = /[/]\"corten\"/;\nimport \"/rt.js\";"),
+        // No space around the keyword.
+        ("import{a}from\"corten\";export*from'corten/views'", "import{a}from\"/rt.js\";export*from'./views.js'"),
+        // A template inside a template's `${..}`.
+        ("const t = `a${`b${c}` + \"`\"}d`;\nimport \"corten\";", "const t = `a${`b${c}` + \"`\"}d`;\nimport \"/rt.js\";"),
+        // A name `url` gives no URL for stays as written.
+        ("import \"corten/keys\";", "import \"corten/keys\";"),
+    ];
+    for (source, linked) in cases {
+        assert_eq!(script::link(source, url), linked, "{source:?}");
     }
 }

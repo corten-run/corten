@@ -533,12 +533,12 @@ pub(super) async fn inline_default_page(req: Req) -> HtmlResult {
 }
 
 #[tokio::test]
-async fn the_csp_allows_the_import_map_by_hash_and_a_nonce_only_when_the_shell_asks() {
+async fn the_csp_allows_no_inline_script_and_a_nonce_only_when_the_shell_asks() {
     let (_, headers, body) = call(app(routes(), None), "GET", None).await;
     let csp = headers["content-security-policy"].to_str().unwrap();
-    let import_map = crate::security::hash_source(&crate::import_map(None, None, &[]));
-    assert!(csp.contains(&format!("script-src 'self' {import_map};")) && !csp.contains("nonce"), "{csp}");
-    assert!(body.contains(&format!(r#"<script type="importmap">{}</script>"#, crate::import_map(None, None, &[]))));
+    // The page has no inline script for the policy to allow: scripts import Corten's modules by URL.
+    assert!(csp.contains("script-src 'self';") && !csp.contains("nonce"), "{csp}");
+    assert!(!body.contains("importmap") && !body.contains("<script>"), "{body}");
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert_eq!(headers["cross-origin-opener-policy"], "same-origin");
     let (_, again, same) = call(app(routes(), None), "GET", None).await;
@@ -2333,7 +2333,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
     let (mut given, mut left) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
-        let applied = Applied::new(policy, "", &[("/walled", &area)]);
+        let applied = Applied::new(policy, &[("/walled", &area)]);
         let cache_default = applied.cache_default();
         let anyone = || Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
         let (walled, _) = applied.csp_for("/walled/text");
@@ -2462,7 +2462,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
 
     let mut policies = WirePolicies::default();
     let mut answer = |policy| {
-        let applied = Applied::new(policy, "", &[]);
+        let applied = Applied::new(policy, &[]);
         let lines = Lines::from(&applied.lines(&applied.csp, false));
         let wire = Wire::of(&lines, &mut policies).unwrap();
         let mut res = "original".into_response();
@@ -2498,6 +2498,18 @@ async fn a_policy_slot_is_not_interchangeable_between_identical_apps() {
     let index = answer.body().policy().expect("a deferred answer");
     issuer.wire_policy(index);
     other.wire_policy(index);
+}
+
+/// A per-core worker's copy of the routes (`Router::for_worker`) resolves the policies its
+/// answers defer, from the table it shares with the app's routes.
+#[tokio::test]
+async fn a_worker_s_copy_resolves_the_policies_its_answers_defer() {
+    let router = lines_app(crate::security::Policy::new(), false).access_log(false).build_router(true);
+    let copy = router.for_worker();
+    let req = Request::get("/closed/text").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let answer = copy.clone().oneshot(req).await.unwrap();
+    let index = answer.body().policy().expect("a deferred answer");
+    assert_eq!(copy.wire_policy(index).as_bytes(), router.wire_policy(index).as_bytes());
 }
 
 /// Both arms use the native connection. Its head writer counts deferred policies on this
@@ -2929,7 +2941,7 @@ fn only_a_page_s_own_document_defers_its_lines() {
     let mut policies = WirePolicies::default();
     let mut refused = 0;
     for (name, policy, _) in lines_policies() {
-        let applied = Applied::new(policy, "", &[]);
+        let applied = Applied::new(policy, &[]);
         // A policy with no default `Cache-Control`, or one that sends no security headers and no
         // HSTS, leaves a document no run of lines to defer.
         let Some(run) = Wire::document(&applied, &applied.csp, &mut policies) else {
@@ -3227,7 +3239,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
     let (mut tagged, mut untagged) = (0, 0);
     for (name, policy, _) in lines_policies() {
         let area = lines_area_policy(Sources::default());
-        let applied = Applied::new(policy, "", &[("/walled", &area)]);
+        let applied = Applied::new(policy, &[("/walled", &area)]);
         let (walled, _) = applied.csp_for("/walled/text");
         let scopes = [
             ("the app's pages and Corten's own routes", &*applied.csp, true),
@@ -3311,7 +3323,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
             lines.insert(name, value);
         },
     );
-    let applied = Applied::new(Policy::new(), "", &[]);
+    let applied = Applied::new(Policy::new(), &[]);
     let csp = &*applied.csp;
     let slot = NonceSlot::new(7, false);
     let plain = applied.lines(csp, true);

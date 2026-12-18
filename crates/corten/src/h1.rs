@@ -525,15 +525,20 @@ impl Inbox {
 }
 
 std::thread_local! {
-    /// While its connection calls its service with a request: what a planned read makes of the
-    /// request's field names ([`names`]). Only [`Forget::note`] sets it.
+    /// While its connection calls its service with a request: what the planned read and write
+    /// make of the request's field names, whether an `Accept-Encoding` line offers a coding and
+    /// whether an `Origin` or `Sec-Fetch-Site` line is there for the same-origin check ([`names`]).
+    /// Only [`Forget::note`] sets it.
     static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// What a planned read makes of the field names of the request this thread's connection is
-/// calling its service with, as [`head::build`] classed them while it read the head
-/// (`crate::app::PlannedRead::names`, with `PlannedRead::READ` set), so the plan does not read
-/// them again: 0 for a request this connection did not read, or once the call has ended.
+/// What the planned read and write make of the field names of the request this thread's
+/// connection is calling its service with, as [`head::build`] classed them while it read the head
+/// (`crate::app::PlannedRead::names`, with `PlannedRead::READ` set, the write's own
+/// `PlannedRead::WRITE_DECLINES` beside the read's classes, `PlannedRead::CODED` for an
+/// `Accept-Encoding` line other than `identity` and `PlannedRead::SITED` for an `Origin` or
+/// `Sec-Fetch-Site` line), so neither plan reads them again: 0 for a
+/// request this connection did not read, or once the call has ended.
 #[inline(always)]
 pub(crate) fn names() -> u8 {
     NAMES.get()
@@ -2673,6 +2678,8 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
+    // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
+    conn.unkept = http.closes;
     let serve = async move {
         // Where the connection closes with input unread behind its last answer, what the closing
         // drain may read ([`Conn::start_drain`]).

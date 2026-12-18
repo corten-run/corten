@@ -4,7 +4,10 @@
 //! anything else (an escaped key, a duplicate or missing field, a struct sent as an array, nesting
 //! deeper than 100, a number it does not parse itself) it gives up, and [`from_str`] runs serde_json
 //! on the same text. So the value, and every error, is serde_json's. A value it skips is
-//! validated as serde_json validates one, so it never accepts text serde_json rejects.
+//! validated as serde_json validates one, so it never accepts text serde_json rejects. A whole
+//! `serde_json::Value` (alone, or in an `Option` or `Box`) is not walked: serde_json reads the
+//! rest of the text at once, to its own recursion limit, so one 101 to 127 levels deep is taken
+//! there and not given up on.
 //!
 //! An escaped key is left to serde_json on purpose: decoding it here made reading the item API's
 //! compact responses 2.4% dearer (callgrind, `read_cost` in `examples/card-market`) for keys a
@@ -886,6 +889,14 @@ impl FromJson for Value {
                 r.word(b"false")?;
                 Value::Bool(false)
             }
+            // Alone (or in an `Option` or `Box`), the rest of the text is this value: serde_json
+            // reads it once, its trailing whitespace too, instead of after `span` has walked it
+            // to find its end. Whatever serde_json refuses is a `Fallback`, as before.
+            b'[' | b'{' if r.depth == 0 => {
+                let value = serde_json::from_str(&r.s[r.i..]).map_err(|_| Fallback)?;
+                r.i = r.b.len();
+                value
+            }
             b'[' | b'{' => serde_json::from_str(r.span()?).map_err(|_| Fallback)?,
             _ => {
                 let text = r.number()?;
@@ -1180,6 +1191,46 @@ mod tests {
     struct Holds {
         flat: Flat,
         list: Vec<Flat>,
+    }
+
+    /// A whole `Value` (or one in an `Option` or `Box`) is serde_json's own read of the text,
+    /// taken at once; inside an array or a map the reader finds its end first. Either way the
+    /// value or the error is serde_json's, at every depth around the reader's 100 levels and
+    /// the 127 serde_json reads.
+    #[test]
+    fn a_value_is_serde_json_s_alone_and_inside() {
+        let deep = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let mut texts = vec![
+            r#"{"a":[1,{"b":"é"}],"c":-0.5e3}"#.to_string(),
+            " [ 1 , [ ] , { } ] \n".into(),
+            "[]".into(),
+            "{}".into(),
+            r#"{"a":1} x"#.into(),
+            "[1,2]]".into(),
+            r#"{"a":[1,}"#.into(),
+            r#"{"a":"\x"}"#.into(),
+            "[".into(),
+            r#"{"a":1,"a":2}"#.into(),
+            // Lone surrogates, leading and trailing, and a pair.
+            r#"["\ud800"]"#.into(),
+            r#"{"a":"\udc00"}"#.into(),
+            r#"{"a":"\ud83d\ude00"}"#.into(),
+        ];
+        texts.extend([99, 100, 101, 127, 128, 129, 300].map(deep));
+        for text in &texts {
+            let rejected = serde_json::from_str::<Value>(text).is_err();
+            assert_eq!(same::<Value>(text), !rejected, "taken whole by serde_json: {text:.40}");
+            assert_eq!(same::<Option<Value>>(text), !rejected, "{text:.40}");
+            assert_eq!(same::<Box<Value>>(text), !rejected, "{text:.40}");
+            same::<Vec<Value>>(&format!("[{text}]"));
+            same::<BTreeMap<String, Value>>(&format!(r#"{{"v":{text}}}"#));
+        }
+        // Bytes that are not UTF-8, in a string and outside one: serde_json's error.
+        for bytes in [&b"[\"\xff\"]"[..], b"{\"a\":\"\xc3\"}", b"[1,\xff]"] {
+            let ours = from_slice::<Value>(bytes).map_err(|e| e.to_string());
+            assert!(ours.is_err(), "{bytes:?}");
+            assert_eq!(ours, serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string()), "{bytes:?}");
+        }
     }
 
     #[test]

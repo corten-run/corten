@@ -1,4 +1,4 @@
-import { base, skip, check, driverStep, withCleanup, withPage } from "./helpers.mjs";
+import { base, skip, check, deliverFixture, driverStep, holdReply, precommits, reportChecksAfter, settleReply, watchRoute, withCleanup, withPage, withRoutes } from "./helpers.mjs";
 
 /**
  * @param {import("@playwright/test").Page} page
@@ -126,7 +126,7 @@ async function reinsertedField(browser, withoutWeakRef = false) {
     const back = await readRestored("Back");
     check(name, [forward, back].every((f) => f.sameDocument && f.selected === "SOLR" && f.above === "234.56"), JSON.stringify({ forward, back }));
     const patched = await driverStep("reinserted field: replace the edited form without another input event", page.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const form = /** @type {HTMLFormElement} */ (document.querySelector("#alert-form"));
       /** @type {HTMLInputElement} */ (form.querySelector("input[name=above]")).value = "345.67";
       await patch(__html(form.outerHTML));
@@ -143,6 +143,281 @@ async function reinsertedField(browser, withoutWeakRef = false) {
   });
 }
 
+/**
+ * Types in the alert form, leaves the page as `leave` does, presses Back `backs` times and
+ * reads the form. A read of /news (other than /news?r=...) is answered as `news` answers it.
+ * @param {import("@playwright/test").Browser} browser
+ * @param {string} name
+ * @param {(route: import("@playwright/test").Route) => Promise<void>} news
+ * @param {(p: import("@playwright/test").Page) => Promise<unknown>} leave
+ */
+export async function typedThrough(browser, name, news, leave, backs = 1) {
+  return withPage(browser, name, (p) => {
+    const fixture = watchRoute(p, name, (url) => url.pathname === "/news" && !url.searchParams.has("r"),
+      (route) => driverStep(`${name}: answer News`, news(route)));
+    return withCleanup(async () => {
+      await fixture.install();
+      await driverStep(`${name}: open Alerts`, p.goto(`${base}/alerts`));
+      await driverStep(`${name}: select a stock`, p.selectOption("#alert-form select", "SOLR"));
+      await driverStep(`${name}: fill the price`, p.fill("#alert-form input[name=above]", "123.45"));
+      await driverStep(`${name}: leave Alerts`, leave(p), 30_000);
+      for (let i = 0; i < backs; i++) await driverStep(`${name}: Back ${i + 1}/${backs}`, p.goBack());
+      await driverStep(`${name}: wait for Alerts on Back`,
+        p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }));
+      return {
+        id: await driverStep(`${name}: read the stock on Back`, p.inputValue("#alert-form select")),
+        above: await driverStep(`${name}: read the price on Back`, p.inputValue("#alert-form input[name=above]")),
+      };
+    }, fixture.remove);
+  });
+}
+
+/** A story's link on News: its headline's (`h3`) or its sector's (`p`). @param {number} n @param {"h3" | "p"} part */
+const story = (n, part) => `#stories > li:nth-child(${n}) ${part} a`;
+// Each page drawn and settled: back or forward has ended, with what it did to focus.
+const onNews = () => location.pathname === "/news" && !location.search && !navigation.transition && !document.querySelector("main[aria-busy]") && !!document.querySelector("#stories");
+const onSector = () => location.pathname === "/news" && location.search.startsWith("?sector=") && !location.hash && !navigation.transition && !document.querySelector("main[aria-busy]");
+const onAlerts = () => location.pathname === "/alerts" && !navigation.transition && !document.querySelector("main[aria-busy]");
+const onPlace = () => location.hash === "#briefing" && new URLSearchParams(location.search).has("r") && !navigation.transition && !document.querySelector("main[aria-busy]");
+
+/** @param {import("@playwright/test").Page} page @param {string} name @param {string} what @param {() => boolean} test */
+const reach = (page, name, what, test) => driverStep(`${name}: wait for ${what}`, page.waitForFunction(test));
+
+/** Where focus is, read without moving it, and where the page is scrolled.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector */
+const focusIn = (page, name, selector, what = "read focus and scroll") => driverStep(`${name}: ${what}`, page.evaluate((selector) => ({
+  on: document.activeElement === document.querySelector(selector),
+  body: document.activeElement === document.body,
+  href: /** @type {HTMLAnchorElement | null} */ (document.querySelector(selector))?.href,
+  y: scrollY,
+}), selector));
+
+// Where a story list's first Tab stop starts: its heading, clicked. After a swap, WebKit's Tab goes
+// on from where the old `<main>` was, not from the start of the page.
+const stories = "section[aria-labelledby] > h2";
+
+/**
+ * Reaches the link with Tab, scrolls away from it and follows it with Enter, as a keyboard user
+ * does: as the first Tab stop (the server draws the page without that again), or, with `from`,
+ * the first one after that element, clicked. Returns the address it had and the scroll position it
+ * was followed from.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector
+ * @param {{ href?: string, from?: string }} [how]
+ */
+async function follow(page, name, selector, { href, from } = {}) {
+  const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, [href, first]) => {
+    const link = /** @type {HTMLAnchorElement} */ (el);
+    if (first) link.tabIndex = 1;
+    if (href) link.href = href;
+    return link.href;
+  }, /** @type {[string | undefined, boolean]} */ ([href, !from])));
+  if (from) await driverStep(`${name}: click before the link`, page.click(from));
+  await driverStep(`${name}: Tab to the link`, page.keyboard.press("Tab"));
+  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((selector) => {
+    if (document.activeElement !== document.querySelector(selector)) throw Error("Tab missed the link");
+    scrollTo(0, 100);
+    return scrollY;
+  }, selector));
+  await driverStep(`${name}: follow the link`, page.keyboard.press("Enter"));
+  return { to, before };
+}
+
+/**
+ * The server's answer to a link it sends to another address (`corten-location`), for the runtime's
+ * read alone: `fragment`, the sector's page at its briefing; else Alerts.
+ * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {boolean} fragment
+ */
+const sendOn = (routes, name, fragment) => routes.install(
+  (url) => (fragment ? url.pathname === "/news" && url.searchParams.has("sector") && !url.searchParams.has("r") : url.pathname.endsWith("/read")),
+  (route) => {
+    const url = new URL(route.request().url());
+    return route.request().headers().corten
+      ? deliverFixture(`${name}: answer with another address`, route, { status: 204, headers: { "corten-location": fragment ? `${url.pathname}${url.search}&r=1#briefing` : "/alerts" } })
+      : driverStep(`${name}: pass the request on`, route.fallback());
+  },
+);
+
+/**
+ * Holds the first read of News the runtime makes (back to it), until `wait` is released.
+ * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes @param {string} name @param {ReturnType<typeof holdReply>} wait
+ */
+function holdNews(routes, name, wait) {
+  let held = 0;
+  return routes.install((url) => url.pathname === "/news" && !url.search, async (route) => {
+    if (!route.request().headers().corten || held++) return driverStep(`${name}: pass the request on`, route.fallback());
+    await wait.promise;
+    await settleReply(`${name}: answer the held read`, route.fallback());
+  });
+}
+
+/** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
+const backToLinkCases = [
+  ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
+    const link = story(2, "p");
+    const { to, before } = await follow(page, name, link);
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const back = await focusIn(page, name, link);
+    await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+    const next = await focusIn(page, name, story(3, "h3"), "read the next Tab stop");
+    check(name, back.href === to && back.on && before > 0 && back.y === before && next.on, JSON.stringify({ before, back, next }));
+  }],
+  // The link the server draws in that place now goes elsewhere: another item, not the one followed.
+  ["Back does not focus another link in the same place", async (page, name) => {
+    const link = story(2, "p");
+    const { to } = await follow(page, name, link, { href: "/alerts" });
+    await reach(page, name, "Alerts", onAlerts);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const back = await focusIn(page, name, link);
+    check(name, back.href !== to && back.body, JSON.stringify(back));
+  }],
+  // Where the address waits for the answer, the server's `corten-location` is followed by the
+  // runtime's own navigation in the link's place, which has no source element of its own.
+  ...[false, true].map((fragment) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    fragment ? "Back after a redirect to a place on a page restores focus to the link" : "Back after a redirect restores focus to the link",
+    async (page, name) => {
+      const link = story(2, fragment ? "p" : "h3");
+      await withRoutes(page, name, async (routes) => {
+        await sendOn(routes, name, fragment);
+        const { to } = await follow(page, name, link);
+        await reach(page, name, "where the server sent it", fragment ? onPlace : onAlerts);
+        await driverStep(`${name}: go back`, page.goBack());
+        await reach(page, name, "News", onNews);
+        const back = await focusIn(page, name, link);
+        await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+        const next = await focusIn(page, name, fragment ? story(3, "h3") : story(2, "p"), "read the next Tab stop");
+        check(name, back.href === to && back.on && next.on, JSON.stringify({ back, next }));
+      });
+    },
+  ])),
+  // Back two pages, then forward to the one between: its link, kept, as Back keeps one.
+  ["Forward restores focus to the link followed from that page", async (page, name) => {
+    const [first, second] = [story(2, "p"), story(1, "h3")];
+    await withRoutes(page, name, async (routes) => {
+      await sendOn(routes, name, false);
+      await follow(page, name, first);
+      await reach(page, name, "the sector's page", onSector);
+      const { to } = await follow(page, name, second, { from: stories });
+      await reach(page, name, "Alerts", onAlerts);
+      await driverStep(`${name}: go back two pages`, page.evaluate(() => history.go(-2)));
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, first, "read focus on News");
+      await driverStep(`${name}: go forward`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, second, "read focus on the sector's page");
+      await driverStep(`${name}: Tab after Forward`, page.keyboard.press("Tab"));
+      const next = await focusIn(page, name, story(1, "p"), "read the next Tab stop");
+      check(name, back.on && ahead.href === to && ahead.on && next.on, JSON.stringify({ back, ahead, next }));
+    });
+  }],
+  // Back, Tab on, forward and back again: the link was used once, so focus stays with the page.
+  ["Back restores the followed link once", async (page, name) => {
+    const link = story(2, "p");
+    await follow(page, name, link);
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const first = await focusIn(page, name, link, "read focus after the first Back");
+    await driverStep(`${name}: Tab away from the link`, page.keyboard.press("Tab"));
+    await driverStep(`${name}: go forward`, page.goForward());
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back again`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const again = await focusIn(page, name, link, "read focus after the second Back");
+    check(name, first.on && !again.on && again.body, JSON.stringify({ first, again }));
+  }],
+  // While News is on its way back, the user tabs to a link on the page still shown, which the swap
+  // then removes: focus is left with the page, not moved to the link followed.
+  ["Back does not move focus the user moved while the page came back", async (page, name) => {
+    const [link, mine] = [story(2, "p"), story(1, "h3")];
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await holdNews(routes, name, wait);
+      await follow(page, name, link);
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: click before the sector page's first story`, page.click(stories));
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News on its way", () => location.pathname === "/news" && !location.search && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: Tab while News is on its way`, page.keyboard.press("Tab"));
+      const moved = await focusIn(page, name, mine, "read the focus the user moved");
+      wait.release();
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, link);
+      check(name, moved.on && !back.on && back.body, JSON.stringify({ moved, back }));
+    }, wait.release);
+  }],
+  // Back left for Forward before News came: the link is not used up, and the next Back restores it.
+  ["Back left for another traversal keeps the link for the next Back", async (page, name) => {
+    const link = story(2, "p");
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await holdNews(routes, name, wait);
+      const { to } = await follow(page, name, link);
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News on its way", () => location.pathname === "/news" && !location.search && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: go forward before News comes`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, link, "read focus on the sector's page");
+      wait.release();
+      await driverStep(`${name}: go back again`, page.goBack());
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, link);
+      await driverStep(`${name}: Tab after Back`, page.keyboard.press("Tab"));
+      const next = await focusIn(page, name, story(3, "h3"), "read the next Tab stop");
+      check(name, ahead.body && back.href === to && back.on && next.on, JSON.stringify({ ahead, back, next }));
+    }, wait.release);
+  }],
+  // A link given up before its address changed (Back while its page was on its way) was never
+  // followed: forward to that page does not focus it.
+  ["Forward does not focus a link left before its address changed", async (page, name) => {
+    if (!(await driverStep(`${name}: read whether the address waits for the answer`, page.evaluate(precommits)))) {
+      return skip(name, "no precommitHandler: the address changes at the click, so the link is followed at once");
+    }
+    const [first, second] = [story(2, "p"), story(1, "h3")];
+    const wait = holdReply(page);
+    await withRoutes(page, name, async (routes) => {
+      await routes.install((url) => url.pathname.endsWith("/read"), async (route) => {
+        if (!route.request().headers().corten) return driverStep(`${name}: pass the request on`, route.fallback());
+        await wait.promise;
+        await settleReply(`${name}: drop the held story`, route.abort());
+      });
+      await follow(page, name, first);
+      await reach(page, name, "the sector's page", onSector);
+      await follow(page, name, second, { from: stories });
+      await reach(page, name, "the story on its way", () => location.search.startsWith("?sector=") && !!document.querySelector("main[aria-busy]"));
+      await driverStep(`${name}: go back before the story's address`, page.goBack());
+      await reach(page, name, "News", onNews);
+      const back = await focusIn(page, name, first, "read focus on News");
+      await driverStep(`${name}: go forward`, page.goForward());
+      await reach(page, name, "the sector's page", onSector);
+      const ahead = await focusIn(page, name, second, "read focus on the sector's page");
+      check(name, back.on && !ahead.on && ahead.body, JSON.stringify({ back, ahead }));
+    }, wait.release);
+  }],
+];
+
+/**
+ * Back or forward to a page left by a focused link in `<main>` puts focus back on that link, as the
+ * browser does for a page it loaded, once, and only when it is the same link in the same place
+ * and nothing else took focus meanwhile (#3408).
+ * @param {boolean} swaps @param {import("@playwright/test").Browser} browser @param {string} noSwaps
+ */
+export async function backToLink(swaps, browser, noSwaps) {
+  for (const [name, run] of backToLinkCases) {
+    if (!swaps) {
+      skip(name, noSwaps);
+      continue;
+    }
+    await withPage(browser, name, async (page) => {
+      await driverStep(`${name}: open News`, page.goto(`${base}/news`));
+      await run(page, name);
+    });
+  }
+}
+
 export async function history(swaps, browser, noSwaps, errors) {
   await detachedScreens(browser);
   // Back to a page the runtime swapped in puts back what the user typed or chose there, as the
@@ -150,53 +425,55 @@ export async function history(swaps, browser, noSwaps, errors) {
   if (swaps) {
     await reinsertedField(browser);
     if (browser.browserType().name() === "chromium") await reinsertedField(browser, true);
-    const typedPage = await (await browser.newContext()).newPage();
-    await typedPage.goto(`${base}/alerts`);
-    const drawn = await typedPage.inputValue("#alert-form select");
-    await typedPage.selectOption("#alert-form select", "SOLR");
-    await typedPage.fill("#alert-form input[name=above]", "123.45");
-    let documents = 0;
-    let reads = 0;
-    typedPage.on("request", (r) => r.resourceType() === "document" && documents++);
-    // The page is read again from the server, not kept.
-    typedPage.on("request", (r) => new URL(r.url()).pathname === "/alerts" && r.headers()["corten"] === "nav" && reads++);
-    await typedPage.click('header nav a[href="/news"]');
-    await typedPage.waitForFunction(() => document.title === "News | Watchlist");
-    await typedPage.goBack();
-    await typedPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
-    const back = {
-      id: await typedPage.inputValue("#alert-form select"),
-      above: await typedPage.inputValue("#alert-form input[name=above]"),
-      documents,
-      reads,
-    };
-    check(
-      "back to a page the runtime swapped in puts back what the user typed and chose there",
-      drawn !== "SOLR" && back.id === "SOLR" && back.above === "123.45" && back.documents === 0 && back.reads === 1,
-      JSON.stringify({ drawn, ...back }),
-    );
-    await typedPage.context().close();
+    await reportChecksAfter((check) => withPage(browser, "history typed fields", async (typedPage) => {
+      await typedPage.goto(`${base}/alerts`);
+      const drawn = await typedPage.inputValue("#alert-form select");
+      await typedPage.selectOption("#alert-form select", "SOLR");
+      await typedPage.fill("#alert-form input[name=above]", "123.45");
+      let documents = 0;
+      let reads = 0;
+      typedPage.on("request", (r) => r.resourceType() === "document" && documents++);
+      // The page is read again from the server, not kept.
+      typedPage.on("request", (r) => new URL(r.url()).pathname === "/alerts" && r.headers()["corten"] === "nav" && reads++);
+      await typedPage.click('header nav a[href="/news"]');
+      await typedPage.waitForFunction(() => document.title === "News | Watchlist");
+      await typedPage.goBack();
+      await typedPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
+      const back = {
+        id: await typedPage.inputValue("#alert-form select"),
+        above: await typedPage.inputValue("#alert-form input[name=above]"),
+        documents,
+        reads,
+      };
+      check(
+        "back to a page the runtime swapped in puts back what the user typed and chose there",
+        drawn !== "SOLR" && back.id === "SOLR" && back.above === "123.45" && back.documents === 0 && back.reads === 1,
+        JSON.stringify({ drawn, ...back }),
+      );
+    }));
     /**
      * A page whose /alerts answers are changed on their way from the server, by request count.
+     * @param {string} name
      * @param {(body: string, nth: number) => string} change
+     * @param {(page: import("@playwright/test").Page, record: typeof check) => Promise<void>} run
      */
-    const changed = async (change) => {
-      const p = await (await browser.newContext()).newPage();
+    const changed = (name, change, run) => reportChecksAfter((record) => withPage(browser, name, (p) => {
       let nth = 0;
-      await p.route(
-        (url) => url.pathname === "/alerts",
-        async (route) => {
-          if (route.request().method() !== "GET") return route.fallback();
-          const res = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
-          const headers = res.headers();
-          delete headers["content-encoding"];
-          delete headers["content-length"];
-          await route.fulfill({ status: res.status(), headers, body: change(await res.text(), nth++) });
-        },
-      );
-      await p.goto(`${base}/alerts`);
-      return p;
-    };
+      const fixture = watchRoute(p, name, (url) => url.pathname === "/alerts", async (route) => {
+        if (route.request().method() !== "GET") return driverStep(`${name}: forward request`, route.fallback());
+        const res = await driverStep(`${name}: fetch Alerts`, route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } }));
+        const headers = res.headers();
+        delete headers["content-encoding"];
+        delete headers["content-length"];
+        const body = change(await driverStep(`${name}: read Alerts`, res.text()), nth++);
+        await driverStep(`${name}: deliver Alerts`, route.fulfill({ status: res.status(), headers, body }));
+      });
+      return withCleanup(async () => {
+        await fixture.install();
+        await p.goto(`${base}/alerts`);
+        await run(p, record);
+      }, fixture.remove);
+    }));
     /** Types in the alert form, goes to the news page and back, and reads the form. @param {import("@playwright/test").Page} p */
     const typeAndBack = async (p) => {
       await p.selectOption("#alert-form select", "SOLR");
@@ -204,190 +481,170 @@ export async function history(swaps, browser, noSwaps, errors) {
       await p.click('header nav a[href="/news"]');
       await p.waitForFunction(() => document.title === "News | Watchlist");
       await p.goBack();
-      await p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
+      await p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
       return { id: await p.inputValue("#alert-form select"), above: await p.inputValue("#alert-form input[name=above]") };
     };
     // A field marked autocomplete="off" is drawn as the server draws it, as the browser does; the
     // form's other field is put back.
-    const offPage = await changed((body) => body.replace('name="above"', 'name="above" autocomplete="off"'));
-    const off = await offPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("autocomplete"));
-    const offBack = await typeAndBack(offPage);
-    check('back to a page puts back its fields but one autocomplete="off" marks', off === "off" && offBack.id === "SOLR" && offBack.above === "", JSON.stringify({ off, ...offBack }));
-    await offPage.context().close();
+    await changed("history autocomplete off", (body) => body.replace('name="above"', 'name="above" autocomplete="off"'), async (offPage, check) => {
+      const off = await offPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("autocomplete"));
+      const offBack = await typeAndBack(offPage);
+      check('back to a page puts back its fields but one autocomplete="off" marks', off === "off" && offBack.id === "SOLR" && offBack.above === "", JSON.stringify({ off, ...offBack }));
+    });
     // A field the server now draws otherwise (its value, here) keeps what the server draws; the
     // others are put back.
-    const otherPage = await changed((body, nth) => (nth ? body.replace(/(name="above"[^>]*?value=")[^"]*"/, '$199"') : body));
-    const otherBack = await typeAndBack(otherPage);
-    check("back to a page leaves a field the server now draws otherwise as the server draws it", otherBack.id === "SOLR" && otherBack.above === "99", JSON.stringify(otherBack));
-    await otherPage.context().close();
+    await changed("history changed server value", (body, nth) => (nth ? body.replace(/(name="above"[^>]*?value=")[^"]*"/, '$199"') : body), async (otherPage, check) => {
+      const otherBack = await typeAndBack(otherPage);
+      check("back to a page leaves a field the server now draws otherwise as the server draws it", otherBack.id === "SOLR" && otherBack.above === "99", JSON.stringify(otherBack));
+    });
     // As the browser does: a form marked autocomplete="off" keeps none of its fields, and a
     // password is never put back, even one drawn the same.
-    const offFormPage = await changed((body) => body.replace('<form id="alert-form"', '<form id="alert-form" autocomplete="off"'));
-    const offForm = await offFormPage.evaluate(() => document.querySelector("#alert-form")?.getAttribute("autocomplete"));
-    const offFormBack = await typeAndBack(offFormPage);
-    check('back to a page puts back no field of a form marked autocomplete="off"', offForm === "off" && offFormBack.id !== "SOLR" && offFormBack.above === "", JSON.stringify({ offForm, ...offFormBack }));
-    await offFormPage.context().close();
-    const passwordPage = await changed((body) => body.replace(/<input type="text"([^>]*?name="above")/, '<input type="password"$1'));
-    const password = await passwordPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("type"));
-    const passwordBack = await typeAndBack(passwordPage);
-    check("back to a page puts back its fields but a password", password === "password" && passwordBack.id === "SOLR" && passwordBack.above === "", JSON.stringify({ password, ...passwordBack }));
-    await passwordPage.context().close();
+    await changed("history form autocomplete off", (body) => body.replace('<form id="alert-form"', '<form id="alert-form" autocomplete="off"'), async (offFormPage, check) => {
+      const offForm = await offFormPage.evaluate(() => document.querySelector("#alert-form")?.getAttribute("autocomplete"));
+      const offFormBack = await typeAndBack(offFormPage);
+      check('back to a page puts back no field of a form marked autocomplete="off"', offForm === "off" && offFormBack.id !== "SOLR" && offFormBack.above === "", JSON.stringify({ offForm, ...offFormBack }));
+    });
+    await changed("history password", (body) => body.replace(/<input type="text"([^>]*?name="above")/, '<input type="password"$1'), async (passwordPage, check) => {
+      const password = await passwordPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("type"));
+      const passwordBack = await typeAndBack(passwordPage);
+      check("back to a page puts back its fields but a password", password === "password" && passwordBack.id === "SOLR" && passwordBack.above === "", JSON.stringify({ password, ...passwordBack }));
+    });
     // A checkbox and a radio the user changed are put back; a select whose options the server
     // changed keeps what the server draws, and the other fields are put back.
     // A checkbox the server draws with another value is left as drawn too (one with an id, so it is
     // found by the id whatever its value and only how it was drawn tells the two apart).
     const choices = '<input type="checkbox" name="notify" value="email"><input type="checkbox" id="digest" name="digest" value="daily"><input type="radio" name="tone" value="calm" checked><input type="radio" name="tone" value="loud">';
-    const choicePage = await changed((body, nth) => {
+    await changed("history changed choices", (body, nth) => {
       const page = body.replace('<button id="save-alert">', `${choices}<button id="save-alert">`);
       return nth ? page.replace('<option value="VTGO">Vertigo Robotics (VTGO)</option>', "").replace('id="digest" name="digest" value="daily"', 'id="digest" name="digest" value="weekly"') : page;
+    }, async (choicePage, check) => {
+      await choicePage.check("#alert-form [name=notify]");
+      await choicePage.check("#alert-form [name=digest]");
+      await choicePage.check("#alert-form [name=tone][value=loud]");
+      const choiceBack = await typeAndBack(choicePage);
+      const choice = await choicePage.evaluate(() => ({
+        notify: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=notify]"))?.checked,
+        digest: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=digest]"))?.checked,
+        tone: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=tone]:checked"))?.value,
+        options: document.querySelectorAll("#alert-form select option").length,
+      }));
+      check(
+        "back to a page puts back a checkbox and a radio, and leaves a select whose options changed and a checkbox whose value changed as the server draws them",
+        choice.notify === true && choice.digest === false && choice.tone === "loud" && choice.options === 7 && choiceBack.id === "ACME" && choiceBack.above === "123.45",
+        JSON.stringify({ ...choice, ...choiceBack }),
+      );
     });
-    await choicePage.check("#alert-form [name=notify]");
-    await choicePage.check("#alert-form [name=digest]");
-    await choicePage.check("#alert-form [name=tone][value=loud]");
-    const choiceBack = await typeAndBack(choicePage);
-    const choice = await choicePage.evaluate(() => ({
-      notify: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=notify]"))?.checked,
-      digest: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=digest]"))?.checked,
-      tone: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=tone]:checked"))?.value,
-      options: document.querySelectorAll("#alert-form select option").length,
-    }));
-    check(
-      "back to a page puts back a checkbox and a radio, and leaves a select whose options changed and a checkbox whose value changed as the server draws them",
-      choice.notify === true && choice.digest === false && choice.tone === "loud" && choice.options === 7 && choiceBack.id === "ACME" && choiceBack.above === "123.45",
-      JSON.stringify({ ...choice, ...choiceBack }),
-    );
-    await choicePage.context().close();
     // A file chosen is never put back, as the browser does; the page's other fields are, and the
     // fields are in place before the page's own elements connect (one here reads a field as it does).
-    const filePage = await changed((body) => body.replace('<button id="save-alert">', '<input type="file" name="doc"><read-field></read-field><button id="save-alert">'));
-    await filePage.addInitScript(() =>
-      customElements.define(
-        "read-field",
-        class extends HTMLElement {
-          connectedCallback() {
-            (/** @type {any} */ (window)).__readAtConnect = /** @type {HTMLInputElement | null} */ (this.closest("form")?.querySelector("[name=above]"))?.value;
-          }
-        },
-      ),
-    );
-    await filePage.reload();
-    /** @type {string[]} */
-    const fileErrors = [];
-    filePage.on("pageerror", (e) => fileErrors.push(e.message));
-    await filePage.setInputFiles("#alert-form [name=doc]", { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("note") });
-    const fileBack = await typeAndBack(filePage);
-    const fileAfter = await filePage.evaluate(() => ({
-      files: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=doc]"))?.files?.length,
-      atConnect: (/** @type {any} */ (window)).__readAtConnect,
-      main: location.pathname === "/alerts" && !!document.querySelector("main #alert-form"),
-    }));
-    check(
-      "back to a page puts back no file, the other fields before the page's elements connect",
-      fileAfter.main && fileAfter.files === 0 && fileAfter.atConnect === "123.45" && fileBack.above === "123.45" && !fileErrors.length,
-      JSON.stringify({ ...fileAfter, ...fileBack, fileErrors }),
-    );
-    await filePage.context().close();
+    await changed("history file field", (body) => body.replace('<button id="save-alert">', '<input type="file" name="doc"><read-field></read-field><button id="save-alert">'), async (filePage, check) => {
+      await driverStep("history file field: install init script", filePage.addInitScript(() =>
+        customElements.define(
+          "read-field",
+          class extends HTMLElement {
+            connectedCallback() {
+              (/** @type {any} */ (window)).__readAtConnect = /** @type {HTMLInputElement | null} */ (this.closest("form")?.querySelector("[name=above]"))?.value;
+            }
+          },
+        ),
+      ));
+      await filePage.reload();
+      /** @type {string[]} */
+      const fileErrors = [];
+      filePage.on("pageerror", (e) => fileErrors.push(e.message));
+      await filePage.setInputFiles("#alert-form [name=doc]", { name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("note") });
+      const fileBack = await typeAndBack(filePage);
+      const fileAfter = await filePage.evaluate(() => ({
+        files: /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form [name=doc]"))?.files?.length,
+        atConnect: (/** @type {any} */ (window)).__readAtConnect,
+        main: location.pathname === "/alerts" && !!document.querySelector("main #alert-form"),
+      }));
+      check(
+        "back to a page puts back no file, the other fields before the page's elements connect",
+        fileAfter.main && fileAfter.files === 0 && fileAfter.atConnect === "123.45" && fileBack.above === "123.45" && !fileErrors.length,
+        JSON.stringify({ ...fileAfter, ...fileBack, fileErrors }),
+      );
+    });
     // A value a script set, with no input or change event, is not put back; what the user chose is.
-    const scriptPage = await changed((body) => body);
-    await scriptPage.selectOption("#alert-form select", "SOLR");
-    await scriptPage.evaluate(() => {
-      /** @type {HTMLInputElement} */ (document.querySelector("#alert-form input[name=above]")).value = "5";
+    await changed("history scripted value", (body) => body, async (scriptPage, check) => {
+      await scriptPage.selectOption("#alert-form select", "SOLR");
+      await scriptPage.evaluate(() => {
+        /** @type {HTMLInputElement} */ (document.querySelector("#alert-form input[name=above]")).value = "5";
+      });
+      await scriptPage.click('header nav a[href="/news"]');
+      await scriptPage.waitForFunction(() => document.title === "News | Watchlist");
+      await scriptPage.goBack();
+      await scriptPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
+      const scripted = { id: await scriptPage.inputValue("#alert-form select"), above: await scriptPage.inputValue("#alert-form input[name=above]") };
+      check("back to a page puts back what the user chose and not a value a script set", scripted.id === "SOLR" && scripted.above === "", JSON.stringify(scripted));
     });
-    await scriptPage.click('header nav a[href="/news"]');
-    await scriptPage.waitForFunction(() => document.title === "News | Watchlist");
-    await scriptPage.goBack();
-    await scriptPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
-    const scripted = { id: await scriptPage.inputValue("#alert-form select"), above: await scriptPage.inputValue("#alert-form input[name=above]") };
-    check("back to a page puts back what the user chose and not a value a script set", scripted.id === "SOLR" && scripted.above === "", JSON.stringify(scripted));
-    await scriptPage.context().close();
     // A value a script set and then dispatched input and change for, as a typed field sends, is.
-    const toldPage = await changed((body) => body);
-    await toldPage.evaluate(() => {
-      const above = /** @type {HTMLInputElement} */ (document.querySelector("#alert-form input[name=above]"));
-      above.value = "7";
-      above.dispatchEvent(new Event("input", { bubbles: true }));
-      above.dispatchEvent(new Event("change", { bubbles: true }));
+    await changed("history dispatched edit", (body) => body, async (toldPage, check) => {
+      await toldPage.evaluate(() => {
+        const above = /** @type {HTMLInputElement} */ (document.querySelector("#alert-form input[name=above]"));
+        above.value = "7";
+        above.dispatchEvent(new Event("input", { bubbles: true }));
+        above.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await toldPage.click('header nav a[href="/news"]');
+      await toldPage.waitForFunction(() => document.title === "News | Watchlist");
+      await toldPage.goBack();
+      await toldPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form") && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 });
+      const told = await toldPage.inputValue("#alert-form input[name=above]");
+      check("back to a page puts back a value a script set and dispatched input and change for", told === "7", told);
     });
-    await toldPage.click('header nav a[href="/news"]');
-    await toldPage.waitForFunction(() => document.title === "News | Watchlist");
-    await toldPage.goBack();
-    await toldPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form") && !document.querySelector("main[aria-busy]"), null, { timeout: 5000 }).catch(() => {});
-    const told = await toldPage.inputValue("#alert-form input[name=above]");
-    check("back to a page puts back a value a script set and dispatched input and change for", told === "7", told);
-    await toldPage.context().close();
     // A form with a control named like one of a form's own methods is still read by the form's:
     // leaving it swaps the page in and Back puts back what was typed. (Playwright's own select
     // and checks call getAttribute on the form, so only the text field is typed in, by keys.)
-    const shadowPage = await changed((body) => body.replace(/(<form id="alert-form"[^>]*>)/, '$1<input type="hidden" name="getAttribute" value="x">'));
-    /** @type {string[]} */
-    const shadowErrors = [];
-    shadowPage.on("pageerror", (e) => shadowErrors.push(e.message));
-    await shadowPage.focus("#alert-form input[name=above]");
-    await shadowPage.keyboard.press("ControlOrMeta+a");
-    await shadowPage.keyboard.type("123.45");
-    await shadowPage.click('header nav a[href="/news"]');
-    const shadowLeft = await shadowPage.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("#alert-form"), null, { timeout: 5000 }).then(() => true, () => false);
-    await shadowPage.goBack();
-    await shadowPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
-    const shadowAbove = await shadowPage.evaluate(() => /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form input[name=above]"))?.value);
-    check("back to a page puts back what was typed in a form with a control named getAttribute", shadowLeft && shadowAbove === "123.45" && !shadowErrors.length, JSON.stringify({ shadowLeft, shadowAbove, shadowErrors }));
-    await shadowPage.context().close();
+    await changed("history shadowed form", (body) => body.replace(/(<form id="alert-form"[^>]*>)/, '$1<input type="hidden" name="getAttribute" value="x">'), async (shadowPage, check) => {
+      /** @type {string[]} */
+      const shadowErrors = [];
+      shadowPage.on("pageerror", (e) => shadowErrors.push(e.message));
+      await shadowPage.focus("#alert-form input[name=above]");
+      await driverStep("history: shadowPage: press", shadowPage.keyboard.press("ControlOrMeta+a"), 30_000);
+      await shadowPage.keyboard.type("123.45");
+      await shadowPage.click('header nav a[href="/news"]');
+      const shadowLeft = await shadowPage.waitForFunction(() => document.title === "News | Watchlist" && !document.querySelector("#alert-form"), null, { timeout: 5000 }).then(() => true, () => false);
+      await shadowPage.goBack();
+      await shadowPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 });
+      const shadowAbove = await shadowPage.evaluate(() => /** @type {HTMLInputElement | null} */ (document.querySelector("#alert-form input[name=above]"))?.value);
+      check("back to a page puts back what was typed in a form with a control named getAttribute", shadowLeft && shadowAbove === "123.45" && !shadowErrors.length, JSON.stringify({ shadowLeft, shadowAbove, shadowErrors }));
+    });
     // More fields typed in than the runtime looks up one by one (it walks the page's fields once):
     // each is found again, by id or by name and place among fields of one name.
-    const manyPage = await changed((body) =>
+    await changed("history many fields", (body) =>
       body.replace(
         '<button id="save-alert">',
         Array.from({ length: 70 }, (_, i) => `<input id="many-${i}" name="m${i}">`).join("") + '<input name="many">'.repeat(20) + '<button id="save-alert">',
-      ),
-    );
-    await manyPage.evaluate(() => {
-      const typed = [...document.querySelectorAll('#alert-form [id^="many-"]'), ...[...document.querySelectorAll('#alert-form [name="many"]')].filter((_, i) => i % 2)];
-      for (const f of /** @type {HTMLInputElement[]} */ (typed)) {
-        f.value = `typed ${f.id || [...document.querySelectorAll('[name="many"]')].indexOf(f)}`;
-        f.dispatchEvent(new Event("input", { bubbles: true }));
-      }
+      ), async (manyPage, check) => {
+      await manyPage.evaluate(() => {
+        const typed = [...document.querySelectorAll('#alert-form [id^="many-"]'), ...[...document.querySelectorAll('#alert-form [name="many"]')].filter((_, i) => i % 2)];
+        for (const f of /** @type {HTMLInputElement[]} */ (typed)) {
+          f.value = `typed ${f.id || [...document.querySelectorAll('[name="many"]')].indexOf(f)}`;
+          f.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      });
+      await driverStep("many edited fields: detach an edited field after overflow", manyPage.evaluate(() => {
+        const f = /** @type {HTMLInputElement} */ (document.querySelector("#many-69"));
+        /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window).manyDetached = f;
+        f.remove();
+      }));
+      await driverStep("many edited fields: return the same field without a new event", manyPage.evaluate(() => {
+        const w = /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window);
+        document.querySelector("#alert-form")?.append(/** @type {HTMLInputElement} */ (w.manyDetached));
+        delete w.manyDetached;
+      }));
+      await driverStep("many edited fields: collect garbage before history capture", manyPage.requestGC());
+      await manyPage.click('header nav a[href="/news"]');
+      await manyPage.waitForFunction(() => document.title === "News | Watchlist");
+      await manyPage.goBack();
+      await manyPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#many-69"), null, { timeout: 5000 });
+      const many = await manyPage.evaluate(() => {
+        const ids = [...document.querySelectorAll('#alert-form [id^="many-"]')].filter((f) => /** @type {HTMLInputElement} */ (f).value !== `typed ${f.id}`).length;
+        const named = [...document.querySelectorAll('#alert-form [name="many"]')].filter((f, i) => /** @type {HTMLInputElement} */ (f).value !== (i % 2 ? `typed ${i}` : "")).length;
+        return { ids: document.querySelectorAll('[id^="many-"]').length, idsWrong: ids, namedWrong: named };
+      });
+      check("back to a page puts back what was typed in more fields than are looked up one by one", many.ids === 70 && !many.idsWrong && !many.namedWrong, JSON.stringify(many));
     });
-    await driverStep("many edited fields: detach an edited field after overflow", manyPage.evaluate(() => {
-      const f = /** @type {HTMLInputElement} */ (document.querySelector("#many-69"));
-      /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window).manyDetached = f;
-      f.remove();
-    }));
-    await driverStep("many edited fields: return the same field without a new event", manyPage.evaluate(() => {
-      const w = /** @type {Window & { manyDetached?: HTMLInputElement }} */ (window);
-      document.querySelector("#alert-form")?.append(/** @type {HTMLInputElement} */ (w.manyDetached));
-      delete w.manyDetached;
-    }));
-    await driverStep("many edited fields: collect garbage before history capture", manyPage.requestGC());
-    await manyPage.click('header nav a[href="/news"]');
-    await manyPage.waitForFunction(() => document.title === "News | Watchlist");
-    await manyPage.goBack();
-    await manyPage.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#many-69"), null, { timeout: 5000 }).catch(() => {});
-    const many = await manyPage.evaluate(() => {
-      const ids = [...document.querySelectorAll('#alert-form [id^="many-"]')].filter((f) => /** @type {HTMLInputElement} */ (f).value !== `typed ${f.id}`).length;
-      const named = [...document.querySelectorAll('#alert-form [name="many"]')].filter((f, i) => /** @type {HTMLInputElement} */ (f).value !== (i % 2 ? `typed ${i}` : "")).length;
-      return { ids: document.querySelectorAll('[id^="many-"]').length, idsWrong: ids, namedWrong: named };
-    });
-    check("back to a page puts back what was typed in more fields than are looked up one by one", many.ids === 70 && !many.idsWrong && !many.namedWrong, JSON.stringify(many));
-    await manyPage.context().close();
-    /**
-     * Types in the alert form, leaves the page as `leave` does, presses Back `backs` times and
-     * reads the form. A read of /news (other than /news?r=...) is answered as `news` answers it.
-     * @param {(route: import("@playwright/test").Route) => Promise<void>} news
-     * @param {(p: import("@playwright/test").Page) => Promise<unknown>} leave
-     */
-    const typedThrough = async (news, leave, backs = 1) => {
-      const p = await (await browser.newContext()).newPage();
-      await p.route((url) => url.pathname === "/news" && !url.searchParams.has("r"), news);
-      await p.goto(`${base}/alerts`);
-      await p.selectOption("#alert-form select", "SOLR");
-      await p.fill("#alert-form input[name=above]", "123.45");
-      await leave(p);
-      for (let i = 0; i < backs; i++) await p.goBack();
-      await p.waitForFunction(() => location.pathname === "/alerts" && !!document.querySelector("#alert-form"), null, { timeout: 5000 }).catch(() => {});
-      const read = { id: await p.inputValue("#alert-form select"), above: await p.inputValue("#alert-form input[name=above]") };
-      await p.context().close();
-      return read;
-    };
     /** @param {import("@playwright/test").Page} p */
     const toNewsPlain = async (p) => {
       await p.click('header nav a[href="/news"]');
@@ -400,16 +657,16 @@ export async function history(swaps, browser, noSwaps, errors) {
     };
     // The page left is recorded under its own entry, not the one a link pushed and its redirect
     // replaced: by the server naming the place (corten-location) or by an HTTP redirect.
-    const named = await typedThrough(
+    const named = await typedThrough(browser, "history server redirect",
       (route) => (route.request().headers()["corten"] ? route.fulfill({ status: 200, headers: { "corten-location": "/news?r=1" }, body: "" }) : route.fallback()),
       toNews,
     );
     check("back to a page puts back what was typed there after a link the server sent elsewhere", named.id === "SOLR" && named.above === "123.45", JSON.stringify(named));
-    const redirected = await typedThrough((route) => route.fulfill({ status: 303, headers: { location: "/news?r=2" } }), toNews);
+    const redirected = await typedThrough(browser, "history HTTP redirect", (route) => route.fulfill({ status: 303, headers: { location: "/news?r=2" } }), toNews);
     check("back to a page puts back what was typed there after a link that redirected", redirected.id === "SOLR" && redirected.above === "123.45", JSON.stringify(redirected));
     // A second link followed before the first one's page arrives: the page left is recorded under
     // its own entry, not the one the first link pushed.
-    const hurried = await typedThrough(
+    const hurried = await typedThrough(browser, "history second pending link",
       async (route) => {
         await new Promise((done) => setTimeout(done, 1500));
         await route.fallback().catch(() => {});
@@ -425,7 +682,7 @@ export async function history(swaps, browser, noSwaps, errors) {
     check("back to a page puts back what was typed there after a second link followed before the first page arrived", hurried.id === "SOLR" && hurried.above === "123.45", JSON.stringify(hurried));
     // Forward and Back again: the page is recorded again as it is left by a traverse, with what was
     // typed after the first Back.
-    const again = await typedThrough(
+    const again = await typedThrough(browser, "history Forward and Back",
       (route) => route.fallback(),
       async (p) => {
         await p.click('header nav a[href="/news"]');
@@ -440,7 +697,7 @@ export async function history(swaps, browser, noSwaps, errors) {
     check("back to a page after forward and back again puts back what was typed there", again.id === "SOLR" && again.above === "77.5", JSON.stringify(again));
     // An entry the runtime did not make (a link to a place on the page) shows the same page, so
     // what was typed is recorded under it when a link leaves it.
-    const placed = await typedThrough(
+    const placed = await typedThrough(browser, "history fragment entry",
       (route) => route.fallback(),
       async (p) => {
         await p.evaluate(() => {
@@ -457,7 +714,7 @@ export async function history(swaps, browser, noSwaps, errors) {
     );
     check("back to a place on a page after a link puts back what was typed there", placed.id === "SOLR" && placed.above === "123.45", JSON.stringify(placed));
     // Back while a link's page is on its way redraws the page on screen with what was typed.
-    const early = await typedThrough(
+    const early = await typedThrough(browser, "history Back during a pending read",
       async (route) => {
         await new Promise((done) => setTimeout(done, 1500));
         await route.fallback().catch(() => {});
@@ -469,14 +726,14 @@ export async function history(swaps, browser, noSwaps, errors) {
     );
     check("back before a link's page arrives keeps what was typed", early.id === "SOLR" && early.above === "123.45", JSON.stringify(early));
     // A field the server now draws as another kind (a password) is not given what was typed.
-    const kindPage = await changed((body, nth) => (nth ? body.replace(/(name="above"[^>]*?)type="text"|type="text"([^>]*?name="above")/, (m) => m.replace('type="text"', 'type="password"')) : body));
-    /** @type {string[]} */
-    const kindErrors = [];
-    kindPage.on("pageerror", (e) => kindErrors.push(e.message));
-    const kindBack = await typeAndBack(kindPage);
-    const kind = await kindPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("type"));
-    check("back to a page leaves a field the server now draws as another kind empty", kind === "password" && kindBack.id === "SOLR" && kindBack.above === "" && !kindErrors.length, JSON.stringify({ kind, ...kindBack, kindErrors }));
-    await kindPage.context().close();
+    await changed("history changed field type", (body, nth) => (nth ? body.replace(/(name="above"[^>]*?)type="text"|type="text"([^>]*?name="above")/, (m) => m.replace('type="text"', 'type="password"')) : body), async (kindPage, check) => {
+      /** @type {string[]} */
+      const kindErrors = [];
+      kindPage.on("pageerror", (e) => kindErrors.push(e.message));
+      const kindBack = await typeAndBack(kindPage);
+      const kind = await kindPage.evaluate(() => document.querySelector("#alert-form input[name=above]")?.getAttribute("type"));
+      check("back to a page leaves a field the server now draws as another kind empty", kind === "password" && kindBack.id === "SOLR" && kindBack.above === "" && !kindErrors.length, JSON.stringify({ kind, ...kindBack, kindErrors }));
+    });
   } else {
     for (const name of [
       "back and forward preserve both a still-live dirty field and one detached and returned between tasks",

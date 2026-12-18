@@ -290,9 +290,11 @@ and sent `Vary: Accept`, nginx fetched JSON for the JSON request by default and 
 HTML with `Vary` ignored. The runtime loads a navigation answered with a document as a whole
 page, so it still works, more slowly; a data client gets HTML where it asked for JSON.
 
-When Corten's compression stage adds `accept-encoding` to a lone, non-sensitive lowercase
-`Vary: cookie` line, it sends `Vary: cookie, accept-encoding` instead of two lines. A shared cache
-must still vary the response on both request headers.
+When Corten adds `cookie` to a non-sensitive `Vary: corten, accept` and no response field
+repeats, it adds the name on that line. A page that also varies on language keeps a separate
+`cookie` line. Compression adds `accept-encoding` on the same line when there is just one
+non-sensitive `Vary` line with exactly `corten, accept`, `corten, accept, accept-language`,
+`corten, accept, cookie` or `cookie`. A shared cache must use all the names on all the lines.
 
 The app keeps its own `Public` pages too, and its `Public` JSON, text and files of 1,024 bytes or more
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)),
@@ -435,8 +437,13 @@ only. The build gives the copy a port, and runs the command once a connection to
 accepted.
 
 That port is a free one the build picks and gives the copy in `PORT`, whatever `PORT` holds
-where `corten build` runs: that one is the app's, set for running it, and is not read. An app
-that binds a port of its own and never reads `PORT` (`corten::serve_on` or `serve_wrapped` with
+where `corten build` runs: that one is the app's, set for running it, and is not read. Another
+process can take the port before the copy binds it. If the copy exits before the build sees it
+listening, the build starts it once more on a different port. It shows both copies' output
+and uses only the second copy's profile. Startup can therefore run twice even for an error
+unrelated to the port. The command runs at most once, and with `--port` there is no retry.
+
+An app that binds a port of its own and never reads `PORT` (`corten::serve_on` or `serve_wrapped` with
 listeners it bound itself, [Your own listeners](app.md#your-own-listeners)) never listens on a
 port the build picked, so the build is told the app's with `--port`, before `--profile-from`:
 
@@ -527,7 +534,7 @@ Unix socket) has no port to name, and is profiled with the steps by hand (below)
 When the command ends the build stops the copy with `SIGTERM` and waits for it: the copy
 writes its profile as it exits, which a Corten app does on `SIGTERM` (Shutdown, in
 [The app](app.md#the-app)), and a copy that is killed writes none. A command that fails stops
-the build, and so does a copy that exits early, does not listen within a minute, is still
+the build, and so does a copy that exits early on its last attempt, does not listen within a minute, is still
 running a minute after `SIGTERM` (it is killed then), or leaves no profile; `curl -f` fails this command on an answer that is not a success, so a profile of error
 pages is not taken for one of the app. The build cannot tell a command that sent the copy
 nothing, or sent its requests to another port, from one that did its work: the profile is then

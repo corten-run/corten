@@ -14,3 +14,6 @@ serde = { version = "1", features = ["derive"] }
 [dev-dependencies]
 # compress: a test reads the kit's stylesheet as the server compresses it.
 corten = { package = "corten-run", path = "../../crates/corten", features = ["types", "compress"] }
+
+[lints]
+workspace = true

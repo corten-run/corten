@@ -78,6 +78,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
 | `post` | `api` | `POST /baseline11?a=1&b=2` with a two-byte `text/plain` body | `23` |
 | `post-absolute` | `api` | `post` with an absolute-form target and a matching `Host` and `Origin`, no `Sec-Fetch-Site` | `23` |
+| `post-fields` | `api` | `post` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: a `String` write whose request no planned write admits, so it counts the stages' body read whatever plan `post` takes | `23` |
+| `post-api-key` | `api` | `post` with curl's `User-Agent` and `Accept` after `Host` and `X-Api-Key` after its type and length: a `String` write the planned write declines on `X-Api-Key`, a name off its list, from the connection's note of the names, before the plan is asked | `23` |
+| `post-coding` | `api` | `post` with `Accept-Encoding: gzip, deflate`: a `String` write the planned write declines on its coding offer, noted as the head is read, answered by the stages below the compression threshold | `23` |
 | `post-chunked`, `post-chunked-own` | `api`, with `App::own_http1` off and on, respectively | Same route as `post`, with 123456789123456789 in 18 one-byte `text/plain` chunks | 123456789123456792 |
 | `post-chunked-extensions`, `post-chunked-extensions-own` | Same as `post-chunked` | The same chunks with whitespace before a `probe=sample` extension on every size line, including the last | 123456789123456792 |
 | `options-star`, `options-star-own` | `api`, with `App::own_http1` off and on, respectively | `OPTIONS *`, without calling a route | A bodyless 204 with the probe's `Allow`: GET, HEAD, POST, OPTIONS |
@@ -86,7 +89,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `empty-leading-lines`, `empty-leading-lines-own` | Same as `options-star` | 34 CRLFs before a `get` that asks for close | Hyper: length-framed 200 with `3`; Corten: empty 400. Both close |
 | `long-method-head`, `long-method-head-own` | `short-head`: `api` with a 300-byte request head limit | Exactly 300 method bytes, with no request-line suffix | Hyper: empty 431; Corten: empty 501. Both close |
 | `short-method-head`, `short-method-head-own` | Same as `long-method-head` | A 20-byte method and an unfinished target, stopping at the 300-byte head limit | An empty 431 followed by close |
-| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | A staged POST with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
+| `post-long-many-fields`, `post-long-many-fields-own` | Same as `long-method-head` | `post` with a 400-byte body, followed on the same socket by an over-limit method and too many fields | The kept POST's 200 and `23`, then Hyper's empty 431 or Corten's empty 501, then clean EOF |
 | `post-long-method-byte`, `post-long-method-byte-own` | Same as `long-method-head` | The same POST, then the over-limit method with a control byte beyond the head limit | The same 200, then Hyper's empty 400 or Corten's empty 501, then clean EOF |
 | `many-request-fields`, `many-request-fields-own` | Same as `options-star` | A GET with 101 fields, including `Host` | An empty 431 followed by close |
 | `reset-own` | `api`, with `App::own_http1(true)` | One `get` per connection, then a client TCP reset after reading the answer | Length-framed `3`, without `Connection: close` |
@@ -105,11 +108,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
+| `page-prose` | `prose` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
 | `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
 | `prefill-f32-exact` | `prefills` | `GET /prefill-f32-exact`: a large `f32` already on that grid | HTML with the unchanged native prefill `335545.25` and the same bounds |
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `json-prose` | `prose` | `GET /json-prose` | `application/json`, the same four descriptions as an array of strings |
 | `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
 | `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
@@ -125,6 +130,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
 | `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-value` | `json-value` API | `POST /value/count` with `Content-Type: application/json` and a fixed length: a 7,295-byte document, an array of 17 records eight levels deep, read whole as `Json<serde_json::Value>` by a handler that reads nothing else: the write plan, behind the host and same-origin checks | `application/json`, exactly `17` |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
@@ -146,6 +152,16 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
+
+**Long text.** Like `answers`, the `prose` configuration has its own route tree so its
+handlers do not change lookup in existing cases. Unlike the literal rows in `page`,
+the four descriptions in `page-prose` are expressions that the HTML writer checks
+for escapes at run time. `json-prose` sends
+the same strings through `ToJson`. Each is 182 to 189 bytes, above the 128-byte cutoff
+for testing two words at a time. Three need no escapes. The last ends with a quoted
+label containing an ampersand, so HTML and JSON must escape it differently. Each case
+adds one answer capture, three depth-one instruction windows and one allocation window
+per build to the hosted job, with no new depth-16 or idle reading.
 
 **Number field prefills.** The hosted job counts these three cases at depth one. Manual
 pipelined runs also include them unless `--cases` narrows the selection. They exercise the
@@ -270,6 +286,27 @@ counted. Release comparisons make no such choice: no release has Corten's own co
 admits the credentials and declines `X-Api-Key`, a name outside its list, without reading a
 field, and the ordinary stages take that read.
 
+The `json-value` API has its own route tree too. Its handler reads the body whole as a
+`serde_json::Value`, as an app does that takes JSON of no fixed shape, and answers only how many
+records the document holds, so the count is the read and not a large answer. The request's
+fields (`Host`, `Content-Type`, `Content-Length`) are ones the write plan admits
+(`PlannedWrite::accepts_fields`), so on Corten's connection it takes the write plan, as the
+`json-write` rows do. The document is an array of 17 objects with nested objects and arrays,
+integers, fractions, strings with escapes (a quote, a backslash, a tab and a control character
+written `\u0007`) and text beyond ASCII, booleans and null, 7,295 bytes of UTF-8 and eight levels
+deep. With its head it fits one 8,192-byte read of a kept connection, so every request's body is
+settled the same way. A larger body is taken in more than one read, which can settle alternate
+requests differently and make the figure a mean of two patterns that hides a change to one. It
+is fixed, so every request reads the same bytes. The case adds one capture, three depth-one
+instruction windows and one allocation window per build to the hosted job, with no added idle or
+hosted depth-16 runs.
+
+`post-fields`, `post-api-key` and `post-coding` are `post` as the write plan declines it: on a
+name off its list sent first, on one sent last, and on a coding offer. Each takes the ordinary
+stages on `post`'s route, so the three count what a declined `String` write pays beside `post`'s
+planned one. Each adds one capture, three depth-one instruction windows and one allocation window
+per build to the hosted job, with no added idle or hosted depth-16 runs.
+
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
 `redirect-target` returns a 301 with a typed URI and keeps the raw UTF-8 in its `Location` path and
@@ -299,9 +336,11 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
-answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
-compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+`get` and `unstaged` differ by more than the stages. The historical handler, which also answers
+`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
+refuses it). `get` takes the stages. `post`, a `String` write, takes the planned write on a native
+connection ([design Choice 28](../../docs/design.md#choice-fixed-stages)), and `post-fields`,
+whose fields that plan does not admit, the stages. `text-planned` reads only `Params`, so it qualifies for the built-in text
 read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
@@ -1204,14 +1243,17 @@ stay together on one runner; all turnover readings use the other.
    tools and elapsed readings for each part. The required job passes only when the scope proves
    there is nothing to count or the comparison completes and passes.
 
-From the repository root, run `node scripts/request-cost-record.mjs PR_NUMBER` with an
-authenticated GitHub CLI to print the verdict table and the same attempt's native syscall
-totals and requested and usable allocator bytes. The two report-only jobs write to their
-logs as well as their summaries. The reader checks each table against the SHA-256 of its
+From the repository root, run `node scripts/request-cost-record.mjs PR_NUMBER [ATTEMPT]` with
+an authenticated GitHub CLI. It reads the latest attempt by default, or the attempt number
+you give, and lists commands for the run's other attempts. It prints the verdict table and
+the same attempt's native syscall totals and requested and usable allocator bytes.
+The two report-only jobs write to their logs as well as their summaries.
+The reader checks each table against the SHA-256 of its
 summary and stops on a mismatch. It notes a missing, skipped or unavailable report instead
 of dropping the verdict. For older reports without a checksum in the log, see the job
-summary. For multiple runs or attempts, read each separately as
-[CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests) describes.
+summary. The script reads one attempt at a time when the PR head has a single run.
+If the head has more than one run, read each run's hosted job summary instead.
+[Report each run and attempt separately](../../CONTRIBUTING.md#pull-requests).
 
 The hosted job starts with a fresh directory. When reusing one locally, `job.sh read` clears
 known readings and case captures from both sides before looking for a probe or checking the

@@ -25,8 +25,9 @@
 #   record       what build.sh checked is copied into the results before any turn: the binaries'
 #                SHA-256s, each placement's layout check, each side's unpadded map and its record
 #                of sections aligned beyond 16 bytes, the second pads' lines when there are any,
-#                the probe's source as built with the request script and the expected answer
-#                (checked again against plan/inputs.sha256), and each build's environment;
+#                each placement's link seed when the link order is shuffled, the probe's source
+#                as built with the request script and the expected answer (checked again
+#                against plan/inputs.sha256), and each build's environment;
 #                host.txt names cargo's config files outside the probe, which nothing checks
 #   verify       every placement answers as its side's unpadded binary (verify.sh); a failure
 #                stops the run
@@ -108,7 +109,7 @@ host_id=$(record_host_id "$model") || finish 1 "refused: cannot record a valid m
 RES=$WORK/results
 mkdir -p "$RES"
 [ ! -f "$HOME/.cargo/env" ] || . "$HOME/.cargo/env"
-RUN_ID=sealed-v1-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: cannot generate this run's id"
+RUN_ID=sealed-v2-$(cat /proc/sys/kernel/random/uuid) || finish 1 "refused: cannot generate this run's id"
 (set -C; printf '%s\n' "$RUN_ID" >"$RES/run-id") || finish 1 "refused: cannot record this run's id"
 [ "$DRY" = 0 ] || echo "DRY RUN: K=$K, R=$R, $TURN s turns; a test of the scripts, read for nothing" >"$RES/DRYRUN"
 cp -R "$PL" "$RES/plan"
@@ -135,6 +136,7 @@ for s in $SIDES; do
     cp "$B/record-$s.json" "$RES/"; cp "$WORK/maps/$s.map.gz" "$RES/maps/"; cp "$WORK/capture/$s/args.json" "$RES/link-$s.json"; cp "$WORK/build-$s.env" "$RES/"
 done
 [ ! -f "$B/second-pads.txt" ] || { cp "$B/second-pads.txt" "$RES/"; cp "$WORK/maps/placements.sha256" "$RES/maps/"; }
+[ ! -f "$B/link-orders.txt" ] || cp "$B/link-orders.txt" "$RES/"
 # The probe's source as build.sh built it, beside the request script and the expected answer in
 # plan/: the files the plan names by path, still what plan.mjs listed.
 sed -n 's/^[0-9a-f]*  \(probe\/.*\)$/\1/p' "$PL/inputs.sha256" | while IFS= read -r f; do mkdir -p "$RES/$(dirname "$f")"; cp "$WORK/$f" "$RES/$f"; done
@@ -220,7 +222,6 @@ while read -r seq c i; do
     if one "$c" "$i" "$RES/$c/$name" "$seq" >>"$RES/run.log" 2>&1 </dev/null; then say "$seq $c $name ok $(date -u +%T)"; else say "$seq $c $name FAILED $(date -u +%T)"; tail -15 "$RES/run.log"; FAILED="$FAILED $c:$name"; fi
 done <"$RES/schedule.txt"
 say "failed (their comparison has no bound; nothing is run again):${FAILED:- none}"
-rm -f "$RES/report.json"
 node "$KIT/report.mjs" "$RES" >"$RES/report.md" 2>"$RES/report.err"
 rc=$?
 case $rc in

@@ -43,7 +43,7 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
-type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
+pub(crate) type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
@@ -64,13 +64,27 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         Err(None)
     }
 
+    /// Whether this route has a plan [`Endpoint::planned`] may select for `req`, so the router
+    /// asks the stages for a planned answer ([`Stages::planned`]) only then. A plan that can tell
+    /// from what the connection noted of the names that it declines says so here, and the
+    /// request takes the stages with this route at no more cost than a route with no plan.
+    fn plans(&self, _: &Request) -> bool {
+        false
+    }
+
+    /// This endpoint for one of the app's per-core workers ([`Router::for_worker`]) where that
+    /// copy is not this one: a planned read's, whose answers each write a count on its plan,
+    /// bound to that worker's copy of the plan (`plans`).
+    fn for_worker(&self, _plans: &mut crate::app::WorkerPlans) -> Option<Route> {
+        None
+    }
+
     /// Bind the concrete handler future to this scope's stages before type erasure.
     fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
 
-    /// The same for a `POST` whose last argument is Corten's buffered JSON body.
-    #[cfg(feature = "json")]
+    /// The same for a `POST` whose last argument is one of Corten's whole-body readers.
     fn bind_write(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
@@ -133,7 +147,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         }
     }
 
-    #[cfg(feature = "json")]
     fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         if H::BINDS_WRITE {
             self.bind_planned_write(plans)
@@ -155,28 +168,47 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
     /// [`Endpoint::bind_read`] for a handler with a fixed answer and URL readers.
     fn bind_planned_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_answer(H::READ)?;
+        Some(self.read_method(plan.clone()))
+    }
+
+    /// This handler's planned read of `plan`, which a per-core worker's copy binds again to its
+    /// own copy of the plan ([`Endpoint::for_worker`]).
+    fn read_method(self: Arc<Self>, plan: Arc<crate::app::PlannedRead>) -> Route {
         let bound = Arc::new((self.clone(), plan.clone()));
-        Some(Arc::new(ReadMethod {
-            plan: plan.clone(),
+        let again = self.clone();
+        Arc::new(ReadMethod {
+            plan,
             ordinary: self,
+            again: Box::new(move |plan| again.clone().read_method(plan)),
             planned: move |req, offer| {
                 let bound = bound.clone();
                 Box::pin(async move {
                     bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
-        }))
+        })
     }
 
     /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
-    #[cfg(feature = "json")]
     fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_write(H::WRITE)?;
+        Some(self.write_method(plan.clone()))
+    }
+
+    /// This handler's planned write of `plan`, bound again as [`Self::read_method`] is.
+    fn write_method(self: Arc<Self>, plan: Arc<crate::app::PlannedWrite>) -> Route {
+        // `WriteMethod` forwards `call` alone to this handler and keeps the trait's other answers
+        // (`Endpoint::call_with_accept`, `action_patches`, `discards_bare_request`): this
+        // handler's own for every handler the write plan binds, which answers an API's buffered
+        // JSON or text and neither patches nor discards a bare request.
+        debug_assert!(!H::ACTION_PATCHES && !H::DISCARDS_BARE_REQUEST);
         let bound = Arc::new((self.clone(), plan.clone()));
         let refusing = plan.clone();
-        Some(Arc::new(WriteMethod {
-            plan: plan.clone(),
+        let again = self.clone();
+        Arc::new(WriteMethod {
+            plan,
             ordinary: self,
+            again: Box::new(move |plan| again.clone().write_method(plan)),
             refused: move |req, _| refusing.refuse(req),
             // Admitted only without a coding to apply (`WriteMethod::planned`).
             planned: move |req, _| {
@@ -188,7 +220,7 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                         .await
                 }) as Answering
             },
-        }))
+        })
     }
 }
 
@@ -1000,7 +1032,44 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
+
+    /// [`Stages::run`] for a request whose coding offer [`Stages::planned`] already read, so the
+    /// stages do not negotiate it again.
+    #[inline]
+    fn run_offered(self: Arc<Self>, req: Request, route: &Route, _: Negotiated) -> Answering {
+        self.run(req, route)
+    }
+
+    /// The writer of `route`'s plan and the coding it answers with, where the stages have a plan
+    /// that admits `req` (`crate::app`'s planned reads and writes), or the route to run `req`
+    /// with through [`Stages::run_offered`] (a declined plan's ordinary handler) and the offer
+    /// read on the way. A planned answer holds nothing of the stages, so it is made without a
+    /// count on them: with one, every request on every core wrote the same count, which the
+    /// cores then passed among them (`App::per_core`).
+    #[inline]
+    fn planned<'r>(
+        &self,
+        _: &Request,
+        route: &'r Route,
+    ) -> Result<(&'r ReadWriter, crate::app::ReadOffer), (&'r Route, Negotiated)> {
+        Err((route, UNREAD))
+    }
 }
+
+/// The coding offer the stages read for a plan, handed on to the ordinary stages when the plan
+/// declines ([`Stages::run_offered`]); `None` where nothing was read, which they read then.
+#[cfg(feature = "compress-rust")]
+pub(crate) type Negotiated = Option<crate::compress::Accepts>;
+/// Without compression there is no offer to read.
+#[cfg(not(feature = "compress-rust"))]
+pub(crate) type Negotiated = ();
+
+/// No offer read: the stages read it themselves.
+#[cfg(feature = "compress-rust")]
+pub(crate) const UNREAD: Negotiated = None;
+/// No offer read: the stages read it themselves.
+#[cfg(not(feature = "compress-rust"))]
+pub(crate) const UNREAD: Negotiated = ();
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
 /// [layers](crate::App::layer), as [`crate::App::router`] makes it. A tower `Service`, cloned
@@ -1030,6 +1099,8 @@ impl std::fmt::Debug for Router {
 }
 
 struct Dispatch {
+    /// Held here, not behind a pointer, so the one router of an app without per-core workers reads
+    /// its tree directly; each worker's copy ([`Router::for_worker`]) has its own.
     paths: matchit::Router<usize>,
     routes: Vec<Entry>,
     /// The app's stages for an unknown URL's `404`, and for a route given none of its own.
@@ -1039,6 +1110,7 @@ struct Dispatch {
     /// A method no route in the app has a handler for (`PROPFIND` with no `any` route): `501`.
     not_implemented: Route,
     known: Known,
+    /// Held here, as `paths` is.
     policies: crate::security::WirePolicies,
 }
 
@@ -1051,6 +1123,9 @@ struct Entry {
     /// The stages its requests go through: the app's, with what the area or API it is in sets,
     /// or its lane in their place.
     stages: Option<Arc<dyn Stages>>,
+    /// Whether a method of it has a plan ([`bind_reads`]), whose answer the router asks the
+    /// stages for first ([`Stages::planned`]).
+    plans: bool,
 }
 
 /// Only entries with a planned method select the stage slot that checks admission. The
@@ -1063,7 +1138,6 @@ fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> 
             any = true;
         }
     }
-    #[cfg(feature = "json")]
     if let Some(route) = &mut slots[POST] {
         if let Some(planned) = route.clone().bind_write(plans) {
             *route = planned;
@@ -1077,6 +1151,8 @@ struct ReadMethod<F> {
     plan: Arc<crate::app::PlannedRead>,
     planned: F,
     ordinary: Route,
+    /// The same handler's planned read of another copy of the plan ([`Endpoint::for_worker`]).
+    again: Box<dyn Fn(Arc<crate::app::PlannedRead>) -> Route + Send + Sync>,
 }
 
 impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
@@ -1091,20 +1167,29 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
             Err(Some(&self.ordinary))
         }
     }
+
+    fn plans(&self, _: &Request) -> bool {
+        true
+    }
+
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {
+        Some((self.again)(plans.read(&self.plan)))
+    }
 }
 
 /// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
 /// same-origin check refuses it with the stages' refusal, or it takes the stages with the
-/// ordinary handler.
-#[cfg(feature = "json")]
+/// ordinary handler. Only `call` is forwarded to that handler; the trait's other answers are
+/// the defaults, which equal its own for every handler a write plan binds (`write_method`).
 struct WriteMethod<F, G> {
     plan: Arc<crate::app::PlannedWrite>,
     planned: F,
     refused: G,
     ordinary: Route,
+    /// The same handler's planned write of another copy of the plan ([`Endpoint::for_worker`]).
+    again: Box<dyn Fn(Arc<crate::app::PlannedWrite>) -> Route + Send + Sync>,
 }
 
-#[cfg(feature = "json")]
 impl<F, G> Endpoint for WriteMethod<F, G>
 where
     F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,
@@ -1114,18 +1199,35 @@ where
         self.ordinary.call(req)
     }
 
-    // A coding the stages would choose declines the write before its fields are read: the write
-    // plan never compresses. The connection's note of the names is a read's (`PlannedRead::names`),
-    // which declines a write's own framing and `Origin`, so the write reads its fields itself.
-    fn planned(&self, req: &Request, _: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
-        match (!coded).then(|| self.plan.admits(req)).flatten() {
+    // A coding the stages would choose declines the write: the write plan never compresses. On
+    // Corten's connection that offer, like every field off the write's list, has already declined
+    // in `plans`, and the fields it admitted are not read again.
+    fn planned(&self, req: &Request, names: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+        match (!coded).then(|| self.plan.admits(req, names)).flatten() {
             Some(true) => Ok(&self.planned),
             Some(false) => Ok(&self.refused),
             None => Err(Some(&self.ordinary)),
         }
     }
+
+    // A write the plan declines by its fields takes the stages with this route, which calls the
+    // ordinary handler, before the stages read the coding offer for the plan.
+    fn plans(&self, req: &Request) -> bool {
+        let names = crate::h1::names();
+        let admitted = names == 0 || crate::app::PlannedWrite::accepts_noted(req.headers(), names);
+        // The note's classes (`PlannedRead::names`) and the write's own list
+        // (`PlannedWrite::accepts_fields`) are kept by hand: every request a debug build serves
+        // checks that they agree.
+        debug_assert!(names == 0 || admitted == crate::app::PlannedWrite::accepts_fields(req.headers()), "{:?}", req.headers());
+        admitted
+    }
+
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Option<Route> {
+        Some((self.again)(plans.write(&self.plan)))
+    }
 }
 
+#[derive(Clone)]
 enum OtherMethods {
     Any(Route),
     Refuse(Route),
@@ -1142,6 +1244,21 @@ impl Entry {
         match own {
             Some(route) => route,
             None => self.other.pick(method, dispatch),
+        }
+    }
+
+    /// Its own path and planned reads, bound to the worker's copies of their plans (`plans`),
+    /// the rest shared ([`Router::for_worker`]).
+    fn for_worker(&self, plans: &mut crate::app::WorkerPlans) -> Entry {
+        let slots =
+            self.slots.each_ref().map(|slot| slot.as_ref().map(|route| route.for_worker(plans).unwrap_or_else(|| route.clone())));
+        Entry {
+            path: Arc::from(&*self.path),
+            slots,
+            other: self.other.clone(),
+            written: self.written,
+            stages: self.stages.clone(),
+            plans: self.plans,
         }
     }
 }
@@ -1201,11 +1318,11 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let stages = match (around, plan) {
-                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => Some(plan.stages),
-                (stages, _) => stages,
+            let (stages, plans) = match (around, plan) {
+                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => (Some(plan.stages), true),
+                (stages, _) => (stages, false),
             };
-            routes.push(Entry { path, slots, other, written, stages });
+            routes.push(Entry { path, slots, other, written, stages, plans });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1215,6 +1332,18 @@ impl Router {
         }
         let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
+    }
+
+    /// A copy of these routes for one of the app's per-core workers ([`crate::App::per_core`]).
+    /// Each answer writes a count on its route's path (`MatchedPath`) and on a planned read's
+    /// plan and fields; written from every core, those counts move between the cores' caches
+    /// with each request. A worker's copy has its own of each, and shares the handlers, the
+    /// stages and the rest. A router inside the app's layers is shared as it is.
+    pub(crate) fn for_worker(&self) -> Router {
+        match &self.inner {
+            Inner::Routes(dispatch) => Router { inner: Inner::Routes(Arc::new(dispatch.for_worker())), edge: self.edge },
+            Inner::Layered(_) => self.clone(),
+        }
     }
 
     pub(crate) fn wire_policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
@@ -1287,6 +1416,23 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
+    /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
+    /// for all of them, and its own paths' tree and policies, which no request writes a count on
+    /// but which the router reads in place.
+    fn for_worker(&self) -> Dispatch {
+        let mut plans = crate::app::WorkerPlans::default();
+        Dispatch {
+            paths: self.paths.clone(),
+            routes: self.routes.iter().map(|entry| entry.for_worker(&mut plans)).collect(),
+            stages: self.stages.clone(),
+            not_found: self.not_found.clone(),
+            connect: self.connect.clone(),
+            not_implemented: self.not_implemented.clone(),
+            known: self.known,
+            policies: self.policies.clone(),
+        }
+    }
+
     #[inline]
     fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
@@ -1306,15 +1452,21 @@ impl Dispatch {
                     Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
                     _ => entry.pick(req.method(), self),
                 };
-                Some((route, entry.stages.as_ref(), matched))
+                Some((route, entry.stages.as_ref(), matched, entry.plans))
             }
             Err(_) => None,
         };
-        let Some((route, stages, matched)) = routed else {
+        let Some((route, stages, matched, plans)) = routed else {
             return self.unrouted(req, fix);
         };
         req.extensions_mut().insert(matched);
         let answering = match stages {
+            // Asked of the entry and the route first: the request is moved into the stages' look
+            // only for a route with a plan.
+            Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
+                Ok((answer, offer)) => answer(req, offer),
+                Err((route, offered)) => stages.clone().run_offered(req, route, offered),
+            },
             Some(stages) => stages.clone().run(req, route),
             None => route.call(req),
         };
@@ -1789,11 +1941,74 @@ mod tests {
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
         let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
         let get = entry.pick(&Method::GET, dispatch);
+        let stages = entry.stages.as_ref().unwrap();
+        assert!(entry.plans && get.plans(&http::Request::new(Body::empty())));
         for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
-            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            // As the router answers, with the `GET` slot whatever the method: the plan first, then
+            // the stages.
+            let answer = match stages.planned(&req, get) {
+                Ok((answer, offer)) => answer(req, offer).await,
+                Err((route, offered)) => stages.clone().run_offered(req, route, offered).await,
+            };
             assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+        // The router's own answer, still pending: a planned one holds no count on the stages
+        // (every core's requests would write one otherwise, `App::per_core`), where the stages'
+        // future for the `POST` holds one.
+        let counted = Arc::strong_count(stages);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answering = router.answer(req);
+            assert_eq!(Arc::strong_count(stages), counted + usize::from(!planned), "planned: {planned}");
+            let Ok(answer) = answering.await;
+            assert_eq!(Arc::strong_count(stages), counted);
+            assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+    }
+
+    /// A per-core worker's copy answers a planned read as the app's router does, from its own
+    /// copy of the plan's fields and the route's path, so no core writes a count another does.
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn a_worker_s_copy_answers_a_planned_read_with_fields_of_its_own() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        #[derive(crate::Route)]
+        #[route("/api/other")]
+        struct Other;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| {
+                api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) }))
+                    .route::<Other>(crate::route::get(|| async { crate::Json(8_i64) }))
+            })
+            .build_router(true);
+        let workers = [router.for_worker(), router.for_worker()];
+        let get = |uri| http::Request::builder().uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+        let Ok(app) = router.answer(get("/api/item")).await;
+        let fields = app.body().read_fields().expect("planned");
+        let mut seen = vec![fields.bytes().as_ptr()];
+        for worker in &workers {
+            let Ok(answer) = worker.answer(get("/api/item")).await;
+            let own = answer.body().read_fields().expect("still planned");
+            assert_eq!(own.bytes(), fields.bytes());
+            assert!(!seen.contains(&own.bytes().as_ptr()), "each copy has fields of its own");
+            seen.push(own.bytes().as_ptr());
+            // The scope's other route reads the same plan: one copy of it for the worker.
+            let Ok(other) = worker.answer(get("/api/other")).await;
+            assert_eq!(other.body().read_fields().expect("planned").bytes().as_ptr(), own.bytes().as_ptr(), "one copy a scope");
+            let (Inner::Routes(theirs), Inner::Routes(ours)) = (&router.inner, &worker.inner) else { panic!("native routers") };
+            for (theirs, ours) in theirs.routes.iter().zip(&ours.routes) {
+                assert!(!Arc::ptr_eq(&theirs.path, &ours.path));
+                assert_eq!(theirs.path, ours.path);
+            }
         }
     }
 
@@ -1804,10 +2019,10 @@ mod tests {
         // stage, so each future is held within the size of one request, above and below, of
         // what its build profile measured.
         //
-        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.0: 3,008 bytes for the stage
-        // future in a debug build (all features, default features and none) and 2,280 in a
-        // release one (all features and default features), 760 for the handler's in each, with
-        // a request of 240. The stage future holds the request's page snapshot
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, with all
+        // features, default features and none: 2,656 bytes for the stage future in a debug
+        // build and 1,992 in a release one, 664 for the handler's in each, with a request
+        // of 192 bytes. The stage future holds the request's page snapshot
         // (`page::RequestPage`: its mode and credentials, and in a debug build room for an
         // `Option<FormCheck>`, which this GET leaves empty), read once before dispatch.
         //
@@ -1823,7 +2038,7 @@ mod tests {
         //   profiles again and move the measurements and the versions above with them.
         const REQUEST: usize = std::mem::size_of::<http::Request<Body>>();
         // The stage future and the handler future, in bytes.
-        const MEASURED: (usize, usize) = if cfg!(debug_assertions) { (3008, 760) } else { (2280, 760) };
+        const MEASURED: (usize, usize) = if cfg!(debug_assertions) { (2656, 664) } else { (1992, 664) };
         let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
 
         let router = App::new(pages::router()).router();

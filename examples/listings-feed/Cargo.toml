@@ -8,8 +8,12 @@ description = "A seller's listings as one feed served by several instances with 
 [dependencies]
 corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types"] }
 corten-cluster = { path = "../../crates/corten-cluster" }
-async-nats = "0.53"
+# The features corten-cluster takes, so the app does not turn async-nats's defaults back on.
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "nuid", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "json"] }
+
+[lints]
+workspace = true

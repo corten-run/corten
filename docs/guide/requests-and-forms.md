@@ -108,15 +108,18 @@ caller its handler read (if any; by value, so a rule that holds only another cal
 one does), the deploy and its layout, and when a navigation answers with a different key
 (sign-in, a new release, a page in another layout) the runtime loads the whole document instead.
 
-The deploy includes the runtime, assets, configured head and a hash of the executable,
-read once when the process builds its first `App`. Linux reads the running image through
-`/proc/self/exe`. Elsewhere, replacing the file at `current_exe()` before that first
+The deploy includes the runtime, assets, configured head and the application build,
+read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
+from `/proc/self/exe` when available. Don't fix the ID across builds (a linker argument such
+as `-Wl,--build-id=0x...`) or change the executable's code after linking: Rust-only
+changes would then keep the old key. Without a usable ID, and on other platforms, Corten hashes the whole executable.
+Outside Linux, replacing the file at `current_exe()` before that first
 `App` can make the old process hash the new file. If the executable is unreadable,
 Corten warns once on stderr and omits the build from the key. Replicas with the same
 fallback still agree, but a Rust-only release on those hosts won't reload an open page
 until the executable is readable at startup.
 
-The hash cannot detect configuration-only changes to retained markup. Mark content
+Configuration alone can change retained markup without changing the build. Mark content
 that changes on navigation [`page`](views.md#the-document) and use [layout reads](views.md#the-document)
 for dynamic data on full loads and a write's own page.
 
@@ -217,8 +220,17 @@ that wait.
 The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
 the visit's abort only until the visit ends.
 
-Back and forward draw the page again from the server, as a link does, and put back what the user
-typed or chose in it, as the browser does for a page it loaded: each field of `<main>` the user
+Back and forward draw the page again from the server and let the browser restore the scroll
+position. When you return to a page you left by following a focused link in `<main>`, focus
+returns to that link without scrolling, so Tab goes on from there. The link must still have
+the same address and be in the same place among the links in `<main>`. If anything takes
+focus while the page comes back, even in the page it replaces, or something else has focus then,
+the runtime leaves focus there. A link counts once its page's address has changed, including when
+the server sends it on (`corten-location`), and comes back once: the next return to that page
+leaves focus alone.
+
+Back and forward also put back what the user typed or chose, as the browser does for a page
+it loaded: each field of `<main>` the user
 typed or chose in whose state was not the markup's when the page was left, found again by its id,
 else by its name and which of those it is, and given that state before the page joins, so a
 component's `on:connect` reads it. A field the server now draws otherwise (another kind, another

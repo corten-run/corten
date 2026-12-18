@@ -1,6 +1,7 @@
 // Browser smoke test of `corten dev` live reload: an open page reloads when the server restarts.
 // Usage: node scripts/smoke-dev.mjs http://localhost:18483 corten-watchlist-dev [chromium|firefox|webkit]
-// (the watchlist image, run with -e CORTEN_DEV=1 in a container of that name).
+// (the watchlist image, run with -e CORTEN_DEV=1 -e SMOKE_TRUSTED_TYPES=1 in a container of that name,
+// so its /smoke pages are there).
 // Set CORTEN_DEV_BASELINE to a Git revision to replay the parity cases with its dev.js.
 import { chromium, firefox, webkit } from "@playwright/test";
 import { steady } from "./steady.mjs";
@@ -27,6 +28,41 @@ try {
   await page.evaluate(() => ((/** @type {any} */ (window)).__marker = 1));
   await page.waitForTimeout(300);
   check("the page stays while the server runs", await page.evaluate(() => (/** @type {any} */ (window)).__marker === 1));
+  // A page that says <Corten handlers /> loads the handlers runtime, whose dev checks warn of a
+  // <corten-live> a script draws there, which that runtime does nothing with, and not of a link,
+  // which works as plain HTML.
+  {
+    const single = await browser.newPage();
+    /** @type {string[]} */
+    const said = [];
+    single.on("console", (m) => (m.type() === "warning" || m.type() === "error") && m.text().startsWith("corten:") && said.push(m.text()));
+    await single.goto(`${base}/smoke/handlers`);
+    await single.evaluate(() => import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src^="/corten/"]')).src).then((corten) => corten.ready));
+    const reported = single.waitForEvent("console", { predicate: (m) => m.text().startsWith("corten: this page says <Corten handlers />"), timeout: 10000 }).then(() => true, () => false);
+    await single.evaluate(() => {
+      const link = document.createElement("a");
+      link.href = "/";
+      link.textContent = "Home";
+      document.body.append(link);
+      document.body.append(document.createElement("corten-live"));
+    });
+    const warned = await reported;
+    check("dev mode warns of a <corten-live> a script draws on a page that loads the handlers runtime, and not of a link", warned && said.length === 1 && said[0].includes("drew") && said[0].includes("corten-live"), said.join("; "));
+    await single.close();
+  }
+  // The same page with a <corten-live> written as raw HTML, which the server did not see: the
+  // handlers runtime hands the page to the whole runtime, whose dev checks say so, once.
+  {
+    const handed = await browser.newPage();
+    /** @type {string[]} */
+    const said = [];
+    handed.on("console", (m) => (m.type() === "warning" || m.type() === "error") && m.text().startsWith("corten:") && said.push(m.text()));
+    const reported = handed.waitForEvent("console", { predicate: (m) => m.text().includes("handed the page to it"), timeout: 10000 }).then(() => true, () => false);
+    await handed.goto(`${base}/smoke/handlers?live=true`);
+    const warned = await reported;
+    check("dev mode says when the handlers runtime hands a page to the whole runtime, naming the mark", warned && said.length === 1 && said[0].includes("corten-live"), said.join("; "));
+    await handed.close();
+  }
   // A control drawn with a value its own attributes refuse is reported, as the page loads and
   // when a patch draws one; a new form's blank required field, a refused one drawn again with what
   // was sent, a control in no form and one in a novalidate form are not (#850). Each report comes

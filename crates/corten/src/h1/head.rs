@@ -2,9 +2,9 @@
 //!
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
-//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12), or,
-//! for the names a browser usually sends and `Expect`, the same `HeaderName` taken by its bytes
-//! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
+//! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.13.1), or,
+//! for the names listed in [`field_name`], the same `HeaderName` taken by its bytes.
+//! So what is refused is what hyper refuses, at the same byte: a folded header
 //! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
 //! is not a token, a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target
 //! or a header name longer than `http` has a type for; and what is accepted is what it accepts
@@ -44,7 +44,7 @@
 //! A `close` token in any `Connection` line takes precedence. Only HTTP/1.1 can offer a
 //! protocol switch or open a tunnel for a registered [`crate::App::connect`] endpoint.
 //!
-//! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
+//! The answer's head is written as hyper 1.13.1 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
 //! them, `connection`, `content-length`, `transfer-encoding` and `date` chosen the same way.
 //! What hyper writes and this does not: a `Trailer` line, since the trailers it announces are
@@ -176,8 +176,10 @@ pub(crate) struct Head {
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
     /// What a planned read makes of the field names, as `build` classed them while it read them
-    /// (`PlannedRead::names`, with `PlannedRead::READ` set): the connection notes it for its
-    /// service's call with the request (`super::Forget::note`), and only there.
+    /// (`PlannedRead::names`, with `PlannedRead::READ` set, and `PlannedRead::CODED` and
+    /// `PlannedRead::SITED` for an offered coding and a line the same-origin check reads): the
+    /// connection notes it for its service's call with the request (`super::Forget::note`), and
+    /// only there.
     pub(crate) names: u8,
 }
 
@@ -290,16 +292,18 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     Ok(Some(Scanned { len, method, target, http11 }))
 }
 
-/// The `HeaderName` of a header line's name, as `HeaderName::from_bytes` makes it. The names a
-/// browser commonly sends, including body headers, are taken by their bytes in two spellings each:
-/// all in lower case, as a browser writes some and a front end that lowers every name passes on
-/// all, and with each word's first letter a capital, as a browser writes the others and a Go
-/// front end writes all. That spares `http` lowering each byte and, for the names it has no
-/// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
-/// and to refuse. The [archived header-name observations] name who sends each spelling. `Expect`,
-/// which a client that holds an upload's body back until it is told to send it adds (curl with
-/// the capital, a front end that lowers every name without), is taken by its bytes too, so that
-/// the class every plan gives it costs no more than its bytes' match.
+/// The same `HeaderName` as `HeaderName::from_bytes`, matching common browser names in lower
+/// case and with their usual capitals. That spares `http` lowering each byte and allocating
+/// for names it has no constant for. The [archived header-name observations] cover ordinary
+/// reads, not the extra names below.
+///
+/// Every read plan declines `Expect` and the six names on writes, ranges and switches for which
+/// Request Cost shows a conversion cost: `Origin`, `Range`, `If-Match`, `Upgrade`,
+/// `Sec-WebSocket-Key` and `Sec-WebSocket-Version`, and the write plan all of them but `Origin`.
+/// The same byte match gives the name and its class, and marks an `Origin` or `Sec-Fetch-Site`
+/// line (`PlannedRead::SITED`) in any spelling, as the same-origin check reads either. All other
+/// names and spellings are `http`'s to read or refuse. A Go front end's `Sec-Websocket-Key`,
+/// for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
@@ -307,6 +311,8 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
     // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
     // notes the names whose values the plan reads.
     const OUT: u8 = PlannedRead::DECLINES;
+    // One the write plan declines as well: all but a write's type, framing and `Origin`.
+    const WRITE_OUT: u8 = PlannedRead::WRITE_DECLINES;
     let taken = match name {
         b"host" | b"Host" => header::HOST,
         b"user-agent" | b"User-Agent" => header::USER_AGENT,
@@ -328,15 +334,42 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         }
         b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
+        b"origin" | b"Origin" => {
+            *names |= OUT | PlannedRead::SITED;
+            header::ORIGIN
+        }
+        b"range" | b"Range" => {
+            *names |= OUT | WRITE_OUT;
+            header::RANGE
+        }
+        b"if-match" | b"If-Match" => {
+            *names |= OUT | WRITE_OUT;
+            header::IF_MATCH
+        }
+        b"upgrade" | b"Upgrade" => {
+            *names |= OUT | WRITE_OUT;
+            header::UPGRADE
+        }
+        b"sec-websocket-key" | b"Sec-WebSocket-Key" => {
+            *names |= OUT | WRITE_OUT;
+            header::SEC_WEBSOCKET_KEY
+        }
+        b"sec-websocket-version" | b"Sec-WebSocket-Version" => {
+            *names |= OUT | WRITE_OUT;
+            header::SEC_WEBSOCKET_VERSION
+        }
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::UPGRADE_INSECURE_REQUESTS
         }
         b"if-none-match" | b"If-None-Match" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::IF_NONE_MATCH
         }
-        b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
+        b"sec-fetch-site" | b"Sec-Fetch-Site" => {
+            *names |= PlannedRead::SITED;
+            const { HeaderName::from_static("sec-fetch-site") }
+        }
         b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
         b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
         b"sec-fetch-user" | b"Sec-Fetch-User" => const { HeaderName::from_static("sec-fetch-user") },
@@ -345,27 +378,33 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
         b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
         b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
         b"purpose" | b"Purpose" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             const { HeaderName::from_static("purpose") }
         }
         b"corten" | b"Corten" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             const { HeaderName::from_static("corten") }
         }
         b"expect" | b"Expect" => {
-            *names |= OUT;
+            *names |= OUT | WRITE_OUT;
             header::EXPECT
         }
         _ => {
             let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
-            *names |= PlannedRead::names(&taken) & OUT;
+            let class = PlannedRead::names(&taken);
+            *names |= class & (OUT | WRITE_OUT);
+            // Both lines the same-origin check reads are ones the write admits, so a name the
+            // write declines is neither and skips the comparisons.
+            if class & WRITE_OUT == 0 && (taken == header::ORIGIN || taken == "sec-fetch-site") {
+                *names |= PlannedRead::SITED;
+            }
             return Ok(taken);
         }
     };
     // Every arm is the name `http` makes of the same bytes, declined where the plan's list
     // declines it, which each debug test holds.
     debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
-    debug_assert!(PlannedRead::names(&taken) & OUT == 0 || *names & OUT != 0, "{name:?}");
+    debug_assert_eq!(PlannedRead::names(&taken) & (OUT | WRITE_OUT) & !*names, 0, "{name:?}");
     Ok(taken)
 }
 
@@ -449,11 +488,21 @@ pub(crate) fn build(
             }
             // The names whose values a planned read reads, as its list says.
             header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
-            header::ACCEPT_ENCODING => names |= PlannedRead::names(&header::ACCEPT_ENCODING),
+            header::ACCEPT_ENCODING => {
+                names |= PlannedRead::names(&header::ACCEPT_ENCODING);
+                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
+                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                let offer = value.as_bytes();
+                if offer != b"identity" && !offer.eq_ignore_ascii_case(b"identity") {
+                    names |= PlannedRead::CODED;
+                }
+            }
             header::CONNECTION => {
                 names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
-                if closes || has_token(&value, "close") {
+                if value.as_bytes() == b"keep-alive" {
+                    keep_alive = !closes;
+                } else if closes || has_token(&value, "close") {
                     closes = true;
                     keep_alive = false;
                 } else if !keep_alive {
@@ -567,6 +616,12 @@ std::thread_local! {
     /// request map was freed as its answer's was allocated, while the connection decodes the next
     /// request in the answer's. A map with no room when none is kept.
     static SPARE_HEADERS: std::cell::RefCell<HeaderMap> = std::cell::RefCell::new(HeaderMap::new());
+    /// An empty header map with a compact answer's room ([`crate::response::COMPACT_HEADERS`])
+    /// that a request's URL-only handler gave back, for the next compact answer made on this
+    /// thread. The connection builds each request's headers in the map of the answer before it,
+    /// so behind a compact answer the request's map has that room, and was freed as the next
+    /// compact answer's was allocated. A map with no room when none is kept.
+    static SPARE_COMPACT: std::cell::RefCell<HeaderMap> = std::cell::RefCell::new(HeaderMap::new());
 }
 
 /// Gives back what a request's extractors have read once nothing reads it again: its extension
@@ -580,23 +635,45 @@ pub(crate) fn give_back(parts: http::request::Parts) {
 }
 
 /// Keeps a request's header map, emptied, as the thread's next [`answer_headers`] when it has
-/// exactly an answer's room and the thread keeps none yet. A map that is not kept is freed, as it
+/// exactly an answer's room, or as its next [`compact_headers`] when it has exactly a compact
+/// answer's, and the thread keeps none of that room yet. A map that is not kept is freed, as it
 /// was before, without being emptied first: an answer that takes none (a redirect, a page) leaves
 /// the thread's map for a later one.
 #[inline]
-pub(crate) fn give_back_headers(mut headers: HeaderMap) {
-    if headers.capacity() == crate::response::APP_HEADERS {
-        let _ = SPARE_HEADERS.try_with(|spare| {
-            let mut spare = spare.borrow_mut();
-            if spare.capacity() == 0 {
-                headers.clear();
-                // The map in its place has no room: no table to free.
-                std::mem::forget(std::mem::replace(&mut *spare, headers));
-                #[cfg(test)]
-                KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
-            }
-        });
+pub(crate) fn give_back_headers(headers: HeaderMap) {
+    match headers.capacity() {
+        crate::response::APP_HEADERS => keep_headers(&SPARE_HEADERS, headers),
+        crate::response::COMPACT_HEADERS => keep_headers(&SPARE_COMPACT, headers),
+        _ => {}
     }
+}
+
+#[inline]
+fn keep_headers(slot: &'static std::thread::LocalKey<std::cell::RefCell<HeaderMap>>, mut headers: HeaderMap) {
+    let _ = slot.try_with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.capacity() == 0 {
+            headers.clear();
+            // The map in its place has no room: no table to free.
+            std::mem::forget(std::mem::replace(&mut *spare, headers));
+            #[cfg(test)]
+            KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
+        }
+    });
+}
+
+/// An empty header map for a compact answer: the one a request on this thread gave back with a
+/// compact answer's room ([`give_back_headers`]), or one with no room, which a compact answer's
+/// first header gives that room. Either ends with the same room, so an answer is made the same
+/// from either.
+#[inline]
+pub(crate) fn compact_headers() -> HeaderMap {
+    let spare = SPARE_COMPACT.try_with(|spare| std::mem::take(&mut *spare.borrow_mut())).unwrap_or_default();
+    #[cfg(test)]
+    if spare.capacity() == crate::response::COMPACT_HEADERS {
+        TAKEN_HEADERS.with(|taken| taken.set(taken.get() + 1));
+    }
+    spare
 }
 
 /// An empty header map with room for the headers `App` adds to an answer
@@ -1536,8 +1613,8 @@ mod tests {
     /// in `tests/h1_body.rs`, over a connection of each.
     #[test]
     fn a_heads_framing_is_its_last_word_on_it() {
-        let read = |lines: &str| {
-            let head = Bytes::from(format!("POST / HTTP/1.1\r\n{lines}\r\n"));
+        let read_version = |version: &str, lines: &str| {
+            let head = Bytes::from(format!("POST / HTTP/{version}\r\n{lines}\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
@@ -1547,7 +1624,20 @@ mod tests {
                 (framing, head.keep_alive, expects, lengths)
             })
         };
+        let read = |lines: &str| read_version("1.1", lines);
+        let read_10 = |lines: &str| read_version("1.0", lines);
         assert_eq!(read("").unwrap(), (Framing::None, true, false, 0));
+        assert!(!read_10("").unwrap().1);
+        assert!(read("Connection: keep-alive\r\n").unwrap().1);
+        assert!(read_10("Connection: keep-alive\r\n").unwrap().1);
+        for lines in [
+            "Connection: close\r\nConnection: keep-alive\r\n",
+            "Connection: keep-alive\r\nConnection: close\r\n",
+            "Connection: keep-alive, CLOSE\r\n",
+        ] {
+            assert!(!read(lines).unwrap().1, "{lines:?}");
+            assert!(!read_10(lines).unwrap().1, "{lines:?}");
+        }
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));
         assert_eq!(read("content-length: 5\r\nContent-Length: 05\r\n").unwrap(), (Framing::Length(5), true, false, 1));

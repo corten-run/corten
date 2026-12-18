@@ -75,7 +75,7 @@ export async function openWatchlist(browser) {
       await init();
       const fixture = await prepareWatchlist(browser, await openPage(context, name), bug);
       ready = true;
-      return fixture;
+      return { ...fixture, close };
     } catch (error) {
       preservePendingRequests(context, name, error);
       throw error;
@@ -243,7 +243,7 @@ async function prepareWatchlist(browser, page, bug) {
       await driverStep("Scoped document probe: read document scope", scoped.evaluate(() => document.doctype?.name === "html" && document.documentElement.getAttribute("data-scope") === "scoped-page" && document.querySelector("output")?.closest("[data-scope]") === document.documentElement)),
     );
     const roots = await driverStep("Scoped document probe: observe patch roots", scoped.evaluate(async () => {
-      const { patch, patchRoots } = await import("corten");
+      const { patch, patchRoots } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const [patchRoot, drawnOpen] = patchRoots();
       const __html = /** @type {any} */ (window).__html;
       const out = /** @type {HTMLOutputElement} */ (document.querySelector("output"));
@@ -274,7 +274,7 @@ async function prepareWatchlist(browser, page, bug) {
       roots.replaced === "smoke-patch-root" && roots.expired && roots.drawn && roots.removed === "removed" && roots.script === "none",
       JSON.stringify(roots));
     const observeOrder = () => driverStep("Scoped document probe: observe patch order", scoped.evaluate(async () => {
-      const { patch } = await import("corten");
+      const { patch } = await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src);
       const __html = /** @type {any} */ (window).__html;
       const main = document.querySelector("main");
       main?.insertAdjacentHTML("beforeend", __html('<section id="smoke-order"></section>'));
@@ -318,7 +318,7 @@ async function prepareWatchlist(browser, page, bug) {
   // Playwright's WebKit stores a Secure cookie from http://localhost but never sends it back.
   const signsIn = !webkit;
   const live = "[data-scope=live-prices]";
-  await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {}), 10_000);
+  await driverStep("Watchlist startup: wait for feed", page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }), 10_000);
   check("on:connect runs the script's watch(), which subscribes to the feed",
     (await driverStep("Watchlist startup: read feed status", page.getAttribute(live, "data-status"), 30_000)) === "live");
   seen("Shared refs probe: open the probe context");

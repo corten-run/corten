@@ -1,4 +1,5 @@
-import { base, shadowing, skip, check, pollFor } from "./helpers.mjs";
+import { readHttp } from "./http.mjs";
+import { driverStep, base, shadowing, skip, check, pollFor, withPage } from "./helpers.mjs";
 
 export async function componentLifecycle(page, live, prices, feedSources, signsIn) {
   // Text a script computes, from the catalog: on:connect={js::watch(.., updates, t.js().prices_updates())},
@@ -11,7 +12,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   );
 
   // A handler with per-component state (keep()): on:click={js::pause(target, price, change)}.
-  check("the script reveals its controls", await page.isVisible(`${live} button`));
+  check("the script reveals its controls", await driverStep("componentLifecycle: page: isVisible", page.isVisible(`${live} button`)));
   await page.click(`${live} button`);
   const paused = await prices();
   await page.waitForTimeout(2500);
@@ -22,7 +23,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   await page.click(`${live} button`);
   // keep() is a handler's: called outside one it throws rather than pick a component.
   const outside = await page.evaluate(async () => {
-    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {string} */ ("corten")));
+    const corten = /** @type {{ keep: (init: () => unknown) => unknown }} */ (await import(/** @type {HTMLScriptElement} */ (document.querySelector('script[type="module"][src$="/corten.js"]')).src));
     try {
       corten.keep(() => ({}));
       return "no error";
@@ -47,6 +48,32 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     return buttons.map((b) => b.getAttribute("aria-pressed")).join(",");
   });
   check("keep() is each instance's, and a parent's handler in a child keeps the parent's", states === "true,true,false", states);
+  // Elements that carry the same data-on text share one parse of it, for up to 256 texts; a text
+  // after those is parsed for each element. On a page of its own, as the shared texts stay for the
+  // page's life: 600 copies of the component, each with its own text (the call, then its index in
+  // spaces, which the parser skips), then two more that share the last text, all pressed once.
+  // Each runs the handler on itself, past the shared texts too.
+  const browser = page.context().browser();
+  if (!browser) throw new Error("the watchlist page has no browser to open a context in");
+  const many = await withPage(browser, "Shared data-on texts", async (fresh) => {
+    await fresh.goto(base);
+    await fresh.waitForFunction(() => document.querySelector("[data-scope='live-prices']") !== null, undefined, { timeout: 10000 });
+    return fresh.evaluate(() => {
+      const host = document.createElement("div");
+      host.hidden = true;
+      const on = "click:live_prices.pause($t,#price,#change)";
+      const copy = (/** @type {string} */ text) => `<div data-scope="live-prices"><button data-on="${text}"></button></div>`;
+      const texts = Array.from({ length: 600 }, (_, i) => on + " ".repeat(i));
+      host.innerHTML = __html([...texts, texts[599], texts[599]].map(copy).join(""));
+      document.body.append(host);
+      const buttons = Array.from(host.querySelectorAll("button"));
+      for (const button of buttons) button.click();
+      host.remove();
+      const pressed = buttons.map((b) => b.getAttribute("aria-pressed"));
+      return `${pressed.filter((p) => p === "true").length} of ${pressed.length}, last three ${pressed.slice(-3).join(",")}`;
+    });
+  });
+  check("602 elements with 600 data-on texts, past the 256 shared, each run their handler on themselves", many === "602 of 602, last three true,true,true", many);
   // The page's prices by stock id, written by the script with the page's money format
   // (t.js().money(USD)), and the feed's, which the server wrote.
   // Today's change too: its trend, and its text.
@@ -65,7 +92,8 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // The feed has the whole market; the page, the stocks on the list.
   const latest = async () => {
     const ids = await page.$$eval('[data-ref="price"]', (cells) => cells.map((c) => c.getAttribute("data-key")));
-    const snap = await (await fetch(`${base}/feed/stocks`, { headers: { accept: "application/json" } })).json();
+    const snap = await readHttp("component lifecycle: read stock snapshot", async (signal) =>
+      (await fetch(`${base}/feed/stocks`, { signal, headers: { accept: "application/json" } })).json());
     /** @param {number} bp */
     const trend = (bp) => (bp > 0 ? "up" : bp < 0 ? "down" : "flat");
     return JSON.stringify(
@@ -84,9 +112,9 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   // on:document:keydown={js::pauseKey(..)}: a component's handler for a key pressed anywhere on
   // the page, while the component is on it. "p" pauses whatever has focus, and again resumes.
   await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const pressedByKey = await page.getAttribute(`${live} button`, "aria-pressed");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   check(
     "a key pressed anywhere on the page runs a component's handler for it, once",
     pressedByKey === "true" && (await page.getAttribute(`${live} button`, "aria-pressed")) === "false",
@@ -124,20 +152,20 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     document.body.append(host);
   });
   await page.focus("#shortcut-box");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const fromBox = await pressed();
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   check("a shortcut's key pressed on a checkbox is the page's", fromBox === "true" && (await pressed()) === "false", String(fromBox));
   await page.focus("#shortcut-text");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const typed = await page.inputValue("#shortcut-text");
   await page.evaluate(() => /** @type {HTMLDialogElement} */ (document.getElementById("shortcut-dialog")).showModal());
   await page.focus("#shortcut-in");
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const inDialog = await pressed();
   // A patch removes the focused button: focus falls to <body>, and the modal still holds the page.
   await page.evaluate(() => document.getElementById("shortcut-in")?.remove());
-  await page.keyboard.press("p");
+  await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
   const behindModal = await pressed();
   await page.evaluate(() => /** @type {HTMLDialogElement} */ (document.getElementById("shortcut-dialog")).close());
   // Fullscreen is :modal too, and is not a dialog: the page's shortcuts still work in it.
@@ -153,9 +181,9 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   if (await page.evaluate(() => document.fullscreenElement === null)) skip("a shortcut works in fullscreen", "the browser did not go fullscreen");
   else {
     await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-    await page.keyboard.press("p");
+    await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
     const full = await pressed();
-    await page.keyboard.press("p");
+    await driverStep("componentLifecycle: page: press", page.keyboard.press("p"), 30_000);
     await page.evaluate(() => document.exitFullscreen());
     check("a shortcut works in fullscreen", full === "true" && (await pressed()) === "false", String(full));
   }
@@ -166,7 +194,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   );
   // Each rule, with the key it gives, from events dispatched where the rule applies.
   const shortcuts = await page.evaluate(async () => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const host = /** @type {HTMLElement} */ (document.getElementById("shortcut-host"));
     host.insertAdjacentHTML(
       "beforeend",
@@ -256,7 +284,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   ].join(" ");
   check("shortcut() gives each key with its modifiers, and null for each key something else has", shortcuts === expected, shortcuts);
   const formShortcut = await page.evaluate(async (names) => {
-    const { shortcut } = await import("corten/keys");
+    const { shortcut } = await import(new URL("corten-keys.js", new URL(/** @type {HTMLMetaElement} */ (document.querySelector('meta[name="corten-scripts"]')).content, location.href)).href);
     const form = document.createElement("form");
     form.innerHTML = __html(names.map((name) => `<input type="hidden" name="${name}">`).join(""));
     form.tabIndex = -1;
@@ -332,7 +360,7 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
   await page.waitForFunction(() => document.getElementById("watch-message")?.textContent?.startsWith("Watching Halcyon Health"));
   check("form patch replaces the message by id", true);
   check("watching a stock adds its row, and the form no longer offers it", (await page.$('[data-ref="price"][data-key="HLTH"]')) !== null && (await page.$('select[name=id] option[value="HLTH"]')) === null);
-  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 }).catch(() => {});
+  await page.waitForSelector(`${live}[data-status="live"]`, { timeout: 5000 });
   const sources = await feedSources();
   check(
     "the list a patch put in subscribes again, and the one it replaced closes its stream",

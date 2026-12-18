@@ -23,7 +23,7 @@ use std::{
     io::Write,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -68,7 +68,7 @@ pub fn run(command: &[String], cargo: &[String], port: Option<u16>) -> Result<()
     let (written_by_build, runs, merged) = (dir.join("build"), dir.join("run"), dir.join("app.profdata"));
     // This run's own: a copy that an earlier build left running (a build ended by a signal
     // cannot stop it) writes into that build's directory when it exits, not into this one.
-    let taken = runs.join(std::process::id().to_string());
+    let mut taken = runs.join(std::process::id().to_string());
 
     step("the instrumented build, in target/corten-profile");
     let built = dev::binaries_of(
@@ -90,15 +90,30 @@ pub fn run(command: &[String], cargo: &[String], port: Option<u16>) -> Result<()
     emptied(&runs)?;
 
     let shown = command.join(" ");
-    let port = match port {
-        // Looked at again: the build above took minutes, and what began to listen there since
-        // would be taken for the copy.
-        Some(port) => nothing_listens_on(port).map(|()| Port::Named(port)).map_err(unchanged)?,
-        None => Port::Picked(free_port()?),
+    let mut previous = None;
+    let (port, running) = loop {
+        let port = match port {
+            // The build took minutes, and what began to listen there since would be taken for the copy.
+            Some(port) => nothing_listens_on(port).map(|()| Port::Named(port)).map_err(unchanged)?,
+            None => Port::Picked(free_port(previous)?),
+        };
+        step(&format!("the instrumented app on {port}, while {shown} runs"));
+        let mut copy = Running::start(&app, port.number(), &root, &taken)?;
+        let Some(status) = copy.listens(port, STARTS_WITHIN).map_err(unchanged)? else {
+            break (port, copy);
+        };
+        let error = format!("the instrumented app exited before it listened ({status})");
+        if previous.is_some() || matches!(port, Port::Named(_)) {
+            return Err(unchanged(error));
+        }
+        // Another process may have taken the port. The exit status cannot tell us, so keep
+        // the copy's output and try once more, before the command has run. Even a failed
+        // start can write a profile: merge only from the second copy's own directory.
+        step(&format!("{error}; trying once more on another port"));
+        previous = Some(port.number());
+        emptied(&taken)?;
+        taken = taken.with_extension("retry");
     };
-    step(&format!("the instrumented app on {port}, while {shown} runs"));
-    let mut running = Running::start(&app, port.number(), &root, &taken)?;
-    running.listens(port, STARTS_WITHIN).map_err(unchanged)?;
     let status = Command::new(&command[0])
         .args(&command[1..])
         .env("PORT", port.number().to_string())
@@ -355,12 +370,15 @@ fn look(address: &SocketAddr) -> Found {
 
 /// A port nothing listens on, for the instrumented app, when `--port` names none.
 /// A Corten app listens on both loopback addresses, so the port is free on both.
-fn free_port() -> Result<u16, String> {
+fn free_port(previous: Option<u16>) -> Result<u16, String> {
     for _ in 0..16 {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| listener.local_addr())
             .map(|address| address.port())
             .map_err(|e| format!("could not find a free port: {e}"))?;
+        if Some(port) == previous {
+            continue;
+        }
         match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
             // Free there too, or a system without IPv6, where nothing else has it either.
@@ -394,25 +412,31 @@ impl Running {
     }
 
     /// Waits until a connection to `port` is accepted on a loopback address while the app
-    /// runs, for `within` at most. That is all it can tell: a connection does not say whose
+    /// runs, for `within` at most. Returns the exit status if the copy exited first, or
+    /// `None` if it is still running and something accepted. A connection does not say whose
     /// socket accepted it. So the app is looked at after each connection, not before it: one
     /// that has exited (the port was taken as it started, and it could not bind) is not taken
     /// for whatever accepted. An app still starting beside another listener on its port is.
-    fn listens(&mut self, port: Port, within: Duration) -> Result<(), String> {
+    fn listens(&mut self, port: Port, within: Duration) -> Result<Option<ExitStatus>, String> {
         self.listens_where(port, within, |port, _| accepts(port))
     }
 
     /// [`Self::listens`] with the look at the port given, so that a test can have the app exit
     /// during one.
-    fn listens_where(&mut self, port: Port, within: Duration, accepts: impl Fn(u16, &mut Child) -> bool) -> Result<(), String> {
+    fn listens_where(
+        &mut self,
+        port: Port,
+        within: Duration,
+        accepts: impl Fn(u16, &mut Child) -> bool,
+    ) -> Result<Option<ExitStatus>, String> {
         let start = Instant::now();
         loop {
             let accepted = accepts(port.number(), &mut self.0);
             if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!("the instrumented app exited before it listened ({status})"));
+                return Ok(Some(status));
             }
             if accepted {
-                return Ok(());
+                return Ok(None);
             }
             if start.elapsed() > within {
                 return Err(port.not_listened(within));
@@ -731,11 +755,11 @@ mod tests {
         while copy.0.try_wait().unwrap().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let refused = copy.listens(Port::Named(port), Duration::from_secs(1)).unwrap_err();
-        assert!(refused.starts_with("the instrumented app exited before it listened ("), "{refused}");
+        let exited = copy.listens(Port::Named(port), Duration::from_secs(1)).unwrap();
+        assert_eq!(exited.unwrap().code(), Some(3));
         // And a copy that runs is found by the connection the listener accepts.
         let mut copy = Running(std::process::Command::new("sleep").arg("30").spawn().unwrap());
-        assert_eq!(copy.listens(Port::Named(port), Duration::from_secs(1)), Ok(()));
+        assert_eq!(copy.listens(Port::Named(port), Duration::from_secs(1)), Ok(None));
     }
 
     /// The copy is looked at after the connection, not before it: one that was running when
@@ -750,8 +774,8 @@ mod tests {
             assert_eq!(child.wait().unwrap().code(), Some(3));
             true
         };
-        let refused = copy.listens_where(Port::Named(8443), Duration::from_secs(5), accepted_late).unwrap_err();
-        assert!(refused.starts_with("the instrumented app exited before it listened ("), "{refused}");
+        let exited = copy.listens_where(Port::Named(8443), Duration::from_secs(5), accepted_late).unwrap();
+        assert_eq!(exited.unwrap().code(), Some(3));
     }
 
     /// A port in the range the system gives outgoing connections is, once in some tens of

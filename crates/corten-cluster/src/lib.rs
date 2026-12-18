@@ -26,6 +26,8 @@
 //! The crate uses async-nats 0.53 and SQLx 0.8 on Rust 1.89; [design Choice 51](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-msrv)
 //! says why and when they move.
 
+#![forbid(unsafe_code)]
+
 mod hub;
 mod relay;
 mod store;

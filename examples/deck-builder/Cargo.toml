@@ -10,3 +10,6 @@ corten = { package = "corten-run", path = "../../crates/corten", features = ["fe
 corten-ui = { path = "../../crates/corten-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true
