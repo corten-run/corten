@@ -200,18 +200,10 @@ struct Sheet<'a> {
     release: Option<&'static str>,
     /// Each workload group's latest run, as the certificate lists it.
     workload_groups: Vec<WorkloadGroup>,
-    /// Corten's own figures from the earlier rounds, as the README's table gives them.
-    measurements: Vec<Measurement>,
     start: [&'static str; 5],
     /// The app name struck on the page's plate, when its address carries one.
     plate: Option<&'a str>,
     server: Server,
-}
-
-#[derive(ToJson)]
-struct Measurement {
-    what: &'static str,
-    result: &'static str,
 }
 
 /// One workload group's latest run: when, on what, at which commit, its report and Corten's result.
@@ -283,7 +275,6 @@ impl<'a> Sheet<'a> {
                     }
                 })
                 .collect(),
-            measurements: cert::MEASURED.iter().map(|&(what, result)| Measurement { what, result }).collect(),
             start: after::START.map(|(command, _)| command),
             plate,
             server: Server {
@@ -466,9 +457,6 @@ mod tests {
         let data = sheet.text();
         for (command, _) in after::START {
             assert!(data.contains(command), "the JSON lacks the command {command}");
-        }
-        for (what, result) in cert::MEASURED {
-            assert!(data.contains(what) && data.contains(result), "the JSON lacks {what}");
         }
         for group in &cert::GROUPS {
             assert!(data.contains(&format!(r#""commit":"{}""#, group.run.commit)), "the JSON lacks {}", group.name);

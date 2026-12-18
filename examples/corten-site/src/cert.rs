@@ -226,15 +226,6 @@ pub const TRAILING: [(Workload, &str, Behind); 5] = [
     ),
 ];
 
-pub const MEASURED: [(&str, &str); 6] = [
-    ("Item pages rendered from memory", "20,705 a second, 47 µs of CPU each"),
-    ("The same item as JSON", "26,385 a second"),
-    ("Memory after the first request", "1.3 MiB"),
-    ("JavaScript the item page loaded", "14.1 KB (gzip)"),
-    ("Interactive on a throttled phone, on desktop", "468 ms, 59 ms"),
-    ("Taking over 1,000 server-rendered rows", "10.2 ms, 101 bytes of memory per row"),
-];
-
 #[allow(dead_code)]
 pub(crate) fn number_data() -> Vec<&'static str> {
     let mut data = Vec::new();
@@ -248,7 +239,6 @@ pub(crate) fn number_data() -> Vec<&'static str> {
             data.extend(apps.iter().copied());
         }
     }
-    data.extend(MEASURED.iter().flat_map(|&(what, result)| [what, result]));
     data
 }
 
@@ -350,7 +340,6 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const README: &str = include_str!("../../../README.md");
     const RESULTS: &str = include_str!("../../../bench/results/README.md");
 
     impl Workload {
@@ -450,9 +439,6 @@ mod tests {
             for number in numbers(said) {
                 assert!(reported(workload.report(), &number), "{} has no {number}", workload.dir());
             }
-        }
-        for (what, result) in MEASURED {
-            assert!(README.contains(&format!("| {what} | {result} |")));
         }
     }
 }
