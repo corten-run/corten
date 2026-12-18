@@ -1,0 +1,37 @@
+{
+  "plan": 2,
+  "name": "json-size-per-thread-2",
+  "base": "27d9fe5a400c08e4c307b83f569ae6062095c182",
+  "head": "06c473435b0e12ed6289a3312b7d4f66af574ff4",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "rowsmix",
+      "secondCpu": 3,
+      "declared": "GET /api/rows-mix, the derived ToJson rows of /api/rows by a fixed sequence of each worker's answers, the same in every binary: 50 rows for its first eight, then 10 to 100 rows, stepping by 37 rows an answer, on two per-core workers of one App::per_core(): the size rule on mixed sizes. Replaces rowsmixed, whose answers differed between two requests to one binary and so failed verification.",
+      "request": { "path": "/api/rows-mix", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121714,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

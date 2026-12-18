@@ -1,0 +1,8 @@
+03:51:11 START setup
+03:51:52 READY
+03:53:07 GO 2e09362e11652f345cadb6b74d12fbeae3da38b9
+03:53:09 PLAN rowsmix
+03:53:09 BUILD rowsmix
+03:56:50 RUN rowsmix
+05:26:18 RUN-ENDED incomplete: a comparison without all its placements has no bound; results/report.md rowsmix
+05:26:18 END complete

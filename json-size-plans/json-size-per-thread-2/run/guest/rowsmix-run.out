@@ -1,0 +1,157 @@
+== run sealed-v2-851e3fd5-d589-468a-9091-f5b216df372c: gated rowsmix, plan 3dbe8cd48067067f9caf6f6ee46a4be11d54c1ddcb4f6fde4b59743b2ca40eed; verify start 03:56:51
+verify: 159 placements answer as their unpadded binary
+== turns start 04:01:15; 106 placements to run
+1 aa-rowsmix p049 ok 04:02:04
+2 change-rowsmix p049 ok 04:02:53
+3 change-rowsmix p007 ok 04:03:42
+4 aa-rowsmix p007 ok 04:04:31
+5 aa-rowsmix p043 ok 04:05:20
+6 change-rowsmix p043 ok 04:06:09
+7 change-rowsmix p022 ok 04:06:58
+8 aa-rowsmix p022 ok 04:07:47
+9 aa-rowsmix p026 ok 04:08:37
+10 change-rowsmix p026 ok 04:09:26
+11 change-rowsmix p039 ok 04:10:15
+12 aa-rowsmix p039 ok 04:11:04
+13 aa-rowsmix p051 ok 04:11:53
+14 change-rowsmix p051 ok 04:12:42
+15 change-rowsmix p034 ok 04:13:31
+16 aa-rowsmix p034 ok 04:14:20
+17 aa-rowsmix p038 ok 04:15:09
+18 change-rowsmix p038 ok 04:15:58
+19 change-rowsmix p014 ok 04:16:47
+20 aa-rowsmix p014 ok 04:17:36
+21 aa-rowsmix p030 ok 04:18:25
+22 change-rowsmix p030 ok 04:19:14
+23 change-rowsmix p040 ok 04:20:03
+24 aa-rowsmix p040 ok 04:20:52
+25 aa-rowsmix p027 ok 04:21:41
+26 change-rowsmix p027 ok 04:22:30
+27 change-rowsmix p008 ok 04:23:20
+28 aa-rowsmix p008 ok 04:24:09
+29 aa-rowsmix p045 ok 04:24:58
+30 change-rowsmix p045 ok 04:25:47
+31 change-rowsmix p009 ok 04:26:36
+32 aa-rowsmix p009 ok 04:27:25
+33 aa-rowsmix p037 ok 04:28:14
+34 change-rowsmix p037 ok 04:29:03
+35 change-rowsmix p004 ok 04:29:52
+36 aa-rowsmix p004 ok 04:30:41
+37 aa-rowsmix p003 ok 04:31:30
+38 change-rowsmix p003 ok 04:32:19
+39 change-rowsmix p023 ok 04:33:08
+40 aa-rowsmix p023 ok 04:33:57
+41 aa-rowsmix p032 ok 04:34:46
+42 change-rowsmix p032 ok 04:35:35
+43 change-rowsmix p050 ok 04:36:24
+44 aa-rowsmix p050 ok 04:37:13
+45 aa-rowsmix p006 ok 04:38:02
+46 change-rowsmix p006 ok 04:38:51
+47 change-rowsmix p053 ok 04:39:40
+48 aa-rowsmix p053 ok 04:40:29
+49 aa-rowsmix p005 ok 04:41:18
+50 change-rowsmix p005 FAILED 04:41:25
+turns: rowsmix: handoff sha256 992be936a491ad023fcc607226483fa0b1a8d7de068e85cad28844613018357c
+rowsmix: done, /root/work/rowsmix/results/change-rowsmix/p006/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 a712375ab588a8860325b92f0f20245aafcf57fd080c83c62174191bfad91867
+rowsmix: done, /root/work/rowsmix/results/change-rowsmix/p053/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 9d66d85ded94f82eeeb297fa036763870514b26966a4638d14e94e40d08d9eed
+rowsmix: done, /root/work/rowsmix/results/aa-rowsmix/p053/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 cf3222522298cb9064bf8a6206f546866d133c00b71a982751f6bb906a3f4c65
+rowsmix: done, /root/work/rowsmix/results/aa-rowsmix/p005/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 1cb1f765ba0fa1ddab5566ec51fd6627e253db30254465c6e89f32b6914a95a3
+turns: rowsmix: multiworker unavailable: corten-core-1 did not prove a 10% request share
+Turn failure and cleanup details: /root/work/rowsmix/results/change-rowsmix/p005/turn-w1-base.perf.tools.log
+51 change-rowsmix p024 ok 04:42:14
+52 aa-rowsmix p024 ok 04:43:03
+53 aa-rowsmix p048 ok 04:43:52
+54 change-rowsmix p048 ok 04:44:41
+55 change-rowsmix p035 ok 04:45:30
+56 aa-rowsmix p035 ok 04:46:19
+57 aa-rowsmix p025 ok 04:47:08
+58 change-rowsmix p025 ok 04:47:57
+59 change-rowsmix p016 FAILED 04:48:03
+turns: rowsmix: handoff sha256 b79555992f93e4c41c48bfa7ccb37f805520f2336cd5a4390913144fc484efd9
+rowsmix: done, /root/work/rowsmix/results/change-rowsmix/p035/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 9c4769bce702c583ad6199ae7d8203f0b3b35c143fef10fcd823372accb4ad29
+rowsmix: done, /root/work/rowsmix/results/aa-rowsmix/p035/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 5d898e13ea226aa9ca0f8699d9e08c1a368594cbefc7d4d6b7b4c54d8cddebaa
+rowsmix: done, /root/work/rowsmix/results/aa-rowsmix/p025/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 62ce119ed0d32123c75e9e4fddf0d9e77b47d20eb87a70ae83d7f79e08c0bd5a
+rowsmix: done, /root/work/rowsmix/results/change-rowsmix/p025/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 a941389d47ddcaea8570640a3ad743de3c66050a98c2bfce6b424d0a37a22f1b
+turns: rowsmix: multiworker unavailable: corten-core-1 did not prove a 10% request share
+Turn failure and cleanup details: /root/work/rowsmix/results/change-rowsmix/p016/turn-w1-base.perf.tools.log
+60 aa-rowsmix p016 ok 04:48:52
+61 aa-rowsmix p052 ok 04:49:41
+62 change-rowsmix p052 ok 04:50:30
+63 change-rowsmix p028 ok 04:51:19
+64 aa-rowsmix p028 ok 04:52:08
+65 aa-rowsmix p010 ok 04:52:57
+66 change-rowsmix p010 ok 04:53:46
+67 change-rowsmix p018 ok 04:54:35
+68 aa-rowsmix p018 ok 04:55:24
+69 aa-rowsmix p019 ok 04:56:13
+70 change-rowsmix p019 ok 04:57:02
+71 change-rowsmix p017 ok 04:57:51
+72 aa-rowsmix p017 ok 04:58:40
+73 aa-rowsmix p015 ok 04:59:29
+74 change-rowsmix p015 ok 05:00:18
+75 change-rowsmix p002 ok 05:01:07
+76 aa-rowsmix p002 ok 05:01:56
+77 aa-rowsmix p044 ok 05:02:45
+78 change-rowsmix p044 ok 05:03:34
+79 change-rowsmix p012 ok 05:04:24
+80 aa-rowsmix p012 ok 05:05:13
+81 aa-rowsmix p033 ok 05:06:02
+82 change-rowsmix p033 ok 05:06:51
+83 change-rowsmix p029 ok 05:07:40
+84 aa-rowsmix p029 ok 05:08:29
+85 aa-rowsmix p042 ok 05:09:18
+86 change-rowsmix p042 ok 05:10:07
+87 change-rowsmix p036 ok 05:10:56
+88 aa-rowsmix p036 ok 05:11:45
+89 aa-rowsmix p047 FAILED 05:12:24
+rowsmix: done, /root/work/rowsmix/results/change-rowsmix/p036/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 c18b49d3c1c1c4377a4b749525ca459abfeb4b2ffee068f2bce5b9f3abb22ee5
+rowsmix: done, /root/work/rowsmix/results/aa-rowsmix/p036/counts-rowsmix.csv
+answers: same
+turns: rowsmix: handoff sha256 2217e3b0a37eca1a814d3ddd02e3b718087d2036bab764efd6abbf04a7c672e4
+turns: rowsmix: multiworker unavailable: corten-core-0 did not prove a 10% request share
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-1-base.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-1-head.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-2-base.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-2-head.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-3-base.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-3-head.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-w1-base.perf.tools.log
+Turn failure and cleanup details: /root/work/rowsmix/results/aa-rowsmix/p047/turn-w1-head.perf.tools.log
+90 change-rowsmix p047 ok 05:13:13
+91 change-rowsmix p013 ok 05:14:02
+92 aa-rowsmix p013 ok 05:14:51
+93 aa-rowsmix p046 ok 05:15:40
+94 change-rowsmix p046 ok 05:16:29
+95 change-rowsmix p021 ok 05:17:18
+96 aa-rowsmix p021 ok 05:18:07
+97 aa-rowsmix p041 ok 05:18:56
+98 change-rowsmix p041 ok 05:19:45
+99 change-rowsmix p001 ok 05:20:34
+100 aa-rowsmix p001 ok 05:21:23
+101 aa-rowsmix p020 ok 05:22:12
+102 change-rowsmix p020 ok 05:23:01
+103 change-rowsmix p011 ok 05:23:50
+104 aa-rowsmix p011 ok 05:24:39
+105 aa-rowsmix p031 ok 05:25:28
+106 change-rowsmix p031 ok 05:26:17
+failed (their comparison has no bound; nothing is run again): change-rowsmix:p005 change-rowsmix:p016 aa-rowsmix:p047
+RUN-ENDED incomplete: a comparison without all its placements has no bound; results/report.md
+ALL-DONE
