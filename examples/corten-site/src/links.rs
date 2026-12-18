@@ -112,4 +112,3 @@ pub fn license() -> Uri {
 pub fn security() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/SECURITY.md")
 }
-
