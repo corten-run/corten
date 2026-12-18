@@ -4766,10 +4766,11 @@ rules something out.
     stream's coder reserves a different share, or what a stream holds resident is measured again
     and differs (then choose the default budget from the new figures).
 
-    Last checked: 2026-12-18, the budget: `tests/stream_budget_set.rs` sets two streams' shares
-    with `App::compressed_streams`, finds the third sent as it is and the next compressed once one
-    closes, and `tests/stream_budget.rs` fills the default; 2026-12-14, in Chromium 160, Firefox
-    162 and WebKit 27.2 (Playwright 1.66.0 on
+    Last checked: 2026-12-18, the budget on `42d8b16ab1`: `tests/stream_budget_set.rs` sets two
+    streams' shares with `App::compressed_streams`, finds the third sent as it is and the next
+    compressed once one closes, and `tests/stream_budget.rs` fills the default, with zstd and with
+    gzip (`compress-rust` alone); 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2
+    (Playwright 1.66.0 on
     Linux), the offers over HTTP and HTTPS again. A loopback HTTPS server wrote one `data:` event
     with Node 26.15.0's brotli encoder, flushed it and left the stream open. In three consecutive
     trials at the default quality with random bytes as base64, WebKit dispatched 43,700 decoded
