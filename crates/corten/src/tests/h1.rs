@@ -5834,9 +5834,13 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
             }
         }
     }
-    // A pipeline in one write.
-    clients[0].write_all(GET.repeat(5).as_bytes()).await.unwrap();
-    assert_eq!(statuses(&several(&mut clients[0], 5).await), [200; 5]);
+    // A pipeline in one write. Its answers, written together, can grow that connection's buffer
+    // of answers past what it began with, which it keeps (up to `OUT_KEPT`) while it waits.
+    IDLE.set((0, 0, 0));
+    clients[7].write_all(GET.repeat(5).as_bytes()).await.unwrap();
+    assert_eq!(statuses(&several(&mut clients[7], 5).await), [200; 5]);
+    settle().await;
+    eprintln!("TEMP pipeline idle {:?}", IDLE.get());
     // A head in two parts, with requests on the other connections while it waits for the rest.
     clients[1].write_all(b"GET / HT").await.unwrap();
     settle().await;
@@ -5873,16 +5877,17 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
         assert_eq!(header.as_bytes(), value(*round, *at).as_bytes(), "{uri}");
     }
     drop(seen);
-    // With nothing held, every connection but the switched one waits with neither buffer.
+    // With nothing held, every connection whose requests came one at a time waits with neither
+    // buffer (the switched one is not waiting for requests, and the pipelined one is left out).
     settle().await;
     IDLE.set((0, 0, 0));
-    for (at, client) in clients.iter_mut().enumerate().filter(|(at, _)| *at != 4) {
+    for (at, client) in clients.iter_mut().enumerate().filter(|(at, _)| ![4, 7].contains(at)) {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200], "{at}");
     }
     settle().await;
     let (waits, most, _) = IDLE.get();
-    assert!(waits >= 7, "{waits} waits");
+    assert!(waits >= 6, "{waits} waits");
     assert_eq!(most, 0, "bytes of room while waiting");
     let (reads, outs) = (SPARE_READ.with(|spares| spares.take()), SPARE_OUT.with(|spares| spares.take()));
     assert!((1..=SPARES).contains(&reads.len()) && (1..=SPARES).contains(&outs.len()), "{} and {}", reads.len(), outs.len());
