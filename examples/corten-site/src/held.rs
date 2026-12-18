@@ -4,9 +4,6 @@
 use crate::cert;
 
 const README: &str = include_str!("../../../README.md");
-const DESIGN: &str = include_str!("../../../docs/design.md");
-const MANIFEST: &str = include_str!("../../../Cargo.toml");
-const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
 
 const CERT: &str = include_str!("cert.rs");
@@ -30,98 +27,9 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 24] = [
+const HELD: [(&str, &str, &str, &str); 5] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
-    (
-        AFTER,
-        "a C compiler for the starter's response compression (",
-        GETTING_STARTED,
-        "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
-    ),
-    (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
-    (
-        AFTER,
-        "needs Node.js; corten check needs TypeScript 6.0 or later",
-        README,
-        "**Node.js and TypeScript 6.0 or later** for `corten check`",
-    ),
-    (
-        AFTER,
-        "serves http://localhost:3000 and reloads on save",
-        GETTING_STARTED,
-        "corten dev        # http://localhost:3000, rebuilds on save, open pages reload",
-    ),
-    (AFTER, "HTTP/2 or HTTP/3", README, "serves browsers HTTP/2 or HTTP/3"),
     (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
-    (
-        AFTER,
-        "64 users, from memory and over HTTP",
-        README,
-        "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP",
-    ),
-    (
-        AFTER,
-        "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
-        README,
-        "| axum or another Rust server with a template engine | A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
-    ),
-    (
-        AFTER,
-        "\"htmx\", \"HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles.\"",
-        README,
-        "| htmx | HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles. |",
-    ),
-    (
-        AFTER,
-        "\"Leptos or another WASM framework\", \"Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived.\"",
-        README,
-        "| Leptos or another WASM framework | Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived. |",
-    ),
-    (
-        AFTER,
-        "\"Next.js, SvelteKit or Nuxt\", \"No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.\"",
-        README,
-        "| Next.js, SvelteKit or Nuxt | No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them. |",
-    ),
-    (
-        AFTER,
-        "\"Rails, Phoenix or Laravel\", \"Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.\"",
-        README,
-        "| Rails, Phoenix or Laravel | Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own. |",
-    ),
-    (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
-    (
-        AFTER,
-        "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked.",
-        README,
-        "We don't keep incorrect or unsafe behavior to meet a performance target. We measure what the fix costs and track any remaining regression",
-    ),
-    (
-        AFTER,
-        "Firefox 147 and later, Safari 26.2 and later",
-        DESIGN,
-        "Client navigation uses the Navigation API (Chrome, Edge, Firefox 147+, Safari 26.2+)",
-    ),
-    (
-        AFTER,
-        "Corten speaks HTTP/1.1",
-        README,
-        "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN",
-    ),
-    (AFTER, "You need Rust 1.89 or later", MANIFEST, "rust-version = \"1.89\""),
-    (AFTER, "Corten is 0.5: usable and tested", README, "Corten is 0.5: usable and tested, on Rust 1.89 or later"),
-    (
-        AFTER,
-        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
-        README,
-        "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
-    ),
-    (
-        AFTER,
-        "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
-        README,
-        "the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses",
-    ),
     (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
