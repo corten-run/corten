@@ -1,7 +1,8 @@
 // @ts-check
 // MenuButton (menu_button.rs). The browser opens and dismisses the menu (popover,
 // popovertarget); this adds the menu keys, focus and aria-expanded, while the browser makes the
-// button the menu's implicit anchor, so the design system places the menu with CSS anchor positioning.
+// button the menu's implicit anchor, so the design system places the menu with CSS anchor
+// positioning.
 import { keep } from "corten";
 
 /**
@@ -38,7 +39,9 @@ export function connect(trigger, menu) {
   outOfTabOrder(menu);
 }
 
-/** Arrow Down or Up on the button opens the menu at the first or last item. @param {KeyboardEvent} event @param {HTMLButtonElement} trigger @param {HTMLDivElement} menu */
+/** Arrow Down or Up on the button opens the menu at the first or last item.
+ * @param {KeyboardEvent} event @param {HTMLButtonElement} trigger @param {HTMLDivElement} menu
+ */
 export function open(event, trigger, menu) {
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
   event.preventDefault();
