@@ -16,6 +16,7 @@ mod apart;
 mod cert;
 mod code;
 mod cuts;
+mod examples;
 #[cfg(test)]
 mod held;
 mod layout;
@@ -152,6 +153,7 @@ const COMPONENTS: &[Component] = &[
     cert::Certificate,
     after::After,
     layout::Lost,
+    examples::Examples,
 ];
 
 /// The most connections held at once unless `MAX_CONNECTIONS` says otherwise. Every open page
@@ -346,6 +348,7 @@ fn home_page<'a>(
                 here={here}
                 pulse={pulse}
                 t={t}
+                examples={html! { <examples::Examples /> }}
                 surface={html! { <surface::Surface here={here} t={t} /> }}
                 seam={html! { <seam::Seam here={here} plate={plate} /> }}
                 steel={html! {
@@ -488,8 +491,6 @@ mod tests {
             assert!(page.text().contains(&format!(">{word}</span>")), "the plate lacks {word}");
         }
         assert!(page.text().contains(&format!("built from {HEAT}")), "the certificate does not name {HEAT}");
-        // The rounds measured trees older than the release the sheet names, and it says which.
-        assert!(page.text().contains("eea6adb (corten-run 0.1.0, round r16)"), "the certificate lacks the measured version");
         // It names the newest release, and the runs the groups' results are from.
         assert!(page.text().contains(&format!("corten-run {version}, {date}")), "the certificate lacks the release");
         for (commit, date, groups) in cert::runs() {

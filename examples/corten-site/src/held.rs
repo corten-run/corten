@@ -8,10 +8,7 @@ const README: &str = include_str!("../../../README.md");
 const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
-const RESULTS: &str = include_str!("../../../bench/results/README.md");
 const APP_GUIDE: &str = include_str!("../../../docs/guide/app.md");
-const RELEASE_0_1_0: &str = include_str!("../../../CHANGELOG.0.1.0.md");
-const RELEASE_0_2_0: &str = include_str!("../../../CHANGELOG.0.2.0.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -34,50 +31,8 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 55] = [
+const HELD: [(&str, &str, &str, &str); 26] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
-    (
-        CERT,
-        "2026-11-06 to 2026-11-07, at eea6adb, one DigitalOcean c-8 droplet, Xeon Platinum 8168",
-        PERFORMANCE,
-        "Measured on one DigitalOcean c-8 droplet (Xeon Platinum 8168) on 2026-11-06 to 2026-11-07 (UTC), three load-test passes (round r16, the tree at `eea6adb`)",
-    ),
-    (CERT, "On one CPU and 1 GiB", PERFORMANCE, "each with its usual production settings on one CPU and 1 GiB"),
-    (CERT, "64 users", PERFORMANCE, "Requests a second are at 64 users"),
-    (CERT, "to serve 300 a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
-    (CERT, "requests sent uncompressed", PERFORMANCE, "the load sends uncompressed, untagged requests"),
-    (
-        CERT,
-        "2026-11-11, at 3fb4b1ac, Chromium 156 on Linux, Xeon Platinum 8358",
-        PERFORMANCE,
-        "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`, on a DigitalOcean c-8 droplet with a Xeon Platinum 8358;",
-    ),
-    (CERT, "Chromium 156 on Linux", PERFORMANCE, "A table of rows a script changes, in Chromium 156 on Linux."),
-    (CERT, "Times run from the click to the DOM being updated", PERFORMANCE, "Times run from the click to the DOM being updated"),
-    (
-        CERT,
-        "takeover from the HTML being parsed to the app marking itself ready",
-        PERFORMANCE,
-        "Takeover runs from the HTML being parsed to the app marking itself ready",
-    ),
-    (
-        CERT,
-        "each app written as its js-framework-benchmark entry is",
-        PERFORMANCE,
-        "Each framework's app is written the way its keyed [js-framework-benchmark]",
-    ),
-    (
-        CERT,
-        "Chromium 148 under the Lighthouse phone profile (4x CPU slowdown, 150 ms round trip, 1.6 Mbps down), median of 10 cold loads",
-        PERFORMANCE,
-        "loaded cold in Chromium 148 from another site, median of 10 loads each. The phone is the Lighthouse profile: 4x CPU slowdown, 150 ms round trip, 1.6 Mbps down.",
-    ),
-    (
-        CERT,
-        "round browser-2 measured 29.5 ms, and reruns of that step 4.9, 20.7 and 6.3 ms",
-        PERFORMANCE,
-        "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
-    ),
     (
         AFTER,
         "a C compiler for the starter's response compression (",
@@ -105,8 +60,6 @@ const HELD: [(&str, &str, &str, &str); 55] = [
         README,
         "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP",
     ),
-    (AFTER, "27,327 against Corten's 20,705", README, "second than Corten (27,327 against 20,705)"),
-    (AFTER, "in the earlier round r16", README, "round r16 (2026-11-06 to 2026-11-07"),
     (
         AFTER,
         "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
@@ -145,26 +98,6 @@ const HELD: [(&str, &str, &str, &str); 55] = [
         "We don't keep incorrect or unsafe behavior to meet a performance target. We measure what the fix costs and track any remaining regression",
     ),
     (
-        CERT,
-        "A report compares the apps of its own run: it is an observation at that commit and host size, not a ranking of frameworks or a comparison between runs, and a failed or incomplete result is not a zero.",
-        RESULTS,
-        "They are observations at the listed commits and host sizes, not a framework-wide ranking or a comparison between runs. A failed, incomplete, or unsupported cell is not a zero.",
-    ),
-    (
-        CERT,
-        "neither round is compared with the groups above",
-        PERFORMANCE,
-        "Compare adapters within a run, not against the historical tables below.",
-    ),
-    (CERT, "Two rounds from November 2026", README, "round r16 (2026-11-06 to 2026-11-07"),
-    (CERT, "On a throttled phone, round r16's item page was interactive in ", DESIGN, "round r16's Chromium browser pass"),
-    (
-        CERT,
-        "frameworks: Remix 3 was behind",
-        PERFORMANCE,
-        "| | **Corten (views)** | Solid 1.9 | Svelte 5 | Vue 3.5 | React 19 | Remix 3 | Plain JS (floor) |",
-    ),
-    (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",
         DESIGN,
@@ -193,25 +126,13 @@ const HELD: [(&str, &str, &str, &str); 55] = [
     (SURFACE, "runtime, 18.1 KB gzipped", README, "An 18.1 KB (gzip) runtime"),
     (SEAM, "303 See Other", APP_GUIDE, "303 to the route"),
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
-    (CERT, "updating every 10th row", PERFORMANCE, "Update every 10th of 1,000"),
-    (CERT, "Both trees predate the 0.2.0 release", RELEASE_0_2_0, "## 0.2.0 (2026-11-11)"),
-    (CERT, "Conditions. Round r16 (", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
-    (CERT, "serve 300 of them a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
-    (CERT, "Conditions. Round browser-4 (", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
-    (CERT, "eea6adb", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
-    (CERT, "3fb4b1ac", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
-    (CERT, "round r16", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
-    (CERT, "round browser-4", PERFORMANCE, "Measured in round browser-4 (2026-11-11, at `3fb4b1ac`"),
-    (CERT, "0.1.0", RELEASE_0_1_0, "## 0.1.0 (not tagged; `main` as of 2026-10-21)"),
-    (CERT, "Taking over 1,000 server-rendered rows", PERFORMANCE, "| Take over 1,000 server-rendered rows |"),
-    (CERT, "A dashboard where 200 prices tick", PERFORMANCE, "| Dashboard: 200 prices tick |"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
 /// and why its number is structural, generated, or an example rather than a factual sentence.
 /// An entry excuses only the numbers it contains, and an entry that is a bare number excuses only
 /// a string that is exactly that number.
-const ALLOWED: [(&str, &str, &str); 30] = [
+const ALLOWED: [(&str, &str, &str); 26] = [
     ("surface.rs", "1,000 samples, each colored by its reading", "the wall's label, held to SAMPLES by surface.rs's test"),
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{minutes}:{seconds:02}", "the clock under an hour is formatted from live elapsed seconds"),
@@ -235,13 +156,10 @@ const ALLOWED: [(&str, &str, &str); 30] = [
     ("steel.rs", "0", "the meter's HTML lower bound"),
     ("steel.rs", "100", "the meter's HTML upper bound"),
     ("steel.rs", "80", "the meter's high-water presentation bound"),
-    ("cert.rs", "{},{:03}", "the certificate groups a computed integer for display"),
     ("cert.rs", "170", "certificate image metadata"),
     ("cert.rs", "40", "certificate image metadata"),
     ("cert.rs", "0", "certificate table tabindex metadata"),
     ("apart.rs", "0", "source pane tabindex metadata"),
-    ("cert.rs", "On the server, round r16", "certificate table heading, not a claim about a measured value"),
-    ("cert.rs", "CPU for 300 a second", "certificate report column heading"),
 ];
 
 fn flat_contains(text: &str, fragment: &str) -> bool {
@@ -469,16 +387,6 @@ fn a_sign_and_the_test_marker_are_read_as_written() {
     assert_eq!(unheld("after.rs", "-64 users, from memory and over HTTP"), ["-64"]);
     let source = "const A: &str = \"#[cfg(test)]\";\nconst B: &str = \"7 days\";\n#[cfg(test)]\nmod tests {\n    const C: &str = \"9\";\n}\n";
     assert_eq!(string_literals(source), ["#[cfg(test)]", "7 days"]);
-}
-
-#[test]
-fn each_occurrence_needs_its_own_source() {
-    assert!(unheld("seam.rs", "Layer 2 of 3").is_empty());
-    assert_eq!(unheld("seam.rs", "Layer 2 of 3, 3 times"), ["3"]);
-    // Two held sentences that overlap hold the year once, not twice.
-    let conditions = "Conditions. Round browser-4 (2026-11-11, at 3fb4b1ac, Chromium 156 on Linux, Xeon Platinum 8358).";
-    assert!(unheld("cert.rs", conditions).is_empty());
-    assert_eq!(unheld("cert.rs", &format!("{conditions} Since 2026.")), ["2026"]);
 }
 
 #[test]

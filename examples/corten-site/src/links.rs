@@ -24,14 +24,50 @@ pub fn watchlist() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/watchlist")
 }
 
+pub fn watchlist_live() -> Uri {
+    Uri::from_static("https://watchlist.corten.run/")
+}
+
 /// A store with every production module on.
 pub fn card_market() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/card-market")
 }
 
+pub fn card_market_live() -> Uri {
+    Uri::from_static("https://card-market.corten.run/")
+}
+
+pub fn seller_desk() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/seller-desk")
+}
+
+pub fn seller_desk_live() -> Uri {
+    Uri::from_static("https://seller-desk.corten.run/")
+}
+
+pub fn deck_builder() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/deck-builder")
+}
+
+pub fn deck_builder_live() -> Uri {
+    Uri::from_static("https://deck-builder.corten.run/")
+}
+
+pub fn ui_gallery() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/ui-gallery")
+}
+
+pub fn ui_gallery_live() -> Uri {
+    Uri::from_static("https://ui-gallery.corten.run/")
+}
+
 /// Signed-in people acting on shared data, with SQLite.
 pub fn auction_room() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/tree/main/examples/auction-room")
+}
+
+pub fn auction_room_live() -> Uri {
+    Uri::from_static("https://auction-room.corten.run/")
 }
 
 pub fn deploying() -> Uri {
