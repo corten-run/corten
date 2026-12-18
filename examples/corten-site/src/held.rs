@@ -31,7 +31,7 @@ const PAGE_SOURCES: [(&str, &str); 8] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 45] = [
+const HELD: [(&str, &str, &str, &str); 47] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -192,6 +192,8 @@ const HELD: [(&str, &str, &str, &str); 45] = [
     (STEEL, "A reload of a page that has not changed is answered 304, with no body.", APP_GUIDE, "a `304` with no body"),
     (CERT, "updating every 10th row", PERFORMANCE, "Update every 10th of 1,000"),
     (CERT, "Both trees predate the 0.2.0 release", CHANGELOG, "- [0.2.0](CHANGELOG.0.2.0.md)"),
+    (CERT, "Conditions. Round r16 (", PERFORMANCE, "(round r16, the tree at `eea6adb`)"),
+    (CERT, "serve 300 of them a second", PERFORMANCE, "CPU for 300 pages a second is the fixed-rate phase"),
 ];
 
 /// Numbers in markup or formatting that are not page claims: each entry names the exact string
