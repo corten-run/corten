@@ -16327,6 +16327,8 @@ rules something out.
     (`worker-timer-plans/worker-timer/run/`). The no-wait control's plan is kept under
     `evidence/worker-timer-nowait-plans` (`worker-timer-nowait-plans/`) and its run under
     `evidence/worker-timer-nowait-run` (`worker-timer-nowait-plans/worker-timer-nowait/run/`).
+    The counted kit's run on `27bd3a6280`, its whole output with the answers that differ, is kept
+    under `evidence/worker-timer-counted` (`worker-timer-counted/`).
 
     Stands on: measured (the placement reading and the no-wait control, the 8-vCPU screens and the
     64-vCPU screens and stock-harness A/B above, closed-loop loopback, not a deploy, and the counted
@@ -16338,7 +16340,7 @@ rules something out.
     ([tokio-rs/tokio#8587 io: add `AsyncFd::register` and deprecate `AsyncFd::new`](https://github.com/tokio-rs/tokio/pull/8587)):
     its replacements, `register` and `register_with_interest`, are `unsafe`, which
     [Rule 11](#rule-no-unsafe) keeps out of the crate, and are not in 1.53.0, and no safe
-    constructor is left (read in 1.54.2 and on Tokio's `master` at `c0187b1b03`); the worker's `OwnedFd` is behind
+    constructor is left (read in 1.54.2 and on Tokio's `master` at `tokio-rs/tokio@c0187b1b03`); the worker's `OwnedFd` is behind
     an `Arc` and only read, never replaced, taken back or closed while it is registered, which is
     what the `unsafe` replacement asks its caller to promise; rustix 1.1.6's safe `timerfd_create`
     and `timerfd_settime`, which keep
@@ -16361,12 +16363,13 @@ rules something out.
     Last checked: 2026-12-18, a wait reset, and an interval started again, on another thread than
     its worker's while a task there waits on it (each wakes that task at the new deadline; on
     `4a7f5a0db5` neither did within 5 s), and a queue that ends on a failed timer set ending its
-    task, tested on `f41d4eb9a3`; 2026-12-18, the no-wait placement reading of `4de78e63f0`, and the counted kit
-    on it against main `f357a37284` (no case's instructions up more than +0.30%, no allocation
-    changed; local, not the hosted job); 2026-12-18, the queue started at a worker's first wait, the park
+    task, tested on `f41d4eb9a3`; 2026-12-18, the counted kit on `27bd3a6280` against main
+    `0a7aac15e0` (no case's instructions up more than +0.10%, no allocation or system call count
+    changed; local, not the hosted job; kept under `evidence/worker-timer-counted`);
+    2026-12-18, the no-wait placement reading of `4de78e63f0`; 2026-12-18, the queue started at a worker's first wait, the park
     hooks' tests and the tests of `reset_immediately`, `reset_after`, `Timeout::get_mut` and an
     `IntoFuture` timeout, on `4de78e63f0`; 2026-12-18, `AsyncFd`'s constructors read in Tokio
-    1.54.2 and on its `master` at `c0187b1b03` for a safe one; 2026-12-18, the placement reading of `e368f29f9e`; 2026-12-18, the
+    1.54.2 and on its `master` at `tokio-rs/tokio@c0187b1b03` for a safe one; 2026-12-18, the placement reading of `e368f29f9e`; 2026-12-18, the
     timer-thread program's runs, kept at `ddee8708ce`; 2026-12-18, Tokio 1.47.0, 1.50.0,
     1.51.1, 1.51.3, 1.51.4, 1.52.3, 1.52.4 and 1.53.0's `current_thread` park read for the driver
     skip; 2026-12-18, the 8-vCPU screens of this form, of the connection's timers in the
