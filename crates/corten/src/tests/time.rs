@@ -544,8 +544,8 @@ async fn a_handler_on_a_served_per_core_worker_waits_in_the_workers_queue() {
         "/wait",
         crate::router::get(|| async {
             let start = Instant::now();
-            sleep(Duration::from_millis(20)).await;
-            let waited = start.elapsed() >= Duration::from_millis(20);
+            sleep(Duration::from_millis(100)).await;
+            let waited = start.elapsed() >= Duration::from_millis(100);
             let (queued, left) = crate::time::queued_here();
             let name = std::thread::current().name().unwrap_or_default().to_owned();
             format!("{name} {} {queued} {left} {waited}", crate::time::started_here())
@@ -587,12 +587,12 @@ async fn a_per_core_worker_starts_its_queue_at_its_first_wait() {
     let waited = worker.spawn(async {
         let before = crate::time::started_here();
         let start = Instant::now();
-        sleep(Duration::from_millis(20)).await;
+        sleep(Duration::from_millis(100)).await;
         (before, crate::time::started_here(), crate::time::queued_here(), start.elapsed())
     });
     let (before, after, queued, waited) = tokio::time::timeout(LATE, waited).await.unwrap().unwrap();
     assert_eq!((before, after, queued), (false, true, (1, 0)), "the first wait started the queue it waited in");
-    assert!(waited >= Duration::from_millis(20) && waited < LATE, "{waited:?}");
+    assert!(waited >= Duration::from_millis(100) && waited < LATE, "{waited:?}");
     drop(pool);
 }
 
@@ -603,7 +603,8 @@ fn a_due_wait_ends_at_the_workers_next_park_without_its_timer() {
     let ended = on_a_worker(|| {
         worker_runtime().block_on(async {
             crate::time::quiet_timer_here();
-            let wait = tokio::spawn(sleep(Duration::from_millis(5)));
+            // Far enough off that the thread is not kept from its first poll until then.
+            let wait = tokio::spawn(sleep(Duration::from_millis(100)));
             tokio::task::yield_now().await;
             assert_eq!(crate::time::queued_here().1, 1, "the wait is queued");
             // No Tokio timer is set, so the worker's park ends only by its hooks or by this wake
@@ -616,7 +617,7 @@ fn a_due_wait_ends_at_the_workers_next_park_without_its_timer() {
             });
             // The deadline passes while the worker runs; then it has nothing to run and parks, and
             // its park hook ends the wait.
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(150));
             tokio::select! {
                 biased;
                 _ = wait => true,
@@ -633,12 +634,19 @@ fn a_due_wait_ends_when_the_worker_wakes_without_its_timer() {
     let ended = on_a_worker(|| {
         worker_runtime().block_on(async {
             crate::time::quiet_timer_here();
-            let wait = tokio::spawn(sleep(Duration::from_millis(5)));
+            // Far enough off that the thread is not kept from its first poll until then.
+            let wait = tokio::spawn(sleep(Duration::from_millis(100)));
             tokio::task::yield_now().await;
-            // The worker parks before the deadline, and Tokio's timer wakes it after: its unpark
-            // hook ends the wait, whose task runs before this one is polled again after a yield,
-            // which does not run the hooks.
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(crate::time::queued_here().1, 1, "the wait is queued");
+            // The worker parks before the deadline, with no Tokio timer set, and a wake from
+            // another thread ends its park after the deadline: its unpark hook ends the wait,
+            // whose task runs before this one is polled again after a yield, which runs no hooks.
+            let (wake, woken) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = wake.send(());
+            });
+            woken.await.unwrap();
             tokio::task::yield_now().await;
             wait.is_finished()
         })
