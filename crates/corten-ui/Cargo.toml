@@ -21,3 +21,6 @@ corten = { workspace = true, default-features = false }
 
 [dev-dependencies]
 corten = { workspace = true, default-features = false, features = ["types"] }
+
+[lints]
+workspace = true
