@@ -126,6 +126,56 @@ async fn off_a_worker_an_interval_started_again_ticks_as_tokios_does() {
     assert_eq!(ours, [(0, 0), (3, 3), (13, 13), (18, 18), (28, 28)]);
 }
 
+/// After a tick, a task that does not ask for the next is not woken for it, as with Tokio's
+/// interval, whose next wait is given to the timer only when `tick` polls it.
+#[tokio::test(start_paused = true)]
+async fn off_a_worker_an_interval_not_ticked_again_wakes_no_task_as_tokios_does() {
+    struct Wakes(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Wakes {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let wakes = || std::sync::Arc::new(Wakes(std::sync::atomic::AtomicUsize::new(0)));
+    let (ours_woken, theirs_woken) = (wakes(), wakes());
+    let period = Duration::from_secs(10);
+    let mut ours = interval(period);
+    let mut theirs = tokio::time::interval(period);
+    let ours_waker = std::task::Waker::from(ours_woken.clone());
+    let theirs_waker = std::task::Waker::from(theirs_woken.clone());
+    assert!(ours.poll_tick(&mut std::task::Context::from_waker(&ours_waker)).is_ready());
+    assert!(theirs.poll_tick(&mut std::task::Context::from_waker(&theirs_waker)).is_ready());
+    // Past the next tick of each, on the paused clock.
+    sleep(period * 2 + Duration::from_secs(5)).await;
+    let woken = |w: &std::sync::Arc<Wakes>| w.0.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((woken(&ours_woken), woken(&theirs_woken)), (0, 0), "neither interval woke its last task");
+    // Each still ticks when asked: the tick missed, at once.
+    assert_eq!(ours.tick().await - theirs.tick().await, Duration::ZERO);
+}
+
+/// On a worker, a wait not polled since it was made or moved reads as not ended, even past its
+/// deadline, as Tokio's does; polled to its end, it reads as ended.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_a_wait_not_polled_has_not_ended_past_its_deadline_as_tokios() {
+    let (made, moved, ended, theirs) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let mut ours = Box::pin(sleep(Duration::from_millis(1)));
+            let theirs = tokio::time::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(3));
+            let made = ours.is_elapsed();
+            ours.as_mut().await;
+            ours.as_mut().reset(Instant::now() + Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(3));
+            let moved = ours.is_elapsed();
+            ours.as_mut().await;
+            (made, moved, ours.is_elapsed(), theirs.is_elapsed())
+        }))
+    });
+    assert_eq!((made, moved, theirs), (false, false, false), "not polled, not ended");
+    assert!(ended, "polled to its end, ended");
+}
+
 #[tokio::test(start_paused = true)]
 async fn off_a_worker_a_timeout_hands_out_its_future_and_takes_one_to_make_as_tokios_does() {
     use std::future::IntoFuture;
@@ -189,20 +239,18 @@ fn poll_with<F: Future + ?Sized>(future: Pin<&mut F>, waker: &Waker) -> Poll<F::
     future.poll(&mut Context::from_waker(waker))
 }
 
-/// Runs `body` on a thread marked as a per-core worker's, with the workers' runtime.
+/// Runs `body` on a thread of its own, which `worker_runtime` marks as a per-core worker's.
 #[cfg(target_os = "linux")]
 fn on_a_worker<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::spawn(move || {
-        crate::time::on_worker_thread();
-        body()
-    })
-    .join()
-    .expect("the worker's body returned")
+    std::thread::spawn(body).join().expect("the worker's body returned")
 }
 
+/// The workers' runtime, with the calling thread marked as its worker's.
 #[cfg(target_os = "linux")]
 fn worker_runtime() -> tokio::runtime::Runtime {
-    crate::app::WorkerPool::runtime().unwrap()
+    let runtime = crate::app::WorkerPool::runtime().unwrap();
+    crate::time::on_worker_thread(runtime.handle());
+    runtime
 }
 
 /// `body`, failed if it has not ended within `LATE`: a wait nothing wakes fails the test rather
@@ -476,7 +524,6 @@ fn a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_work
     let (to_second, from_first) = std::sync::mpsc::channel();
     let (to_first, from_second) = std::sync::mpsc::channel();
     let first = std::thread::spawn(move || {
-        crate::time::on_worker_thread();
         let runtime = worker_runtime();
         let before = crate::time::let_goes_here();
         runtime.block_on(async {
@@ -494,7 +541,6 @@ fn a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_work
         }))
     });
     let second = std::thread::spawn(move || {
-        crate::time::on_worker_thread();
         worker_runtime().block_on(within_late(async {
             // A queue of its own first.
             sleep(Duration::from_millis(1)).await;
@@ -630,6 +676,52 @@ fn a_wait_a_task_on_a_worker_waits_on_reset_sooner_on_another_thread_ends_at_its
     });
     assert!(waited >= Duration::from_millis(20) && waited < LATE, "{waited:?}");
     assert_eq!(queued, 0, "the worker let go of the wait and queued it again, then ended it");
+}
+
+/// As above, with the worker parked when the other thread moves the wait: nothing else would
+/// wake it until its timer, set an hour off, goes off, so its backstop task must be woken.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_reset_sooner_on_another_thread_while_its_worker_is_parked_ends_at_its_new_deadline() {
+    let waited = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let shared = Arc::new(std::sync::Mutex::new(Box::pin(sleep(Duration::from_secs(3600)))));
+            let polled = shared.clone();
+            let task = tokio::spawn(std::future::poll_fn(move |cx| polled.lock().unwrap().as_mut().poll(cx)));
+            tokio::task::yield_now().await;
+            assert_eq!(crate::time::queued_here().1, 1, "the task's wait is queued");
+            let start = Instant::now();
+            // Not joined: the worker parks on the task meanwhile.
+            let resetter = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                shared.lock().unwrap().as_mut().reset(Instant::now() + Duration::from_millis(20));
+            });
+            task.await.unwrap();
+            let waited = start.elapsed();
+            resetter.join().unwrap();
+            waited
+        }))
+    });
+    // 30 ms as moved; without the wake the worker would sleep until a timer far off.
+    assert!(waited >= Duration::from_millis(30) && waited < Duration::from_secs(1), "{waited:?}");
+}
+
+/// A wait first polled under another Tokio runtime entered on a worker's thread is that
+/// runtime's, and starts no queue on the worker.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_under_another_runtime_on_a_workers_thread_is_tokios_and_starts_no_queue() {
+    let (waited, queued) = on_a_worker(|| {
+        let _worker = worker_runtime();
+        let other = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        other.block_on(async {
+            let start = Instant::now();
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(5))).await.expect("the wait ended");
+            (start.elapsed(), crate::time::queued_here())
+        })
+    });
+    assert!(waited >= Duration::from_millis(5) && waited < LATE, "{waited:?}");
+    assert_eq!(queued, (0, 0), "nothing is queued on the worker");
 }
 
 /// As above for an interval another thread starts again, and moved later: the task is woken

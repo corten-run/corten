@@ -175,7 +175,9 @@ impl Interval {
         } else {
             due.checked_add(self.period).unwrap_or_else(|| now + FAR)
         };
-        self.sleep.as_mut().reset(next);
+        // As Tokio's interval does: the next wait is not given to a timer, nor the task's waker
+        // kept, until the next `tick` polls it, so a task that stops ticking is not woken.
+        self.sleep.as_mut().reset_without_timer(next);
         Poll::Ready(due)
     }
 
@@ -254,12 +256,16 @@ impl Sleep {
         }
     }
 
-    /// Whether the deadline has passed.
+    /// Whether the wait has ended. As with Tokio's, a wait not polled since it was made or its
+    /// deadline moved has not, even past its deadline. One in a worker's queue has once its
+    /// deadline has passed, which can be up to 0.15 ms before the worker ends it, where Tokio's
+    /// reads `true` only once its timer has gone off.
     pub fn is_elapsed(&self) -> bool {
         match &self.state {
             State::Done { .. } => true,
             State::Tokio { sleep } => sleep.is_elapsed(),
-            State::New { deadline } | State::Queued { deadline, .. } => Instant::now() >= *deadline,
+            State::New { .. } => false,
+            State::Queued { deadline, .. } => Instant::now() >= *deadline,
         }
     }
 
@@ -286,6 +292,18 @@ impl Sleep {
                 state.as_mut().project_replace(State::New { deadline });
             }
         }
+    }
+
+    /// Moves an ended wait's deadline as `reset` does, but gives it to no timer and keeps no
+    /// waker until it is polled again, as Tokio's interval does with its own wait.
+    fn reset_without_timer(self: Pin<&mut Self>, deadline: Instant) {
+        let mut state = self.project().state;
+        let next = match state.as_mut().project() {
+            // Unpolled, Tokio's registers with its timer only at its first poll.
+            Now::Tokio { .. } => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
+            Now::Queued { .. } | Now::New { .. } | Now::Done { .. } => State::New { deadline },
+        };
+        state.project_replace(next);
     }
 }
 
@@ -408,9 +426,10 @@ impl From<Elapsed> for std::io::Error {
     }
 }
 
-/// Marks the calling thread as a per-core worker's: waits made there are queued there.
-pub(crate) fn on_worker_thread() {
-    worker::mark();
+/// Marks the calling thread as a per-core worker's, whose runtime is `runtime`: waits made there
+/// under that runtime are queued there.
+pub(crate) fn on_worker_thread(runtime: &tokio::runtime::Handle) {
+    worker::mark(runtime.id());
 }
 
 /// A per-core worker's runtime: ends its due waits as it is about to wait for I/O and as it
@@ -501,7 +520,7 @@ mod worker {
         false
     }
 
-    pub(super) fn mark() {}
+    pub(super) fn mark(_: tokio::runtime::Id) {}
 }
 
 #[cfg(target_os = "linux")]
@@ -521,6 +540,8 @@ mod worker {
 
     thread_local! {
         static ON_WORKER: Cell<bool> = const { Cell::new(false) };
+        /// The worker's own runtime: only a wait polled under it starts the queue.
+        static RUNTIME: Cell<Option<tokio::runtime::Id>> = const { Cell::new(None) };
         static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
     }
 
@@ -617,8 +638,9 @@ mod worker {
         ON_WORKER.get()
     }
 
-    pub(super) fn mark() {
+    pub(super) fn mark(runtime: tokio::runtime::Id) {
         ON_WORKER.set(true);
+        RUNTIME.set(Some(runtime));
     }
 
     /// This worker's queue, started at its first wait: a worker that never waits has no queue,
@@ -626,8 +648,14 @@ mod worker {
     fn start_in(queue: &mut Option<Queue>) -> Option<&mut Queue> {
         if queue.is_none() {
             // Polled on the worker's thread but outside its runtime (another executor's
-            // `block_on`): no queue to start, Tokio's timer as anywhere else.
-            tokio::runtime::Handle::try_current().ok()?;
+            // `block_on`, or another Tokio runtime entered there): no queue to start, Tokio's
+            // timer as anywhere else. Once the queue has started this is not looked at again, so
+            // a wait first polled there under another runtime after that is queued, and ends
+            // only when the worker's own runtime next parks or wakes.
+            let current = tokio::runtime::Handle::try_current().ok()?;
+            if Some(current.id()) != RUNTIME.get() {
+                return None;
+            }
             match Queue::start() {
                 Ok(started) => *queue = Some(started),
                 Err(error) => {
@@ -794,7 +822,7 @@ mod worker {
     /// waits are Tokio's. Its backstop task is woken to end, which closes the `timerfd`.
     fn end(slot: &mut Option<Queue>, wakers: &mut Vec<Waker>) {
         if let Some(gone) = slot.take() {
-            tracing::warn!("corten: could not set a worker's timer; its waits use Tokio's");
+            // The failed set has said why (`set_for`).
             ON_WORKER.set(false);
             let backstop = gone.close(wakers);
             wakers.extend(backstop);
@@ -988,7 +1016,7 @@ mod worker {
                     SETS.set(SETS.get() + 1);
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "corten: could not set a worker's timer");
+                    tracing::warn!(%error, "corten: could not set a worker's timer; its waits use Tokio's");
                     self.failed = true;
                 }
             }
