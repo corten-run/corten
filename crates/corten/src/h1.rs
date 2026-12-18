@@ -594,7 +594,9 @@ std::thread_local! {
     /// its lines in its map reads one byte.
     static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A plan answered the request this thread's connection called its service with last
-    /// ([`planned`]): set by the router, read and cleared by the connection after its call.
+    /// ([`planned`]): set by the router, read and cleared by the connection after its call. One
+    /// a connection of hyper's left set has the next head here held where it need not be, which
+    /// costs nothing but the look.
     static PLANNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -727,11 +729,10 @@ struct Conn<I> {
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
     /// its map ([`FIELDS`], `Readiness::defers`).
     defers: u8,
-    /// `defers` where a plan answered the last request ([`planned`]), 0 otherwise: a connection
-    /// holds a head's lines outside its map only behind one a plan answered, so a client whose
-    /// requests no plan answers, or whose heads a plan declines, has its lines put in the map as
-    /// they are read.
-    next: u8,
+    /// A plan answered the last request ([`planned`]): a connection holds a head's lines outside
+    /// its map only behind one a plan answered, so a client whose requests no plan answers, or
+    /// whose heads a plan declines, has its lines put in the map as they are read.
+    planned: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -941,7 +942,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             http11: true,
             tunnels: false,
             defers: 0,
-            next: 0,
+            planned: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -1077,9 +1078,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let mut body = None;
         // A service that answers some requests with a plan is given a head a plan may answer
         // with its field lines outside its map, which it fills where anything else reads it
-        // ([`FIELDS`]), behind a head a plan answered.
-        let mut head = head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body, self.next)
-            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // ([`FIELDS`]).
+        let declines = if self.planned { head::declines(&scanned, self.indices.len(), self.defers) } else { 0 };
+        let built = if declines != 0 {
+            FIELDS.with_borrow_mut(|fields| {
+                head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
+            })
+        } else {
+            head::build_mapped(bytes, scanned, &self.indices, &mut self.cached, &mut body)
+        };
+        let mut head = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         #[cfg(test)]
         DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(head.held));
         // The thread's spare map, which a request before this one gave back. One the head already
@@ -1103,7 +1111,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
-        self.next = if PLANNED.replace(false) { self.defers } else { 0 };
+        if self.defers != 0 {
+            self.planned = PLANNED.replace(false);
+        }
         Ok(Some((asked, answering)))
     }
 
@@ -3269,7 +3279,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let mut made = head::build(bytes.clone(), scanned, &conn.indices, &mut None, &mut said, 0).unwrap();
+        let mut made = head::build_mapped(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
         made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());

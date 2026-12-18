@@ -636,26 +636,20 @@ impl Reading {
     }
 }
 
-/// The request whose head is `bytes`, as [`read`] makes it: for a head a plan of its service may
-/// answer (`plans`, of [`READS_PLANNED`] and [`WRITES_PLANNED`], [`declines`]), with its lines
-/// in the thread's `super::FIELDS`, which `Head::held` says they stay in; otherwise in its map.
-/// Compiled with this crate, not with each connection that calls it.
-pub(crate) fn build(
+/// [`build`] of a head no plan may answer, which goes in its map as it is read.
+pub(crate) fn build_mapped(
     bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
-    plans: u8,
 ) -> Result<Head, Refusal> {
-    match declines(&scanned, indices.len(), plans) {
-        0 => read::<false>(bytes, scanned, indices, cached, body, None, 0),
-        declines => super::FIELDS.with_borrow_mut(|fields| build_held(bytes, scanned, indices, cached, body, fields, declines)),
-    }
+    build::<false>(bytes, scanned, indices, cached, body, None, 0)
 }
 
-/// [`read`] with `fields`, for a head a plan may answer, out of the line of a head no plan may.
-#[inline(never)]
+/// [`build`] with `fields`, for a head a plan may answer. This and [`build_mapped`] are this
+/// crate's own functions, compiled with it rather than with each connection that calls them,
+/// as `build` was before it took `DEFER`.
 pub(crate) fn build_held(
     bytes: Bytes,
     scanned: Scanned,
@@ -665,8 +659,9 @@ pub(crate) fn build_held(
     fields: &mut Fields,
     declines: u8,
 ) -> Result<Head, Refusal> {
-    read::<true>(bytes, scanned, indices, cached, body, Some(fields), declines)
+    build::<true>(bytes, scanned, indices, cached, body, Some(fields), declines)
 }
+
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
 /// is a header map to fill, emptied by the answer before.
 /// `body` receives the framing only when the head declares a nonempty body.
@@ -687,7 +682,7 @@ pub(crate) fn build_held(
 /// way, so a head is refused for the same line with the same answer. Without `DEFER`, the
 /// connection's path for every other head, none of that is compiled in.
 #[inline(always)]
-fn read<const DEFER: bool>(
+fn build<const DEFER: bool>(
     mut bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
@@ -1777,7 +1772,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
             let mut said = None;
-            let made = build(bytes.clone(), scanned, &indices, &mut None, &mut said, 0);
+            let made = build_mapped(bytes.clone(), scanned, &indices, &mut None, &mut said);
             let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
             let (mut fields, mut left) = (Fields::new(), None);
             let declines = declines(&scanned, indices.len(), READS_PLANNED | WRITES_PLANNED);
@@ -1828,7 +1823,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(bytes, scanned, &indices, &mut None, &mut None, 0).unwrap();
+            let head = build_mapped(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
@@ -1859,7 +1854,7 @@ mod tests {
             let bytes = read.split_to(scanned.len).freeze();
             let within = bytes.as_ptr_range();
             let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
-            let made = build(bytes, scanned, &indices, &mut None, &mut None, 0).unwrap();
+            let made = build_mapped(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             let path = made.parts.uri.path_and_query().unwrap().as_str();
             assert!(path == target && within(path.as_bytes()), "{head:?}");
             let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
@@ -1889,7 +1884,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(bytes, scanned, &indices, &mut None, &mut None, 0);
+            let result = build_mapped(bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1964,7 +1959,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(bytes.clone(), scanned, &indices, &mut None, &mut None, 0).unwrap().offer(&mut switch, tunnels);
+            build_mapped(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1982,7 +1977,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(sent.clone(), scanned, &indices, &mut None, &mut None, 0).unwrap().offer(&mut switch, true);
+                    build_mapped(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -2008,7 +2003,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(head, scanned, &indices, &mut None, &mut body, 0).map(|head| {
+            build_mapped(head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
