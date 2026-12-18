@@ -1,0 +1,16 @@
+16:22:16 START setup
+16:23:06 PRE idle-buffers multiworker
+16:26:18 PRE-VERIFIED multiworker
+16:26:18 PRE idle-buffers unstaged
+16:29:21 PRE-VERIFIED unstaged
+16:29:22 READY
+16:32:32 GO 576c4b1d40794a706057a032838a1e04fc3cc269
+16:32:34 PLAN multiworker
+16:32:35 BUILD multiworker
+16:36:48 RUN multiworker
+18:11:49 RUN-ENDED complete: every comparison complete; results/report.md multiworker
+18:11:49 PLAN unstaged
+18:11:49 BUILD unstaged
+18:16:09 RUN unstaged
+19:44:13 RUN-ENDED complete: every comparison complete; results/report.md unstaged
+19:44:13 END complete
