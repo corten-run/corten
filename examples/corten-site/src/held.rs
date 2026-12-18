@@ -381,7 +381,9 @@ fn allowed_number(file: &str, literal: &str, number: &str) -> Option<&'static st
 /// Why each occurrence of `number` in `literal` may be on the page, or `None` when one of them
 /// has no source: every occurrence must be a held sentence's or an exception's.
 fn number_status(file: &str, literal: &str, number: &str) -> Option<&'static str> {
-    if let Some((_, _, reason)) = VERBATIM.iter().find(|(verbatim_file, prefix, _)| *verbatim_file == file && literal.starts_with(prefix)) {
+    if let Some((_, _, reason)) =
+        VERBATIM.iter().find(|(verbatim_file, prefix, _)| *verbatim_file == file && literal.starts_with(prefix))
+    {
         return Some(reason);
     }
     if file == "cert.rs" && cert::number_data().contains(&literal) {
