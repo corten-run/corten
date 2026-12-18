@@ -1,0 +1,12 @@
+plan cpu-headers, sha256 28351f07e3e2c42c75bfc3ea882143303d4eaa5e9c701a4ad8c644c15b543a35: base 5c80bf64855180c49470558e4e1dbc3c523259d2, head 1dc8d812aaa0ffa045ed21e9f79e32b7421d321e
+gated mixed (DRY RUN: a test of the scripts, read for nothing): K = 6 placements, R = 2 recorded pairs each after one that is not, 1 s turns; comparisons aa-mixed and change-mixed
+thresholds: the margin (+2%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 6th smallest of the 6 placement medians, the lower bound the 1st; the order is drawn from seed 2026121813
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192
+12 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 2, 2, 1, 1, by quarter of a page: 2, 1, 2, 1; q: 4, 2, 0, 0 and 1, 1, 2, 2
+the pairs: 6 ordered combinations of the line phases of p and q; q - p mod 4096 takes 6 distinct values, 1, 2, 2, 1 by quarter of a page (at least 0 asked in each)
+link order: shuffled; each placement's link is LLD's order for --shuffle-sections=.text.*=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed 2026121813 and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 ca2fdf20d30632ecd12cb1c34451cd46029e9371d432297f5717bec969098025
+inputs: sha256 db4fd500b9a9baaa0eb6fd7fc31cffa9b57d34d2f6e49f7ceef070c8bd71948c over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/pre/mixed-work/plan

@@ -1,0 +1,157 @@
+{
+  "plan": 2,
+  "name": "cpu-headers",
+  "base": "5c80bf64855180c49470558e4e1dbc3c523259d2",
+  "head": "1dc8d812aaa0ffa045ed21e9f79e32b7421d321e",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "read",
+      "declared": "GET /api/read/7 to the probe's API, Params in and Json<u32> out, with Host: localhost and the Firefox 159 fetch() head of Request Cost's json-read-identity case after it (its Connection line left out, which a declarative request may not carry, and its Referer without a port), one request a write. The API's read plan answers it on both sides. On the head every such head after the first on a connection is held unbuilt behind the planned answer before it and answered from the parser's indices, its map never built; on the base each is decoded into a map (kinds 3 and 5 of the change's layout and held heads). Ordinary class: one short request a write, no wait, no pipelining, identity answer.",
+      "request": {
+        "path": "/api/read/7",
+        "headers": [
+          "Host: localhost",
+          "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+          "Accept: application/json",
+          "Accept-Language: en-US",
+          "Accept-Encoding: identity",
+          "Referer: http://localhost/",
+          "Sec-Fetch-Dest: empty",
+          "Sec-Fetch-Mode: cors",
+          "Sec-Fetch-Site: same-origin",
+          "Priority: u=4"
+        ],
+        "batch": 1
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121811,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "write",
+      "declared": "POST /api/sum/7 to the probe's API, Params and a Json<u32> body of 20 in and Json<u32> out, with Host: localhost, a same-origin page's Origin: http://localhost and Content-Type: application/json, one request a write: Request Cost's json-write-origin shape. The API's write plan answers it on both sides after the same-origin check, which on the head reads Origin from the parser's lines and on the base from the map (kind 3, and the shape whose count missed at 0a9b175259). Ordinary class: one short request a write, no wait, no pipelining, identity answer.",
+      "request": {
+        "method": "POST",
+        "path": "/api/sum/7",
+        "headers": [
+          "Host: localhost",
+          "Origin: http://localhost",
+          "Content-Type: application/json"
+        ],
+        "body": "20",
+        "batch": 1
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121812,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "mixed",
+      "declared": "The read workload's request, then GET /text with the same browser lines, written together on each write of a kept connection: two replies a write, read in order. /text is an app route through the stages that no plan answers. On the head its head is parsed while the planned read before it is answered, held unbuilt, and then filled into a map when the router finds no plan for it (kind 5, the held-then-filled path); the planned read after it is decoded eagerly, since no planned answer precedes it. On the base both are decoded into maps. A turn's cycles a request are those of a pair halved. Pipeline class: two requests are written before their replies are read, so the largest applicable class (docs/design.md, Choice 72) is pipeline-shuffled, not ordinary-shuffled.",
+      "request": {
+        "path": "/api/read/7",
+        "headers": [
+          "Host: localhost",
+          "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+          "Accept: application/json",
+          "Accept-Language: en-US",
+          "Accept-Encoding: identity",
+          "Referer: http://localhost/",
+          "Sec-Fetch-Dest: empty",
+          "Sec-Fetch-Mode: cors",
+          "Sec-Fetch-Site: same-origin",
+          "Priority: u=4"
+        ],
+        "batch": 1,
+        "next": {
+          "path": "/text",
+          "headers": [
+            "Host: localhost",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+            "Accept: application/json",
+            "Accept-Language: en-US",
+            "Accept-Encoding: identity",
+            "Referer: http://localhost/",
+            "Sec-Fetch-Dest: empty",
+            "Sec-Fetch-Mode: cors",
+            "Sec-Fetch-Site: same-origin",
+            "Priority: u=4"
+          ]
+        }
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline-shuffled",
+      "seed": 2026121813,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "unstaged",
+      "declared": "GET /unstaged, a route that says unstaged and returns a short str, with only the kit's Host line: no plan, no stages. The probe's router plans, so on the head a head after a planned answer would be held, but no request here is planned, so every head is decoded eagerly on both sides; the control for the change's added fields and thread-local on a path that never holds (kind 3). Ordinary class: one short request a write, no wait, no pipelining.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121814,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
