@@ -28,69 +28,17 @@ cd my-app
 corten dev
 ";
 
-const FITS: [&str; 5] = [
-    "Stores and marketplaces",
-    "Dashboards and admin tools",
-    "Rich editing screens",
-    "Content with live parts",
-    "Teams that want Rust on the server and the platform's own JavaScript in the browser, with types across the seam",
-];
-
-const ELSEWHERE: [&str; 4] = [
-    "An offline-first app whose data lives on the device. Corten's offline support is a fallback page and cached files.",
-    "Server-side TSX or React components.",
-    "A pure static site. A static site generator is simpler.",
-    "A framework that brings the database, the job queue and the mailer. Corten is the web layer: sessions, sign-in and the data layer are the app's.",
-];
-
-/// What a reader should know before choosing, from the README and the design's limits.
-const LIMITS: [&str; 4] = [
-    "Corten speaks HTTP/1.1. A proxy or CDN in front serves browsers HTTP/2 or HTTP/3, which an app with live streams needs.",
-    "Pages swap without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147 and later, Safari 26.2 and later). Older browsers load each page in full; forms, patches and handlers still work.",
-    "A native app shell is planned, not built.",
-    "The API will change before 1.0.",
-];
-
-/// What the reader would otherwise pick, and what is different. Each is a claim the repository
-/// makes of Corten; none is a verdict on the other.
-const AGAINST: [(&str, &str); 5] = [
-    (
-        "axum or another Rust server with a template engine",
-        "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and production defaults. In the Catalog Page group's latest run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
-    ),
-    (
-        "htmx",
-        "HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles.",
-    ),
-    (
-        "Leptos or another WASM framework",
-        "Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived.",
-    ),
-    (
-        "Next.js, SvelteKit or Nuxt",
-        "No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.",
-    ),
-    (
-        "Rails, Phoenix or Laravel",
-        "Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.",
-    ),
-];
+const FITS: &str = "Stores, marketplaces, dashboards, rich editing and live content, for teams that want Rust on the server and the platform's JavaScript in the browser.";
+const ELSEWHERE: &str = "Offline-first data, server-side TSX or React components, static sites, or a framework that also supplies the data layer, jobs and mail.";
+const LIMITS: &str =
+    "Corten speaks HTTP/1.1; older browsers load pages in full, a native shell is planned. The API will change before 1.0.";
 
 /// The README's order for when two values conflict, first deciding.
 const ORDER: [(&str, &str); 4] = [
-    (
-        "Correctness, security, privacy and reliability",
-        "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked. Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
-    ),
-    ("Performance at the user's end", "Measured before and after, with the number that can see the change."),
-    (
-        "Compile-time safety, and one way to do each thing",
-        "A mistake the compiler can catch is a compile error, not a startup panic or a check on every request.",
-    ),
-    (
-        "Developer convenience",
-        "AI coding agents can help maintain specialized code. Where both versions are correct and reliable, we ask what harder-to-read code saves in latency, CPU time or memory. When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",
-    ),
+    ("Correctness, security, privacy and reliability", "Unsafe behavior is never kept for speed."),
+    ("Performance at the user's end", "Measure before and after."),
+    ("Compile-time safety and one way to do things", "Prefer what the compiler can catch."),
+    ("Developer convenience", "Prefer the clearer correct implementation."),
 ];
 
 /// The quick start as a reader types it: each command, with the README's note after it.
@@ -116,26 +64,23 @@ pub fn After() -> impl Render {
             <div class={Columns}>
                 <div class={Column}>
                     <h3 class={Sub}>"Built for"</h3>
-                    <ul class={List}>for fit in FITS { <li>{fit}</li> }</ul>
+                    <p>{FITS}</p>
                 </div>
                 <div class={(Column, Away)}>
                     <h3 class={Sub}>"Look elsewhere for"</h3>
-                    <ul class={List}>for other in ELSEWHERE { <li>{other}</li> }</ul>
+                    <p>{ELSEWHERE}</p>
                 </div>
                 <div class={(Column, Away)}>
                     <h3 class={Sub}>"Limits today"</h3>
-                    <ul class={List}>for limit in LIMITS { <li>{limit}</li> }</ul>
+                    <p>{LIMITS}</p>
                 </div>
             </div>
             <h3 class={Against}>"Against what you would pick instead"</h3>
-            <dl class={Others}>
-                for (other, differs) in AGAINST {
-                    <div class={Other}>
-                        <dt>{other}</dt>
-                        <dd>{differs}</dd>
-                    </div>
-                }
-            </dl>
+            <p class={Others}>
+                "Corten keeps HTML-first pages and the platform's JavaScript while adding typed routes, patches, live streams and production defaults. "
+                "In the latest Catalog Page run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP. "
+                <a href={links::repository()}>"The README compares the alternatives."</a>
+            </p>
         </section>
         <section id={StartId} class={Start}>
             <h2 class={Statement}>"Five commands to a running app"</h2>
@@ -149,31 +94,18 @@ pub fn After() -> impl Render {
                 </div>
                 <div class={Words}>
                     <p>
-                        "You need Rust 1.89 or later, a C compiler for the starter's response compression ("
-                        <code>"zstd-sys"</code> "), and Node.js and TypeScript 6.0 or later for "
-                        <code>"corten check"</code> ". " <code>"corten new"</code>
-                        " writes a working app: a page, a form that patches part of it, a component with a script, tests and a Dockerfile. Its package is "
-                        <code>"corten-run"</code> " and its library " <code>"corten"</code> ", as the app's Cargo.toml says."
+                        "You need Rust, a C compiler for the starter app's compression, and Node.js with TypeScript for corten check. "
+                        <code>"corten new"</code> " writes the app, tests and Dockerfile; the "
+                        <a href={links::getting_started()}>"getting started guide"</a> " has the details."
                     </p>
-                    <p>
-                        "Corten is 0.5: usable and tested, and built for " <a href={links::chase_sets()}>"Chase Sets"</a>
-                        ". The " <a href={links::changelog()}>"changelog"</a>
-                        " lists what each release changed."
-                    </p>
+                    <p>"Corten is usable and tested; the " <a href={links::changelog()}>"changelog"</a> " lists each release."</p>
                     <p class={Ways}>
                         <a href={links::getting_started()} class={Way}>"Read the getting started guide"</a>
                         <a href={links::repository()} class={Way}>"Open the repository"</a>
                     </p>
                     <p class={Next}>
-                        "Then read an example: the "
-                        <a href={links::watchlist()}>"watchlist"</a>
-                        " first, the "
-                        <a href={links::card_market()}>"card market"</a>
-                        " for every production module, the "
-                        <a href={links::auction_room()}>"auction room"</a>
-                        " for sign-in and SQLite, and the "
-                        <a href={links::deploying()}>"deploying guide"</a>
-                        " before it serves anyone."
+                        "Try the examples above, then read the " <a href={links::deploying()}>"deploying guide"</a>
+                        " before serving anyone."
                     </p>
                 </div>
             </div>
@@ -188,9 +120,7 @@ pub fn After() -> impl Render {
                     </li>
                 }
             </ol>
-            <p class={Proof}>
-                "So the deadline timer that cost 640 ns per request was reworked rather than kept for convenience, and a nicer API that slows every page loses. Every pull request is reviewed against the values, in this order, before it merges."
-            </p>
+            <p class={Proof}>"Every pull request is reviewed against these values, in this order, before it merges."</p>
         </section>
     }
 }
