@@ -52,8 +52,8 @@ use std::{
     cell::RefCell,
     io::Write,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
-        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -84,10 +84,7 @@ const GZIP_STREAM_LEVEL: u32 = 3;
 /// Memory all compressed streams (event streams and streamed `Media`) may hold at once, in bytes,
 /// unless the app sets it ([`crate::App::compressed_streams`]). Each open stream holds its coder's
 /// context ([`StreamCoder`]); a stream that would pass the budget is sent uncompressed.
-pub(crate) const STREAM_BUDGET: usize = 256 << 20;
-/// The budget in force: the last built app's ([`set_stream_budget`]). Read once a stream, as it
-/// reserves its share, with a relaxed load: it is written before the app serves.
-static STREAM_LIMIT: AtomicUsize = AtomicUsize::new(STREAM_BUDGET);
+const STREAM_BUDGET: usize = 256 << 20;
 /// What one stream's context holds, measured with the settings in [`StreamCoder::new`].
 #[cfg(feature = "compress")]
 const ZSTD_STREAM_BYTES: usize = 480 << 10;
@@ -97,12 +94,22 @@ const ZSTD_STREAM_BYTES: usize = 480 << 10;
 /// which the template's image preloads, rounds them up to its size classes, which is not measured
 /// and may take a stream a little past this.
 const GZIP_STREAM_BYTES: usize = 360 << 10;
-static STREAM_BYTES: AtomicUsize = AtomicUsize::new(0);
+/// The room left in the budget: what it is less every open stream's share. A stream takes its
+/// share with one compare-and-swap loop ([`reserve`]) and adds it back when it ends; below zero
+/// only after the budget was lowered under what open streams hold ([`set_stream_budget`]).
+static STREAM_ROOM: AtomicIsize = AtomicIsize::new(STREAM_BUDGET as isize);
+/// The budget [`STREAM_ROOM`] counts from. Only setting the budget reads or writes it.
+static STREAM_SET: Mutex<isize> = Mutex::new(STREAM_BUDGET as isize);
 
-/// Sets the budget all compressed streams in the process share ([`crate::App::compressed_streams`]).
-/// Streams already open keep their shares and give them back as they end, whatever it is now.
+/// Sets the budget all compressed streams in the process share ([`crate::App::compressed_streams`]):
+/// the room left moves by the change, so open streams keep their shares and give them back as they
+/// end, and a budget lowered under what they hold leaves no room until enough of them have.
 pub(crate) fn set_stream_budget(bytes: usize) {
-    STREAM_LIMIT.store(bytes, Ordering::Relaxed);
+    let bytes = isize::try_from(bytes).unwrap_or(isize::MAX);
+    let mut set = STREAM_SET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Room is at most the budget (shares are never negative), so this cannot overflow.
+    STREAM_ROOM.fetch_add(bytes - *set, Ordering::AcqRel);
+    *set = bytes;
 }
 
 /// A content coding Corten writes.
@@ -1146,7 +1153,7 @@ impl StreamCoder {
             },
             Coding::Brotli => return None,
         };
-        reserve(&STREAM_BYTES, Self::share(coding), STREAM_LIMIT.load(Ordering::Relaxed)).then(make)
+        reserve(&STREAM_ROOM, Self::share(coding)).then(make)
     }
 
     /// What a stream of `coding` reserves from the budget while it is open.
@@ -1221,14 +1228,15 @@ fn zstd_stream(
     out.into()
 }
 
-/// Adds `cost` to `held` unless that would pass `budget`.
-fn reserve(held: &AtomicUsize, cost: usize, budget: usize) -> bool {
-    let mut now = held.load(Ordering::Acquire);
+/// Takes `cost` from `room` unless less than that is left.
+fn reserve(room: &AtomicIsize, cost: usize) -> bool {
+    let cost = cost as isize; // a share is hundreds of KiB
+    let mut now = room.load(Ordering::Acquire);
     loop {
-        if now + cost > budget {
+        if now < cost {
             return false;
         }
-        match held.compare_exchange_weak(now, now + cost, Ordering::AcqRel, Ordering::Acquire) {
+        match room.compare_exchange_weak(now, now - cost, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             Err(actual) => now = actual,
         }
@@ -1237,7 +1245,7 @@ fn reserve(held: &AtomicUsize, cost: usize, budget: usize) -> bool {
 
 impl Drop for StreamCoder {
     fn drop(&mut self) {
-        STREAM_BYTES.fetch_sub(self.cost(), Ordering::AcqRel);
+        STREAM_ROOM.fetch_add(self.cost() as isize, Ordering::AcqRel);
     }
 }
 
@@ -2734,11 +2742,15 @@ mod tests {
         // `tests/stream_budget.rs` checks the real budget: full, then given back however a stream ends.
         // `tests/stream_memory.rs` measures a gzip stream at these, written out there.
         assert_eq!((GZIP_STREAM_LEVEL, GZIP_STREAM_BYTES), (3, 360 << 10));
-        let held = AtomicUsize::new(0);
-        assert!(reserve(&held, 600, 1000));
-        assert!(!reserve(&held, 600, 1000), "past the budget the stream goes out uncompressed");
-        assert!(reserve(&held, 400, 1000));
-        assert_eq!(held.load(Ordering::Acquire), 1000);
+        let room = AtomicIsize::new(1000);
+        assert!(reserve(&room, 600));
+        assert!(!reserve(&room, 600), "past the budget the stream goes out uncompressed");
+        assert!(reserve(&room, 400));
+        assert_eq!(room.load(Ordering::Acquire), 0);
+        // A budget lowered under what open streams hold: no room until enough of them end.
+        room.store(-200, Ordering::Release);
+        assert!(!reserve(&room, 1));
+        assert_eq!(room.load(Ordering::Acquire), -200);
         assert!(StreamCoder::new(Coding::Brotli).is_none());
         // What a zstd stream reserves covers its context once it has seen large events.
         let mut coder = StreamCoder::new(Coding::Zstd).unwrap();

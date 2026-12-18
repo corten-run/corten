@@ -1,6 +1,7 @@
 //! `App::compressed_streams` sets the stream budget: with room for two streams' shares, a third
-//! goes out uncompressed, and closing one lets the next compress. The budget is the process's, so
-//! this runs in a process of its own and is the only test here (`stream_budget.rs` checks the
+//! goes out uncompressed, and closing one lets the next compress; lowered under what open streams
+//! hold, new streams go out uncompressed until enough of them close. The budget is the process's,
+//! so this runs in a process of its own and is the only test here (`stream_budget.rs` checks the
 //! default).
 #![cfg(feature = "compress-rust")]
 
@@ -58,12 +59,24 @@ async fn an_app_sets_how_much_its_compressed_streams_may_hold() {
     assert!(coded(&res), "a closed stream's share is free again");
     open.push(res);
     assert!(!coded(&request(&app).await), "and the budget is full again");
+    // Lowered under what the two open streams hold: they keep their shares, and new streams go out
+    // as they are until enough of them close.
+    let app = App::new(url::router()).compressed_streams(SHARE).router();
+    assert!(!coded(&request(&app).await), "two streams hold more than the lowered budget");
+    open.pop();
+    assert!(!coded(&request(&app).await), "the one left still holds all of it");
+    open.pop();
+    let res = request(&app).await;
+    assert!(coded(&res), "with both closed, one stream's share is free");
+    open.push(res);
+    // An app that sets no budget leaves the process's as it is: still one stream's share.
+    let other = App::new(url::router()).router();
+    assert!(!coded(&request(&other).await), "an app that sets none does not reset it");
     drop(open);
-    // The app built last sets the process's budget: less than one stream's share compresses none,
-    // and an app that sets none has the default again.
+    assert!(coded(&request(&other).await), "one stream's share, free again");
+    // Less than one stream's share compresses none, and so does `0`.
     for bytes in [SHARE - 1, 0] {
         let app = App::new(url::router()).compressed_streams(bytes).router();
         assert!(!coded(&request(&app).await), "{bytes} bytes hold no stream");
     }
-    assert!(coded(&request(&App::new(url::router()).router()).await), "the default holds one");
 }
