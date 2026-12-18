@@ -31,7 +31,7 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 26] = [
+const HELD: [(&str, &str, &str, &str); 24] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         AFTER,
@@ -132,7 +132,7 @@ const HELD: [(&str, &str, &str, &str); 26] = [
 /// and why its number is structural, generated, or an example rather than a factual sentence.
 /// An entry excuses only the numbers it contains, and an entry that is a bare number excuses only
 /// a string that is exactly that number.
-const ALLOWED: [(&str, &str, &str); 26] = [
+const ALLOWED: [(&str, &str, &str); 27] = [
     ("surface.rs", "1,000 samples, each colored by its reading", "the wall's label, held to SAMPLES by surface.rs's test"),
     ("steel.rs", "{hours}:{minutes:02}:{seconds:02}", "the clock is formatted from live elapsed seconds"),
     ("steel.rs", "{minutes}:{seconds:02}", "the clock under an hour is formatted from live elapsed seconds"),
