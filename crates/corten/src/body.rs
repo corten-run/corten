@@ -278,13 +278,6 @@ impl Content {
     }
 }
 
-impl From<Bytes> for Content {
-    #[inline]
-    fn from(bytes: Bytes) -> Self {
-        Content::Shared(bytes)
-    }
-}
-
 impl From<&'static str> for Content {
     #[inline]
     fn from(text: &'static str) -> Self {

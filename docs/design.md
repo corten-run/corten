@@ -4057,9 +4057,9 @@ rules something out.
 
     Last checked: 2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
-    on x86-64 Linux with rustc 1.100.1 and all features: `planned_read_future_sizes` read 1,424
-    bytes for the stage, from 1,400, and 80 for the handler, unchanged, in debug and release
-    builds; the planned body box stays 40 bytes;
+    on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
+    `planned_read_future_sizes` read 1,424 bytes for the stage in debug and release builds, from
+    1,400 at `e43df9a240`, and 80 for the handler, unchanged; the planned body box stays 40 bytes;
     2026-12-16, the write plan's readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the

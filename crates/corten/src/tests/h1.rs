@@ -304,8 +304,13 @@ async fn a_short_planned_answer_is_written_with_its_head() {
     let get = |length: usize| format!("GET /copied/text/{length} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     // Longer than a piece is copied whether or not the IO takes several buffers a write.
     let long = 2 * crate::h1::FLUSH_AT;
+    // The edges of `Conn::copied`: a socket writes vectored, so a piece of up to `COPIED` bytes is
+    // copied and one byte more is written from where it is.
+    let copied = crate::h1::COPIED;
     let cases = vec![
         (get(3), 1, 1, 0),
+        (get(copied), 1, 1, 0),
+        (get(copied + 1), 0, 1, 0),
         (get(long), 0, 1, 0),
         ("HEAD /copied/text/3 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(), 0, 1, 0),
         (get(1), 0, 0, 0),

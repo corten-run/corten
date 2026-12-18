@@ -192,7 +192,7 @@ pub(crate) const OUT_KEPT: usize = FLUSH_AT;
 pub(crate) const LINES_KEPT: usize = 64;
 /// The largest body piece copied into the buffer of answers; a larger one is written from where
 /// it is, with the buffer in one vectored write where the IO has one.
-const COPIED: usize = 8 * 1024;
+pub(crate) const COPIED: usize = 8 * 1024;
 /// How many answers can be finished without a complete send. A batch of sixteen small answers
 /// still fits in one write when the IO is ready.
 pub(crate) const AHEAD: u8 = 16;
