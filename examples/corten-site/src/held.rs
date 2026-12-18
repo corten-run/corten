@@ -500,5 +500,10 @@ fn what_the_page_says_is_what_the_documents_say() {
     for (file, said, document, source) in HELD {
         assert!(flat(file).contains(said), "the page no longer says: {said}");
         assert!(flat_contains(document, source), "no document says: {source}");
+        // A held sentence writes a number no more often than its document's sentence does.
+        for number in numbers(said) {
+            let times = |text: &str| numbers(text).into_iter().filter(|found| *found == number).count();
+            assert!(times(source) == 0 || times(said) <= times(source), "{said} writes {number} more often than: {source}");
+        }
     }
 }
