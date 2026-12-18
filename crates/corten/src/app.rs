@@ -1829,7 +1829,8 @@ impl<M: Middleware> App<M> {
     /// at a shorter p99 latency, and three to five times as many with 48 or 56, where every
     /// worker woke for each connection and one socket's workers spent 89-117 µs of CPU a request.
     /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
-    /// requests, and with 8 their p99 latency was 50-55 ms against one socket's 20
+    /// requests. One socket's lower p99 there at 4,096 connections left out the clients its full
+    /// queue turned away, so it is not counted until measured again
     /// (`docs/design.md#choice-per-core`).
     ///
     /// The trade of sockets of their own: the share is uneven, since connections go by hash and
@@ -1847,8 +1848,9 @@ impl<M: Middleware> App<M> {
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
     /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
-    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set: it was
-    /// bound before the app was known.
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set:
+    /// [`listeners`] takes only a port, and sizing the socket [`serve`] binds by the app's
+    /// runtime is left to a later change.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -2427,7 +2429,8 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// the default runtime, on [`App::per_core`] and with [`App::max_connections`]. From 32 CPUs on
 /// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
 /// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
-/// `per_core_sockets(false)` share that one queue of 1,024 among every worker. Off Linux it is
+/// `per_core_sockets(false)` share that one queue of 1,024 among every worker, since this takes
+/// only a port and not the app (sizing [`serve`]'s socket by its app is deferred). Off Linux it is
 /// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
 /// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
 /// Windows 11 held 200 in an earlier loopback test that asked for 511.
@@ -2690,9 +2693,11 @@ const BACKLOG: u32 = 1024;
 /// [`BACKLOG`] for each below [`OWN_SOCKETS_FROM`], and off Linux at any number, where every
 /// connection comes through this one queue. From [`OWN_SOCKETS_FROM`] on Linux, [`BACKLOG`]:
 /// `per_core` gives each worker a socket of its own there, and this one is the first worker's.
-/// A listener is bound before the app that serves it is known, so from [`OWN_SOCKETS_FROM`] the
-/// default runtime, [`App::max_connections`] and `per_core_sockets(false)`, which share this
-/// socket among every worker, have [`BACKLOG`] in all (`docs/design.md#choice-listen-backlog`).
+/// [`listeners`] takes only a port, so from [`OWN_SOCKETS_FROM`] the default runtime,
+/// [`App::max_connections`] and `per_core_sockets(false)`, which share this socket among every
+/// worker, have [`BACKLOG`] in all. [`serve`] holds the app when it binds and could size that
+/// shared socket by its workers; that is deferred to a change measured on such a host
+/// (`docs/design.md#choice-listen-backlog`).
 /// The system lowers it to its cap without an error (Linux to `net.core.somaxconn`).
 pub(crate) fn backlog(workers: usize) -> u32 {
     if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {

@@ -2643,9 +2643,10 @@ fn has_ipv6_loopback() -> bool {
 /// A burst finishes connecting before the server accepts one, on a listener bound to an
 /// explicit host and on each of the loopback pair. Linux queues one more than the effective
 /// backlog, so this checks the largest burst the requested depth (1,024 for each CPU below 32),
-/// the OS cap and the client ports allow: each connection holds one, and a machine with many CPUs and
-/// a raised `somaxconn` could queue more than the range has, so the burst leaves a quarter of
-/// it for the rest of the machine.
+/// the OS cap and the client ports allow: each connection holds one, left in `TIME_WAIT` after
+/// the test drops it, and a machine with many CPUs and a raised `somaxconn` could queue more
+/// than the range has, so the bursts to all the listeners together leave a quarter of it for the
+/// rest of the machine.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
@@ -2655,8 +2656,13 @@ async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
         [low, high] => high + 1 - low,
         _ => panic!("ip_local_port_range: {range}"),
     };
-    let burst = (somaxconn.min(crate::app::backlog(crate::app::cores()) as usize) + 1).min(ports * 3 / 4);
-    for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
+    let sets = [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()];
+    let count = sets.iter().map(Vec::len).sum::<usize>();
+    let depth = crate::app::backlog(crate::app::cores()) as usize;
+    let burst = (somaxconn.min(depth) + 1).min(ports * 3 / 4 / count);
+    // Shown with `--nocapture`, so a run says which burst it checked.
+    println!("{burst} connections to each of {count} listeners (depth {depth}, somaxconn {somaxconn}, {ports} ports)");
+    for listeners in sets {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
             let wait = Duration::from_millis(900);

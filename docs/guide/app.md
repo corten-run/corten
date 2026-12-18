@@ -1264,14 +1264,17 @@ standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)),
 so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
 runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
 sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
-The socket is opened before the app that serves it is known, so from 32 the default runtime,
+`listeners` takes only a port, not the app, so from 32 the default runtime,
 `App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
-worker; an app on such a host that sees bursts overflow it can open its own listener with a
-deeper backlog. Off Linux it is 1,024 for each CPU at any count. A burst that fits can wait in
-the queue rather than about a second for a TCP retry. The cost falls on clients already
+worker. `serve` holds the app and could size that socket by its workers; that is deferred to a
+later change measured on such a host. Until then, an app on such a host that sees bursts
+overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
+at any count. A burst that fits can wait in the queue rather than about a second for a TCP
+retry. The cost falls on clients already
 connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
 retried are let in at once, and the established clients' slowest requests during the burst wait
-longer (1.7 to 2.7 times the p99 in the measured bursts of 2,048 and 4,096 on 4 CPUs). Linux caps the requested depth at
+longer (1.55 to 3.01 times the p99 in the measured bursts of 2,048 and 4,096 on 4 CPUs,
+across the default runtime and `per_core`). Linux caps the requested depth at
 `net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
 deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
@@ -1478,8 +1481,10 @@ On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten re
 64-CPU machine), sockets of their own served 5-9% more requests than one socket with 32
 workers, at a shorter p99 latency (5.5-6.3 ms against 6.8-7.0), and three to five times as many
 with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Below 32 one socket
-did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests, and with 8
-their p99 latency was 50-55 ms against one socket's 20. A worker takes up to 64 connections in a
+did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests. One socket's
+lower p99 there at 4,096 connections left out the clients its full queue turned away, so it does
+not count until it is measured again
+([design Choice 79](../design.md#choice-per-core)). A worker takes up to 64 connections in a
 row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
 their own cost:
 
