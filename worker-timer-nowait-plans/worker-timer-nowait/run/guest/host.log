@@ -1,0 +1,10 @@
+11:08:35 START setup
+11:09:27 PRE worker-timer-nowait multiworker
+11:12:25 PRE-VERIFIED multiworker
+11:12:25 READY
+11:14:05 GO 8594b1db7c038d81949b37dbbf7fe392e1cff6ff
+11:14:07 PLAN multiworker
+11:14:08 BUILD multiworker
+11:18:03 RUN multiworker
+12:50:42 RUN-ENDED complete: every comparison complete; results/report.md multiworker
+12:50:42 END complete
