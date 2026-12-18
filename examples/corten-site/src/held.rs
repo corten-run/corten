@@ -103,7 +103,7 @@ const HELD: [(&str, &str, &str, &str); 55] = [
         AFTER,
         "64 users, from memory and over HTTP",
         README,
-        "At 64 users, 39,218 successful requests/s from memory and 11,765 over HTTP",
+        "At 64 users, 43,994 successful requests/s from memory and 12,925 over HTTP",
     ),
     (AFTER, "27,327 against Corten's 20,705", README, "second than Corten (27,327 against 20,705)"),
     (AFTER, "in the earlier round r16", README, "round r16 (2026-11-06 to 2026-11-07"),
