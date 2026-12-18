@@ -1111,9 +1111,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
-        if self.defers != 0 {
-            self.planned = PLANNED.replace(false);
-        }
         Ok(Some((asked, answering)))
     }
 
@@ -2853,7 +2850,14 @@ where
                         }
                     } else {
                         match conn.parse::<_, true>(&mut service) {
-                            Ok(Some(started)) => break started,
+                            Ok(Some(started)) => {
+                                // Whether a plan answered the request just called for: read here,
+                                // not in `parse`, whose answer the read would have it copy.
+                                if conn.defers != 0 {
+                                    conn.planned = PLANNED.replace(false);
+                                }
+                                break started;
+                            }
                             Ok(None) => {}
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
