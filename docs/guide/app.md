@@ -3208,24 +3208,23 @@ Under the prefix:
    all the way down when the smaller answer's written length is less than `size / 4` (integer
    division; with a larger answer of length `L`, whose hint is `L + floor(L / 8)`, that is about
    9/32 of `L`, subject to both roundings), so a smaller answer above that can start at up to four
-   times its length. Instantiations of one generic response type share one hint on a thread. Past
-   64 KiB it starts only
-   as far as both of the last two answers needed: one large answer leaves the next at no more than
-   64 KiB, or than what the answer before it needed if that was more, and steady large answers
-   start at their size from the third on. The cost is a small answer after two or more large ones,
-   which starts at their size once. It reads `#[serde(...)]` and writes the bytes `serde_json`
-   would. A `#[serde(flatten)]` field whose type is a struct that derives `ToJson` is written in
-   place, its members laid out the same way; an attribute it cannot follow
+   times its length. Instantiations of one generic response type share one hint on a thread. Past 64
+   KiB it starts only as far as both of the last two answers needed: one large answer leaves the
+   next at no more than 64 KiB, or than what the answer before it needed if that was more, and
+   steady large answers start at their size from the third on. The cost is a small answer after two
+   or more large ones, which starts at their size once. It reads `#[serde(...)]` and writes the
+   bytes `serde_json` would. A `#[serde(flatten)]` field whose type is a struct that derives
+   `ToJson` is written in place, its members laid out the same way; an attribute it cannot follow
    (`flatten` of a map or an enum, `serialize_with`) does not compile. A field whose type has only
    `Serialize` (an id or a date from another crate) is written by `serde_json`, and so is a whole
    field around one (`Vec<theirs::Id>`, a map whose values are one) or a map whose key is not a
    `JsonKey` (`BTreeMap<theirs::Key, u32>`). An app's own key type is a `JsonKey` when it is an
    externally tagged enum of unit variants that derives `ToJson`, or by `impl
    corten::json::JsonKey`, whose `write_key` writes the one JSON string serde writes for it, quotes
-   included (an agent tool's output that holds a hand-written `ToJson` or `JsonKey` is parsed
-   before it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s)
-   starts at a size the same way a derived type's does, but never past 64 KiB, even after large
-   answers in a row: every route that answers a `Value` shares its size.
+   included (an agent tool's output that holds a hand-written `ToJson` or `JsonKey` is parsed before
+   it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s) starts at
+   a size the same way a derived type's does, but never past 64 KiB, even after large answers in a
+   row: every route that answers a `Value` shares its size.
 7. Numbers are written as serde_json writes them, a whole float as `2.0`
    ([Numbers in JSON](#numbers-in-json)).
 8. To read JSON another service answers, derive `FromJson` (in the prelude) and read it with
