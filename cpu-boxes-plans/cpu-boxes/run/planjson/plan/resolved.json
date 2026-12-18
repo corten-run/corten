@@ -1,0 +1,1253 @@
+{
+ "name": "cpu-boxes",
+ "part": "gated",
+ "workload": "planjson",
+ "dry": null,
+ "K": 53,
+ "declaredK": "ordinary-shuffled",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026121841,
+ "rank": 33,
+ "lowerRank": 21,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    14,
+    13,
+    13,
+    13
+   ],
+   "pageQuarters": [
+    14,
+    12,
+    14,
+    13
+   ],
+   "pages": [
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    5
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    16,
+    13,
+    12,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    14
+   ],
+   "pages": [
+    5,
+    5,
+    5,
+    6,
+    5,
+    6,
+    5,
+    5,
+    5,
+    6
+   ],
+   "min": 832,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592
+  ],
+  "distinctDiffs": 53,
+  "diffQuarters": [
+   14,
+   13,
+   13,
+   13
+  ]
+ },
+ "fixedK": "ordinary-shuffled",
+ "margin": 0.02,
+ "linkOrder": "shuffled",
+ "linkSeeds": [
+  [
+   320,
+   1752453129
+  ],
+  [
+   15120,
+   2629157760
+  ],
+  [
+   25824,
+   2522012085
+  ],
+  [
+   40624,
+   1026202033
+  ],
+  [
+   10304,
+   4124604198
+  ],
+  [
+   21008,
+   38392644
+  ],
+  [
+   35808,
+   3976002702
+  ],
+  [
+   5552,
+   2579312914
+  ],
+  [
+   20288,
+   3489314113
+  ],
+  [
+   30992,
+   1212934541
+  ],
+  [
+   736,
+   3648276623
+  ],
+  [
+   15536,
+   1845146283
+  ],
+  [
+   26176,
+   4095622350
+  ],
+  [
+   36880,
+   2080252824
+  ],
+  [
+   10720,
+   4056427506
+  ],
+  [
+   21424,
+   3131361480
+  ],
+  [
+   36160,
+   2157328894
+  ],
+  [
+   5904,
+   2706738751
+  ],
+  [
+   16608,
+   1610550539
+  ],
+  [
+   31408,
+   1713961517
+  ],
+  [
+   1088,
+   1801783203
+  ],
+  [
+   15888,
+   2847656296
+  ],
+  [
+   26592,
+   2203165858
+  ],
+  [
+   37296,
+   3155403526
+  ],
+  [
+   11072,
+   3315184927
+  ],
+  [
+   21776,
+   992983392
+  ],
+  [
+   36576,
+   415548404
+  ],
+  [
+   6320,
+   539427323
+  ],
+  [
+   16960,
+   1355922094
+  ],
+  [
+   31760,
+   3619265118
+  ],
+  [
+   1504,
+   2817909159
+  ],
+  [
+   16304,
+   1402592897
+  ],
+  [
+   26944,
+   1019136705
+  ],
+  [
+   37648,
+   1825011500
+  ],
+  [
+   11488,
+   2911573254
+  ],
+  [
+   22192,
+   1326592071
+  ],
+  [
+   32832,
+   2611631560
+  ],
+  [
+   6672,
+   3799215426
+  ],
+  [
+   17376,
+   880969974
+  ],
+  [
+   32176,
+   2102747273
+  ],
+  [
+   1856,
+   1024974497
+  ],
+  [
+   12560,
+   889462260
+  ],
+  [
+   27360,
+   4038634332
+  ],
+  [
+   38064,
+   1566129260
+  ],
+  [
+   11840,
+   670910278
+  ],
+  [
+   22544,
+   807695345
+  ],
+  [
+   33248,
+   3368209541
+  ],
+  [
+   7088,
+   1154332601
+  ],
+  [
+   17728,
+   3901231965
+  ],
+  [
+   32528,
+   1760914256
+  ],
+  [
+   2272,
+   4127120359
+  ],
+  [
+   12976,
+   2370575733
+  ],
+  [
+   27712,
+   1222810025
+  ],
+  [
+   22848,
+   1665478986
+  ],
+  [
+   12160,
+   3802440311
+  ],
+  [
+   38336,
+   1936431757
+  ],
+  [
+   27648,
+   1452762302
+  ],
+  [
+   12880,
+   1944737754
+  ],
+  [
+   2192,
+   3354433177
+  ],
+  [
+   32464,
+   2902048743
+  ],
+  [
+   17680,
+   902785253
+  ],
+  [
+   7008,
+   352882018
+  ],
+  [
+   33184,
+   243082623
+  ],
+  [
+   22496,
+   1702541237
+  ],
+  [
+   11808,
+   3484111992
+  ],
+  [
+   38000,
+   192612098
+  ],
+  [
+   27312,
+   490697386
+  ],
+  [
+   12528,
+   625054281
+  ],
+  [
+   1840,
+   3318976683
+  ],
+  [
+   32064,
+   3275358494
+  ],
+  [
+   17280,
+   4280762859
+  ],
+  [
+   6592,
+   557317783
+  ],
+  [
+   32768,
+   30153627
+  ],
+  [
+   22096,
+   985031153
+  ],
+  [
+   11408,
+   2244370527
+  ],
+  [
+   37584,
+   2643579387
+  ],
+  [
+   26896,
+   188667654
+  ],
+  [
+   16224,
+   1776803877
+  ],
+  [
+   1440,
+   2939500834
+  ],
+  [
+   31712,
+   1028984718
+  ],
+  [
+   16928,
+   4243068563
+  ],
+  [
+   6256,
+   2775622334
+  ],
+  [
+   36528,
+   2729536946
+  ],
+  [
+   20528,
+   53871111
+  ],
+  [
+   12080,
+   3601865934
+  ],
+  [
+   39424,
+   743990842
+  ],
+  [
+   27008,
+   4118119757
+  ],
+  [
+   14400,
+   2539548393
+  ],
+  [
+   832,
+   2706910033
+  ],
+  [
+   29200,
+   222137387
+  ],
+  [
+   16656,
+   944996673
+  ],
+  [
+   7248,
+   3865545632
+  ],
+  [
+   35664,
+   765739607
+  ],
+  [
+   23072,
+   2646294439
+  ],
+  [
+   9504,
+   3802648256
+  ],
+  [
+   37920,
+   1205202247
+  ],
+  [
+   25440,
+   4148613954
+  ],
+  [
+   12848,
+   1358006915
+  ],
+  [
+   3376,
+   3289658811
+  ],
+  [
+   31856,
+   2787622892
+  ],
+  [
+   19312,
+   3703792370
+  ],
+  [
+   5696,
+   310618737
+  ],
+  [
+   34240,
+   2156715317
+  ],
+  [
+   21632,
+   3099408827
+  ],
+  [
+   16256,
+   2847462931
+  ],
+  [
+   40592,
+   3867551116
+  ]
+ ],
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-planjson",
+  "change-planjson"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-planjson",
+   "i": 19
+  },
+  {
+   "seq": 2,
+   "comparison": "change-planjson",
+   "i": 19
+  },
+  {
+   "seq": 3,
+   "comparison": "change-planjson",
+   "i": 32
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-planjson",
+   "i": 32
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-planjson",
+   "i": 11
+  },
+  {
+   "seq": 6,
+   "comparison": "change-planjson",
+   "i": 11
+  },
+  {
+   "seq": 7,
+   "comparison": "change-planjson",
+   "i": 23
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-planjson",
+   "i": 23
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-planjson",
+   "i": 31
+  },
+  {
+   "seq": 10,
+   "comparison": "change-planjson",
+   "i": 31
+  },
+  {
+   "seq": 11,
+   "comparison": "change-planjson",
+   "i": 3
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-planjson",
+   "i": 3
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-planjson",
+   "i": 5
+  },
+  {
+   "seq": 14,
+   "comparison": "change-planjson",
+   "i": 5
+  },
+  {
+   "seq": 15,
+   "comparison": "change-planjson",
+   "i": 30
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-planjson",
+   "i": 30
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-planjson",
+   "i": 28
+  },
+  {
+   "seq": 18,
+   "comparison": "change-planjson",
+   "i": 28
+  },
+  {
+   "seq": 19,
+   "comparison": "change-planjson",
+   "i": 40
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-planjson",
+   "i": 40
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-planjson",
+   "i": 43
+  },
+  {
+   "seq": 22,
+   "comparison": "change-planjson",
+   "i": 43
+  },
+  {
+   "seq": 23,
+   "comparison": "change-planjson",
+   "i": 15
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-planjson",
+   "i": 15
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-planjson",
+   "i": 17
+  },
+  {
+   "seq": 26,
+   "comparison": "change-planjson",
+   "i": 17
+  },
+  {
+   "seq": 27,
+   "comparison": "change-planjson",
+   "i": 48
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-planjson",
+   "i": 48
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-planjson",
+   "i": 53
+  },
+  {
+   "seq": 30,
+   "comparison": "change-planjson",
+   "i": 53
+  },
+  {
+   "seq": 31,
+   "comparison": "change-planjson",
+   "i": 9
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-planjson",
+   "i": 9
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-planjson",
+   "i": 13
+  },
+  {
+   "seq": 34,
+   "comparison": "change-planjson",
+   "i": 13
+  },
+  {
+   "seq": 35,
+   "comparison": "change-planjson",
+   "i": 20
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-planjson",
+   "i": 20
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-planjson",
+   "i": 50
+  },
+  {
+   "seq": 38,
+   "comparison": "change-planjson",
+   "i": 50
+  },
+  {
+   "seq": 39,
+   "comparison": "change-planjson",
+   "i": 39
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-planjson",
+   "i": 39
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-planjson",
+   "i": 38
+  },
+  {
+   "seq": 42,
+   "comparison": "change-planjson",
+   "i": 38
+  },
+  {
+   "seq": 43,
+   "comparison": "change-planjson",
+   "i": 25
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-planjson",
+   "i": 25
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-planjson",
+   "i": 14
+  },
+  {
+   "seq": 46,
+   "comparison": "change-planjson",
+   "i": 14
+  },
+  {
+   "seq": 47,
+   "comparison": "change-planjson",
+   "i": 6
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-planjson",
+   "i": 6
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-planjson",
+   "i": 36
+  },
+  {
+   "seq": 50,
+   "comparison": "change-planjson",
+   "i": 36
+  },
+  {
+   "seq": 51,
+   "comparison": "change-planjson",
+   "i": 8
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-planjson",
+   "i": 8
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-planjson",
+   "i": 45
+  },
+  {
+   "seq": 54,
+   "comparison": "change-planjson",
+   "i": 45
+  },
+  {
+   "seq": 55,
+   "comparison": "change-planjson",
+   "i": 47
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-planjson",
+   "i": 47
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-planjson",
+   "i": 35
+  },
+  {
+   "seq": 58,
+   "comparison": "change-planjson",
+   "i": 35
+  },
+  {
+   "seq": 59,
+   "comparison": "change-planjson",
+   "i": 41
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-planjson",
+   "i": 41
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-planjson",
+   "i": 29
+  },
+  {
+   "seq": 62,
+   "comparison": "change-planjson",
+   "i": 29
+  },
+  {
+   "seq": 63,
+   "comparison": "change-planjson",
+   "i": 12
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-planjson",
+   "i": 12
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-planjson",
+   "i": 37
+  },
+  {
+   "seq": 66,
+   "comparison": "change-planjson",
+   "i": 37
+  },
+  {
+   "seq": 67,
+   "comparison": "change-planjson",
+   "i": 34
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-planjson",
+   "i": 34
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-planjson",
+   "i": 2
+  },
+  {
+   "seq": 70,
+   "comparison": "change-planjson",
+   "i": 2
+  },
+  {
+   "seq": 71,
+   "comparison": "change-planjson",
+   "i": 52
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-planjson",
+   "i": 52
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-planjson",
+   "i": 22
+  },
+  {
+   "seq": 74,
+   "comparison": "change-planjson",
+   "i": 22
+  },
+  {
+   "seq": 75,
+   "comparison": "change-planjson",
+   "i": 21
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-planjson",
+   "i": 21
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-planjson",
+   "i": 26
+  },
+  {
+   "seq": 78,
+   "comparison": "change-planjson",
+   "i": 26
+  },
+  {
+   "seq": 79,
+   "comparison": "change-planjson",
+   "i": 42
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-planjson",
+   "i": 42
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-planjson",
+   "i": 27
+  },
+  {
+   "seq": 82,
+   "comparison": "change-planjson",
+   "i": 27
+  },
+  {
+   "seq": 83,
+   "comparison": "change-planjson",
+   "i": 1
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-planjson",
+   "i": 1
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-planjson",
+   "i": 46
+  },
+  {
+   "seq": 86,
+   "comparison": "change-planjson",
+   "i": 46
+  },
+  {
+   "seq": 87,
+   "comparison": "change-planjson",
+   "i": 7
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-planjson",
+   "i": 7
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-planjson",
+   "i": 24
+  },
+  {
+   "seq": 90,
+   "comparison": "change-planjson",
+   "i": 24
+  },
+  {
+   "seq": 91,
+   "comparison": "change-planjson",
+   "i": 44
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-planjson",
+   "i": 44
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-planjson",
+   "i": 4
+  },
+  {
+   "seq": 94,
+   "comparison": "change-planjson",
+   "i": 4
+  },
+  {
+   "seq": 95,
+   "comparison": "change-planjson",
+   "i": 10
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-planjson",
+   "i": 10
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-planjson",
+   "i": 16
+  },
+  {
+   "seq": 98,
+   "comparison": "change-planjson",
+   "i": 16
+  },
+  {
+   "seq": 99,
+   "comparison": "change-planjson",
+   "i": 18
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-planjson",
+   "i": 18
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-planjson",
+   "i": 49
+  },
+  {
+   "seq": 102,
+   "comparison": "change-planjson",
+   "i": 49
+  },
+  {
+   "seq": 103,
+   "comparison": "change-planjson",
+   "i": 51
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-planjson",
+   "i": 51
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-planjson",
+   "i": 33
+  },
+  {
+   "seq": 106,
+   "comparison": "change-planjson",
+   "i": 33
+  }
+ ],
+ "base": "e43df9a240c4ff9c2e4c536ddcd11345d17c2529",
+ "head": "19eae082080263946869fb5032c14a03a43950b1",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /api/json, an API's planned JSON read (Json(42) through the API stages, no middleware, the default policy) on one worker, as the multiworker probe serves it with 1 after the port. Head hands the matched route to the plan beside the request instead of boxing it in the request's extension map, keeps the serialized Vec<u8> in the answer's body instead of making it Bytes (which allocates a shared count for a vector with room to spare), and copies the answer behind its head in the connection; the planned body box holds an enum where it held Bytes, and the thread's spare extension map slot is a Cell<Option<Extensions>> (kind 3). Ordinary class: no deliberate wait, pipelining or compression.",
+ "plan": "aaee089ff29ecafa18995456b51a49d4f5df0ac73b28eb5f78bf2ba1c6b1a5f5",
+ "inputs": "b657d3bf6762844a5a58b0bd06ce8b8c4aa2117bd6d3fe33bed8fbb612fe1a63",
+ "sized": null,
+ "request": {
+  "path": "/api/json",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

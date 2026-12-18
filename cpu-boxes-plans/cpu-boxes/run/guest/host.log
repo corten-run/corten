@@ -1,0 +1,12 @@
+16:34:59 START setup
+16:35:39 READY
+16:36:24 GO
+16:36:24 PLAN planjson
+16:36:24 BUILD planjson
+16:40:03 RUN planjson
+18:05:16 RUN-ENDED complete: every comparison complete; results/report.md planjson
+18:05:16 PLAN unstaged
+18:05:16 BUILD unstaged
+18:08:56 RUN unstaged
+19:34:08 RUN-ENDED complete: every comparison complete; results/report.md unstaged
+19:34:08 END complete

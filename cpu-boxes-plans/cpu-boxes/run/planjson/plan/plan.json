@@ -1,0 +1,79 @@
+{
+  "plan": 2,
+  "name": "cpu-boxes",
+  "base": "e43df9a240c4ff9c2e4c536ddcd11345d17c2529",
+  "head": "19eae082080263946869fb5032c14a03a43950b1",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "planjson",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /api/json, an API's planned JSON read (Json(42) through the API stages, no middleware, the default policy) on one worker, as the multiworker probe serves it with 1 after the port. Head hands the matched route to the plan beside the request instead of boxing it in the request's extension map, keeps the serialized Vec<u8> in the answer's body instead of making it Bytes (which allocates a shared count for a vector with room to spare), and copies the answer behind its head in the connection; the planned body box holds an enum where it held Bytes, and the thread's spare extension map slot is a Cell<Option<Extensions>> (kind 3). Ordinary class: no deliberate wait, pipelining or compression.",
+      "request": {
+        "path": "/api/json",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121841,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "unstaged",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /unstaged, the kit's short text answer outside the stages, on one worker, as the multiworker probe serves it with 1 after the port: the plain GET, which takes no planned path but takes and gives back the thread's spare extension map, whose slot head makes a Cell<Option<Extensions>> (16 bytes, from 8) and whose give-back now keeps an empty map where the thread keeps none (kind 3). Ordinary class: no deliberate wait, pipelining or compression.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121842,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
