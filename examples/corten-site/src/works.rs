@@ -504,8 +504,8 @@ impl Works {
 
     /// Reads the server once a second until the app shuts down.
     pub async fn run(self, signal: Signal) {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut tick = corten::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(corten::time::MissedTickBehavior::Skip);
         let mut before = self.counts();
         loop {
             tokio::select! {

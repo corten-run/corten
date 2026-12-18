@@ -1553,9 +1553,10 @@ impl<M: Middleware> App<M> {
     /// name, and so is one that panics; restarting a task is the app's choice. [`App::router`]
     /// starts none, so a test of the app does not run them.
     ///
-    /// Work on a schedule is a task with tokio's intervals. Two jobs in one task's loop never
-    /// overlap. With `MissedTickBehavior::Skip` a run that overran a mark is followed by one late
-    /// run, and then the marks again (tokio's default, `Burst`, runs once for each mark missed,
+    /// Work on a schedule is a task with `corten::time`'s intervals (Tokio's, as Tokio's work, and
+    /// on a per-core worker the worker's own). Two jobs in one task's loop never overlap. With
+    /// `MissedTickBehavior::Skip` a run that overran a mark is followed by one late run, and then the
+    /// marks again (the default, `Burst`, runs once for each mark missed,
     /// back to back). `biased` puts the signal first, so no run starts once shutdown has begun; one
     /// in progress has until [`App::shutdown_grace`], and a run that can take longer is given the
     /// signal and stops its slow awaits there. A test aborts a task's signal as `serve` does with
@@ -1569,7 +1570,7 @@ impl<M: Middleware> App<M> {
     ///     sync::{Arc, Mutex},
     ///     time::{Duration, SystemTime, UNIX_EPOCH},
     /// };
-    /// use tokio::time::{interval, interval_at, Instant, MissedTickBehavior};
+    /// use corten::time::{interval, interval_at, Instant, MissedTickBehavior};
     /// # #[derive(Clone)]
     /// # struct Models { runs: Arc<Mutex<Vec<(Job, Duration)>>>, start: Instant }
     /// # impl Models {
@@ -1579,7 +1580,7 @@ impl<M: Middleware> App<M> {
     /// #         tokio::select! {
     /// #             biased;
     /// #             _ = signal.aborted() => return Err("stopped for shutdown".into()),
-    /// #             _ = tokio::time::sleep(Duration::from_secs(11 * 60)) => {}
+    /// #             _ = corten::time::sleep(Duration::from_secs(11 * 60)) => {}
     /// #         }
     /// #         Err("the provider answered 503".into())
     /// #     }
@@ -1638,7 +1639,7 @@ impl<M: Middleware> App<M> {
     /// #     let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     /// #     let (signal, shutdown) = Signal::task();
     /// #     let task = tokio::spawn(models(shared.clone(), status.clone(), signal));
-    /// #     tokio::time::sleep(3 * HOUR).await;
+    /// #     corten::time::sleep(3 * HOUR).await;
     /// #     let runs = shared.runs.lock().unwrap().clone();
     /// #     let refreshes: Vec<_> = runs.iter().filter(|r| r.0 == Job::Refresh).map(|r| r.1).collect();
     /// #     assert_eq!(refreshes.len(), 3, "{runs:?}");
@@ -1656,7 +1657,7 @@ impl<M: Middleware> App<M> {
     /// #     assert_eq!(ran[&Job::Recheck].outcome, Ok(()));
     /// #     drop(ran);
     /// #     // Shutdown begins 2 minutes into the fourth refresh: the loop returns at once.
-    /// #     tokio::time::sleep(refreshes[2] + HOUR + Duration::from_secs(120) - shared.start.elapsed()).await;
+    /// #     corten::time::sleep(refreshes[2] + HOUR + Duration::from_secs(120) - shared.start.elapsed()).await;
     /// #     let at = Instant::now();
     /// #     shutdown.begin();
     /// #     task.await.unwrap();
@@ -3008,7 +3009,8 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        // The hooks end the worker's own waits (`corten::time`) as it parks and wakes.
+        crate::time::worker_hooks(tokio::runtime::Builder::new_current_thread().enable_all()).build()
     }
 
     pub(crate) fn get_or_start(
@@ -3044,16 +3046,21 @@ impl WorkerPool {
             // Keep creation and destruction of the runtime off the caller's async runtime.
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
-                Box::new(move || match build(n) {
-                    Ok(runtime) => {
-                        if ready.send(Ok(runtime.handle().clone())).is_ok() {
-                            runtime.block_on(async {
-                                let _ = stop.wait_for(|&stop| stop).await;
-                            });
+                Box::new(move || {
+                    match build(n) {
+                        Ok(runtime) => {
+                            // `corten::time::sleep` queues its waits made under this runtime on
+                            // this worker's own timer, which starts at the worker's first wait.
+                            crate::time::on_worker_thread(runtime.handle());
+                            if ready.send(Ok(runtime.handle().clone())).is_ok() {
+                                runtime.block_on(async {
+                                    let _ = stop.wait_for(|&stop| stop).await;
+                                });
+                            }
                         }
-                    }
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                        }
                     }
                 }),
             )?;

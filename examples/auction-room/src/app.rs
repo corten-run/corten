@@ -685,7 +685,7 @@ async fn close_lots(auction: Auction, signal: Signal) {
             biased;
             _ = signal.aborted() => return,
             _ = auction.room.ends_moved.notified() => {}
-            _ = tokio::time::sleep(wait) => {}
+            _ = corten::time::sleep(wait) => {}
         }
     }
 }

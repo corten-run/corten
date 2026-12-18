@@ -27,7 +27,7 @@ not remove that requirement.
 | Static files | component scripts and the components' stylesheets (one file, plus one per area that lists components and one per set of areas that list the same components) at content-hashed, immutable URLs; each script loaded by the pages whose handlers use it | `.assets(Static)`: `static/`, compiled into the program by `corten::assets::embed!` (a constant per file, `req.asset(Static::STYLE_CSS)`) and served the same way ([below](#static-files)); `/favicon.ico` answers the directory's `favicon.ico`, else its `favicon.svg`, cached a day, unless a route of the app's matches the path; `.components(&[..])`, `Area::components(&[..])` ([styles](styles.md#areas)) |
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
-| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
+| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with `corten::time`'s intervals ([below](#on-a-schedule)) |
 | Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
@@ -777,7 +777,7 @@ process, a periodic flush) is a task of the app's, an async function of a `Signa
 
 ```rust,ignore
 async fn refresh(quotas: Quotas, signal: Signal) {
-    let mut every = tokio::time::interval(Duration::from_secs(120));
+    let mut every = corten::time::interval(Duration::from_secs(120));
     every.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -801,7 +801,7 @@ its slow awaits against `signal.aborted()` and returns at the first, where its w
 Corten does not race the whole step for it: a step dropped mid-write leaves half a write, and only
 the step knows where it can stop. A task still running at the end of the grace is ended anyway.
 With `MissedTickBehavior::Skip` a run that took longer than the interval is followed by one late
-run, and then the interval's marks again: tokio's default, `Burst`, runs once for each mark
+run, and then the interval's marks again: the default, `Burst` (Tokio's too), runs once for each mark
 missed, back to back.
 
 `serve` starts the tasks once it listens; `app.test()` and `app.router()` start none, so a test of the app does
@@ -1042,13 +1042,13 @@ Limits, which are the app's to handle:
 1. The interval keeps time on the monotonic clock, which a change of the wall clock does not move
    and some systems stop while asleep (a laptop): after such a jump its marks are off the clock's
    until the interval is made again from `next_mark` (when a tick comes a period late, say).
-2. The next run's time, for a status page, is worked out the same way; tokio's interval does not
+2. The next run's time, for a status page, is worked out the same way; the interval does not
    say.
 3. UTC marks are the same local marks only in zones a whole number of hours from UTC. A wall time in
    a zone with daylight saving time (daily at 03:30 where the server is) takes a time-zone library
    (jiff, chrono-tz).
 
-Corten has no scheduler of its own: a task and tokio's intervals are the one way.
+Corten has no scheduler of its own: a task and `corten::time`'s intervals are the one way.
 
 ## Health
 
@@ -1471,6 +1471,67 @@ be incomplete. If the thread that enforces the caller's limit cannot start, Cort
 warning and sets the same timer on each worker. Any worker still running can enforce the
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
+
+### Waiting on a worker
+
+An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
+`interval_at`, on Tokio's `Instant`, with Tokio's signatures, but for the error a timeout gives:
+`corten::time::Elapsed` is Corten's own, since Tokio's cannot be made outside Tokio. Use it for the waits a handler or task
+makes: a delay, a timeout around a call, a ping on a schedule. Off these workers, and off Linux,
+they are Tokio's, so the same code runs under the default runtime and in tests. On a worker they are
+the worker's own. The timers Corten keeps for each connection (its deadline, its send and
+body-read timeouts, an event stream's keep-alive) stay on Tokio's timer: they need no finer time.
+
+Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle
+worker sleeps whole milliseconds counted from the one it went idle in, so a wait ends about a
+millisecond late, and on a busy worker the waits due in the same millisecond all end at once and
+then run one after another. A worker ends its due waits each time it is about to wait for I/O and
+each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the
+earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
+waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
+after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
+never ends early. A busy worker seldom runs out of tasks, so its due waits end when its timer
+wakes a task of the worker's own, which runs after the tasks already queued; there a wait can
+end later, by as long as those tasks take.
+
+The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
+On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
+14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
+Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
+connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
++1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens), since a wait
+due on a saturated worker ends after the tasks queued ahead of it. At 16,000 connections one
+screen saw p99 rise 8% with answers a second and mean unchanged, and another saw p99 rise 31%,
+8.3% fewer answers a second and a mean 10.7% longer. If a saturated worker's tail or throughput
+matters more to an app than the gain where workers have CPU to spare, wait with `tokio::time`
+there. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
+less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
+cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
+margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
+[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake. A worker
+that has never waited has no queue, timer or task of its own: its hooks find nothing to look at.
+On two workers that never waited, serving a short answer, the hooks' cost was within the same
++2% margin (+0.18% cycles a request, a placement reading).
+
+More costs come with a worker's waits. A worker that has waited keeps one `timerfd` and one task
+for as long as it runs. A wait dropped, polled or reset on another thread than its worker's takes
+a lock all the workers share there, and its worker takes that lock once to let go of it; no other
+worker does. A wait made on a worker and polled, before it has ended,
+on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
+anywhere: poll such a wait on a Tokio runtime, or make it there. A wait a task on a worker waits
+on, reset from another thread (one shared behind a lock), wakes that task once when the worker
+lets go of it and again at its new deadline, where Tokio's wakes it only at the deadline. And a
+wait made again on each message, such as an idle deadline restarted whenever a message arrives,
+leaves the worker's queue each time; when it was the soonest wait there, the worker sets its timer
+again at its next park, one more system call (`timerfd_settime`) for that message.
+
+`tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
+It is still the one for what `corten::time` does not have: pausing and advancing a test's clock
+(`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
+tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
+the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
+`DelayQueue` in `tokio-util`). A wait whose timing does not matter to within a millisecond can use
+either.
 
 ### A listening socket for each worker
 
@@ -3515,25 +3576,25 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // added to this `select!` does not restart. A ping or the idle close that waits past SLOW
         // (10 s, say) for the client to take it ends the socket; the other sends here wait up to
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
-        let mut heard = tokio::time::Instant::now();
-        let mut ping = tokio::time::interval_at(heard + PING, PING);
+        let mut heard = corten::time::Instant::now();
+        let mut ping = corten::time::interval_at(heard + PING, PING);
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
-                    heard = tokio::time::Instant::now();
+                    heard = corten::time::Instant::now();
                     message
                 }
                 _ = ping.tick() => {
-                    let sent = tokio::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
+                    let sent = corten::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
                     if !matches!(sent.await, Ok(Ok(()))) {
                         break;
                     }
                     continue;
                 }
-                () = tokio::time::sleep_until(heard + IDLE) => {
+                () = corten::time::sleep_until(heard + IDLE) => {
                     // Idle: say goodbye as going away (1001), with the reason.
                     let idle = CloseFrame { code: CloseCode::Away, reason: "no answer to pings".into() };
-                    let _ = tokio::time::timeout(SLOW, socket.close(Some(idle))).await;
+                    let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
                 _ = signal.aborted() => {
@@ -3956,7 +4017,7 @@ async fn hello(listener: std::net::TcpListener, signal: Signal) {
                 // Out of file descriptors, say: logged, and tried again after a pause.
                 Err(error) => {
                     tracing::warn!("hello: accept failed: {error}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    corten::time::sleep(Duration::from_millis(100)).await;
                 }
             },
         }

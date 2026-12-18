@@ -184,13 +184,12 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
-The `corten-run` library needs Tokio 1.47. CI checks that floor in the starter app it
+The `corten-run` library needs Tokio 1.53. CI checks that floor in the starter app it
 generates outside the workspace: after the `compress-rust` check it runs
-`cargo update -p tokio --precise 1.47.0` and `cargo check --locked -p corten-run --lib`
-there. Only the starter's lock changes. The crate's own tests need Tokio 1.50 for
-`TcpStream::set_zero_linger` and normally run with the workspace lock. To try their floor
-in a disposable checkout, run `cargo update -p tokio-util --precise 0.7.19` first
-(0.7.20 needs Tokio 1.51), then `cargo update -p tokio --precise 1.50.0`.
+`cargo update -p tokio --precise 1.53.0` and `cargo check --locked -p corten-run --lib`
+there. Only the starter's lock changes. The crate's own tests need no later Tokio than the
+library and normally run with the workspace lock. To try their floor in a disposable
+checkout, run `cargo update -p tokio --precise 1.53.0`.
 
 A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
 `npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
