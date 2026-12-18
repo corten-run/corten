@@ -1250,10 +1250,19 @@ impl<K: JsonKey, V: ToJson, S> ToJson for HashMap<K, V, S> {
 
 macro_rules! serde_json_values {
     ($($t:ty),*) => {$(
-        /// Written by serde_json (it cannot fail for a `Value`).
+        /// Written by serde_json (it cannot fail for a `Value`), into a vector sized as a derived
+        /// type's is, but never starting past the 64 KiB ceiling: every route that answers a `Value`
+        /// shares its size, so two large answers in a row say nothing about the next.
         impl ToJson for $t {
             fn write_json(&self, out: &mut Vec<u8>) {
                 __private::serde(self, out)
+            }
+
+            fn __json_size() -> Option<&'static SizeHint> {
+                std::thread_local! {
+                    static SIZE: std::cell::Cell<__private::Written> = const { std::cell::Cell::new(__private::Written::SHARED) };
+                }
+                Some(&SIZE)
             }
 
             fn __well_formed() -> bool {
@@ -1262,7 +1271,7 @@ macro_rules! serde_json_values {
         }
     )*};
 }
-serde_json_values!(serde_json::Value, serde_json::Map<String, serde_json::Value>, serde_json::Number);
+serde_json_values!(serde_json::Value, serde_json::Map<String, serde_json::Value>);
 
 macro_rules! by_serde {
     ($($t:ty),*) => {$(
@@ -1279,6 +1288,8 @@ macro_rules! by_serde {
     )*};
 }
 by_serde!(
+    // A number has no size: it never passes the 128 bytes a vector starts at.
+    serde_json::Number,
     std::path::Path,
     std::path::PathBuf,
     std::net::IpAddr,
@@ -1364,18 +1375,27 @@ pub mod __private {
         pub(super) last: usize,
         /// The smaller of what the last two answers needed.
         pub(super) both: usize,
+        /// Whether many routes write the type (a `serde_json::Value`), so two large answers in a
+        /// row may come from routes other than the next one's, and nothing starts past
+        /// [`MOST_START`](super::MOST_START).
+        pub(super) shared: bool,
     }
 
     impl Written {
         /// Nothing written yet: the derive's start.
-        pub const NEW: Written = Written { size: 0, last: 0, both: 0 };
+        pub const NEW: Written = Written { size: 0, last: 0, both: 0, shared: false };
+
+        /// Nothing written yet, for a type many routes write.
+        pub(super) const SHARED: Written = Written { shared: true, ..Written::NEW };
 
         /// The capacity the next answer starts at: the size, but past [`MOST_START`](super::MOST_START)
         /// only as far as both of the last two answers needed. One large answer leaves the next at no
         /// more than the ceiling or what the answer before it needed, whichever is more (112,500
         /// after a 100 KB answer then a 10 MB one), and steady large answers start at their own size.
+        /// A shared type's answers never start past the ceiling.
         pub(super) fn start(self) -> usize {
-            self.size.min(self.both.max(super::MOST_START))
+            let most = if self.shared { super::MOST_START } else { self.both.max(super::MOST_START) };
+            self.size.min(most)
         }
 
         /// After an answer of `len` bytes. The size goes up at once to what it needed and an eighth
@@ -1387,7 +1407,7 @@ pub mod __private {
         pub(super) fn after(self, len: usize) -> Written {
             let want = len.saturating_add(len / 8);
             let size = if want >= self.size || self.size / 4 > len { want } else { self.size - (self.size - want) / 32 };
-            Written { size, last: want, both: want.min(self.last) }
+            Written { size, last: want, both: want.min(self.last), ..self }
         }
     }
 
@@ -2265,6 +2285,58 @@ mod tests {
         .join()
         .unwrap();
         assert_eq!(note_size(), 1_012);
+    }
+
+    /// A `serde_json` value or map starts its next vector at what its kind wrote before, each kind
+    /// its own and held to the same ceiling as a derived type; a number has no size.
+    #[test]
+    fn a_serde_json_value_or_map_starts_its_next_vector_at_what_its_kind_wrote() {
+        let value = serde_json::json!({ "name": "x".repeat(990) });
+        assert_eq!(to_vec(&value).len(), 1_001);
+        assert_eq!(to_vec(&value).capacity(), 1_126);
+        let map = value.as_object().unwrap();
+        assert_eq!(start_size::<serde_json::Map<String, serde_json::Value>>(), 128);
+        to_vec(map);
+        assert_eq!(to_vec(map).capacity(), 1_126);
+        assert!(serde_json::Number::__json_size().is_none());
+
+        to_vec(&serde_json::json!({ "name": "x".repeat(1 << 20) }));
+        let small = serde_json::json!({ "name": "x" });
+        assert_eq!(to_vec(&small).capacity(), 65_536);
+        assert_eq!(to_vec(&small).capacity(), 128);
+    }
+
+    /// Two 10 MB values in a row do not start the next value past the ceiling, as two of a derived
+    /// type would: other routes write `Value` too. A steady large value grows from the ceiling.
+    #[test]
+    fn a_serde_json_value_never_starts_past_the_ceiling() {
+        let huge = serde_json::Value::String("x".repeat(10_000_000));
+        assert_eq!(to_vec(&huge).len(), 10_000_002);
+        assert_eq!(to_vec(&huge).len(), 10_000_002);
+        let small = to_vec(&serde_json::json!("x"));
+        assert_eq!((small.len(), small.capacity()), (3, 65_536));
+        assert_eq!(start_size::<serde_json::Value>(), 128);
+    }
+
+    /// A value's and a map's sizes are each thread's own, either way, as a derived type's are.
+    #[test]
+    fn a_serde_json_value_or_maps_size_is_each_threads_own() {
+        type Map = serde_json::Map<String, serde_json::Value>;
+        let value = serde_json::json!({ "name": "x".repeat(990) });
+        let map = value.as_object().unwrap().clone();
+        to_vec(&value);
+        to_vec(&map);
+        assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (1_126, 1_126));
+        std::thread::spawn(|| {
+            assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (128, 128));
+            let value = serde_json::json!({ "name": "x".repeat(8_990) });
+            to_vec(&value);
+            to_vec(value.as_object().unwrap());
+            assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (10_126, 10_126));
+        })
+        .join()
+        .unwrap();
+        assert_eq!((start_size::<serde_json::Value>(), start_size::<Map>()), (1_126, 1_126));
     }
 
     #[derive(Debug, PartialEq, FromJson)]

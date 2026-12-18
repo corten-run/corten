@@ -3220,7 +3220,9 @@ Under the prefix:
    externally tagged enum of unit variants that derives `ToJson`, or by `impl
    corten::json::JsonKey`, whose `write_key` writes the one JSON string serde writes for it, quotes
    included (an agent tool's output that holds a hand-written `ToJson` or `JsonKey` is parsed
-   before it is sent). `serde_json::Value` is a `ToJson`, as above.
+   before it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s)
+   starts at a size the same way a derived type's does, but never past 64 KiB, even after large
+   answers in a row: every route that answers a `Value` shares its size.
 7. Numbers are written as serde_json writes them, a whole float as `2.0`
    ([Numbers in JSON](#numbers-in-json)).
 8. To read JSON another service answers, derive `FromJson` (in the prelude) and read it with
