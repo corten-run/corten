@@ -13,7 +13,7 @@ const SURFACE: &str = include_str!("surface.rs");
 const STEEL: &str = include_str!("steel.rs");
 const SEAM: &str = include_str!("seam.rs");
 
-const PAGE_SOURCES: [(&str, &str); 10] = [
+const PAGE_SOURCES: [(&str, &str); 11] = [
     ("after.rs", AFTER),
     ("surface.rs", SURFACE),
     ("steel.rs", STEEL),
@@ -24,10 +24,14 @@ const PAGE_SOURCES: [(&str, &str); 10] = [
     ("cert.rs", CERT),
     ("apart.rs", include_str!("apart.rs")),
     ("cuts.rs", include_str!("cuts.rs")),
+    ("examples.rs", include_str!("examples.rs")),
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 7] = [
+const HELD: [(&str, &str, &str, &str); 10] = [
+    (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
+    (AFTER, "Performance at the user's end", README, "2. Performance at the user's end."),
+    (AFTER, "Developer convenience", README, "4. Developer convenience."),
     (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
     (
         AFTER,
@@ -311,6 +315,12 @@ fn a_sign_and_the_test_marker_are_read_as_written() {
     assert_eq!(unheld("after.rs", "-64 users, from memory and over HTTP"), ["-64"]);
     let source = "const A: &str = \"#[cfg(test)]\";\nconst B: &str = \"7 days\";\n#[cfg(test)]\nmod tests {\n    const C: &str = \"9\";\n}\n";
     assert_eq!(string_literals(source), ["#[cfg(test)]", "7 days"]);
+}
+
+#[test]
+fn each_occurrence_needs_its_own_source() {
+    assert!(unheld("seam.rs", "Layer 2 of 3").is_empty());
+    assert_eq!(unheld("seam.rs", "Layer 2 of 3, 3 times"), ["3"]);
 }
 
 #[test]
