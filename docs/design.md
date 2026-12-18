@@ -16100,7 +16100,9 @@ rules something out.
     wait is woken then. The worker's runtime
     ends the due ones from Tokio's `on_thread_park` and `on_thread_unpark` hooks, each time it is
     about to wait for I/O and each time it wakes. One Linux `timerfd`, registered with the
-    worker's I/O driver, is set as the worker parks for the earliest deadline left, no sooner than
+    worker's I/O driver, is set as the worker parks for the earliest deadline left, and sooner as
+    a wait is queued or moved on the worker's thread when that wait is due before the timer is
+    set for, no sooner than
     0.1 ms ahead, rounded up to a 0.05 ms step every worker shares, and cleared at a park when
     nothing is queued, so a wait that was dropped costs no wake on a worker that parks before its
     deadline; a busy worker that does not park can still have its timer go off for it, once, which
@@ -16113,9 +16115,18 @@ rules something out.
     first; one first polled on another thread (made on the worker and handed to `spawn_blocking`
     before it is polled, say) is Tokio's from the start and never queued. If the timer cannot be
     set, the worker gives its
-    waits to Tokio's timer. A wait made on a worker
+    waits to Tokio's timer. A worker's queue starts only under the worker's own runtime (its id
+    is recorded with the worker), so a wait first polled under another Tokio runtime entered on
+    the worker's thread is that runtime's; once the queue has started that is not looked at again,
+    and such a wait is queued and ends only when the worker's runtime next parks or wakes (until
+    `eec442d6d2` the queue could start under the other runtime). A wait made on a worker
     and polled on a thread with no Tokio runtime before it has ended panics, where a Tokio wait
-    made on a runtime can be polled anywhere. Reset on another thread, a queued wait leaves the
+    made on a runtime can be polled anywhere. A wait not polled since it was made or moved reads
+    as not ended (`is_elapsed`), even past its deadline, as Tokio's does; one in a worker's queue
+    reads as ended once its deadline has passed, up to 0.15 ms before the worker ends it, where
+    Tokio's reads so only once its timer has gone off. After a tick, an interval's next wait is
+    given to no timer until the next `tick` polls it, as with Tokio's, so a task that stops ticking
+    is not woken (until `eec442d6d2`, off a worker it was, once, at the next tick). Reset on another thread, a queued wait leaves the
     queue as above: its task is woken when the worker lets go of it, and its next poll queues the
     wait for the new deadline, so the task is woken at that deadline as Tokio's would be, and once
     before it (until `f41d4eb9a3` nothing woke it, and a task whose wait another thread moved could
@@ -16225,7 +16236,9 @@ rules something out.
     backstop task; the worker then takes that lock once, at the task's run or its next park, to
     let go of its own such waits, listing them in one `Vec`. No other worker takes the lock for
     it: until `c15e60eeb6` one flag was shared, so while any queue had such a wait every worker with
-    a queue took the lock and built two `Vec`s at each park. Read under the placement
+    a queue took the lock and built two `Vec`s at each park. The queue's lists (its heap, its
+    places and their free list) grow to the most waits it has held at once and never shrink, so a
+    worker that once held many waits keeps that memory while it runs. Read under the placement
     kit with no wait at all (below), the hooks cost +0.18% in cycles a request, within the margin,
     and +0.37% in user instructions. Off a
     worker Corten's own requests do not touch `corten::time`.
@@ -16331,8 +16344,10 @@ rules something out.
     against base's 651,244.
 
     Neither reading was taken again after `f41d4eb9a3`, which wakes a task whose wait another
-    thread reset, or after `c15e60eeb6`, which gives each queue its own flag in place of the shared
-    one. Neither adds work to a park or a wake, nor to a wait made, polled, moved or dropped on the
+    thread reset, after `c15e60eeb6`, which gives each queue its own flag in place of the shared
+    one, or after `eec442d6d2`, which reads the current runtime's id once, when a queue starts, and
+    changes only `is_elapsed` and an interval's next wait, which neither reading's request makes.
+    None adds work to a park or a wake, nor to a wait made, polled, moved or dropped on the
     worker's thread; the backstop task, which runs each time the timer goes off, also compares its
     waker with the one it left (taking the shared lock only the first time) and reads its queue's
     flag, as a park does. A worker that never waits runs none of it, so the no-wait reading stands
@@ -16396,6 +16411,11 @@ rules something out.
     [tokio-rs/mio#2077 epoll: wait with `epoll_pwait2` for a sub-millisecond timeout](https://github.com/tokio-rs/mio/pull/2077)
     read, the pull requests at their heads `tokio-rs/tokio@0f9f6fb883` and `tokio-rs/mio@9d07f758f5`
     (each open, neither change merged; the option is behind `tokio_unstable`); 2026-12-18, on
+    `eec442d6d2`, an interval not ticked again waking no task (off a worker, beside Tokio's), a
+    wait reset on another thread while its worker is parked ending at its new deadline (with the
+    backstop task's wake; without it, not within 1 s), a wait under another runtime on a worker's
+    thread starting no queue, and `is_elapsed` of a wait not polled, tested, each failing without
+    its change; 2026-12-18, on
     `c15e60eeb6`, a wait moved between two workers (only its first worker takes the lock to let go
     of it), a wait of `Duration::MAX` on a worker and a deadline's step at the edge of a `u64` of
     nanoseconds (rounding up cannot overflow), tested; 2026-12-18, a wait reset, and an interval started again, on another thread than
