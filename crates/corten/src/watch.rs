@@ -14,9 +14,9 @@
 //! against `axum::serve` when it was measured.
 //!
 //! The same tick wakes a connection that has waited for a request past [`LEND`] once, and the
-//! connection lends its buffers to its thread ([`Watch::lent`], `crate::h1::SPARES`): requests
-//! that come one after another do no more for it than look at a mark (one load of `since`) as
-//! they wait. A server without a clock (neither timeout set) never lends. A connection that waits
+//! connection frees its buffers ([`Watch::lent`], `crate::h1::Conn::give_back`): requests that
+//! come one after another do no more for it than look at a mark (one load of `since`) as they
+//! wait. A server without a clock (neither timeout set) never lends. A connection that waits
 //! out the header timeout is so woken twice, at the mark and at expiry, each from the tick and
 //! under the clock's lock on its watches, where it was woken once before.
 
@@ -46,18 +46,19 @@ const DRAINING: u64 = u64::MAX - 2;
 /// A timeout that is not set.
 const NEVER: u64 = u64::MAX;
 /// Set beside the time a connection went idle once the clock has found it idle past [`LEND`]
-/// and woken it to lend its buffers to its thread ([`Watch::lent`]). Every time is below it (it is
+/// and woken it to free its buffers ([`Watch::lent`]). Every time is below it (it is
 /// 146 million years of milliseconds), and every mark above is above it, so a connection is lent
 /// while its `since` is from here up to twice this. A head that arrives stores [`BUSY`] over it.
 const LENT: u64 = 1 << 62;
-/// How long a connection waits for a request before it lends its buffers to its thread
-/// (`crate::h1::SPARES`): 6 seconds. The clock lends once it counts this and a tick more from the
-/// tick before the last answer's flush, so between 6 and 7 seconds with its coarsest tick (a
-/// second); a tick that runs late after the flush lends later, and one that ran late before it
-/// lends sooner, by as much as it was late, as the header timeout comes sooner then. Request Cost
-/// reads its idle connections a second after the last of 5,000 was answered, and opening them took
-/// at most 2.3 seconds on a hosted runner: this leaves room for twice that. A browser's requests on one connection while a page loads come a round trip or so
-/// apart (`docs/design.md`, Choices).
+/// How long a connection waits for a request before it frees its buffers
+/// (`crate::h1::Conn::give_back`): 6 seconds. The clock lends (marks the connection lent and wakes
+/// it) once it counts this and a tick more from the tick before the last answer's flush, so between
+/// 6 and 7 seconds with its coarsest tick (a second); a tick that runs late after the flush lends
+/// later, and one that ran late before it lends sooner, by as much as it was late, as the header
+/// timeout comes sooner then. Request Cost reads its idle connections a second after the last of
+/// 5,000 was answered, and opening them took at most 2.3 seconds on a hosted runner: this leaves
+/// room for twice that. A browser's requests on one connection while a page loads come a round trip
+/// or so apart (`docs/design.md`, Choices).
 pub(crate) const LEND: Duration = Duration::from_secs(6);
 /// A connection whose writes are going through (`Watch::stalled`).
 const FLOWING: u64 = 0;
@@ -81,7 +82,7 @@ impl Clock {
     /// A clock that expires connections idle for `header` and those whose write has waited for
     /// `send`, to within a tick either way: a tenth of the shorter, at most a second. `None` when
     /// neither is set. It ticks on a thread of its own, which ends at the first tick after the
-    /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`LEND`] once, to lend
+    /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`LEND`] once, to free
     /// its buffers.
     pub fn start(header: Option<Duration>, send: Option<Duration>) -> Option<Arc<Clock>> {
         let shortest = match (header, send) {
@@ -129,14 +130,14 @@ impl Clock {
         watch
     }
 
-    /// Connections lend their buffers once idle past `lend`, not [`LEND`].
+    /// Connections free their buffers once idle past `lend`, not [`LEND`].
     #[cfg(test)]
     pub(crate) fn lend_after(&self, lend: Duration) {
         self.lend.store(lend.as_millis().try_into().unwrap_or(NEVER), Relaxed);
     }
 
     /// Advances the time, expires the connections idle or stalled past their timeout and wakes
-    /// them, wakes once each connection idle past [`LEND`] to lend its buffers; forgets the
+    /// them, wakes once each connection idle past [`LEND`] to free its buffers; forgets the
     /// closed ones. A connection's `since` is the time of the tick before it went idle, up to a
     /// tick (`millis_a_tick`) earlier, so it lends once [`LEND`] and a tick have passed since then.
     fn tick(&self, millis_a_tick: u64) {
@@ -241,7 +242,7 @@ impl Watch {
     }
 
     /// The connection has waited for a request past [`LEND`]: the clock has woken it once to
-    /// lend its buffers to its thread, and it stays so until a head arrives ([`Watch::busy`]).
+    /// free its buffers, and it stays so until a head arrives ([`Watch::busy`]).
     #[inline]
     pub(crate) fn lent(&self) -> bool {
         self.since.load(Relaxed) >> 62 == 1
