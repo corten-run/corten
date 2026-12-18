@@ -37,7 +37,7 @@ const LIMITS: &str =
 const ORDER: [(&str, &str); 4] = [
     ("Correctness, security, privacy and reliability", "Unsafe behavior is never kept for speed."),
     ("Performance at the user's end", "Measure before and after."),
-    ("Compile-time safety, and one way to do each thing", "Prefer what the compiler can catch."),
+    ("Compile-time safety and one way to do things", "Prefer what the compiler can catch."),
     ("Developer convenience", "Prefer the clearer correct implementation."),
 ];
 

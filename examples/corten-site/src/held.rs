@@ -32,11 +32,12 @@ const PAGE_SOURCES: [(&str, &str); 11] = [
 ];
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 13] = [
+const HELD: [(&str, &str, &str, &str); 14] = [
     (EXAMPLES, "a grid of 500 cards", SELLER_DESK, "a grid of 500 cards"),
     (EXAMPLES, "collection of 240 cards", DECK_BUILDER, "collection of 240 cards"),
     (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
     (AFTER, "Performance at the user's end", README, "2. Performance at the user's end."),
+    (AFTER, "Compile-time safety and one way to do things", README, "3. Compile-time safety and one way to do things:"),
     (AFTER, "Developer convenience", README, "4. Developer convenience."),
     (AFTER, "The API will change before 1.0.", README, "the API will change before 1.0"),
     (
