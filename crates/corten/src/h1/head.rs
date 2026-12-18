@@ -181,6 +181,9 @@ pub(crate) struct Head {
     /// connection notes it for its service's call with the request (`super::Forget::note`), and
     /// only there.
     pub(crate) names: u8,
+    /// Its field lines are not in its map but in the `Fields` [`build`] was given, until something
+    /// reads them.
+    pub(crate) held: bool,
 }
 
 impl Head {
@@ -434,22 +437,30 @@ pub(crate) struct Fields {
     hosts: bool,
     /// It has a `Content-Type` line, which a planned write's reader reads ([`Fields::fill_type`]).
     typed: bool,
-    /// The lines are a request's: from a head [`build`] has read to the end of its service's call.
-    pub(crate) held: bool,
-    /// The methods the connection's service has a plan for ([`READS_PLANNED`], [`WRITES_PLANNED`]),
-    /// which [`build`] leaves a head's lines outside its map for: set by the connection.
-    pub(crate) plans: u8,
 }
 
-/// A service plans some `GET` or `HEAD` ([`Fields::plans`]).
+/// A service plans some `GET` or `HEAD` ([`declines`]).
 pub(crate) const READS_PLANNED: u8 = 1;
-/// A service plans some `POST` ([`Fields::plans`]).
+/// A service plans some `POST` ([`declines`]).
 pub(crate) const WRITES_PLANNED: u8 = 2;
+
+/// The names on which a plan declines a head (`PlannedRead::names`), by its method, where its
+/// service plans that method (`plans`, of [`READS_PLANNED`] and [`WRITES_PLANNED`]); 0 where no
+/// plan may answer it, so [`build`] puts its `lines` lines in its map as it reads them.
+#[inline]
+pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
+    match scanned.method {
+        _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
+        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES | PlannedRead::CODED,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
+        _ => 0,
+    }
+}
 
 impl Fields {
     /// No lines, for a thread's first request.
     pub(crate) const fn new() -> Fields {
-        Fields { head: Bytes::new(), lines: Vec::new(), room: 0, host: None, hosts: false, typed: false, held: false, plans: 0 }
+        Fields { head: Bytes::new(), lines: Vec::new(), room: 0, host: None, hosts: false, typed: false }
     }
 
     /// No lines yet, for a head `build` begins to read: the lines a refused head left go.
@@ -466,7 +477,6 @@ impl Fields {
     pub(crate) fn clear(&mut self) {
         self.begin();
         self.head = Bytes::new();
-        self.held = false;
     }
 
     /// The first `Host` line's value, and whether another follows it: what the host check reads
@@ -547,20 +557,24 @@ fn fill(
 /// when the head is dropped. An empty last value is the static empty value instead, as
 /// [`Bytes::slice`] makes it, so a value the app keeps does not keep the head's bytes.
 ///
-/// With `fields`, a head a plan may answer leaves its lines there ([`Fields`]) and its request's
-/// map empty: an HTTP/1.1 `GET`, `HEAD` or `POST` with a `Host` line whose names neither plan
-/// declines on (`PlannedRead::names`), with no coding offered (`PlannedRead::CODED`, which a
-/// planned read negotiates from the map) and, for a `POST`, no line the same-origin check reads
-/// (`PlannedRead::SITED`). The line that shows a head is not one puts the lines before it in the
-/// map and itself and the rest after them, as without `fields`. Every check of the lines is made
-/// as they are read either way, so a head is refused for the same line with the same answer.
-pub(crate) fn build(
+/// With `DEFER`, `fields` and the names a plan declines on ([`declines`]), a head a plan may
+/// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
+/// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
+/// in `declines` (`PlannedRead::names`): none a plan declines, no coding offered
+/// (`PlannedRead::CODED`, which a planned read negotiates from the map) and, for a `POST`, no line
+/// the same-origin check reads (`PlannedRead::SITED`). The line that shows a head is not one puts
+/// the lines before it in the map and itself and the rest after them, as without `fields`. Every
+/// check of the lines is made as they are read either way, so a head is refused for the same line
+/// with the same answer. Without `DEFER`, the connection's path for every other head, none of
+/// that is compiled in.
+pub(crate) fn build<const DEFER: bool>(
     mut bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
     mut fields: Option<&mut Fields>,
+    declines: u8,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let target = if indices.is_empty() { cut(&mut bytes, target.0, target.1) } else { bytes.slice(target.0..target.1) };
@@ -573,16 +587,8 @@ pub(crate) fn build(
     }
     .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    // The names on which a plan declines the head, by its method, where the service plans that
-    // method: the lines stay in `fields` until one of them is read.
-    let plans = fields.as_deref().map_or(0, |fields| fields.plans);
-    let declines = match method {
-        _ if !http11 || indices.is_empty() => 0,
-        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES | PlannedRead::CODED,
-        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED | PlannedRead::SITED,
-        _ => 0,
-    };
-    let mut deferring = declines != 0;
+    // The lines stay in `fields` until one of them is read.
+    let mut deferring = DEFER && declines != 0 && fields.is_some();
     if deferring {
         if let Some(fields) = fields.as_deref_mut() {
             fields.begin();
@@ -732,7 +738,6 @@ pub(crate) fn build(
         let fields = fields.expect("a head is kept in fields only where it has them");
         fields.head = bytes;
         fields.room = indices.len();
-        fields.held = true;
     }
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
@@ -751,7 +756,7 @@ pub(crate) fn build(
     // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
     debug_assert_eq!(parts.headers.capacity(), 0);
     std::mem::forget(std::mem::replace(&mut parts.headers, headers));
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names, held: deferring })
 }
 
 /// `bytes[start..end]` in `bytes`'s own handle, which is left empty: the same view of the shared
@@ -1723,28 +1728,30 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
             let mut said = None;
-            let made = build(bytes.clone(), scanned, &indices, &mut None, &mut said, None);
+            let made = build::<false>(bytes.clone(), scanned, &indices, &mut None, &mut said, None, 0);
             let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
             let (mut fields, mut left) = (Fields::new(), None);
-            fields.plans = READS_PLANNED | WRITES_PLANNED;
-            let waited = build(bytes.clone(), scanned, &indices, &mut None, &mut left, Some(&mut fields));
+            let declines = declines(&scanned, indices.len(), READS_PLANNED | WRITES_PLANNED);
+            let waited = build::<true>(bytes.clone(), scanned, &indices, &mut None, &mut left, Some(&mut fields), declines);
             let (made, waited) = match (made, waited, outside) {
                 (Err(made), Err(waited), None) => {
                     assert_eq!(made, waited, "{label}");
                     continue;
                 }
                 (Ok(made), Ok(waited), Some(outside)) => {
-                    assert_eq!(fields.held, *outside, "{label}");
+                    assert_eq!(waited.held, *outside, "{label}");
                     (made, waited)
                 }
                 (made, waited, _) => panic!("{label}: {:?} and {:?}", made.err(), waited.err()),
             };
             let mut waited = waited;
-            if fields.held {
+            if waited.held {
                 assert!(waited.parts.headers.is_empty(), "{label}");
                 assert_eq!(fields.names().count(), made.parts.headers.len(), "{label}");
                 fields.fill(&mut waited.parts.headers);
-                assert!(!fields.held, "{label}");
+                assert!(fields.names().next().is_none(), "{label}");
+            } else {
+                assert!(fields.names().next().is_none(), "{label}: the lines went in the map");
             }
             let each =
                 |head: &Head| head.parts.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>();
@@ -1772,7 +1779,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(bytes, scanned, &indices, &mut None, &mut None, None).unwrap();
+            let head = build::<false>(bytes, scanned, &indices, &mut None, &mut None, None, 0).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
@@ -1803,7 +1810,7 @@ mod tests {
             let bytes = read.split_to(scanned.len).freeze();
             let within = bytes.as_ptr_range();
             let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
-            let made = build(bytes, scanned, &indices, &mut None, &mut None, None).unwrap();
+            let made = build::<false>(bytes, scanned, &indices, &mut None, &mut None, None, 0).unwrap();
             let path = made.parts.uri.path_and_query().unwrap().as_str();
             assert!(path == target && within(path.as_bytes()), "{head:?}");
             let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
@@ -1833,7 +1840,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(bytes, scanned, &indices, &mut None, &mut None, None);
+            let result = build::<false>(bytes, scanned, &indices, &mut None, &mut None, None, 0);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1908,7 +1915,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(bytes.clone(), scanned, &indices, &mut None, &mut None, None).unwrap().offer(&mut switch, tunnels);
+            build::<false>(bytes.clone(), scanned, &indices, &mut None, &mut None, None, 0).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1926,7 +1933,9 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(sent.clone(), scanned, &indices, &mut None, &mut None, None).unwrap().offer(&mut switch, true);
+                    build::<false>(sent.clone(), scanned, &indices, &mut None, &mut None, None, 0)
+                        .unwrap()
+                        .offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1952,7 +1961,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(head, scanned, &indices, &mut None, &mut body, None).map(|head| {
+            build::<false>(head, scanned, &indices, &mut None, &mut body, None, 0).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
