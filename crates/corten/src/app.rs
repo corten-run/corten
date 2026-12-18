@@ -3551,6 +3551,12 @@ pub(crate) struct Closing {
 pub(crate) static DRAIN_WAITERS: std::sync::Mutex<Vec<(tokio::task::Id, tokio::sync::oneshot::Sender<()>)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Tests can wait for a listener to accept the connection from a particular peer address: one
+/// still queued when shutdown begins is served apart, under the drain grace ([`serve_emptied`]).
+#[cfg(test)]
+pub(crate) static ACCEPT_WAITERS: std::sync::Mutex<Vec<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 impl Closing {
     /// When a connection, with its request's deadline where it keeps one, is to close
     /// ([`Bound::drain`]).
@@ -3676,6 +3682,13 @@ where
         };
         let Some((permit, (io, addr))) = next else { break };
         let addr: &dyn std::any::Any = &addr;
+        #[cfg(test)]
+        if let Some(addr) = addr.downcast_ref::<std::net::SocketAddr>() {
+            let mut waiting = ACCEPT_WAITERS.lock().unwrap();
+            if let Some(i) = waiting.iter().position(|(peer, _)| peer == addr) {
+                let _ = waiting.swap_remove(i).1.send(());
+            }
+        }
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {
             Some(addr) => Peer::Ip(addr.ip()),
             #[cfg(unix)]
