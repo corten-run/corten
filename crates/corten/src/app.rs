@@ -2968,7 +2968,23 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        // scale-map screen only (not for a PR): knobs read from the environment at start.
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all();
+        if let Some(n) = std::env::var("CORTEN_SCREEN_EVENT_INTERVAL").ok().and_then(|v| v.parse::<u32>().ok()) {
+            builder.event_interval(n);
+        }
+        let runtime = builder.build()?;
+        if std::env::var_os("CORTEN_SCREEN_SPIN").is_some() {
+            // Never park: a task that always yields keeps the worker polling its driver
+            // without blocking (tokio's park_yield), as a poll-mode reactor does.
+            runtime.spawn(async {
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
+        Ok(runtime)
     }
 
     pub(crate) fn get_or_start(
