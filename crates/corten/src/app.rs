@@ -539,6 +539,10 @@ pub(crate) struct Connections {
     pub(crate) reference: bool,
     #[cfg(test)]
     pub(crate) eager_policy: bool,
+    /// How long a connection waits for a request before it lends its buffers, where a test sets
+    /// it shorter than [crate::watch::LEND].
+    #[cfg(test)]
+    pub(crate) lend: Option<Duration>,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -626,6 +630,8 @@ impl Default for Connections {
             reference: false,
             #[cfg(test)]
             eager_policy: false,
+            #[cfg(test)]
+            lend: None,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -1868,6 +1874,12 @@ impl<M: Middleware> App<M> {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_lend(mut self, after: Duration) -> Self {
+        self.connections.lend = Some(after);
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_eager_policy(mut self, eager: bool) -> Self {
         self.connections.eager_policy = eager;
         self
@@ -2750,9 +2762,19 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 }
 
 impl Connections {
+    /// The clock for the header and send timeouts, which also wakes a connection that has waited
+    /// for a request past [`crate::watch::LEND`] to lend its buffers.
+    fn clock(&self) -> Option<Arc<crate::watch::Clock>> {
+        #[cfg(test)]
+        if let Some(lend) = self.lend {
+            return crate::watch::Clock::lending(self.header_timeout, self.send_timeout, lend);
+        }
+        crate::watch::Clock::start(self.header_timeout, self.send_timeout)
+    }
+
     fn limits(self, has_clock: impl FnOnce() -> bool) -> Held {
         Held {
-            clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
+            clock: self.clock(),
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,

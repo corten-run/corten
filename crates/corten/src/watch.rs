@@ -12,6 +12,10 @@
 //! (1,400 with tokio's), since it sets up a sleep for every head and reads once more to start it.
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved
 //! against `axum::serve` when it was measured.
+//!
+//! The same tick wakes a connection that has waited for a request past [`LEND`] once, and the
+//! connection lends its buffers to its thread ([`Watch::lent`], `crate::h1::SPARES`): requests
+//! that come one after another do no more for it than look at a mark as they wait.
 
 use crate::body::Body;
 use bytes::Bytes;
@@ -38,6 +42,17 @@ const EXPIRED: u64 = u64::MAX - 1;
 const DRAINING: u64 = u64::MAX - 2;
 /// A timeout that is not set.
 const NEVER: u64 = u64::MAX;
+/// Set beside the time a connection went idle once the clock has found it idle past [`LEND`]
+/// and woken it to lend its buffers to its thread ([`Watch::lent`]). Every time is below it (it is
+/// 146 million years of milliseconds), and every mark above is above it, so a connection is lent
+/// while its `since` is from here up to twice this. A head that arrives stores [`BUSY`] over it.
+const LENT: u64 = 1 << 62;
+/// How long a connection waits for a request, by the clock, before it lends its buffers to its
+/// thread (`crate::h1::SPARES`): 2 seconds, so between 1 and 2 seconds idle with the clock's
+/// coarsest tick (a second) and nearer 2 with a finer one. A browser's requests on one connection
+/// while a page loads come a round trip or so apart, and a connection that waits past this waits
+/// out the header timeout (30 seconds unless set) more often than not (`docs/design.md`, Choices).
+pub(crate) const LEND: Duration = Duration::from_secs(2);
 /// A connection whose writes are going through (`Watch::stalled`).
 const FLOWING: u64 = 0;
 /// A connection whose write has waited past the send timeout (`Watch::stalled`).
@@ -50,6 +65,8 @@ pub(crate) struct Clock {
     /// The header timeout and the send timeout in milliseconds, [`NEVER`] when not set.
     timeout: u64,
     send: u64,
+    /// [`LEND`] in milliseconds.
+    lend: u64,
     watches: Mutex<Vec<Weak<Watch>>>,
 }
 
@@ -57,8 +74,14 @@ impl Clock {
     /// A clock that expires connections idle for `header` and those whose write has waited for
     /// `send`, to within a tick either way: a tenth of the shorter, at most a second. `None` when
     /// neither is set. It ticks on a thread of its own, which ends at the first tick after the
-    /// clock's last [`Watch`] has dropped.
+    /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`LEND`] once, to lend
+    /// its buffers.
     pub fn start(header: Option<Duration>, send: Option<Duration>) -> Option<Arc<Clock>> {
+        Clock::lending(header, send, LEND)
+    }
+
+    /// [`Clock::start`], with connections lending their buffers once idle past `lend`.
+    pub(crate) fn lending(header: Option<Duration>, send: Option<Duration>, lend: Duration) -> Option<Arc<Clock>> {
         let shortest = match (header, send) {
             (None, None) => return None,
             (Some(one), None) | (None, Some(one)) => one,
@@ -71,6 +94,7 @@ impl Clock {
             now: AtomicU64::new(0),
             timeout: millis(header),
             send: millis(send),
+            lend: millis(Some(lend)),
             watches: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&clock);
@@ -102,7 +126,8 @@ impl Clock {
     }
 
     /// Advances the time, expires the connections idle or stalled past their timeout and wakes
-    /// them; forgets the closed ones.
+    /// them, wakes once each connection idle past [`LEND`] to lend its buffers; forgets the
+    /// closed ones.
     fn tick(&self) {
         let now = Instant::now().saturating_duration_since(self.base).as_millis() as u64;
         self.now.store(now, Relaxed);
@@ -110,11 +135,18 @@ impl Clock {
             let Some(watch) = watch.upgrade() else { return false };
             let since = watch.since.load(Relaxed);
             // A head that arrives meanwhile makes it busy, and the exchange fails.
-            if since < DRAINING
-                && now.saturating_sub(since) >= self.timeout
-                && watch.since.compare_exchange(since, EXPIRED, Relaxed, Relaxed).is_ok()
-            {
-                watch.waker.wake();
+            if since < DRAINING {
+                let idle = now.saturating_sub(since & !LENT);
+                let to = if idle >= self.timeout {
+                    EXPIRED
+                } else if since & LENT == 0 && idle >= self.lend {
+                    since | LENT
+                } else {
+                    since
+                };
+                if to != since && watch.since.compare_exchange(since, to, Relaxed, Relaxed).is_ok() {
+                    watch.waker.wake();
+                }
             }
             // `stalled` is one past the time the write found the socket full.
             let stalled = watch.stalled.load(Relaxed);
@@ -190,6 +222,13 @@ impl Watch {
 
     pub(crate) fn expired(&self) -> bool {
         self.since.load(Relaxed) == EXPIRED
+    }
+
+    /// The connection has waited for a request past [`LEND`]: the clock has woken it once to
+    /// lend its buffers to its thread, and it stays so until a head arrives ([`Watch::busy`]).
+    #[inline]
+    pub(crate) fn lent(&self) -> bool {
+        self.since.load(Relaxed) >> 62 == 1
     }
 
     /// Register first: if the clock expired before registration, its wake may have been missed.

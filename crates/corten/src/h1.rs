@@ -120,19 +120,22 @@
 //! When a read or write fails, how much went out before the failure still depends on when the
 //! task yields or waits, which differs from hyper. Otherwise clean EOF alone does not cut the answer.
 //!
-//! **What a connection that waits for a request holds.** After short requests and short answers,
-//! neither of its two buffers: as it waits with nothing unread and nothing unsent it gives a read
-//! buffer of [`FIRST`] bytes, and a buffer of answers of [`OUT_FIRST`], back to its thread, which
-//! keeps [`SPARES`] of each for the next read or answer of any of its connections and frees the
-//! rest. (A request that still holds a part of the read buffer, a handler that kept a header value
-//! past its answer, keeps that part: what goes back is the room behind it.) Otherwise each buffer
-//! as large as its client made it and no larger than a bound: the read buffer begins at [`FIRST`]
-//! bytes and grows when a read fills it, and one whose allocation may be more than [`KEPT_READ`]
-//! is given up when the connection waits with nothing unread; the buffer of answers begins at
-//! [`OUT_FIRST`] and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing
-//! unsent. Beside them, the places of the last head's lines (32
-//! bytes a line, and room for more than [`LINES_KEPT`] lines is freed there too) and the header
-//! map of the last answer, emptied, with the room that answer's headers made it take.
+//! **What a connection that waits for a request holds.** Its two buffers, each as large as its
+//! client made it and no larger than a bound: the read buffer begins at [`FIRST`] bytes and
+//! grows when a read fills it, and one whose allocation may be more than [`KEPT_READ`] is given
+//! up when the connection waits with nothing unread; the buffer of answers begins at [`OUT_FIRST`]
+//! and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing unsent.
+//! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
+//! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
+//! the room that answer's headers made it take. Once it has waited past
+//! [`LEND`](crate::watch::LEND) by the connection's clock, neither buffer, where they hold nothing
+//! ([`Conn::give_back`]): a read buffer of [`FIRST`] bytes and a buffer of answers of
+//! [`OUT_FIRST`] go back to its thread, which keeps [`SPARES`] of each for the next read or answer
+//! of any of its connections, and a buffer of another size is freed. (A request that still holds a
+//! part of the read buffer, a handler that kept a header value past its answer, keeps that part:
+//! what goes back is the room behind it.) Requests that come one after another keep their buffers
+//! as they did: the connection only looks at its clock's mark when a read waits. Without a clock
+//! (no header timeout and no send timeout), it keeps them.
 //!
 //! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
 //! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
@@ -289,10 +292,11 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** A connection that sends short requests one at a time reads each into
-/// [`FIRST`] bytes, borrowed from its thread's spares ([`SPARE_READ`]) and given back when it
-/// waits with nothing unread, so it keeps none while it waits: a request that still holds its head
-/// keeps that part, and the spare is the room behind it. When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes,
+/// and none once it has waited past [`LEND`](crate::watch::LEND) with nothing unread: they go back
+/// to its thread's spares ([`SPARE_READ`], [`Inbox::give_back`]), and its next read borrows one
+/// (a request that still holds its head keeps that part, and the spare is the room behind it).
+/// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
 /// [`KEPT_READ`] or one started larger than [`FIRST`] after a long head. On that reset the next
 /// read starts at the power of two that holds the last head, from [`READ`] to [`READ_MOST`], if
 /// that head exceeded [`FIRST`], otherwise at [`FIRST`], subject to the head limit. A head as long
@@ -313,8 +317,9 @@ pub(crate) struct Inbox {
     most: usize,
     /// What the allocation [`Inbox::poll_fill`] last gave the buffer is, by its size: larger than a
     /// waiting connection keeps ([`KEPT_READ`]), made for a long head or for a body taken in large
-    /// pieces; or a first read's ([`FIRST`]), which a connection that waits with nothing unread
-    /// gives back to its thread ([`Inbox::settle`]). (What the buffer says of its room is not
+    /// pieces; or a first read's ([`FIRST`]), which a connection that waits past
+    /// [`LEND`](crate::watch::LEND) with nothing unread gives back to its thread
+    /// ([`Inbox::give_back`]). (What the buffer says of its room is not
     /// enough to tell: it counts from what has been taken. Every allocation is made here, of a size
     /// that is known, and none is made larger afterwards; the one a look is given is no larger than
     /// the bound, and leaves a grown one's mark as it was, so the connection begins again from its
@@ -371,21 +376,28 @@ impl Inbox {
 
     /// With nothing unread, give up an allocation larger than [`KEPT_READ`] or one started larger
     /// than [`FIRST`] after a long head. Only when giving it up do we reset the next read's size.
-    /// A first read's allocation goes back to the thread's spares ([`SPARE_READ`]), for the next
-    /// read of any of its connections, with the room it has left: what a request still holds of
-    /// it stays the request's, and the room behind that is the spare's alone.
     pub(crate) fn settle(&mut self) {
-        if !self.buf.is_empty() {
-            return;
-        }
-        if self.made == Made::Grown || self.raised {
+        if self.buf.is_empty() && (self.made == Made::Grown || self.raised) {
             let head_room = self.head_room;
             let raised = head_room != 0;
             *self = Inbox { room: if raised { head_room as usize } else { FIRST }, head_room, raised, ..Inbox::new() };
-        } else if self.made == Made::First {
-            self.made = Made::Nothing;
-            give_back(&SPARE_READ, std::mem::take(&mut self.buf));
         }
+    }
+
+    /// The connection has waited past [`LEND`](crate::watch::LEND): with nothing unread, a first
+    /// read's allocation goes back to the thread's spares ([`SPARE_READ`]), for the next read of
+    /// any of its connections, with the room it has left (what a request still holds of it stays
+    /// the request's, and the room behind that is the spare's alone), and one of another size is
+    /// freed. The next read is offered the room it would have been.
+    fn give_back(&mut self) {
+        if !self.buf.is_empty() || self.made == Made::Nothing {
+            return;
+        }
+        let buf = std::mem::take(&mut self.buf);
+        if self.made == Made::First {
+            give_back(&SPARE_READ, buf);
+        }
+        self.made = Made::Nothing;
     }
 
     /// One of the thread's spares for a first read that is offered `more`, where one has room for
@@ -503,7 +515,8 @@ impl Inbox {
             // and not past it.
             let most = limit.saturating_sub(self.buf.len()).max(1);
             let more = self.room.saturating_sub(self.buf.len()).max(self.room / 2 + self.buf.len() / 2).min(most);
-            if roomy || self.made == Made::Nothing || !self.buf.try_reclaim(more) {
+            // (A buffer given back holds no allocation, which takes back nothing.)
+            if roomy || !self.buf.try_reclaim(more) {
                 let (mut fresh, made) = match self.buf.is_empty() && more == FIRST {
                     // A first read's room, which one of the thread's spares has, if it has one:
                     // an allocation of `FIRST`, however much of it was taken before.
@@ -640,9 +653,10 @@ impl Drop for Forget {
 
 /// How many buffers of each kind a thread keeps for its connections to borrow: read buffers of
 /// [`FIRST`] bytes ([`SPARE_READ`]) and buffers of answers of [`OUT_FIRST`] ([`SPARE_OUT`]). A
-/// connection that waits for a request with nothing unread and nothing unsent gives its two back
-/// (`Conn::rest`), and one that closes its buffer of answers, so what its connections hold while
-/// they wait does not grow with how many there are: one given back to a thread that keeps this
+/// connection that has waited for a request past [`LEND`](crate::watch::LEND) with nothing unread
+/// and nothing unsent gives its two back ([`Conn::give_back`]), and one that closes its buffer of
+/// answers, so what its connections hold while they wait does not grow with how many there are
+/// once they have waited that long: one given back to a thread that keeps this
 /// many already is freed. So a thread keeps at most 32 of each, 118,016 bytes in jemalloc's size
 /// classes with the read buffers' shared headers (40 bytes, in the class of 48) and the two lists,
 /// and a connection allocates one only where the thread has none to lend: where more of its
@@ -1272,23 +1286,35 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     }
 
     /// The connection waits for a request: what holds nothing and has more room than a waiting
-    /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]), and a buffer
-    /// that holds nothing and has the room it began with goes back to the thread's spares
-    /// ([`SPARES`]). (While part of a head waits for the rest, or an answer for its client to take
-    /// it, that buffer stays.)
+    /// connection keeps is given up ([`KEPT_READ`], [`OUT_KEPT`], [`LINES_KEPT`]). (While part of a
+    /// head waits for the rest, or an answer for its client to take it, that buffer stays.)
     fn rest(&mut self) {
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
             self.indices = Vec::new();
         }
         let sent = self.out.is_empty() && self.large.is_none();
-        if sent && (self.out.capacity() == OUT_FIRST || self.out.capacity() > OUT_KEPT) {
-            self.out.give_back();
+        if sent && self.out.capacity() > OUT_KEPT {
+            self.out.0 = Vec::new();
         }
         #[cfg(test)]
         if self.inbox.is_empty() && sent {
             let (waits, most, lines) = IDLE.get();
             IDLE.set((waits + 1, most.max(self.inbox.room() + self.out.capacity()), lines.max(self.indices.capacity())));
+        }
+    }
+
+    /// The connection has waited for a request past [`LEND`](crate::watch::LEND), and its clock
+    /// has woken it ([`crate::watch::Watch::lent`]): its read buffer, where nothing is unread
+    /// ([`Inbox::give_back`]), and its buffer of answers, where nothing is unsent, go back to the
+    /// thread's spares ([`SPARES`]) or are freed. It borrows them again for its next read and its
+    /// next answer. Never while requests come one after another: the mark it looks at is cleared
+    /// as each head arrives.
+    #[cold]
+    fn give_back(&mut self) {
+        self.inbox.give_back();
+        if self.out.is_empty() && self.large.is_none() {
+            self.out.give_back();
         }
     }
 
@@ -2837,7 +2863,13 @@ where
                                 .map(|admitted| admitted.map(|admitted| !admitted));
                         }
                         let read = conn.poll_head(cx, closing, first);
-                        conn.waited |= read.is_pending();
+                        if read.is_pending() {
+                            conn.waited = true;
+                            // Waited past the clock's mark: the buffers go to the thread.
+                            if R::watch(&service).is_some_and(crate::watch::Watch::lent) {
+                                conn.give_back();
+                            }
+                        }
                         read.map(|read| match read {
                             Ok(count) => Some(count == 0),
                             Err(error) if crate::watch::header_timed_out(&error) => Some(true),
@@ -3244,11 +3276,13 @@ mod tests {
         assert!(SPARE_OUT.take().is_empty(), "a grown buffer is freed");
     }
 
-    /// A connection that waits with nothing unread and nothing unsent gives its read buffer and
-    /// its buffer of answers back to the thread, and borrows them again for the next request;
-    /// a read buffer a request still holds a part of, or one with part of a head in it, stays.
+    /// A connection that waits keeps its buffers; once it has waited past the clock's mark
+    /// ([`Conn::give_back`]) with nothing unread and nothing unsent, its read buffer and its buffer
+    /// of answers go back to the thread, and it borrows them again for the next request. A read
+    /// buffer a request still holds a part of goes back with the room behind that part, and one
+    /// with part of a head in it stays.
     #[tokio::test]
-    async fn a_waiting_connection_gives_its_buffers_back_to_the_thread() {
+    async fn a_connection_idle_past_the_mark_gives_its_buffers_back_to_the_thread() {
         /// Where each of the thread's spares of a kind is, and its room.
         fn spares<T: std::ops::Deref<Target = [u8]>>(key: &'static Spares<T>, room: fn(&T) -> usize) -> Vec<(*const u8, usize)> {
             key.with_borrow(|list| list.iter().map(|spare| (spare.as_ptr(), room(spare))).collect())
@@ -3261,9 +3295,21 @@ mod tests {
         let mut conn = Conn::new(io, 64 * 1024, None, true);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let closing = AtomicBool::new(false);
-        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>| conn.poll_head(&mut cx, &closing, false);
-        // Nothing has come: the buffer made for the first read goes back as the connection waits.
-        assert!(wait(&mut conn).is_pending());
+        // A wait for a head, and with `lent`, the clock's mark found as it waits (as
+        // `serve_with_readiness` finds it).
+        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>, lent: bool| {
+            let read = conn.poll_head(&mut cx, &closing, false);
+            if read.is_pending() && lent {
+                conn.give_back();
+            }
+            read
+        };
+        // Nothing has come: a wait keeps the buffer made for the first read, and past the mark it
+        // goes back.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!(conn.inbox.room(), FIRST);
+        assert!(reads().is_empty());
+        assert!(wait(&mut conn, true).is_pending());
         assert_eq!(conn.inbox.room(), 0);
         let spare = reads();
         assert_eq!(spare.len(), 1);
@@ -3271,16 +3317,20 @@ mod tests {
         // A head comes: it is read into the spare, and its request holds it while it is answered.
         let head = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
         tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
-        assert!(matches!(wait(&mut conn), Poll::Ready(Ok(read)) if read == head.len()));
+        assert!(matches!(wait(&mut conn, true), Poll::Ready(Ok(read)) if read == head.len()));
         assert_eq!(conn.inbox.data().as_ptr(), spare[0].0, "the spare was borrowed");
         assert!(reads().is_empty());
         let request = conn.inbox.take_head(head.len());
         conn.lend();
         conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
         let answer = conn.out.as_ptr();
-        // The answer goes out and the connection waits, while the request still holds its head:
-        // both buffers go back, the read buffer with the room behind that head.
-        assert!(wait(&mut conn).is_pending());
+        // The answer goes out and the connection waits: both buffers stay.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!((conn.inbox.room(), conn.out.capacity()), (FIRST - head.len(), OUT_FIRST));
+        assert!(reads().is_empty() && outs().is_empty());
+        // Past the mark, while the request still holds its head, both go back, the read buffer
+        // with the room behind that head.
+        assert!(wait(&mut conn, true).is_pending());
         assert_eq!((conn.inbox.room(), conn.out.capacity()), (0, 0));
         assert_eq!(outs(), [(answer, OUT_FIRST)]);
         let behind = spare[0].0.wrapping_add(head.len());
@@ -3288,7 +3338,7 @@ mod tests {
         assert_eq!(&request[..], head, "what the request holds is as it was");
         // The next head is read into that room, whatever still holds the one before it.
         tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
-        assert!(matches!(wait(&mut conn), Poll::Ready(Ok(read)) if read == head.len()));
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(read)) if read == head.len()));
         assert_eq!(conn.inbox.data().as_ptr(), behind);
         let next = conn.inbox.take_head(head.len());
         assert_eq!((&request[..], &next[..]), (&head[..], &head[..]));
@@ -3303,30 +3353,30 @@ mod tests {
         // so.
         let long = [&b"GET / HTTP/1.1\r\nx: "[..], &[b'a'; 1300], b"\r\n\r\n"].concat();
         tokio::io::AsyncWriteExt::write_all(&mut client, &long).await.unwrap();
-        assert!(matches!(wait(&mut conn), Poll::Ready(Ok(read)) if read == long.len()));
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(read)) if read == long.len()));
         drop(conn.inbox.take_head(long.len()));
-        assert!(wait(&mut conn).is_pending());
+        assert!(wait(&mut conn, true).is_pending());
         assert_eq!(reads(), spare, "taken back whole");
         // Where a request still holds a part of it, a new one is made, and that one goes back.
         tokio::io::AsyncWriteExt::write_all(&mut client, &long).await.unwrap();
-        assert!(matches!(wait(&mut conn), Poll::Ready(Ok(read)) if read == long.len()));
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(read)) if read == long.len()));
         let held = conn.inbox.take_head(long.len());
-        assert!(wait(&mut conn).is_pending());
+        assert!(wait(&mut conn, true).is_pending());
         let made = reads();
         assert_eq!(made.len(), 1);
         assert_eq!(made[0].1, FIRST);
         assert_ne!(made[0].0, spare[0].0, "the held one is the request's alone");
         assert_eq!(&held[..], &long[..]);
         drop(held);
-        // Part of a head stays where it is while the connection waits for the rest.
+        // Part of a head stays where it is while the connection waits for the rest, past the mark
+        // too.
         tokio::io::AsyncWriteExt::write_all(&mut client, b"GET / HT").await.unwrap();
-        assert!(matches!(wait(&mut conn), Poll::Ready(Ok(8))));
-        assert!(wait(&mut conn).is_pending());
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(8))));
+        assert!(wait(&mut conn, true).is_pending());
         assert_eq!(conn.inbox.data(), b"GET / HT");
         assert_eq!(conn.inbox.data().as_ptr(), made[0].0);
         assert!(reads().is_empty());
     }
-
     /// A thread keeps no more than [`SPARES`] of each kind: what is given back past that is freed.
     #[test]
     fn a_thread_keeps_a_bounded_number_of_spares() {
