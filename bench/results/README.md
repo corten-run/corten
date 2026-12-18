@@ -59,7 +59,7 @@ in its result, or `TRAILING` where another app now does better than Corten.
 | catalog-page | Lean HTML rendering from memory and an HTTP upstream | `f357a3728431` | 2026-12-18 | [Report](catalog-page/report.md) |
 | localized-marketplace | Localized HTML and neutral JSON under production load | `f357a3728431` | 2026-12-18 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `12de6b2574ff` | 2026-12-13 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | `f357a3728431` | 2026-12-18 | [Report](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `57a2267bc726` | 2026-12-17 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `12de6b2574ff` | 2026-12-13 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
 | client-heavy | Mounting and updating interactive browser screens | `f357a3728431` | 2026-12-18 | [Report](client-heavy/report.md) |
