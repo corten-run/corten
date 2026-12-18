@@ -357,7 +357,7 @@ fn spans(file: &str, literal: &str) -> Vec<(usize, usize, Vec<&'static str>)> {
     let mut spans = Vec::new();
     if let Some(source) = page_source(file) {
         for (held_file, said, document, anchor) in HELD {
-            if held_file == source && flat_contains(document, anchor) {
+            if held_file == source && literal.contains(said) && flat_contains(document, anchor) {
                 spans.extend(literal.match_indices(said).map(|(at, _)| (at, at + said.len(), numbers(anchor))));
             }
         }
