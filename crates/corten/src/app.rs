@@ -1500,11 +1500,11 @@ impl<M: Middleware> App<M> {
     /// [`crate::Media`]) may hold at once: 256 MiB unless set; `0` compresses none. Each open
     /// stream reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, from
     /// when its answer is wrapped for streaming, before its first byte is sent, until it ends,
-    /// however it ends; a stream that would pass the bound is sent
-    /// as it is, uncompressed, for as long as it is open. The default holds 546 zstd or 728 gzip
-    /// streams. What a coder holds resident is less than it reserves, but an app in less memory
-    /// than its streams can hold, such as a 128 MiB container, sets this below its memory with
-    /// room for everything else it holds ([the guide's memory
+    /// however it ends; a stream that would pass the bound is sent as it is, uncompressed, for as
+    /// long as it is open. The default holds 546 zstd or 728 gzip streams. What a coder holds
+    /// resident is less than it reserves, but an app in less memory than its streams can hold, such
+    /// as a 128 MiB container, sets this below its memory with room for everything else it holds
+    /// ([the guide's memory
     /// sizing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#stream-coders),
     /// `docs/design.md#choice-stream-coding`). [`App::max_connections`] bounds every connection,
     /// streams among them; this bounds only what their compression holds.

@@ -533,21 +533,19 @@ itself, against `http://127.0.0.1:3000`, before saying what it serves. Run there
 itself part of what the machine's CPU reading counts; run as above, the CPU and memory it prints
 as in use are the container's, and `hold.mjs` is in neither.
 
-A compressed stream holds its coder for as long as it is open. The app compresses streams up to
-a budget, `App::compressed_streams` (256 MiB unless set; the site sets none), and sends the rest
-as they are, which is
-why 546 or 728 of them were compressed however many were open: the rows above are what the
-streams hold at most, about 69 MiB more as zstd and about 191 MiB more as gzip than the same
-streams sent as they are. That is the memory the server holds resident, about 130 KiB for each
-zstd stream and 270 KiB for each gzip one, where the budget reserves the 480 KiB and 360 KiB a
-coder may allocate. A
-browser asks for its stream compressed, so without a proxy in front the gzip rows are what
-readers whose browsers take no zstd would cost. `nginx.conf` therefore asks the app for a
+A compressed stream holds its coder for as long as it is open. The app compresses streams up to a
+budget, `App::compressed_streams` (256 MiB unless set; the site sets none), and sends the rest as
+they are, which is why 546 or 728 of them were compressed however many were open: the rows above are
+what the streams hold at most, about 69 MiB more as zstd and about 191 MiB more as gzip than the
+same streams sent as they are. That is the memory the server holds resident, about 130 KiB for each
+zstd stream and 270 KiB for each gzip one, where the budget reserves the 480 KiB and 360 KiB a coder
+may allocate. A browser asks for its stream compressed, so without a proxy in front the gzip rows
+are what readers whose browsers take no zstd would cost. `nginx.conf` therefore asks the app for a
 stream as zstd where the browser lists it with no q-value, and as it is otherwise, which keeps the
 machine to the zstd rows. It keeps zstd because of what a stream then sends: a reading is 1,513
-bytes as it is, and 16 bytes in a zstd stream once it is under way (41 in a gzip one), by
-reading one stream of each kind for eight seconds and taking the mean size of the pieces after
-the first two (a script that is not in the repository; `hold.mjs` counts readings, not bytes).
+bytes as it is, and 16 bytes in a zstd stream once it is under way (41 in a gzip one), by reading
+one stream of each kind for eight seconds and taking the mean size of the pieces after the first two
+(a script that is not in the repository; `hold.mjs` counts readings, not bytes).
 
 What the two gauges cost, measured at `7f65d026d` against `4291a1545`, the commit before them,
 in the same container: a reading went from 733 bytes to 1,539 as it is, and stayed at 16 to 20

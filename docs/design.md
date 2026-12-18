@@ -4714,25 +4714,24 @@ rules something out.
     brotli reserved 1,000 KiB. It costs more CPU: an event of the 2.7 KB redraw, made and sent
     through the compression layer, is about 286,650 instructions against brotli's 213,720 (zstd 1:
     100,470, unchanged).
-    Every open compressed stream reserves what its coder may allocate (480 KiB for zstd, 360 KiB
-    for gzip) from one budget for the process, from when its answer is wrapped for streaming,
-    before its first byte is sent, until it ends, and a stream that would pass the budget is sent
-    as it is, as above. The budget is 256 MiB unless the app
-    sets it, `App::compressed_streams(bytes)` (`0` compresses no stream): 546 zstd or 728 gzip
-    streams. 256 MiB came with stream compression itself (`59ee0051`), with no measurement behind
-    the figure; it stays the default so an app that sets nothing compresses the streams it did. A
-    stream holds less resident than it reserves: the site's deploy README measured about 130 KiB
-    for a zstd stream and 270 KiB for a gzip one, so the default's 728 gzip streams hold about
-    191 MiB more than the same streams sent as they are, more than a 128 MiB container has in
-    all, and such an app sets the budget below its memory
-    with room for the rest of what it holds ([the app guide](guide/app.md#stream-coders)). The
-    budget is the process's: building an app's router sets it if the app does, so with more than
-    one `App` in a process the last one built that sets it decides it for all of their streams,
-    and an app that sets none leaves it as it is. One atomic holds the room left: a stream takes
-    its share with one compare-and-swap loop, as it did before the budget could be set, and adds
-    it back as it ends. Setting the budget adds the change to the room, under a lock only that
-    path takes, so open streams keep their shares and a budget lowered under what they hold
-    leaves the room below zero, sending new streams as they are until enough of them end.
+    Every open compressed stream reserves what its coder may allocate (480 KiB for zstd, 360 KiB for
+    gzip) from one budget for the process, from when its answer is wrapped for streaming, before its
+    first byte is sent, until it ends, and a stream that would pass the budget is sent as it is, as
+    above. The budget is 256 MiB unless the app sets it, `App::compressed_streams(bytes)` (`0`
+    compresses no stream): 546 zstd or 728 gzip streams. 256 MiB came with stream compression itself
+    (`59ee0051`), with no measurement behind the figure; it stays the default so an app that sets
+    nothing compresses the streams it did. A stream holds less resident than it reserves: the site's
+    deploy README measured about 130 KiB for a zstd stream and 270 KiB for a gzip one, so the
+    default's 728 gzip streams hold about 191 MiB more than the same streams sent as they are, more
+    than a 128 MiB container has in all, and such an app sets the budget below its memory with room
+    for the rest of what it holds ([the app guide](guide/app.md#stream-coders)). The budget is the
+    process's: building an app's router sets it if the app does, so with more than one `App` in a
+    process the last one built that sets it decides it for all of their streams, and an app that
+    sets none leaves it as it is. One atomic holds the room left: a stream takes its share with one
+    compare-and-swap loop, as it did before the budget could be set, and adds it back as it ends.
+    Setting the budget adds the change to the room, under a lock only that path takes, so open
+    streams keep their shares and a budget lowered under what they hold leaves the room below zero,
+    sending new streams as they are until enough of them end.
     Not chosen: brotli with an empty block or a keepalive after each event (WebKit held the event
     back with empty blocks after it); a gzip-only client getting the stream as it is, as before (a
     redraw's saved bytes are why streams are compressed); the budget's default derived from the
