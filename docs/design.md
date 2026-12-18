@@ -14729,7 +14729,13 @@ rules something out.
     `made` takes the byte of the flag it replaced, the clock's production layout is unchanged (its
     mark is a constant there), and the thread's two lists, the new one of read buffers and the
     one of answers that held a single spare at base, are reached at a connection's first read and
-    first answer, at its close and past the mark, never by a kept request.
+    first answer, at its close and past the mark, never by a kept request. The look at the mark,
+    a load of a word the clock thread writes, and the clock's compare of every watch at each tick
+    were read across placements (a plan 2, class `ordinary-shuffled`, declared under the tag
+    `evidence/idle-buffers-plans` and run under `evidence/idle-buffers-run`, `3c803650a6`
+    against `f357a37284` on one 8-CPU host): on two per-core workers, -0.22% user and kernel
+    cycles a request (bound +0.47%), and on one, -0.34% (bound +0.14%), with both A/As resolved,
+    within the +2% margin.
     Its idle readings, taken a second after the last answer as the kit takes them, are base's:
     nine runs of each of the six on each side (the kit's three and six more, base and head in
     turn) read 30,698,400 bytes live for 5,000 connections after one request, 34,698,400 after
@@ -14839,7 +14845,8 @@ rules something out.
     5,560 bytes in 10 blocks, 3,584 of them the two buffers, one run of each count); platform
     (bytes 1.12.2's `BytesMut` keeps the room behind `split_to` its own, so a spare given back
     while a request holds its head reads into that room alone, and the request's bytes stay as
-    they came); measured (the peak resident memory of 5,000
+    they came); measured (the placement reading of the look at the mark on two per-core workers
+    and on one, as reported above); measured (the peak resident memory of 5,000
     connections past the mark and 5,000 active after them, `3c803650a6` against `f357a37284`,
     three runs a side, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
@@ -15072,8 +15079,8 @@ rules something out.
     2026-12-18, the lending of idle buffers past `LEND` at `8a3da400ab` against `f357a37284`:
     Request Cost's kept and turnover readings (instructions, allocations and the allocator's idle
     reading, three runs each, and six more idle runs a reading) and the idle readings past the
-    mark, with the numbers above, the peak resident memory of idle and active connections at
-    `3c803650a6`, DHAT's heap for a held connection at `f357a37284`, the kit's opening times in hosted Request Cost runs
+    mark, with the numbers above, the peak resident memory of idle and active connections and the
+    placement reading at `3c803650a6`, DHAT's heap for a held connection at `f357a37284`, the kit's opening times in hosted Request Cost runs
     50185967368, 50185952327, 50184431942, 50182120956, 50174394758 and 50174374992, Chromium
     160's gaps on the watchlist example at `83cb5c0896`, Chromium's idle connection timeout at
     [chromium/chromium@afcdef3714](https://github.com/chromium/chromium/blob/afcdef371473807cc77710e9694603a9d2133640/net/socket/client_socket_pool.cc)
