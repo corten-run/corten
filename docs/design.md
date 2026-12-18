@@ -2901,13 +2901,13 @@ rules something out.
     map before its read ends, from the lines it was read into; a connection's first head and every
     head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
     requests a plan declines does not pay to keep the lines and fill them later. The guard that
-    clears the note clears the lines with it. At `1e3a083246` against `e43df9a240` the kit's count
-    (median of three 1,000-request windows a case, both parts) put it at 114 fewer instructions a
-    request on `json-read-host`, 766 to 3,819 on the planned reads with more lines than `Host`
-    (`json-read-curl` to `json-read-browser-cookie`, and 5,112 on `json-read-wide`), 219 to 696 on
-    the planned writes (`json-write` to `json-write-cross-site`), 615 on `post` and 843 on
+    clears the note clears the lines with it. At `1dc8d812aa` against `5c80bf6485` the kit's count
+    (median of three 1,000-request windows a case, both parts) put it at 113 fewer instructions a
+    request on `json-read-host`, 763 to 3,817 on the planned reads with more lines than `Host`
+    (`json-read-curl` to `json-read-browser-cookie`, and 5,111 on `json-read-wide`), 216 to 695 on
+    the planned writes (`json-write` to `json-write-cross-site`), 613 on `post` and 842 on
     `post-chunked`, and up to 43 more on the requests it does not hold (`text` 12, `get` and
-    `unstaged` 18, `pipeline` 19, `json-read-node-apikey` 43), at most +0.29% (`pipeline-own`, 16
+    `unstaged` 18, `pipeline` 19, `json-read-node-apikey` 43), at most +0.27% (`pipeline-own`, 16
     at a time), with no case's allocations and no idle reading rising (`json-read-wide` 2 fewer
     allocations a request). Holding every head a plan may answer, as the first version did, cost
     a declined read 650 to 1,300 more as it filled the map later;
@@ -2921,7 +2921,9 @@ rules something out.
     `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
     map to the one the head would have made,
     `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held, and `planned_json_write_wire_matches_the_layered_service` each write
-    behind a planned one, held, against the stages.
+    behind a planned one, held, against the stages, as `planned_json_wire_heads_match_the_layered_service`
+    does each read, a `HEAD` and the reads the host check refuses (a wrong or second `Host`, an
+    absolute target elsewhere) among them.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
@@ -3969,7 +3971,21 @@ rules something out.
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
-    plan above, and its wire tests against the stages); value
+    plan above, and its wire tests against the stages);
+    measured (a head's field lines held outside its map behind a planned answer,
+    `bench/request-cost` both parts, `1dc8d812aa` against its merge base `5c80bf6485`, Callgrind
+    3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
+    the lines above, every one of the 129 instruction rows between -24.19% (`json-read-wide`) and
+    +0.27% (`pipeline-own`, 16 at a time), the 124 allocation rows the same but `json-read-wide`
+    (11 to 9), the six idle readings unchanged and the native syscall totals of the three cases
+    it reports the same; the record is the tag `evidence/cpu-headers-count`); reasoned (a held
+    line's value is made a `HeaderValue` only when the map is filled, and the map holds every
+    value the parser admits: `a_field_value_is_admitted_by_the_parser_as_by_the_header_value`
+    puts each of the 256 byte values in a field value, short and long enough for the parser's
+    vector search, and requires the connection's scan (httparse 1.10.1) to accept the head
+    exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
+    reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
+    rather than drop the line unseen); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -4094,7 +4110,7 @@ rules something out.
     counted range and page cases no longer save instructions with them.
 
     Last checked: 2026-12-18, the field lines a connection holds outside a head's map, at
-    `1e3a083246` against `e43df9a240` (the counted figures above); 2026-12-16, the write plan's
+    `1dc8d812aa` against `5c80bf6485` (the counted figures above); 2026-12-16, the write plan's
     readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the
