@@ -16238,32 +16238,41 @@ rules something out.
     in the description of
     [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)).
     Values 1 comes before 5 and 6 in the README's order, which is the
-    case for this Choice. On 2026-12-18 the maintainer accepted four recommendations together, in
+    case for this Choice. The maintainer decided this Choice's trade three times on 2026-12-18,
+    each decision relayed rather than posted, and each recorded in the description of
     [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366).
-    One concerns this Choice: "accept the screens' +6.4% CPU a request on async at 2,000
-    connections on the passing placement reading, and the Values 5 and 6 trade (a second way to
-    wait, a dependency, a Tokio minimum of 1.53)". The others are about other pull requests and
-    an earlier local commit. The decision does not cover the saturated loads, which stand on
-    their own readings of this form against main (above): at 4,000 and 8,000 connections requests a
-    second and CPU a request have intervals that reach or cross no change (CPU a request at 4,000
-    has its lower bound at 0.0%), so neither a cost nor a gain is shown there, though the upper
-    bounds of CPU a request (+3.8% and +6.9%) are above the +2% margin; and p99 at 8,000, +18.3%
-    (+15.5..+21.1), is a clear miss, which a later decision covers (next). Nor does it cover the
-    no-wait reading or the counted figures, which stand on their own.
 
-    The tail was accepted the same day. With its cause read (above), the recommendation put to the
+    First, the maintainer accepted four recommendations together ("Go with your recommendations on
+    all four", relayed). One concerns this Choice: "accept the screens' +6.4% CPU a request on
+    async at 2,000 connections on the passing placement reading, and the Values 5 and 6 trade (a
+    second way to wait, a dependency, a Tokio minimum of 1.53)". The others are about other pull
+    requests and an earlier local commit. That decision does not cover the saturated loads. In the
+    first 8-vCPU screens (above), at 4,000 and 8,000 connections requests a second and CPU a
+    request have intervals that reach or cross no change (CPU a request at 4,000 has its lower
+    bound at 0.0%), though the upper bounds of CPU a request (+3.8% and +6.9%) are above the +2%
+    margin; the first tail screen later read 2.0% fewer requests a second at 4,000 (0.980,
+    0.971..0.990), a cost the second decision covers. And p99 at 8,000, +18.3% (+15.5..+21.1), is a
+    clear miss, which the second decision covers. Nor does the first cover the no-wait reading or
+    the counted figures, which stand on their own.
+
+    Second, the tail at 8,000. With its cause read (above), the recommendation put to the
     maintainer was to screen one more form, PD with a 1 ms step while busy (PDC, Not chosen below),
     to fold it into this pull request if it kept the gain at 2,000 connections and matched main at
     4,000 and 8,000, and otherwise to merge this form as it is, with the tail accepted and
     recorded here, and to take adaptive timing up in a pull request of its own. The maintainer
-    replied "Proceed with recommendations" (relayed, and recorded in the description of
-    [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)).
-    PDC missed both marks, so the trade accepted is the tail as read: p99 +17.2% to +23.1% at
-    8,000 connections in three screens (1.172, 1.183 and 1.231 of main's), with requests a second
-    and mean response unchanged there (each interval crossing 1), and at 16,000 +8.0% in one screen
-    and +30.9% in the other, where that other also read 8.3% fewer requests a second and a mean
-    10.7% longer; for +10.9% to +15.5% requests a second at the arena's 2,000 (1.146, 1.155 and
-    1.109). The
+    replied "Proceed with recommendations" (relayed). PDC missed both marks, so the trade accepted
+    is the tail as read: p99 +17.2% to +23.1% at 8,000 connections in three screens (1.172, 1.183
+    and 1.231 of main's), with requests a second and mean response unchanged there (each interval
+    crossing 1); at 4,000, requests a second 2.0% fewer in one screen (0.980, 0.971..0.990) and
+    no change shown in the other two (0.988 and 0.984, each interval crossing 1); for +10.9% to
+    +15.5% requests a second at the arena's 2,000 (1.146, 1.155 and 1.109).
+
+    Third, the figures at 16,000 connections, which only the tail screens read: p99 +8.0% on the
+    first host (1.080, 1.020..1.143, with requests a second and mean unchanged), and on the second
+    p99 +30.9% (1.309, 1.240..1.382), 8.3% fewer requests a second (0.917, 0.883..0.952) and a mean
+    10.7% longer (1.107, 1.059..1.157). Asked "#3366: accept the 16,000-connection throughput cost
+    (-8.3% on one host) and merge? I recommend yes.", the maintainer replied "Yes to both, go with
+    your recommendations" (relayed). The
     guide and the examples wait only with `corten::time`, so an app is shown one way. Its cost
     falls on waits, not on apps: a worker that has never waited runs its two hooks at each park
     and wake, and each finds its thread's slot for a queue empty. One that has waited keeps, for
@@ -16332,7 +16341,8 @@ rules something out.
     at 16 or 4, `max_io_events` at 64 and pinning workers (`278e54401b`, none helped); and changing
     Tokio, which is the lasting fix (above) but not one Corten can ship. Also not chosen, after the
     tail at saturation (above), each screened beside this form against main in the same rounds on
-    the 8-vCPU VMs, with no commit kept in this repository: a worker that has not run out of work
+    the 8-vCPU VMs, with no commit or build kept (PA's and PD's patches are kept with the tail's
+    evidence, below): a worker that has not run out of work
     for 1 ms giving its new waits to Tokio's timer (PA): it showed no tail (p99 1.096 of main's
     at 8,000, 0.971..1.236), but it lost the gain at 2,000, where 80% of the waits went to
     Tokio's timer and requests a second read 1.003 of main's (0.998..1.008); ending the due waits
@@ -16417,13 +16427,18 @@ rules something out.
     `evidence/worker-timer-nowait-plans` (`worker-timer-nowait-plans/`) and its run under
     `evidence/worker-timer-nowait-run` (`worker-timer-nowait-plans/worker-timer-nowait/run/`).
     The counted kit's run on `27bd3a6280`, its whole output with the answers that differ, is kept
-    under `evidence/worker-timer-counted` (`worker-timer-counted/`).
+    under `evidence/worker-timer-counted` (`worker-timer-counted/`). The two tail screens, their
+    summaries with every round, the per-path counts and handler resume times (`diag.txt`), the
+    scripts that took and read them, and the patches PA, PD and the counters added, are kept
+    under `evidence/worker-timer-tail` (`worker-timer-tail/`), each receipts archive given by its
+    SHA-256 and not kept; the PA, PD and PDC builds are not kept, nor is PDC's change.
 
     Stands on: measured (the placement reading and the no-wait control, the 8-vCPU screens and the
     64-vCPU screens and stock-harness A/B above, closed-loop loopback, not a deploy, and the counted
     kit, which runs no per-core worker; the tail at saturation and its cause, the backstop task's
     place at the back of a busy worker's run queue, read by path and by handler resume at 8,000
-    and 16,000 connections, with PA, PD and PDC screened beside it); platform
+    and 16,000 connections, with PA, PD and PDC screened beside it, kept under
+    `evidence/worker-timer-tail`, where the PA, PD and PDC builds are not kept); platform
     (Tokio's millisecond timer, its park hooks and that `park` still polls its driver when
     `on_thread_park` left work, from 1.53, the crate's minimum since this Choice; `timerfd` on Linux, Tokio's
     `AsyncFd`, registered with `AsyncFd::with_interest`, which Tokio deprecated in 1.53.3 as
@@ -16439,8 +16454,8 @@ rules something out.
     ends when it asked, Values 1, with one way to wait, Values 5, against the CPU a request above:
     within the +2% margin in the placement reading, over it in the arena's screens where an app
     waits and the workers have CPU to spare, which an app that waits pays and one that does not wait
-    does not, Values 1 and 6; the maintainer's acceptance of 2026-12-18 above, and of the tail at
-    saturation the same day).
+    does not, Values 1 and 6; the maintainer's three decisions of 2026-12-18 above, the second
+    accepting the tail at 8,000 connections and the third the costs at 16,000).
 
     Revisit when: a released Tokio has a builder-set timer resolution under a millisecond, stable
     and not behind `tokio_unstable`, and parks until the exact deadline
@@ -16454,7 +16469,9 @@ rules something out.
     (then the worker registers its `timerfd` through that, or this Choice needs another way to have
     the driver read it); Tokio's `park` again skips its driver when `on_thread_park` leaves work; a deploy shows
     the extra wakes cost more than the waits gain, or a saturated worker's tail (p99 +17% to +23%
-    at 8,000 connections and up to +31% at 16,000 above) matters to an app more than the mean; a
+    at 8,000 connections, and at 16,000 on one host p99 +31%, 8.3% fewer requests a second and a
+    mean 10.7% longer, above) matters to an app more than the gain where workers have CPU to
+    spare; a
     design ends a busy worker's due waits without waiting for the backstop task's turn and without
     PD's cost at 4,000 connections (above), or Tokio gives the runtime a hook in its driver's turn
     (then the waits end there, as a park hook ends them); or the workers' I/O driver changes
@@ -16469,7 +16486,8 @@ rules something out.
     (each open, neither change merged; the option is behind `tokio_unstable`); 2026-12-18, the
     tail at 8,000 and 16,000 connections against main `0a7aac15e0`: its cause read by path and by
     handler resume on `8f2ad7d65e`'s crate, with PA and PD beside it, and screened again on
-    `8314ca1ee3`, with PD and PDC beside it, each on an 8-vCPU cloud VM; 2026-12-18, on
+    `8314ca1ee3`, with PD and PDC beside it, each on an 8-vCPU cloud VM (kept under
+    `evidence/worker-timer-tail`); 2026-12-18, on
     `eec442d6d2`, an interval not ticked again waking no task (off a worker, beside Tokio's), a
     wait reset on another thread while its worker is parked ending at its new deadline (with the
     backstop task's wake; without it, not within 1 s), a wait under another runtime on a worker's

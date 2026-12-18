@@ -1177,6 +1177,9 @@ mod worker {
     impl Drop for Backstop {
         // The worker's runtime is ending: its waits are woken to end on Tokio's timer (or be
         // dropped with their tasks), and a new runtime on this thread starts a queue of its own.
+        // A runtime dropped on another thread drops this task there, where the queue is not in
+        // the slot, so the queue's `AWAY` entry stays; Corten drops each worker's runtime on the
+        // worker's own thread, so only a runtime moved off its thread leaves one.
         fn drop(&mut self) {
             #[cfg(test)]
             let _ = BACKSTOPS.try_with(|count| count.set(count.get().saturating_sub(1)));

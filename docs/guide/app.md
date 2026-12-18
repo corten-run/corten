@@ -1479,9 +1479,11 @@ On four workers each answering after a 10 ms wait, at 2,000 connections, a close
 14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
 Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
 connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
-+1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens, and 8% and 31%
-at 16,000 in two), since a wait due on a saturated worker ends after the tasks queued ahead of
-it. If a saturated worker's tail matters more to an app than its mean, wait with `tokio::time`
++1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens), since a wait
+due on a saturated worker ends after the tasks queued ahead of it. At 16,000 connections one
+screen saw p99 rise 8% with answers a second and mean unchanged, and another saw p99 rise 31%,
+8.3% fewer answers a second and a mean 10.7% longer. If a saturated worker's tail or throughput
+matters more to an app than the gain where workers have CPU to spare, wait with `tokio::time`
 there. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
 less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
 cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
