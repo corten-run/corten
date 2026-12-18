@@ -1090,6 +1090,12 @@ closed any of them, or when its open files (`/proc/<pid>/fd`) did not grow by th
 when it may open fewer files than there are connections and the rest wait in its listen queue.
 The kit checks both at the final resident reading. In an allocator diagnostic it checks both
 again after the reply, so a connection lost during the sweep also refuses that run.
+It also refuses a run whose last reading ended more than five seconds after its first connection
+opened (`IDLE_READ_WITHIN` in `figures.mjs`): a connection of Corten's own HTTP/1.1 lends its two
+buffers to its thread once it has waited six seconds for a request, so a later reading would find
+some connections lent and others not ([design Choice 78](../../docs/design.md#choice-own-http1)).
+The kit's 5,000 open in well under that (at most 2.3 seconds on a hosted runner); a run of
+100,000 such as those below took longer to open and is refused now.
 A request on a connection waiting there is not answered while it waits, and such a run ends in
 one of two ways: no answer has come for 30 seconds, or the probe closed connections first,
 since Corten closes the ones it holds at its own 30 seconds and then accepts those that

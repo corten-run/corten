@@ -1,7 +1,7 @@
 // node --test bench/request-cost/figures.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COUNTED, TICK, WARM, alone, each, held, idleRise, median, resident, sent, ticks } from "./figures.mjs";
+import { COUNTED, IDLE_READ_WITHIN, TICK, WARM, alone, each, held, idleRise, median, resident, sent, ticks, timely } from "./figures.mjs";
 
 test("a connection answers 240 requests before the 1,000 that are counted", () => {
   assert.deepEqual([WARM, COUNTED], [240, 1000]);
@@ -65,6 +65,16 @@ test("an idle reading is the growth over the connections, and only of a run that
   assert.throws(() => held({ ...run, closed: 1 }), /had closed 1 of the 5000 connections/);
   assert.throws(() => held({ ...run, accepted: 1014 }), /held 1014 more open files for 5000 connections/);
   assert.throws(() => held({ ...run, accepted: 5001 }), /held 5001 more open files/);
+});
+
+test("an idle reading is refused when it ends more than five seconds after its first connection opened", () => {
+  assert.equal(IDLE_READ_WITHIN, 5);
+  // The hosted kit's slowest opening seen, 2.3 s, a second's wait and the allocator's reading.
+  assert.equal(timely(3.4), 3.4);
+  assert.equal(timely(5), 5);
+  assert.throws(() => timely(5.01), /not a measurement: the reading ended 5\.0 s after the first connection opened, past the 5 s/);
+  assert.throws(() => timely(12), /ended 12\.0 s after/);
+  assert.throws(() => timely(Number.NaN), /not a measurement/);
 });
 
 test("head's idle memory rises past base's by its growths in bytes, beyond base's span and four pages", () => {

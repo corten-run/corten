@@ -15,8 +15,10 @@
 // bytes and the page size (`getconf PAGESIZE`). With --allocator it also samples jemalloc and
 // the serving thread; the gate decides on jemalloc live growth. The kernel's socket
 // buffers are not the process's and are not counted. A run prints no figure when an answer was
-// not the case's or did not come in 30 seconds, when the probe had closed a connection, or when
-// its open files did not grow by the number of connections.
+// not the case's or did not come in 30 seconds, when the probe had closed a connection, when
+// its open files did not grow by the number of connections, or when the reading ended more than
+// five seconds after the first connection opened (IDLE_READ_WITHIN: past it, connections of
+// Corten's own HTTP/1.1 may have lent their buffers to their thread).
 //
 // One client address has ports for about 28,000 connections to the probe: `--addresses 4` opens
 // them from 127.0.0.1 to 127.0.0.4, for 100,000. This process and the probe each need that many
@@ -25,7 +27,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { held, resident } from "./figures.mjs";
+import { held, resident, timely } from "./figures.mjs";
 import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
 import { cases, selectConnection, named } from "./requests.mjs";
 
@@ -125,6 +127,7 @@ try {
       const afterAllocator = await probe.memory();
       // A close during the sweep would put the two readings over different connections.
       checkHeld();
+      timely((performance.now() - began) / 1000);
       const allocator = {
         live: afterAllocator.live - beforeAllocator.live,
         threadNet: afterAllocator.threadNet - beforeAllocator.threadNet,
@@ -132,7 +135,7 @@ try {
       };
       if (!Object.values(allocator).every(Number.isSafeInteger)) throw new Error("idle allocator growth exceeds safe integer range");
       diagnostic = { allocator, sweepNanos: [beforeAllocator.nanos, afterAllocator.nanos] };
-    }
+    } else timely((performance.now() - began) / 1000);
   } finally {
     for (const connection of all) connection.socket.destroy();
   }

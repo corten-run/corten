@@ -84,6 +84,24 @@ export function held({ connections, before, after, closed, accepted }) {
 }
 
 /**
+ * The longest after the first of a run's connections was answered that its idle memory may be
+ * read, in seconds. A connection of Corten's own HTTP/1.1 lends its buffers to its thread once it
+ * has waited `LEND`, 6 seconds (crates/corten/src/watch.rs): a reading taken later can find some
+ * connections lent and others not, and one binary's runs would differ by what they lent
+ * (docs/design.md#choice-own-http1). Five seconds leaves a second for the clock's tick.
+ */
+export const IDLE_READ_WITHIN = 5;
+
+/**
+ * Refuses an idle reading taken more than `IDLE_READ_WITHIN` seconds after the first of its
+ * connections was opened (and so before its first answer), and returns those seconds otherwise.
+ * @param {number} seconds from opening the first connection to the end of the last reading
+ */
+export function timely(seconds) {
+  if (!(seconds <= IDLE_READ_WITHIN)) throw new Error(`not a measurement: the reading ended ${seconds.toFixed(1)} s after the first connection opened, past the ${IDLE_READ_WITHIN} s within which no connection has lent its buffers`);
+  return seconds;
+}
+/**
  * Refuses one build's idle sample if it cannot be used in a comparison.
  * @param {string} side @param {number[]} growths @param {number} page @param {number} connections
  */

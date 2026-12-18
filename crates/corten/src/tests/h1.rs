@@ -5821,9 +5821,21 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
         App::new(Routes::from(table)).send_timeout(Duration::from_millis(200)).test_lend(Duration::from_millis(60))
     };
     let own = Served::start(app, true).await;
+    drop(SPARE_READ.take());
+    drop(SPARE_OUT.take());
     let settle = || tokio::time::sleep(Duration::from_millis(50));
-    // Past the mark: every connection waiting for a request has lent its buffers.
-    let past_the_mark = || tokio::time::sleep(Duration::from_millis(200));
+    let spares = || (SPARE_READ.with_borrow(Vec::len), SPARE_OUT.with_borrow(Vec::len));
+    // Past the mark: the thread holds at least ead read buffers and out buffers of answers
+    // that waiting connections have lent it. A test that went on without them would cover less.
+    let past_the_mark = |read: usize, out: usize| async move {
+        tokio::time::timeout(SOON, async {
+            while spares().0 < read || spares().1 < out {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("lent {:?}, not at least {:?}", spares(), (read, out)));
+    };
     let mut clients = Vec::new();
     for _ in 0..8 {
         clients.push(TcpStream::connect(own.addr).await.unwrap());
@@ -5838,7 +5850,9 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
             let keep = format!("GET /keep?{round}-{at} HTTP/1.1\r\n{HOST}x-keep: {}\r\n\r\n", value(round, at));
             clients[at].write_all(keep.as_bytes()).await.unwrap();
             assert!(one(&mut clients[at]).await.ends_with("kept"));
-            past_the_mark().await;
+            // All eight lend their read buffers, and those that have answered their buffers of
+            // answers: only this one, before the first round's others have.
+            past_the_mark(8, if round == 0 && at == 0 { 1 } else { 8 }).await;
             for (other, client) in clients.iter_mut().enumerate().filter(|(other, _)| *other != at) {
                 client.write_all(GET.as_bytes()).await.unwrap();
                 assert_eq!(statuses(&one(client).await), [200], "round {round}, {at}, {other}");
@@ -5851,7 +5865,9 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
     assert_eq!(statuses(&several(&mut clients[7], 5).await), [200; 5]);
     // A head in two parts, with requests on the other connections while it waits for the rest.
     clients[1].write_all(b"GET / HT").await.unwrap();
-    past_the_mark().await;
+    // The one with part of a head keeps its read buffer; the pipeline's buffer of answers may have
+    // grown, and is then freed rather than lent.
+    past_the_mark(7, 7).await;
     for client in &mut clients[2..] {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200]);
@@ -5897,27 +5913,20 @@ async fn connections_that_lend_their_buffers_to_each_other_answer_as_before() {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200], "{at}");
     }
-    let spares = || (SPARE_READ.with_borrow(Vec::len), SPARE_OUT.with_borrow(Vec::len));
-    tokio::time::timeout(SOON, async {
-        while spares().0 < 7 || spares().1 < 7 {
-            settle().await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("spares of the waiting connections: {:?}", spares()));
+    past_the_mark(7, 7).await;
     assert!(spares().0 <= SPARES && spares().1 <= SPARES, "{:?}", spares());
     own.stop().await;
 }
 
 /// A connection lends its buffers to its thread only once it has waited for a request past the
-/// mark (`crate::watch::LEND`, a second here, and a tick): a client that comes back well before
+/// mark (`crate::watch::LEND`, two seconds here, and a tick): a client that comes back well before
 /// finds them where they were, with nothing lent, and one that comes back after borrows them back;
 /// both are answered as before. The margins are wide (a quarter of the mark before, half of it
 /// after) so that a slow machine does not fail it.
 #[tokio::test]
 async fn a_connection_lends_its_buffers_only_once_idle_past_the_mark() {
     use crate::h1::{SPARE_OUT, SPARE_READ};
-    const MARK: Duration = Duration::from_secs(1);
+    const MARK: Duration = Duration::from_secs(2);
     // A tick of 10 ms (a tenth of the send timeout).
     let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
         .send_timeout(Duration::from_millis(100))
@@ -5960,8 +5969,9 @@ async fn a_connection_lends_its_buffers_only_once_idle_past_the_mark() {
 #[tokio::test]
 async fn a_connection_that_has_lent_its_buffers_closes_at_the_header_timeout() {
     use crate::h1::{SPARE_OUT, SPARE_READ};
-    const HEADER: Duration = Duration::from_millis(600);
-    // A tick of 60 ms (a tenth of the header timeout), and a mark of 100 well before the timeout.
+    const HEADER: Duration = Duration::from_millis(1_200);
+    // A tick of 120 ms (a tenth of the header timeout), and a mark of 100 well before the timeout:
+    // lent 100 to 220 ms after the answer, closed 1,080 to 1,320 ms after it.
     let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
         .header_timeout(HEADER)
         .test_lend(Duration::from_millis(100));

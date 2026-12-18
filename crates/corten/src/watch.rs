@@ -16,7 +16,9 @@
 //! The same tick wakes a connection that has waited for a request past [`LEND`] once, and the
 //! connection lends its buffers to its thread ([`Watch::lent`], `crate::h1::SPARES`): requests
 //! that come one after another do no more for it than look at a mark (one load of `since`) as
-//! they wait. A server without a clock (neither timeout set) never lends.
+//! they wait. A server without a clock (neither timeout set) never lends. A connection that waits
+//! out the header timeout is so woken twice, at the mark and at expiry, each from the tick and
+//! under the clock's lock on its watches, where it was woken once before.
 
 use crate::body::Body;
 use bytes::Bytes;
