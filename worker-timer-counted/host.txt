@@ -1,0 +1,12 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+v26.13.1
+valgrind-3.24.0
+kernel 7.0.0-48-generic
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9955HX 16-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      16
+probe base 0a7aac15e0de797007c8a9d713a450fe1e6aea03 sha256 fb35f5ac0b8932fcc4ea598f3396f4007e6a7447d734d6f72fd4e087e9739175
+probe head 27bd3a6280d114f4195235d63111bcb9b51e8fc5 sha256 a7f76971924d0ed33908257248f78ecd09c18e30a9038f267b380b52e10af6d9
+merge 2b156091deae017a5be1ceea3a0ff3335c1c4ead (first parent 0a7aac15e0, second 27bd3a6280)
+reading CPU 30

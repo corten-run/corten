@@ -1,0 +1,15 @@
+# page-prose: base (0a7aac15e0) against head (27bd3a6280), lines folded at 120 bytes
+## page-prose.http
+4c4
+< corten-shell: 5c2da42e3a7295e3
+---
+> corten-shell: 978265bfe1deef78
+20c20
+< ets/scripts/"><meta name="corten-shell" content="5c2da42e3a7295e3"><script type="module" src="/corten/882bfc6bcab4/corte
+---
+> ets/scripts/"><meta name="corten-shell" content="978265bfe1deef78"><script type="module" src="/corten/882bfc6bcab4/corte
+## page-prose.http.connection
+1c1
+< native b4ba18771df8f1fb70059b23a98ff073cae8050a02f8014260e4bdaf956b93c8
+---
+> native a66ab64148b82d38538e7e5b12601d0949909e96b1a18136bd40caa3962dbe91

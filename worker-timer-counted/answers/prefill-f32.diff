@@ -1,0 +1,15 @@
+# prefill-f32: base (0a7aac15e0) against head (27bd3a6280), lines folded at 120 bytes
+## prefill-f32.http
+4c4
+< corten-shell: 5c2da42e3a7295e3
+---
+> corten-shell: 978265bfe1deef78
+20c20
+< " content="/assets/scripts/"><meta name="corten-shell" content="5c2da42e3a7295e3"><script type="module" src="/corten/882
+---
+> " content="/assets/scripts/"><meta name="corten-shell" content="978265bfe1deef78"><script type="module" src="/corten/882
+## prefill-f32.http.connection
+1c1
+< native 9a039eb64177a76716a10e435257519785e194ed0689747e70bd1b3ae1c34ed6
+---
+> native 6aef9d264402c39debfe86343fbb35fce2bc5ee09bb3813287deaa3bf4c69b5a
