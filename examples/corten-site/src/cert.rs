@@ -221,7 +221,7 @@ pub const TRAILING: [(Workload, &str, Behind); 5] = [
     ),
     (
         Workload::ClientHeavy,
-        "In Client Heavy, Solid created 1000 rows in 53.6 ms against Corten's 54.2.",
+        "In Client Heavy, Solid created 1000 rows in 53.6 ms against Corten's 54.2 ms.",
         &[("", "Create 1000 rows (ms)", "Solid created 1000 rows", &["solid"])],
     ),
 ];
