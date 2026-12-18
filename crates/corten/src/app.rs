@@ -4808,7 +4808,12 @@ impl PlannedWrite {
             let unsited = names != 0 && names & PlannedRead::SITED == 0;
             debug_assert!(
                 !unsited
-                    || crate::h1::whole(headers, |headers| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
+                    || crate::h1::whole(headers, |headers| crate::security::write_allowed(
+                        &self.allowed,
+                        self.hsts,
+                        req.uri(),
+                        headers
+                    ))
             );
             unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
         })

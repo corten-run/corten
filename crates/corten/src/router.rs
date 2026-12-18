@@ -1223,7 +1223,8 @@ where
         // (`PlannedWrite::accepts_fields`) are kept by hand: every request a debug build serves
         // checks that they agree.
         debug_assert!(
-            names == 0 || crate::h1::whole(req.headers(), |headers| admitted == crate::app::PlannedWrite::accepts_fields(headers)),
+            names == 0
+                || crate::h1::whole(req.headers(), |headers| admitted == crate::app::PlannedWrite::accepts_fields(headers)),
             "{:?}",
             req.headers()
         );

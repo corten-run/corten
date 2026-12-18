@@ -940,7 +940,9 @@ fn transfer_framing<'v>(mut lines: impl DoubleEndedIterator<Item = &'v [u8]>) ->
         return Ok(Framing::Chunked);
     }
     // As `HeaderValue::to_str` reads it ([`has_token_in`]).
-    if !text(last) || !last.rsplit(|&byte| byte == b',').next().is_some_and(|item| item.trim_ascii().eq_ignore_ascii_case(b"chunked")) {
+    if !text(last)
+        || !last.rsplit(|&byte| byte == b',').next().is_some_and(|item| item.trim_ascii().eq_ignore_ascii_case(b"chunked"))
+    {
         return Err(Refusal::Bad);
     }
     #[cfg(test)]
@@ -1734,9 +1736,8 @@ mod tests {
                 fields.fill(&mut waited.parts.headers);
                 assert!(!fields.held, "{label}");
             }
-            let each = |head: &Head| {
-                head.parts.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>()
-            };
+            let each =
+                |head: &Head| head.parts.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>();
             assert_eq!(each(&waited), each(&made), "{label}");
             assert_eq!(waited.parts.headers.capacity(), made.parts.headers.capacity(), "{label}");
             assert_eq!(
