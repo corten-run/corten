@@ -1,0 +1,8 @@
+12:17:26 START setup
+12:18:08 READY
+12:19:18 GO db0d1865307539677f0c7d4fd5c377df534db7f7
+12:19:21 PLAN rowsmix
+12:19:21 BUILD rowsmix
+12:23:25 RUN rowsmix
+13:50:23 RUN-ENDED complete: every comparison complete; results/report.md rowsmix
+13:50:23 END complete
