@@ -667,13 +667,17 @@ mod tests {
             assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
         }
         for profile in ["Fixed 150 req/s", "256-user closed loop"] {
-            assert!(tables(localized).iter().any(|(heading, _, rows)| {
-                heading.ends_with(profile) && rows.iter().any(|row| row[0].starts_with("Fail: "))
-            }));
+            assert!(
+                tables(localized).iter().any(|(heading, _, rows)| {
+                    heading.ends_with(profile) && rows.iter().any(|row| row[0].starts_with("Fail: "))
+                })
+            );
         }
         let mut widest = 0.0_f64;
         for (heading, heads, rows) in tables(localized) {
-            if !heading.ends_with("Cold start") { continue; }
+            if !heading.ends_with("Cold start") {
+                continue;
+            }
             let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
             for column in 1..heads.len() {
                 let soonest = rows.iter().map(|row| first(&row[column])).fold(f64::INFINITY, f64::min);
@@ -716,7 +720,10 @@ mod tests {
         assert!(said(Workload::ClientHeavy).contains(&format!("({ours} ms against {}'s {theirs} ms)", named(&next))));
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
         assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("solid", "corten"));
-        assert!(said(Workload::ClientHeavy).contains(&format!("Solid created 1000 rows in {:.1} ms against Corten's {:.1} ms", rows[0].1, rows[1].1)));
+        assert!(
+            said(Workload::ClientHeavy)
+                .contains(&format!("Solid created 1000 rows in {:.1} ms against Corten's {:.1} ms", rows[0].1, rows[1].1))
+        );
 
         let memory = ranked(Workload::LiveDelivery.report(), "", "Current MiB", false);
         assert_eq!((memory[0].0.as_str(), memory[1].0.as_str()), ("gin", "corten"));
