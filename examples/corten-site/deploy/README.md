@@ -534,7 +534,8 @@ itself part of what the machine's CPU reading counts; run as above, the CPU and 
 as in use are the container's, and `hold.mjs` is in neither.
 
 A compressed stream holds its coder for as long as it is open. The app compresses streams up to
-a budget of its own (`crates/corten/src/compress.rs`) and sends the rest as they are, which is
+a budget, `App::compressed_streams` (256 MiB unless set; the site sets none), and sends the rest
+as they are, which is
 why 546 or 728 of them were compressed however many were open: the rows above are what the
 streams hold at most, about 69 MiB more as zstd and about 191 MiB more as gzip than the same
 streams sent as they are. That is the memory the server holds resident, about 130 KiB for each

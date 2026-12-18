@@ -4715,8 +4715,9 @@ rules something out.
     through the compression layer, is about 286,650 instructions against brotli's 213,720 (zstd 1:
     100,470, unchanged).
     Every open compressed stream reserves what its coder may allocate (480 KiB for zstd, 360 KiB
-    for gzip) from one budget for the process, from its first byte until it ends, and a stream
-    that would pass the budget is sent as it is, as above. The budget is 256 MiB unless the app
+    for gzip) from one budget for the process, from when its answer is wrapped for streaming,
+    before its first byte is sent, until it ends, and a stream that would pass the budget is sent
+    as it is, as above. The budget is 256 MiB unless the app
     sets it, `App::compressed_streams(bytes)` (`0` compresses no stream): 546 zstd or 728 gzip
     streams. 256 MiB came with stream compression itself (`59ee0051`), with no measurement behind
     the figure; it stays the default so an app that sets nothing compresses the streams it did. A
@@ -4725,16 +4726,20 @@ rules something out.
     191 MiB more than the same streams sent as they are, more than a 128 MiB container has in
     all, and such an app sets the budget below its memory
     with room for the rest of what it holds ([the app guide](guide/app.md#stream-coders)). The
-    budget is the process's: building an app's router sets it, so with more than one `App` in a
-    process the one built last decides it for all of their streams. A stream reads it once, as
-    it reserves its share, with a relaxed atomic load.
+    budget is the process's: building an app's router sets it if the app does, so with more than
+    one `App` in a process the last one built that sets it decides it for all of their streams,
+    and an app that sets none leaves it as it is. One atomic holds the room left: a stream takes
+    its share with one compare-and-swap loop, as it did before the budget could be set, and adds
+    it back as it ends. Setting the budget adds the change to the room, under a lock only that
+    path takes, so open streams keep their shares and a budget lowered under what they hold
+    leaves the room below zero, sending new streams as they are until enough of them end.
     Not chosen: brotli with an empty block or a keepalive after each event (WebKit held the event
     back with empty blocks after it); a gzip-only client getting the stream as it is, as before (a
     redraw's saved bytes are why streams are compressed); the budget's default derived from the
     cgroup's `memory.max` at startup (Linux alone, and how much of that memory the app's other
     work takes is the app's to know, as it is for `App::max_connections`); a budget for each app
-    in a process (the memory is the process's, and one count of what its streams hold is what
-    keeps the reservation one atomic operation).
+    in a process (the memory is the process's, and one count of the room left is what keeps a
+    stream's reservation one atomic operation).
 
     Stands on: platform (Playwright's WebKit on Windows holds back a flushed brotli event of more
     than 16 KiB and sends `deflate, gzip, br`, no zstd; its Linux build, which CI's smoke runs
@@ -4766,10 +4771,13 @@ rules something out.
     stream's coder reserves a different share, or what a stream holds resident is measured again
     and differs (then choose the default budget from the new figures).
 
-    Last checked: 2026-12-18, the budget on `42d8b16ab1`: `tests/stream_budget_set.rs` sets two
-    streams' shares with `App::compressed_streams`, finds the third sent as it is and the next
-    compressed once one closes, and `tests/stream_budget.rs` fills the default, with zstd and with
-    gzip (`compress-rust` alone); 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2
+    Last checked: 2026-12-18, the budget on `2524e6b7a2`: `tests/stream_budget_set.rs` sets
+    two streams' shares with `App::compressed_streams`, finds the third sent as it is and the next
+    compressed once one closes, lowers the budget under the two open streams and finds new streams
+    sent as they are until both close, and `tests/stream_budget.rs` fills the default, with zstd
+    and with gzip (`compress-rust` alone); 2026-11-12, what a stream holds resident, from the deploy
+    README's table measured at `ff2fca828` with `hold.mjs` (546 zstd and 728 gzip streams, two
+    runs each) and divided out in `8e545bfe6f`; 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2
     (Playwright 1.66.0 on
     Linux), the offers over HTTP and HTTPS again. A loopback HTTPS server wrote one `data:` event
     with Node 26.15.0's brotli encoder, flushed it and left the stream open. In three consecutive

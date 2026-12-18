@@ -196,8 +196,9 @@ ENV MALLOC_CONF=background_thread:true,tcache_max:524288
 A compressed stream (a live stream, a feed, a streamed `Media`; features `compress` or
 `compress-rust`) holds its coder for as long as it is open, besides its connection's buffers.
 Each reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, from one
-budget for the process, and a stream that would pass it is sent uncompressed for as long as it is
-open: `App::compressed_streams(bytes)`, 256 MiB unless set (`0` compresses none), which holds 546
+budget for the process, from when its answer is wrapped for streaming, before its first byte is
+sent, until it ends, and a stream that would pass the budget is sent uncompressed for as long as
+it is open: `App::compressed_streams(bytes)`, 256 MiB unless set (`0` compresses none), which holds 546
 zstd or 728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). A stream holds
 less resident than it reserves: the
 [site's deploy README](../../examples/corten-site/deploy/README.md#what-it-holds) measured about
@@ -208,8 +209,9 @@ An app in less memory than that, such as a 128 MiB container, sets the budget be
 with room for the rest of what it holds, and measures peak memory under its own traffic:
 `.compressed_streams(32 << 20)` holds 91 gzip streams or 68 zstd ones. `max_connections` bounds
 streams along with every other connection; this bounds only what their compression holds. The
-budget is the process's: building an app's router sets it, so with more than one `App` in a
-process the one built last decides it for all of their streams.
+budget is the process's: building an app's router sets it if the app does, so with more than one
+`App` in a process the last one built that sets it decides it for all of their streams; set it on
+one of them, or the same on each.
 
 Behind a proxy that buffers heads, the proxy's own limit applies first (nginx: four buffers of
 8 KiB, no line over one); it adds headers of its own (`X-Forwarded-For`, `X-Forwarded-Proto`),
