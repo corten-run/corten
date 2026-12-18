@@ -8682,7 +8682,7 @@ fn built_with_body(
     let mut indices = Vec::new();
     let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
     assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
-    crate::h1::head::build::<false>(bytes, scanned, &indices, &mut None, body, None, 0)
+    crate::h1::head::build_mapped(bytes, scanned, &indices, &mut None, body)
 }
 
 /// A head's lines as a request's map holds them: each name's text and each value, in the map's
@@ -8946,7 +8946,7 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
 /// as `scan` gives them, so the refusal read is `build`'s own.
 #[test]
 fn a_header_name_http_refuses_is_refused() {
-    use crate::h1::head::{build, Refusal, Scanned};
+    use crate::h1::head::{build_mapped, Refusal, Scanned};
     let refused = [
         "",
         "x a",
@@ -8968,7 +8968,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true };
-        let made = build::<false>(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None, None, 0);
+        let made = build_mapped(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }
@@ -9116,9 +9116,7 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
         let mut indices = Vec::new();
         let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
         let mut offered = None;
-        crate::h1::head::build::<false>(bytes, scanned, &indices, &mut None, &mut None, None, 0)
-            .expect(&name)
-            .offer(&mut offered, true);
+        crate::h1::head::build_mapped(bytes, scanned, &indices, &mut None, &mut None).expect(&name).offer(&mut offered, true);
         assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {

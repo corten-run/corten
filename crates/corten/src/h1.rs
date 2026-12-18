@@ -1080,10 +1080,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let declines = if self.planned { head::declines(&scanned, self.indices.len(), self.defers) } else { 0 };
         let built = if declines != 0 {
             FIELDS.with_borrow_mut(|fields| {
-                head::build::<true>(bytes, scanned, &self.indices, &mut self.cached, &mut body, Some(fields), declines)
+                head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
             })
         } else {
-            head::build::<false>(bytes, scanned, &self.indices, &mut self.cached, &mut body, None, 0)
+            head::build_mapped(bytes, scanned, &self.indices, &mut self.cached, &mut body)
         };
         let mut head = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         #[cfg(test)]
@@ -3280,7 +3280,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let mut made = head::build::<false>(bytes.clone(), scanned, &conn.indices, &mut None, &mut said, None, 0).unwrap();
+        let mut made = head::build_mapped(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
         made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());
