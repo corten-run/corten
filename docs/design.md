@@ -5009,8 +5009,9 @@ rules something out.
     there, get 1,024 in all, as before this rule. That gap is deferred, not forced: `serve`
     holds the app when it calls `listeners`, so it knows whether the socket will be shared and
     could size it by its workers there. Doing so would extend the trade above to those hosts,
-    so it is left to a separate change with a measurement on such a host. With `App::per_core_sockets(true)` below 32 the first worker's socket
-    keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
+    so it is left to a separate change with a measurement on such a host
+    ([#3455 From 32 CPUs on Linux, size the shared listening socket by the workers that drain it](https://github.com/corten-run/corten/issues/3455)).
+    With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
     `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
     lower a deeper backlog the app or systemd chose, and Corten has no safe way to read a
