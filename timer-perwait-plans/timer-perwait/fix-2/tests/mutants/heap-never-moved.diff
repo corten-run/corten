@@ -1,0 +1,2 @@
+-                if at.div_ceil(STEP_NS).max(self.cursor) - self.cursor >= NEAR as u64 {
++                if at.div_ceil(STEP_NS).max(self.cursor) - self.cursor >= 0 {

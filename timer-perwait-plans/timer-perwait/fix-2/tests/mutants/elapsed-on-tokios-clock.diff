@@ -1,0 +1,2 @@
+-            State::Queued { deadline, .. } => now() >= *deadline,
++            State::Queued { deadline, .. } => Instant::now() >= *deadline,

@@ -1,0 +1,22 @@
+== heap-never-moved: exit 101; test result: FAILED. 43 passed; 6 failed; 0 ignored; 0 measured; 2119 filtered out; finished in 5.03s
+   -                if at.div_ceil(STEP_NS).max(self.cursor) - self.cursor >= NEAR as u64 {
+   +                if at.div_ceil(STEP_NS).max(self.cursor) - self.cursor >= 0 {
+   test tests::time::the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due ... FAILED
+   test tests::time::a_wait_taken_out_of_the_heap_leaves_the_others_to_end_soonest_first ... FAILED
+   test tests::time::a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round ... FAILED
+   test tests::time::a_wait_far_off_waits_in_the_heap_until_it_is_near_and_ends_after_its_deadline ... FAILED
+   test tests::time::on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back ... FAILED
+   test tests::time::waits_end_after_their_deadlines_as_the_steps_come_round ... FAILED
+== interval-on-tokios-clock: exit 101; test result: FAILED. 48 passed; 1 failed; 0 ignored; 0 measured; 2119 filtered out; finished in 5.02s
+   -    interval_at(now(), period)
+   +    interval_at(Instant::now(), period)
+   test tests::time::on_a_worker_a_paused_clock_moved_ahead_moves_no_interval_and_ends_no_queued_wait ... FAILED
+== reset-on-tokios-clock: exit 101; test result: FAILED. 48 passed; 1 failed; 0 ignored; 0 measured; 2119 filtered out; finished in 5.01s
+   -        self.reset_at(now());
+   +        self.reset_at(Instant::now());
+   test tests::time::on_a_worker_a_paused_clock_moved_ahead_moves_no_interval_and_ends_no_queued_wait ... FAILED
+== elapsed-on-tokios-clock: exit 101; test result: FAILED. 48 passed; 1 failed; 0 ignored; 0 measured; 2119 filtered out; finished in 0.56s
+   -            State::Queued { deadline, .. } => now() >= *deadline,
+   +            State::Queued { deadline, .. } => Instant::now() >= *deadline,
+   test tests::time::on_a_worker_a_paused_clock_moved_ahead_moves_no_interval_and_ends_no_queued_wait ... FAILED
+MUTDONE

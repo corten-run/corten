@@ -1,0 +1,2 @@
+-    interval_at(now(), period)
++    interval_at(Instant::now(), period)

@@ -1,0 +1,11 @@
+# timer-perwait: the second review's changes
+
+What was read after the second independent review of the pull request "File a per-core worker's
+waits by timer step" at `708ce280dd`, for `9984619089`: on a worker `interval`,
+`Interval::reset_immediately` and `Sleep::is_elapsed` read the same clock as `sleep`, and the
+paused-clock test is bounded by the system's clock.
+
+| Folder | What it is |
+| --- | --- |
+| `identity/` | The placement kit's build of the plan's probe from the placed head `7e85717354` and from that tree with `crates/corten/src/time.rs` as `9984619089` has it (tree `ad3b27af8b`; `git checkout 7e85717354` then `git checkout 9984619089 -- crates/corten/src/time.rs` makes it; the plan and output name it by a commit made for the build, `8a18bce6b6`, which no ref keeps), in a Debian 13 container on a local Linux machine (AMD Ryzen 9 9955HX), at the run host's paths. The container had the machine's own copy of the plan's toolchain (rustc 1.100.1, the release's) and of the crates mounted in place of downloading them, after its downloads stalled; the placed head came out as both placement runs recorded it (`d238438993...`, 5,425,664 bytes), so the build is the runs'. The changed code's file is `2055a4088a...`, 5,425,336 bytes. `out/sections.txt`: 31 of 34 sections are the same bytes, `.text` among them (2,905,574 bytes, `d71a5c7bad...`), the program headers are the same, and with the symbol table and the build-id note removed the two files are the same (`bb1769efb5...`). `out/identity-more.txt`: the symbol tables are the same but for the `.llvm.<number>` ending of 323 names, and the dry run's six shuffled placements of each build are the same in the same way, pad for pad. The binaries and link maps are not kept. |
+| `tests/` | `time-tests.log`: the 49 time tests at `9984619089`, all passing. `mutants/`: four one-line changes, each run against the time tests (`mut2.sh`, `summary.txt`, each change's diff and log). With the heap's waits never moved near, the paused-clock test now fails in five seconds where it hung (with five other tests). With `interval`, `reset_immediately` or `is_elapsed` put back on Tokio's clock, the new test under a clock moved an hour ahead fails, the first two at its five-second bound. Paths in the logs are shortened. |
