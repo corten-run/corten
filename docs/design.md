@@ -2908,21 +2908,24 @@ rules something out.
     no larger. A client that alternates a planned read with a page pays one fill, then has every
     head put in its map as it is read, as on a service that plans nothing, while one whose
     requests a plan answers keeps holding each head behind the first. The guard that clears the
-    note clears the lines with it. At `6b3b19365c` against `3fcc18ca9f`, with `main` merged in,
+    note clears the lines with it. At `5c931ffa3b` against `2f2f139a92`, with `main` merged in,
     the kit's count (median of three 1,000-request windows a case, both parts) put it at 106 fewer
-    instructions a request on `json-read-host`, 757 to 3,811 on the planned reads with more lines
-    than `Host` (`json-read-curl` to `json-read-browser-cookie`, and 5,115 on `json-read-wide`),
-    212 to 693 on the planned writes (`json-write` to `json-write-cross-site`), 609 on `post` and
-    839 on `post-chunked`, and up to 45 more a request on the requests it does not hold where a
+    instructions a request on `json-read-host`, 755 to 3,809 on the planned reads with more lines
+    than `Host` (`json-read-curl` to `json-read-browser-cookie`, and 5,114 on `json-read-wide`),
+    211 to 692 on the planned writes (`json-write` to `json-write-cross-site`), 608 on `post` and
+    838 on `post-chunked`, and up to 49 more a request on the requests it does not hold where a
     case's three windows agree (`text` 16, `get` 21, `pipeline` 22, `unstaged` 23,
-    `json-read-node-apikey` 45), at most +0.32% (`pipeline` and `pipeline-own`, 16 at a time),
-    with no case's allocations and no idle reading rising (`json-read-wide` 2 fewer allocations a
-    request). Not traced to a function: `closing-drain-own` +62, whose windows spread by more than
-    200 on each build and which read -57 in the count at `aaa1d76b1a`, and the rows counted a
-    connection, which carry a refusal or sixteen requests (`post-long-method-byte` +101 for two
-    requests, `stalled-offer-own` +328 for sixteen). The coded pages (`page-browser`,
+    `json-read-node-apikey` 46, `quiet-timeout-10-own` 49), at most +0.32% (`pipeline` and
+    `pipeline-own`, 16 at a time), with no case's allocations and no idle reading rising
+    (`json-read-wide` 2 fewer allocations a request). `quiet-timeout-10-own` sits at the 50 this
+    Choice's revisit names, and the hosted count at `784348b9d1` read it +50 and `reset-own` +80
+    (whose base windows there spread by 146; +31 here). Not traced to a function: those two, the
+    rows counted a connection, which carry a refusal or sixteen requests (`post-long-method-byte`
+    +89 and `post-long-many-fields` +82 for two requests, `stalled-offer-own` +339 for sixteen),
+    and `closing-drain-own`, whose windows spread by more than 100 on each build and which read
+    -57, +62 and -85 in the last three counts. The coded pages (`page-browser`,
     `page-browser-own`), whose compressed body carries a key hashed from each binary's build ID,
-    read +76 and +77 at `aaa1d76b1a` and -8 and -9 here. At `aaa1d76b1a`, against the same count
+    read +76 and +77 at `aaa1d76b1a`, -8 and -9 at `6b3b19365c` and -38 here. At `aaa1d76b1a`, against the same count
     at `1dc8d812aa`, before the connection stopped holding once it mixes, the head took about 3
     more instructions a request on almost every case, the planned reads about 8, where the base's own counts moved
     by up to 1 between the two counts. Holding every head a plan may answer, as the first version did, cost
@@ -2938,9 +2941,9 @@ rules something out.
     and a request no plan answers on a router that plans at +0.33% (bound +0.91%), each against
     +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). That those
     readings stand for the code merged with `main` is reasoned, not placed: the merge moved the
-    same calls around the planned arm's early return in `Dispatch::answer`, and the merged count
-    gives every planned row and `unstaged` within 2 instructions of its difference at
-    `aaa1d76b1a` (`json-read-wide` 12 more saved). The merged code was not placed again, plan
+    same calls around the planned arm's early return in `Dispatch::answer`, and the merged counts
+    (at `6b3b19365c` and `5c931ffa3b`) give every planned row and `unstaged` within 2
+    instructions of its difference at `aaa1d76b1a` (`json-read-wide` 12 and 11 more saved). The merged code was not placed again, plan
     3's hosts ran the base `5c80bf6485`, and code changed after the merge: a fill is noted only
     where the service's call returned, and `h1::release` is not marked cold. Not
     chosen: that version, which the miss stands against; and holding again after some number of
@@ -4021,13 +4024,14 @@ rules something out.
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
     measured (a head's field lines held outside its map behind a planned answer,
-    `bench/request-cost` both parts, `6b3b19365c` against its merge base `3fcc18ca9f`, Callgrind
+    `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
     the lines above, every one of the 129 instruction rows between -24.78% (`json-read-wide`) and
     +0.32% (`pipeline` and `pipeline-own`, 16 at a time), the 124 allocation rows the same but
     `json-read-wide` (9 to 7), the six idle readings unchanged and the native syscall totals of
-    the three cases it reports the same; the record is the tag `evidence/cpu-headers-count-3`,
-    and the counts at `aaa1d76b1a` and `1dc8d812aa` against `5c80bf6485` the tags
+    the three cases it reports the same; the record is the tag `evidence/cpu-headers-count-4`,
+    the count at `6b3b19365c` against `3fcc18ca9f` the tag `evidence/cpu-headers-count-3`, and
+    the counts at `aaa1d76b1a` and `1dc8d812aa` against `5c80bf6485` the tags
     `evidence/cpu-headers-count-2` and `evidence/cpu-headers-count`); measured (holding
     behind every planned answer missed the placement margin on a connection that alternates a
     planned read with a page, the plan-2 reading given with the lines above, which is why a
@@ -4166,8 +4170,8 @@ rules something out.
     counted range and page cases no longer save instructions with them.
 
     Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
-    `6b3b19365c` against `3fcc18ca9f` (the counted figures above, with `main` merged in), the
-    count at `aaa1d76b1a` against `5c80bf6485`, the plan-2 placement reading at `1dc8d812aa` and
+    `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
+    counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the plan-2 placement reading at `1dc8d812aa` and
     the plan-3 readings at `aaa1d76b1a`;
     2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
