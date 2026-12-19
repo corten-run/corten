@@ -17204,8 +17204,9 @@ rules something out.
     `Public` route's goes out `private` with the route's `max-age` and `stale-while-revalidate`,
     and varies on `corten`, `accept`, `cookie` and `accept-encoding` (with `accept-language` where
     the app has messages), never on `Purpose`. So the browser's own cache already does what a
-    page snapshot in the runtime would ([Back and forward and a public page left a moment
-    ago](https://github.com/corten-run/corten/issues/3484)): within the page's `max-age` it is
+    page snapshot in the runtime would ([Back and forward always wait on a full server read, so a
+    public page left a moment ago cannot be shown at once and read
+    again](https://github.com/corten-run/corten/issues/3484)): within the page's `max-age` it is
     drawn at once with no request, and within `stale-while-revalidate` after that the kept copy is
     drawn at once while the browser revalidates it for the next visit. What it keeps fails closed
     as HTTP does: a page that is not `Public` is `private, no-cache` and asked for again, and so is
