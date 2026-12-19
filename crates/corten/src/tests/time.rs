@@ -1200,7 +1200,7 @@ fn a_busy_worker_ends_its_due_waits_as_a_later_wait_is_queued() {
 #[cfg(target_os = "linux")]
 #[test]
 fn on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back() {
-    let (woken, ahead, first, second) = on_a_worker(|| {
+    let (woken, ahead, first, second) = on_a_worker_within_late(|| {
         worker_runtime().block_on(async {
             tokio::time::pause();
             let start = std::time::Instant::now();
@@ -1223,6 +1223,44 @@ fn on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back
     assert!(ahead <= Duration::from_millis(500), "due its own length on, not the paused clock's lead later: {ahead:?}");
     assert!(first >= Duration::from_millis(50) && first < LATE, "{first:?}");
     assert!(second >= Duration::from_millis(500) && second < LATE, "{second:?}");
+}
+
+/// As `on_a_worker`, failed if `body` has not returned within `LATE` of the system's clock: a
+/// wait nothing ends fails the test rather than hanging it. For a body that pauses its runtime's
+/// clock, where `within_late`'s timeout, Tokio's, follows the paused clock and not the time.
+#[cfg(target_os = "linux")]
+fn on_a_worker_within_late<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, returned) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(body()));
+    returned.recv_timeout(LATE).expect("the worker's body returned within LATE")
+}
+
+/// The rest of what reads the clock on a worker, under a paused clock moved an hour ahead of
+/// the system's: an interval made there starts now and one reset to now ticks now, not an hour
+/// on, and a queued wait has not ended before its deadline.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_a_paused_clock_moved_ahead_moves_no_interval_and_ends_no_queued_wait() {
+    let hour = Duration::from_secs(3600);
+    let (ended, started, again) = on_a_worker_within_late(move || {
+        worker_runtime().block_on(async move {
+            tokio::time::pause();
+            let (_, waker) = counted();
+            let mut wait = pin!(sleep(Duration::from_secs(2)));
+            assert!(poll_with(wait.as_mut(), &waker).is_pending(), "the wait is queued");
+            tokio::time::advance(hour).await;
+            let ended = wait.is_elapsed();
+            let made = std::time::Instant::now();
+            let mut every = interval(hour);
+            let started = every.tick().await.into_std().saturating_duration_since(made);
+            every.reset_immediately();
+            let again = every.tick().await.into_std().saturating_duration_since(made);
+            (ended, started, again)
+        })
+    });
+    assert!(!ended, "two seconds have not passed, whatever the paused clock reads");
+    assert!(started < LATE, "the interval's first tick is due when it was made: {started:?}");
+    assert!(again < LATE, "reset to now, its next tick is due then: {again:?}");
 }
 
 /// A worker timer's step and the steps a queue files waits by, in the nanoseconds a queue keeps

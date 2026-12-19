@@ -127,7 +127,7 @@ pub fn timeout_at<F: IntoFuture>(deadline: Instant, future: F) -> Timeout<F::Int
 /// If `period` is zero, and as [`sleep`] does.
 #[track_caller]
 pub fn interval(period: Duration) -> Interval {
-    interval_at(Instant::now(), period)
+    interval_at(now(), period)
 }
 
 /// Ticks at `start` and every `period` after it. A tick that comes more than 5 ms late (the task
@@ -205,7 +205,7 @@ impl Interval {
 
     /// Starts again: the next tick is now.
     pub fn reset_immediately(&mut self) {
-        self.reset_at(Instant::now());
+        self.reset_at(now());
     }
 
     /// Starts again: the next tick is `after` from now.
@@ -239,8 +239,8 @@ fn after(duration: Duration) -> Instant {
     now.checked_add(duration).unwrap_or_else(|| now + FAR)
 }
 
-/// The clock, read for a deadline, which a worker's queue is told (`read_for_a_deadline`). On a
-/// worker it is the system's, not Tokio's: paused and moved ahead, that is a time yet to come.
+/// The clock a deadline is counted on and held against, which a worker's queue is told
+/// (`read_for_a_deadline`). On a worker it is the system's: Tokio's, paused, can be ahead of it.
 fn now() -> Instant {
     let now = if worker::here() { Instant::from_std(std::time::Instant::now()) } else { Instant::now() };
     worker::read_for_a_deadline(now.into_std());
@@ -290,7 +290,7 @@ impl Sleep {
             State::Done { .. } => true,
             State::Tokio { sleep } => sleep.is_elapsed(),
             State::New { .. } => false,
-            State::Queued { deadline, .. } => Instant::now() >= *deadline,
+            State::Queued { deadline, .. } => now() >= *deadline,
         }
     }
 
