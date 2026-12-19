@@ -416,7 +416,11 @@ or `gated`) for one workload runs in a work directory of its own, an absolute pa
 space outside the checkout.
 
 1. `sh setup.sh <toolchain>` once on a fresh Debian 13 host, as root: the packages, the toolchain
-   and the two kernel settings `perf` needs. On another system install the same tools by hand.
+   and the two kernel settings `perf` needs. On another system install the same tools by hand,
+   `libzstd-dev` and `pkg-config` among them: the kit's plans link zstd to the system's `libzstd`
+   (`ZSTD_SYS_USE_PKG_CONFIG=1`), and without it the build stops. Leaving that setting out is no way
+   round: `zstd-sys` then compiles its own C, whose input sections of `.text` aligned to 32 and 64
+   bytes (132 of them in a `multiworker` probe in December 2026) a shuffled class refuses.
 2. `node plan.mjs <plan.json> <pilot|gated> <workload> <work dir>` writes `<work dir>/plan/`: the
    plan's bytes and SHA-256, the pad lists, the seeded order, the request, the mask, and
    `inputs.sha256`, the probe's files, the kit's request script and the expected answer, each
