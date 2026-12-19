@@ -220,8 +220,30 @@ that wait.
 The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
 the visit's abort only until the visit ends.
 
-Back and forward draw the page again from the server and let the browser restore the scroll
-position. When you return to a page you left by following a focused link in `<main>`, focus
+Back and forward draw the page again and let the browser restore the scroll position. The runtime
+asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
+request ([design Choice 90](../design.md#choice-no-page-snapshot)). So a
+[`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
+server, on Back, on forward and on a link back to it. Within its `stale_while_revalidate` time
+after that, the kept copy is drawn at once while the browser asks the server for a fresh one in
+the background, which the next visit gets. Every other page is asked for again (it is
+`private, no-cache`), and so is a `Public` page when the request carries a cookie, since a
+`Public` answer to one is `private, no-cache`. A kept copy varies on `cookie`, so Chromium and
+Firefox ask again after a sign-in or sign-out. WebKit does not match that, and may show a copy
+kept before a sign-in until its `max_age` ends: the page anyone is shown, since a `Public` handler
+cannot read who is asking. The page a visit first loaded in full is asked for again on the first
+Back to it, since the runtime's answer is not the document the browser kept. While a service
+worker (an app's PWA worker) controls the page, WebKit asks again each time; Chromium and Firefox
+still use their cache.
+
+For a page that is the same for everyone and costly to draw, such as search results that join
+several reads, `max_age` is how old a copy a visitor may be shown on Back or on a return with no
+request at all, and it is every shared cache's lifetime for the document too (`.shared(..)` sets
+theirs apart). `stale_while_revalidate` is how much longer a return still shows the kept copy at
+once while the browser reads a fresh one for next time. The card-market example's pages say a
+minute and ten minutes: a return within eleven minutes is drawn at once, and the copy it shows is
+never older than that. A page whose answer must be fresh on every return is not `Public`.
+When you return to a page you left by following a focused link in `<main>`, focus
 returns to that link without scrolling, so Tab goes on from there. The link must still have
 the same address and be in the same place among the links in `<main>`. If anything takes
 focus while the page comes back, even in the page it replaces, or something else has focus then,

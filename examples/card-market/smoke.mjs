@@ -724,7 +724,7 @@ try {
       /** @type {unknown} */
       let shown;
       const again = await sentBy(async () => (shown = await back()));
-      const runs = name === "WebKit" ? ", with no service worker," : "";
+      const runs = name === "WebKit" ? " (no service worker)" : "";
       check(
         `${name}${runs}: Back to a Public page within its max-age is shown from the browser's cache, with no request to the server`,
         once(first, [shared]) && Object.keys(again).length === 0 && shown === "Shared",

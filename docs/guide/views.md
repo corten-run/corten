@@ -287,7 +287,10 @@ slow is found before someone measures every screen. A prefetch the visitor click
 with no further request, so a server answers it as it would a click; only the browser knows
 which prefetches were followed, so count visits there. An answer to a prefetch that is not a page
 (a proxy's `204` or `503`) is not used: the click fetches the page itself, and a hover within
-the prefetch's 10 seconds does not ask again. Corten's own redirect (to a place on a page, or to
+the prefetch's 10 seconds does not ask again. A prefetch is an ordinary `fetch`, so a
+[`Public`](app.md#caching) page's answer stays in the browser's HTTP cache for its `max_age`: a
+click after the 10 seconds is still drawn at once, with no request (Back and forward in [Request
+modes](requests-and-forms.md#request-modes) say more). Corten's own redirect (to a place on a page, or to
 another origin) is a page's answer: the click follows it. `data-no-prefetch` by
 hand on a link or an element around links does the same for links that are not routes, and
 `data-reload` loads the page in full instead of a client navigation (and is never prefetched).
