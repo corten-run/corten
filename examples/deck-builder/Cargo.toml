@@ -7,8 +7,8 @@ description = "A deck builder: a client-heavy screen (a collection grid with fil
 
 [dependencies]
 # compress-rust: App::compressed_streams, the budget its streams' coders hold, when it builds
-# alone (its Dockerfile, CI's smoke): gzip and brotli, which Playwright's Firefox decodes for a
-# smoke that rewrites an answer, where it hands zstd over undecoded. The site's deploy builds it
+# alone (its Dockerfile, CI's smoke): gzip and brotli, which Playwright's `route.fetch` decodes
+# for a smoke that rewrites an answer, where it hands zstd over undecoded. The site's deploy builds it
 # with examples that turn on `compress`, so it is served with zstd too (.github/workflows/site.yml).
 corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types", "compress-rust"] }
 corten-ui = { path = "../../crates/corten-ui" }
