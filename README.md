@@ -259,6 +259,9 @@ and JSDoc from its call. The script stays plain JavaScript.
 
 ## When to use it
 
+Corten is the web layer of a server-rendered Rust app: pages, forms, plain-JavaScript behavior,
+live data, and their production defaults.
+
 Corten fits apps where speed at the user's end matters: stores, marketplaces, dashboards, admin
 tools, rich editing screens, content with live parts. The server owns the data and decides what
 a write does; the browser does everything it can with the data it already has.

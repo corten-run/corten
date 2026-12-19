@@ -1,0 +1,2 @@
+- Corten is documented as the web layer of a server-rendered Rust app, with explicit boundaries for
+  identity, persistence, jobs, MCP, native clients and notifications. See [Choose and document the core versus companion boundary for app integrations](https://github.com/corten-run/corten/issues/3476), [Clarify Corten's framework promise, target apps and non-goals](https://github.com/corten-run/corten/issues/3477) and [Design asynchronous jobs as a companion package, separate from the request runtime](https://github.com/corten-run/corten/issues/3480).
