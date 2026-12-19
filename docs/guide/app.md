@@ -1305,12 +1305,15 @@ On Linux, before it accepts, serving (`serve`, `serve_on`, `serve_wrapped`,
 `serve_wrapped_with` and `Server`'s, whichever runs first) grows the process's file descriptor
 table once, to as many descriptors as its soft `RLIMIT_NOFILE` allows, up to 65,536
 ([design Choice 89](../design.md#choice-descriptor-table)). Otherwise Linux doubles the table as
-connections arrive, and while it does, every thread that opens a descriptor waits: in a traced
-burst of 2,048 connections on 4 CPUs it doubled six times, 6 to 22 ms each, with every worker's
-accept waiting on it. The grown table is about 548 KiB of kernel memory charged to the process
-at 65,536 (about 8 KiB at a soft limit of 1,024), and the system never shrinks it, as it never
-shrinks a table connections grew. A process that holds more than 65,536 descriptors grows it
-further as before. A `Router` served by another library's server does not pass through this.
+connections arrive, and while it does, a thread that needs a slot past the old table waits: in a
+traced burst of 2,048 connections on 4 CPUs it doubled six times, 6 to 19 ms each, with every
+worker's accept waiting on it. The growth runs on a blocking thread, and serving's first accept
+waits for it (one such wait). With 4,000 connections opened at once on 4 CPUs, it took the slowest
+requests (p99.9) to about 0.4 to 0.5 times and raised the p99 about 1.2 to 1.3 times. The grown table is about 548 KiB of kernel memory charged to the
+process at 65,536 (about 8 KiB at a soft limit of 1,024), whatever `App::max_connections` is,
+since the process may open other descriptors; to grow it less, start the process with a lower
+soft limit. The system never shrinks it, as it never shrinks a table connections grew. A process
+that holds more than 65,536 descriptors grows it further as before. A `Router` served by another library's server does not pass through this.
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and

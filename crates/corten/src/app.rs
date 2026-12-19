@@ -2786,7 +2786,7 @@ async fn grow_descriptor_table_aside() {
 /// table when a descriptor does not fit, and while it does, in a process with more than one
 /// thread, it waits for every CPU to pass a quiescent state (RCU), and a thread that needs a
 /// slot past the old table waits on it: under a burst every worker stalled in `accept4`
-/// together, for 5 to 22 ms a doubling, and the listen queue filled behind them. Duplicating a
+/// together, for 6 to 19 ms a doubling, and the listen queue filled behind them. Duplicating a
 /// descriptor onto the table's last slot and closing it makes the table that size at once, with
 /// one such wait here, before any connection is accepted. The system never shrinks the table,
 /// and a child process starts with one sized by the descriptors it inherits. Elsewhere this does
