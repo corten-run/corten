@@ -1853,8 +1853,8 @@ whose last request a plan answered, the server does not build the request's head
 the plan may answer either: the plan's checks read the head's lines where they are, and a request
 the plan does not answer gets the same map, in the same order, before anything else reads it. Once
 a connection sends such a request behind a planned one, it gets every later map built as it is
-read, so a client that mixes API reads with pages pays for one map built late. The
-handler still runs under its deadline, its failures use the API's error response, and the wire answer is
+read, so a client that mixes API reads with pages pays for one map built late. The handler still
+runs under its deadline, its failures use the API's error response, and the wire answer is
 unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
 body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
 access logging, and other requests or answer types keep the ordinary stages. The public `Router`
