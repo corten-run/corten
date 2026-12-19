@@ -76,6 +76,7 @@ keys() { [ "$(curl -s --max-time 5 --resolve "keys.test:8099:$1" http://keys.tes
 is "nginx reads the configuration with the watchlist alone" reads '' 'watchlist.site.test'
 is "  the examples' counts are kept by name, for all six and for each" sh -c "grep -qF 'limit_conn_zone \$corten_example_server zone=corten_examples:' /etc/nginx/sites-available/corten-site &&
     grep -qF 'limit_conn_zone \$corten_example_host zone=corten_example_hosts:' /etc/nginx/sites-available/corten-site"
+is "  each example's streams are capped at 32 in both of its locations" sh -c "test \$(grep -cF 'limit_conn corten_example_streams 32;' /etc/nginx/sites-available/corten-site) -eq 2"
 is "  and serves it" nginx
 is "  a page is sent on as the browser asked, and is no stream" sent '[gzip, zstd|]' https://watchlist.site.test/
 is "  a path with live in a word is too" sent '[gzip, zstd|]' https://watchlist.site.test/delivery

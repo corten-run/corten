@@ -90,29 +90,29 @@ else of theirs.
 
 They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-intel`):
 
-1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to
-   128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an
-   example, measured on a Linux build host as they were added (not on the droplet). What else an
-   example holds is mostly for answers it is still sending: a stream sent as it is holds about
-   14 KiB, and one it compresses its coder besides, about 130 KiB resident as zstd and 270 KiB as
-   gzip (the site's streams, [What it holds](#what-it-holds)). nginx sends every request on as
-   the browser asked, and holds an example to 128 requests in flight and the six to 512 (3.
-   below). Each example compresses its streams up to a budget of 32 MiB
-   (`.compressed_streams(32 << 20)` in its `app.rs`), from which a zstd stream reserves 480 KiB
-   and a gzip one 360 KiB, 68 or 91 streams, and sends the rest as they are. At most, then, an
-   example holds about 12 MiB, 2 MiB for 128 connections (128 × 0.014) and 24 MiB for 91 gzip
-   coders (91 × 270 KiB), 38 MiB of its 128 MiB, and the watchlist 16 MB of pictures more (54
-   MiB); and the six about 70 + 512 × 0.014 + 6 × 24 + 16 = 237 MiB of their 384 MiB
-   (estimated from those parts, not measured whole). Measured at `362bad75a` on a Linux build
-   host (not the droplet), the watchlist's release build held to `MemoryMax=128M` with no swap,
-   600 of its `/live/trades` streams asked for as gzip with a script like `hold.mjs` for 150
-   seconds: 91 were compressed, it held 29 to 38 MiB (`memory.current` every 30 seconds) and
-   at most 39 MiB (`memory.peak`), and no limit was reached. Built from `aa5dfcbc4`, before
-   the budget, every stream was compressed: it reached 128 MiB within 30 seconds and the kernel
-   ended it a minute in. That leaves 640 MiB for the site, nginx and the system, where the site, under a budget of its own, holds about 118 MiB with 3,000
-   streams open as gzip and 72 MiB as zstd ([What it holds](#what-it-holds)). An example over
-   its own limit or the slice's is ended there and started again; where the machine runs out,
-   the kernel ends an example before the site (`OOMScoreAdjust=500`).
+1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to 128 MiB.
+   All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an example,
+   measured on a Linux build host as they were added (not on the droplet). What else an example
+   holds is mostly for answers it is still sending: a stream sent as it is holds about 14 KiB, and
+   one it compresses its coder besides, about 130 KiB resident as zstd and 270 KiB as gzip (the
+   site's streams, [What it holds](#what-it-holds)). nginx sends every request on as the browser
+   asked, and holds an example to 128 requests in flight and the six to 512 (3. below). Each example
+   compresses its streams up to a budget of 32 MiB (`.compressed_streams(32 << 20)` in its
+   `app.rs`), from which a zstd stream reserves 480 KiB and a gzip one 360 KiB, 68 or 91 streams,
+   and sends the rest as they are. At most, then, an example holds about 12 MiB, 2 MiB for 128
+   connections (128 × 0.014) and 24 MiB for 91 gzip coders (91 × 270 KiB), 38 MiB of its 128 MiB,
+   and the watchlist 16 MB of pictures more (54 MiB); and the six about 70 + 512 × 0.014 + 6 × 24 +
+   16 = 237 MiB of their 384 MiB (estimated from those parts, not measured whole). Measured at
+   `362bad75a` on a Linux build host (not the droplet), the watchlist's release build held to
+   `MemoryMax=128M` with no swap, 600 of its `/live/trades` streams asked for as gzip with a script
+   like `hold.mjs` for 150 seconds: 91 were compressed, it held 29 to 38 MiB (`memory.current` every
+   30 seconds) and at most 39 MiB (`memory.peak`), and no limit was reached. Built from `aa5dfcbc4`,
+   before the budget, every stream was compressed: it reached 128 MiB within 30 seconds and the
+   kernel ended it a minute in. That leaves 640 MiB for the site, nginx and the system, where the
+   site, under a budget of its own, holds about 118 MiB with 3,000 streams open as gzip and 72 MiB
+   as zstd ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended
+   there and started again; where the machine runs out, the kernel ends an example before the site
+   (`OOMScoreAdjust=500`).
 2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth. It sits
    directly under the root slice, beside `system.slice`, where the site and nginx run (its name
    has no dash: systemd reads `a-b.slice` as a slice inside `a.slice`, whose weight alone would
