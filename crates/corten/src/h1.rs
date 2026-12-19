@@ -3566,7 +3566,7 @@ mod tests {
             let waker = wakes.waker();
             let closing = AtomicBool::new(false);
             let polled = conn.poll_head(&mut Context::from_waker(&waker), &closing, true);
-            assert!(matches!(polled, Poll::Ready(Ok(read)) if read == HEAD.len()), "{polled:?}");
+            assert!(matches!(polled, Poll::Ready(Ok(read)) if read == sent.len()), "{polled:?}");
             let _head = conn.inbox.take_head(HEAD.len());
             (client, conn, wakes)
         }
