@@ -16790,8 +16790,8 @@ rules something out.
     read 1.152 (1.138..1.166). At 8,000 it is not shown to be no worse than that commit: 0.962 of
     its requests a second (0.887..1.043) at a p99 of 1.115 (0.931..1.335), both intervals wide
     because a round's p99 there was either about 39 ms or about 53 ms. The lower came in 7 of the
-    10 rounds for the commit before this Choice, 5 for the ring alone, 4 for this form, 4 with
-    FX and none for main, which read 0.906 of that commit's requests a second (0.851..0.966) at a
+    10 rounds for the earlier commit, in 5 for the ring alone, in 4 for this form, in 4 with FX
+    and in none for main, which read 0.906 of that commit's requests a second (0.851..0.966) at a
     p99 of 1.285 (1.156..1.428). So this form recovers most of what this Choice lost at 8,000
     connections and is not shown to recover all of it. The hardware counters of two more passes an
     arm on that VM read 7,582 and 7,782 user instructions a request at 2,000 and 4,000
