@@ -14624,6 +14624,15 @@ rules something out.
     drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
     tree; [Choice 77](#choice-deadline-timer) records the corresponding Tokio minimum.
 
+    On plain TCP on Linux, the look for a client's end or reset before a handler is polled
+    leaves no waker with the socket (`try_io`): it reads only where Tokio holds read readiness,
+    which the edge-triggered driver records whether or not a waker waits, and clears that
+    readiness after a short read as a poll's read does, so it makes the same system calls. A
+    handler that answers in that poll needs no waker on the read side, since the read for the
+    next head leaves one; where it waits, the look that leaves the waker is made before the
+    connection waits. TLS and other transports, and a connection with bytes unread, keep the
+    look that leaves it.
+
     **Answer heads tightened past the reference.** Decided once hyper no longer served any
     connection
     ([#2622 Decide whether answer heads that match hyper but confuse strict clients are tightened on both HTTP/1.1 connections](https://github.com/corten-run/corten/issues/2622)).

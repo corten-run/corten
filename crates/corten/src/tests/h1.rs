@@ -9139,6 +9139,47 @@ async fn a_client_that_closes_while_its_handler_waits_drops_the_handler_at_once(
     }
 }
 
+/// On a plain TCP socket, Corten's own connection looks for its client's end before each handler
+/// without leaving its waker with the socket (`crate::h1::TRIED_LOOKS`), and a handler that waits
+/// still has its client's going wake the connection: requests answered at once on a connection
+/// kept alive, then one whose handler waits and whose client goes, with a reset or with a FIN
+/// (which the probe's reset follows). The waiting handler is dropped a round trip after it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_plain_connection_looks_before_each_handler_without_a_waker_and_still_hears_its_client_go() {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    for reset in [false, true] {
+        let (started, waiting) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started)));
+        let upstream = move |signal: crate::Signal| {
+            started.lock().unwrap().take().unwrap().send(signal).unwrap();
+            std::future::pending::<&'static str>()
+        };
+        let table = Table::new().route("/", get(|| async { "hi" })).route("/upstream", get(upstream));
+        let app = App::new(Routes::from(table)).deadline(None).send_timeout(Duration::from_secs(30));
+        let served = Served::start(app, true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        crate::h1::TRIED_LOOKS.set(0);
+        for _ in 0..3 {
+            client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+            assert_eq!(statuses(&one(&mut client).await), [200], "reset: {reset}");
+        }
+        client.write_all(format!("GET /upstream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let signal = tokio::time::timeout(SOON, waiting).await.unwrap().unwrap();
+        assert_eq!(crate::h1::TRIED_LOOKS.get(), 4, "reset: {reset}: each look before a handler leaves no waker");
+        if reset {
+            client.set_zero_linger().unwrap();
+        }
+        drop(client);
+        let reason = tokio::time::timeout(Duration::from_secs(2), signal.aborted())
+            .await
+            .unwrap_or_else(|_| panic!("reset: {reset}: the waiting handler is dropped within 2 s of its client's going"));
+        assert_eq!(reason, crate::Abort::Disconnected, "reset: {reset}");
+        served.stop().await;
+    }
+}
+
 /// A client that closes only its sending side still reads its answer, behind the probe on
 /// HTTP/1.1 and with none on HTTP/1.0, to which no `1xx` may go (RFC 9110, section 15.2). Its
 /// handler waits through the connection's looks for a reset and is not dropped.
