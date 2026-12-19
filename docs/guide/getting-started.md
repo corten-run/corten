@@ -2,6 +2,12 @@
 
 [Back to the guides](../../README.md#documentation)
 
+Corten is the web layer of a server-rendered Rust app: pages, forms, plain-JavaScript behavior,
+live data, and their production defaults.
+
+See the [framework ownership table](../architecture.md#what-belongs-in-the-framework) before
+choosing integrations for identity, persistence or background work.
+
 ## Install and create an app
 
 Use Rust 1.89 or later. This is the oldest compiler Corten promises to build on, not a
