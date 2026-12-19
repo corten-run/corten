@@ -1350,10 +1350,10 @@ When many connections arrive at once, their handshakes take turns, so they do no
 requests of clients already connected: a handshake's poll costs the server about a millisecond,
 a request tens of microseconds, and Tokio runs ready tasks in the order they became ready. A
 listener has one turn for each worker thread; a step that follows another gives way to the
-connections with a request ready; and on a server whose workers are already busy with requests,
-the steps get about as much of a worker's time as the requests do. A connection alone in its
-step is polled as it always was, and a client that stalls its handshake holds no turn. There is
-nothing to set ([design Choice 89](../design.md#choice-handshake-turns)).
+connections with a request ready; and on a worker kept busy by requests, the steps get about as
+much of its time as the requests that kept them waiting. A connection alone in its step is
+polled as it always was, and a client that stalls its handshake holds no turn. There is nothing
+to set ([design Choice 90](../design.md#choice-handshake-turns)).
 
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
