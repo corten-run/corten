@@ -6187,13 +6187,15 @@ async fn a_connection_with_part_of_a_head_frees_only_its_buffer_of_answers() {
     let mut client = TcpStream::connect(own.addr).await.unwrap();
     client.write_all(format!("{GET}GET / HT").as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
+    // On its buffer of answers; its read buffer, which holds the part, is never freed.
     tokio::time::timeout(SOON, async {
-        while FREED.get() != (0, 1) {
+        while FREED.get().1 != 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap_or_else(|_| panic!("freed by the connection with part of a head: {:?}", FREED.get()));
+    assert_eq!(FREED.get(), (0, 1));
     // Thirty ticks on, it still keeps the part, and its read buffer with it.
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(FREED.get(), (0, 1));
