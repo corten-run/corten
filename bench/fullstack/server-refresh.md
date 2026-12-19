@@ -5,6 +5,23 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## JavaScript Fullstack dependencies, 2026-12-19
+
+Future Fullstack builds use Astro 7.5.2 and `@astrojs/node` 11.2.1, both published on
+December 15 at 18:52 UTC; `isbot` 5.2.6, published December 16 at 09:51 UTC; Vite
+8.4.4, published December 15 at 11:32 UTC, in React Router, SvelteKit and TanStack
+Start; SvelteKit 3.5.3, published December 14 at 12:47 UTC; and `@types/react` 19.3.4,
+published December 14 at 16:42 UTC. Each was at least 72 hours old when this note was
+written at 14:49 UTC on December 19. The lockfiles retain exact direct versions and
+record the transitive updates required by those releases. Earlier results keep their
+measured inputs; this changes future build inputs only.
+
+The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
+at 17:29--17:32 UTC and had not reached the waiting period. Svelte remains at 5.61.0:
+the newest stable is 5.62.0, published December 19 at 14:05 UTC, so the proposed
+5.61.1 is neither current nor eligible. No Fullstack Browser asset pin covers these
+apps, so its verifier needs no regeneration for this refresh.
+
 ## Composer security release, 2026-12-19
 
 Both Laravel Dockerfiles (Fullstack and Live) copy Composer from the
