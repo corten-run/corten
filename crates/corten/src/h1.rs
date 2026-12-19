@@ -633,18 +633,30 @@ std::thread_local! {
     static SPARE_LINES: std::cell::Cell<Vec<head::Indices>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-/// Where the lines of the head being read are ([`head::scan`]). A connection begins with the
-/// thread's spare list, where one is kept, and gives its own back when it closes, so a connection
-/// that closes after one request does not allocate one of its own (a list is made by the first
-/// line pushed into it). Only one that has room for no more than [`LINES_KEPT`] lines is kept, as
-/// a waiting connection frees a larger one ([`Conn::rest`]), and a list given back over a spare
-/// already kept takes its place.
+/// Where the lines of the head being read are ([`head::scan`]). A connection with no list when it
+/// looks through a head takes the thread's spare one, where one is kept ([`Lines::ready`]), and
+/// gives its own back when it closes, so a connection that closes after one request does not
+/// allocate one of its own (a list is made by the first line pushed into it). A connection that
+/// never looks through a head does not touch the spare. Only one that has room for no more than
+/// [`LINES_KEPT`] lines is kept, as a waiting connection frees a larger one ([`Conn::rest`]), and
+/// a list given back over a spare already kept takes its place.
 struct Lines(Vec<head::Indices>);
 
 impl Lines {
-    /// The thread's spare list, or an empty one, which allocates nothing until a line is pushed.
-    fn lend() -> Lines {
-        Lines(SPARE_LINES.try_with(std::cell::Cell::take).unwrap_or_default())
+    /// The list, which is the thread's spare one where the connection had none.
+    #[inline(always)]
+    fn ready(&mut self) -> &mut Vec<head::Indices> {
+        if self.0.capacity() == 0 {
+            self.borrow();
+        }
+        &mut self.0
+    }
+
+    #[inline(never)]
+    fn borrow(&mut self) {
+        if let Ok(spare) = SPARE_LINES.try_with(std::cell::Cell::take) {
+            self.0 = spare;
+        }
     }
 }
 
@@ -892,7 +904,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             together: false,
             http11: true,
             tunnels: false,
-            indices: Lines::lend(),
+            indices: Lines(Vec::new()),
             cached: None,
             limit,
             out: Out::default(),
@@ -974,13 +986,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // hyper looks (`is_complete_fast`), so one sent a few bytes at a time is not parsed
             // for each piece. hyper's look takes in the empty lines it holds before the head,
             // where a pair of them is an end ([`head::lines_end`]).
-            0 => head::scan(bytes, self.limit, &mut self.indices),
+            0 => head::scan(bytes, self.limit, self.indices.ready()),
             had if bytes.len() >= self.limit
                 || ended
                 || (self.dropped != 0 && head::lines_end(self.tail, usize::from(self.dropped), &[], had))
                 || head::may_be_whole(bytes, had.saturating_sub(usize::from(self.dropped))) =>
             {
-                head::scan(bytes, self.limit, &mut self.indices)
+                head::scan(bytes, self.limit, self.indices.ready())
             }
             // And once more without its end where hyper would have had these bytes in the read
             // that brought the ones before them: its first read is of `READ` bytes and this
@@ -992,7 +1004,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // that is right is parsed once more than its end alone would have it parsed only if
             // it is longer than two reads.
             had if self.together && had < READ => {
-                head::scan(&bytes[..bytes.len().min(READ - usize::from(self.dropped))], self.limit, &mut self.indices)
+                head::scan(&bytes[..bytes.len().min(READ - usize::from(self.dropped))], self.limit, self.indices.ready())
             }
             _ => Ok(None),
         };
@@ -3255,17 +3267,18 @@ mod tests {
         assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
     }
 
-    /// A closed connection's list of lines, emptied, is the next connection's on its thread, so a
-    /// connection that closes after one request does not allocate one; a list with room for more than [`LINES_KEPT`]
-    /// lines is freed, and so is one given back over a spare already kept.
+    /// A closed connection's list of lines, emptied, is the next connection's on its thread once
+    /// it looks through a head, so a connection that closes after one request does not allocate
+    /// one; a list with room for more than [`LINES_KEPT`] lines is freed, and so is one given back
+    /// over a spare already kept.
     #[test]
     fn connections_reuse_the_list_of_lines() {
         drop(SPARE_LINES.take());
         let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
         let head = b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n";
         let mut first = connection();
-        assert_eq!(first.indices.capacity(), 0, "no spare yet");
-        head::scan(head, first.limit, &mut first.indices).unwrap().expect("a whole head");
+        assert_eq!(first.indices.ready().capacity(), 0, "no spare yet");
+        head::scan(head, first.limit, first.indices.ready()).unwrap().expect("a whole head");
         assert_eq!(first.indices.len(), 2);
         let allocation = first.indices.as_ptr();
         drop(first);
@@ -3284,12 +3297,14 @@ mod tests {
             })
         };
         let mut next = connection();
-        assert_eq!(next.indices.as_ptr(), allocation, "the spare is lent");
+        assert_eq!(next.indices.capacity(), 0, "nothing is lent before a head is looked through");
+        assert_eq!(kept().1, allocation);
+        assert_eq!(next.indices.ready().as_ptr(), allocation, "the spare is lent");
         assert_eq!(kept().0, 0);
         // One made while the spare is lent is kept when its connection closes, and the lent one
         // then takes its place.
         let mut other = connection();
-        head::scan(head, other.limit, &mut other.indices).unwrap().expect("a whole head");
+        head::scan(head, other.limit, other.indices.ready()).unwrap().expect("a whole head");
         let made = other.indices.as_ptr();
         drop(other);
         assert_eq!(kept().1, made);
