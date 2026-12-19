@@ -2902,16 +2902,17 @@ rules something out.
     head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
     requests a plan declines does not pay to keep the lines and fill them later. A connection
     that has filled a head it held holds no head again: the guard notes the fill as the call
-    returns (`h1::release`; a call that unwinds notes none, which no connection would read), beside the note that a plan answered, and the connection keeps it as
-    a bit in place of the methods it holds heads for (`h1::MIXES`), set only behind a held
-    head, so a request behind an unplanned one does the work it did before and the connection is
-    no larger. A client that alternates a planned read with a page pays one fill, then has every
-    head put in its map as it is read, as on a service that plans nothing, while one whose
-    requests a plan answers keeps holding each head behind the first. The guard that clears the
-    note clears the lines with it. At `5c931ffa3b` against `2f2f139a92`, with `main` merged in,
-    the kit's count (median of three 1,000-request windows a case, both parts) put it at 106 fewer
-    instructions a request on `json-read-host`, 755 to 3,809 on the planned reads with more lines
-    than `Host` (`json-read-curl` to `json-read-browser-cookie`, and 5,114 on `json-read-wide`),
+    returns (`h1::release`; a call that unwinds notes none, which no connection would read),
+    beside the note that a plan answered, and the connection keeps it as a bit in place of the
+    methods it holds heads for (`h1::MIXES`), set only behind a held head, so a request behind
+    an unplanned one does the work it did before and the connection is no larger. A client that
+    alternates a planned read with a page pays one fill, then has every head put in its map as it is
+    read, as on a service that plans nothing, while one whose requests a plan answers keeps holding
+    each head behind the first. The guard that clears the note clears the lines with it. At
+    `5c931ffa3b` against `2f2f139a92`, with `main` merged in, the kit's count (median of three
+    1,000-request windows a case, both parts) put it at 106 fewer instructions a request on
+    `json-read-host`, 755 to 3,809 on the planned reads with more lines than `Host`
+    (`json-read-curl` to `json-read-browser-cookie`, and 5,114 on `json-read-wide`),
     211 to 692 on the planned writes (`json-write` to `json-write-cross-site`), 608 on `post` and
     838 on `post-chunked`, and up to 49 more a request on the requests it does not hold where a
     case's three windows agree (`text` 16, `get` 21, `pipeline` 22, `unstaged` 23,
@@ -2925,40 +2926,41 @@ rules something out.
     and `closing-drain-own`, whose windows spread by more than 100 on each build and which read
     -57, +62 and -85 in the last three counts. The coded pages (`page-browser`,
     `page-browser-own`), whose compressed body carries a key hashed from each binary's build ID,
-    read +76 and +77 at `aaa1d76b1a`, -8 and -9 at `6b3b19365c` and -38 here. At `aaa1d76b1a`, against the same count
-    at `1dc8d812aa`, before the connection stopped holding once it mixes, the head took about 3
-    more instructions a request on almost every case, the planned reads about 8, where the base's own counts moved
-    by up to 1 between the two counts. Holding every head a plan may answer, as the first version did, cost
-    a declined read 650 to 1,300 more as it filled the map later. Holding behind every planned
-    answer for the connection's whole life, the version before `h1::MIXES`, missed the
-    placement margin on a connection that alternates a planned browser read with a page written
-    with it: +3.58% user and kernel cycles a request across placements, bound +4.08% against
-    +2% (user instructions +3.22% in every placement; placement plan 2, `1dc8d812aa` against
-    `5c80bf6485`, tags `evidence/cpu-headers-plans-2` and `evidence/cpu-headers-run`). Each page
-    was held and filled, and each planned read behind a page went in its map as it was read, so
-    that connection paid the fill on every other request and kept none of the saving. With the
-    rule above, placement plan 3 at `aaa1d76b1a` read the same workload at +0.46% (bound +0.73%)
-    and a request no plan answers on a router that plans at +0.33% (bound +0.91%), each against
-    +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). That those
+    read +76 and +77 at `aaa1d76b1a`, -8 and -9 at `6b3b19365c` and -38 here. At `aaa1d76b1a`,
+    against the same count at `1dc8d812aa`, before the connection stopped holding once it mixes, the
+    head took about 3 more instructions a request on almost every case, the planned reads about 8,
+    where the base's own counts moved by up to 1 between the two counts. Holding every head a plan
+    may answer, as the first version did, cost a declined read 650 to 1,300 more as it filled the
+    map later. Holding behind every planned answer for the connection's whole life, the version
+    before `h1::MIXES`, missed the placement margin on a connection that alternates a planned
+    browser read with a page written with it: +3.58% user and kernel cycles a request across
+    placements, bound +4.08% against +2% (user instructions +3.22% in every placement; placement
+    plan 2, `1dc8d812aa` against `5c80bf6485`, tags `evidence/cpu-headers-plans-2` and
+    `evidence/cpu-headers-run`). Each page was held and filled, and each planned read behind a page
+    went in its map as it was read, so that connection paid the fill on every other request and kept
+    none of the saving. With the rule above, placement plan 3 at `aaa1d76b1a` read the same workload
+    at +0.46% (bound +0.73%) and a request no plan answers on a router that plans at +0.33% (bound
+    +0.91%), each against +2% (tags `evidence/cpu-headers-plans-3` and
+    `evidence/cpu-headers-run-3`). That those
     readings stand for the code merged with `main` is reasoned, not placed: the merge moved the
     same calls around the planned arm's early return in `Dispatch::answer`, and the merged counts
-    (at `6b3b19365c` and `5c931ffa3b`) give every planned row and `unstaged` within 2
-    instructions of its difference at `aaa1d76b1a` (`json-read-wide` 12 and 11 more saved). The merged code was not placed again, plan
-    3's hosts ran the base `5c80bf6485`, and code changed after the merge: a fill is noted only
-    where the service's call returned, and `h1::release` is not marked cold. Not
+    (at `6b3b19365c` and `5c931ffa3b`) give every planned row and `unstaged` within 2 instructions
+    of its difference at `aaa1d76b1a` (`json-read-wide` 12 and 11 more saved). The merged code was
+    not placed again, plan 3's hosts ran the base `5c80bf6485`, and code changed after the merge: a
+    fill is noted only where the service's call returned, and `h1::release` is not marked cold. Not
     chosen: that version, which the miss stands against; and holding again after some number of
     planned answers in a row, a counter where a bit does, which a connection that alternates
     never reaches and which no counted case would show anything for, since each sends one
     request shape on its connections; a flag of its own on the connection, which made
-    `Conn<TcpStream>` 8 bytes larger (344 from 336 at `5c80bf6485`, release); and finding the mix from the note the connection reads
-    after every call, which put two more operations on every request of a service that plans;
-    building the head in one function generic over holding, inlined into each connection, moved
-    `http`'s inlining in the map's insert and cost every request about 20 more than the two
-    functions the connection now calls (`head::build_mapped`, `head::build_held`); declining a
-    write with `Origin` or `Sec-Fetch-Site` to the map cost `json-write-origin`,
-    `json-write-cross-site` and `post-absolute` 639 to 658 more; and reading whether a plan
-    answered in the parse, after the service's call, had it copy the call's answer, 29 more on
-    every request.
+    `Conn<TcpStream>` 8 bytes larger (344 from 336 at `5c80bf6485`, release); and finding the mix
+    from the note the connection reads after every call, which put two more operations on every
+    request of a service that plans; building the head in one function generic over holding, inlined
+    into each connection, moved `http`'s inlining in the map's insert and cost every request about
+    20 more than the two functions the connection now calls (`head::build_mapped`,
+    `head::build_held`); declining a write with `Origin` or `Sec-Fetch-Site` to the map cost
+    `json-write-origin`, `json-write-cross-site` and `post-absolute` 639 to 658 more; and reading
+    whether a plan answered in the parse, after the service's call, had it copy the call's answer,
+    29 more on every request.
     `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
     map to the one the head would have made,
     `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held,
@@ -2966,10 +2968,10 @@ rules something out.
     holds and fills one head and a planned one keeps holding, each byte for byte against the
     stages, `a_held_json_write_reads_its_content_type` that a held `Json<T>` write's reader still
     reads its `Content-Type` (put in the map as the plan is called, not in the write's future),
-    and `planned_json_write_wire_matches_the_layered_service` each write
-    behind a planned one, held, against the stages, as `planned_json_wire_heads_match_the_layered_service`
-    does each read, a `HEAD` and the reads the host check refuses (a wrong or second `Host`, an
-    absolute target elsewhere) among them.
+    and `planned_json_write_wire_matches_the_layered_service` each write behind a planned one, held,
+    against the stages, as `planned_json_wire_heads_match_the_layered_service` does each read, a
+    `HEAD` and the reads the host check refuses (a wrong or second `Host`, an absolute target
+    elsewhere) among them.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
@@ -4116,10 +4118,12 @@ rules something out.
     (14 at `495e81b986`). Put every head's lines in its map as it is read again when a plan comes
     to read a field the head's lines do not hold for it, or something between the head's read and
     `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to be
-    answered by a plan (today a plan binds only on a router built for Corten's own connection,
-    `direct`, which `App::router()` and the hyper connection the differential tests compare
-    against build without, and both plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's lines
-    fewer than about 1,000 instructions, or costs a request it does not hold more than about 50.
+    answered by a plan (today a plan binds only on a router built `direct`, for Corten's own
+    connection with no app layer or access log and not in dev mode, which `App::router()`
+    and the hyper connection the differential tests compare against build without, and both
+    plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's
+    lines fewer than about 1,000 instructions, or costs a request it does not hold more than
+    about 50.
     The write plan's same-origin answer stands on the note as well: a head
     without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a
     field `Origin::permits` comes to read must set that mark as the head is read, and a coding the
@@ -4171,8 +4175,8 @@ rules something out.
 
     Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
     `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
-    counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the plan-2 placement reading at `1dc8d812aa` and
-    the plan-3 readings at `aaa1d76b1a`;
+    counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the
+    plan-2 placement reading at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`;
     2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
     on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
@@ -17164,7 +17168,37 @@ rules something out.
     other 32; 2026-12-15, the earlier screens (`b51137a2f2`, `f5e05bd0df`, `2ae036b42f`,
     `f86e88d60c`, `8fcd7f7292`) on VMs of the same size against main `5c2139ad09`.
 
-89. <a id="choice-request-values"></a>**A middleware provides a typed value for the request on its
+89. <a id="choice-background-work-app"></a>**Background work and other app integrations are the app's, not companion crates of Corten's.**
+    Corten is the web layer of a server-rendered Rust app. It owns the request, rendering and
+    client seams, including the `Signal` contract that lets request work stop or finish at the
+    right boundary. A queue's lifecycle, retries and failure handling differ from a request's.
+    Every web app would pay for a queue in the core even when it does not use one, and the app's
+    vendor choice belongs with its domain and deployment. Corten therefore keeps persistence,
+    durable jobs, mail and notifications, and native clients outside the core. `corten::Signal`,
+    `Signal::finish` and `App::task` are the request-runtime boundary, not a queue or worker
+    product.
+
+    The audience and product signal in [Clarify Corten's framework promise, target apps and
+    non-goals](https://github.com/corten-run/corten/issues/3477) is that app authors need a clear
+    path through these integrations without having to guess whether Corten is a full application
+    platform. That signal supports recipes and adapters, not a second runtime in every app.
+
+    Stands on: reasoned (the architecture rule that Corten owns a gap it creates or that only it
+    can see, while domain, data and vendor decisions stay with the app); bet (most apps can choose
+    and operate their own queue, persistence and notification vendors without a Corten-owned
+    lifecycle); value (a small surface and deliberate dependencies, Values 5 and 6, and a request
+    that stops at the user's boundary, Value 1).
+
+    Revisit when: two or more example or pilot apps write the same in-process drain code against
+    `corten::Signal` that only the framework can do correctly; a request-path guarantee cannot be
+    kept by an external queue; app authors repeatedly need one Corten-owned integration contract
+    rather than an adapter; or the audience and product signal in [Clarify Corten's framework
+    promise, target apps and non-goals](https://github.com/corten-run/corten/issues/3477) changes
+    from a request for a clear boundary to measured adoption of a shared companion contract.
+
+    Last checked: 2026-12-19, at `320b6cf86e0b09c788339ee952f9bb8e177a6549`.
+
+90. <a id="choice-request-values"></a>**A middleware provides a typed value for the request on its
     `Signal`, any `Req` for it reads it, and reading it makes the answer that visitor's.** A
     middleware (or an extractor) calls `signal.provide(value)` on the request's `Signal`, one
     value of each type, a later one replacing it; `req.provided::<T>()` reads a clone, `None`
