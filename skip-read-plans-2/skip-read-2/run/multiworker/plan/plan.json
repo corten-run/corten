@@ -1,0 +1,61 @@
+{
+  "plan": 2,
+  "name": "skip-read-2",
+  "base": "46ac20be9de4c55c956a7384811cf3985e1a8b15",
+  "head": "7242a556db504e085954ba9327b6f6f982e8b45a",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged, one request a write on 64 kept connections, a short text response answered in the poll its request is read in, on one shared app with two per-core workers (the kit's multiworker probe and workload, App::per_core on both sides). Each request makes the look before its handler, the changed code: on the base it polls the socket, which with the request read and readiness cleared takes the socket's ScheduledIo waiters lock to store the task's waker and loads its readiness; on the head, on a plain TCP socket, it reads the cached readiness once and leaves no waker (kind 1: one waiters lock and one load fewer a request answered in that poll, and one load more where a handler waits, whose look that leaves the waker follows; kind 2: the read side's waker is left only where the handler waits). The two workers share the app and its runtime parts, so a lock or atomic held differently shows here if anywhere. Class ordinary-shuffled: one short request a write, no deliberate wait, no pipelining, no compression. Margin only: no reduction is claimed; the counted saving is about 164 instructions a request, estimated under 1% of a kept request's user plus kernel cycles.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121941,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
