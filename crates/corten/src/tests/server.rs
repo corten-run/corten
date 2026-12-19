@@ -121,6 +121,9 @@ async fn a_server_moved_to_another_task_still_hears_its_stop() {
         std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(server.as_mut(), cx).is_pending())).await;
     assert!(pending, "the server serves until it is stopped");
     let server = tokio::spawn(server);
+    // Polled in its own task, and idle there, before the stop.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!server.is_finished());
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), server).await.expect("the moved server stopped").unwrap().unwrap();
 }
