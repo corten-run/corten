@@ -391,10 +391,12 @@ mod tests {
         let mut steps = tokio::task::JoinSet::new();
         for name in 0..24 {
             let (turns, order) = (turns.clone(), order.clone());
-            steps.spawn(async move { turns.stepped(std::pin::pin!(step(name, 2, Duration::from_millis(2), order))).await });
+            steps.spawn(async move { turns.stepped(std::pin::pin!(step(name, 8, Duration::from_millis(1), order))).await });
         }
         // Let the steps start, then have a task woken as a request on an established connection
-        // wakes one, several times over.
+        // wakes one, several times over. The steps have more polls to go than the runtime runs
+        // tasks before it comes back to this one, so without turns each such task would find
+        // every step ahead of it.
         let mut worst = 0;
         for _ in 0..8 {
             tokio::task::yield_now().await;
@@ -404,7 +406,7 @@ mod tests {
             worst = worst.max(seen - before);
         }
         while steps.join_next().await.is_some() {}
-        assert_eq!(order.lock().unwrap().len(), 48);
+        assert_eq!(order.lock().unwrap().len(), 192);
         assert!(worst <= 2, "a ready task ran after {worst} more step polls");
         assert_eq!(at_rest(&turns), (1, 0, 0, 0));
     }
