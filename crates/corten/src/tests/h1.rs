@@ -5938,17 +5938,21 @@ async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
         .unwrap_or_else(|_| panic!("freed {:?} since {since:?}, not at least {:?} more", FREED.get(), (read, out)));
         FREED.get()
     };
-    // Once no connection has freed more for longer than the mark and two ticks, every wait so far
-    // has freed what it will: a connection frees once a wait, and none is sent anything meanwhile.
+    // Once no connection has freed more over two spans in a row, each longer than the mark and two
+    // ticks, every wait so far has freed what it will: a connection frees once a wait, and none is
+    // sent anything meanwhile. Two, so that a stall of the process through one span, in which the
+    // clock could not tick either, is followed by a span in which it can.
     let quiet = || async {
         tokio::time::timeout(SOON, async {
-            loop {
-                let seen = FREED.get();
+            let mut seen = FREED.get();
+            let mut still = 0;
+            while still < 2 {
                 tokio::time::sleep(PAST).await;
-                if FREED.get() == seen {
-                    return seen;
-                }
+                let now = FREED.get();
+                still = if now == seen { still + 1 } else { 0 };
+                seen = now;
             }
+            seen
         })
         .await
         .expect("the connections stop freeing")
