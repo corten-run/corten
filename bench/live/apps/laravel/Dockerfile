@@ -9,7 +9,7 @@ RUN curl -fsSLo /tmp/install-pear.phar https://raw.githubusercontent.com/pear/pe
   && rm /tmp/install-pear.phar \
   && install-php-extensions mbstring pcntl intl zip opcache uv-0.3.1 >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
-COPY --from=composer:2.11.3@sha256:5b2137f112f939a92788ceb5e55f54859d9dbf467a44037cf7760bdda949f365 /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.4@sha256:872f2298b722b665f5f3e6d8589d77fdc37f509da946e6835e59d08b86d0f9d6 /usr/bin/composer /usr/bin/composer
 
 FROM tools AS dependencies
 WORKDIR /app

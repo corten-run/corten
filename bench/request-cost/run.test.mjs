@@ -1768,4 +1768,5 @@ test("an option that would give a figure of something else is refused before any
   }
   refused("idle.mjs", ["--silent", "--requests", "3"], /--silent sends nothing/);
   refused("idle.mjs", ["--addresses", "255"], /--addresses takes at most 254/);
+  refused("idle.mjs", ["--connections", "65536", "--addresses", "8"], /--addresses 8 binds 8192 connections to an address, more than 4096: give --addresses 16 or more/);
 });
