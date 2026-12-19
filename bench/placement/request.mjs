@@ -12,8 +12,11 @@ const FRAMING = /^(?:content-length|transfer-encoding|connection|upgrade|expect)
 const getScript = new URL("./get.lua", import.meta.url);
 const exact304 = (r) => r.countStatus === 304 && r.method === "GET" && r.body === undefined && r.chunked === undefined;
 
-/** Explicit method, body, chunk sizes or batch opts into the shared wire definition. */
-export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined;
+/** Explicit method, body, chunk sizes, batch or a next request opts into the shared wire definition. */
+export const declarative = (r) => r.method !== undefined || r.body !== undefined || r.chunked !== undefined || r.batch !== undefined || r.next !== undefined;
+
+/** The replies to one write: the request and, with `next`, the GET written after it, `batch` times. */
+export const replyCount = (r) => (r.batch ?? 1) * (r.next === undefined ? 1 : 2);
 
 const finalWithBody = (status) => Number.isInteger(status) && status >= 200 && status <= 599 && ![204, 205, 304].includes(status);
 export const wireStatusProblem = (r, status, timed = false) => timed && status === 304 && !exact304(r)
@@ -35,7 +38,7 @@ function countedStatusProblem(r) {
   if (r.countStatus !== 304 && (!Number.isInteger(r.countStatus) || r.countStatus < 400 || r.countStatus > 599))
     return "invalid request.countStatus: expected 304 or an integer from 400 to 599";
   // wrk reconnects on Connection: close without counting the remaining pipelined requests as errors.
-  return r.batch === undefined || r.batch === 1 ? null : "request.countStatus requires one request per write";
+  return (r.batch === undefined || r.batch === 1) && r.next === undefined ? null : "request.countStatus requires one request per write";
 }
 
 export function requestProblems(r) {
@@ -59,9 +62,21 @@ export function requestProblems(r) {
   }
   if (r.batch !== undefined && (!Number.isInteger(r.batch) || r.batch < 1 || r.batch > MAX_BATCH)) why.push(`request.batch: an integer from 1 to ${MAX_BATCH}`);
   if (headers && (r.headers.some((h) => FRAMING.test(h)) || r.headers.filter((h) => /^host:/i.test(h)).length > 1)) why.push("request.headers: at most one Host, and no framing or connection headers in a declarative request");
+  if (r.next !== undefined) {
+    const n = r.next;
+    if (typeof n !== "object" || n === null || Array.isArray(n) || Object.keys(n).some((k) => !["path", "headers"].includes(k)))
+      why.push("request.next: { path, headers }, a GET written after each request");
+    else {
+      for (const problem of requestProblems({ path: n.path, headers: n.headers })) why.push(`request.next: ${problem}`);
+      if (Array.isArray(n.headers) && (n.headers.some((h) => FRAMING.test(h)) || n.headers.filter((h) => /^host:/i.test(h)).length > 1))
+        why.push("request.next.headers: at most one Host, and no framing or connection headers");
+    }
+    if (r.countStatus === 304) why.push("request.next: not with an exact 304");
+  }
   if (!why.length) {
-    const t = template(r);
-    if ((t.before.length + t.after.length + (t.port ? 5 : 0)) * t.count > MAX_REQUEST) why.push("the request batch exceeds 1 MiB");
+    const size = (t) => t.before.length + t.after.length + (t.port ? 5 : 0);
+    const t = template(r), n = r.next === undefined ? null : template(r.next);
+    if ((size(t) + (n ? size(n) : 0)) * t.count > MAX_REQUEST) why.push("the request batch exceeds 1 MiB");
   }
   return why;
 }
@@ -81,8 +96,9 @@ function template(r) {
 }
 
 export function wireBytes(r, port) {
+  const bytes = (t) => [t.before, Buffer.from(t.port ? String(port) : ""), t.after];
   const t = template(r);
-  const one = Buffer.concat([t.before, Buffer.from(t.port ? String(port) : ""), t.after]);
+  const one = Buffer.concat([...bytes(t), ...(r.next === undefined ? [] : bytes(template(r.next)))]);
   return Buffer.concat(Array(t.count).fill(one));
 }
 
@@ -100,16 +116,18 @@ export function requestScript(r) {
       : Buffer.from(readFileSync(new URL("./refusal.lua", import.meta.url), "utf8").replace("EXPECTED_STATUS", String(r.countStatus)));
   }
   if (!declarative(r)) return get;
-  const { before, after, port, count } = template(r);
+  const one = ({ before, after, port }) => `${lua(before)}${port ? ' .. assert(os.getenv("PLACEMENT_REQUEST_PORT"))' : ""} .. ${lua(after)}`;
+  const t = template(r);
+  const pair = r.next === undefined ? one(t) : `${one(t)} .. ${one(template(r.next))}`;
   return Buffer.concat([get, Buffer.from(
-    `\nlocal batch = (${lua(before)}${port ? ' .. assert(os.getenv("PLACEMENT_REQUEST_PORT"))' : ""} .. ${lua(after)}):rep(${count})\n` +
+    `\nlocal batch = (${pair}):rep(${t.count})\n` +
     "request = function() return batch end\n",
   )]);
 }
 
 /** The expected capture proof, in the same field order as written in handoff.json. */
 export function wireProof(r) {
-  return declarative(r) ? { script: createHash("sha256").update(requestScript(r)).digest("hex"), replies: r.batch ?? 1 } : null;
+  return declarative(r) ? { script: createHash("sha256").update(requestScript(r)).digest("hex"), replies: replyCount(r) } : null;
 }
 
 export const headerBytes = (r) => Buffer.from(r.headers.map((h) => `${h}\n`).join(""));
@@ -162,7 +180,7 @@ export function wireReply(raw, body, exact = false) {
 export function readBatch(port, r, bound = 10_000) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host: "127.0.0.1", port, noDelay: true });
-    const parser = new Answers(), replies = [], wanted = r.batch ?? 1;
+    const parser = new Answers(), replies = [], wanted = replyCount(r);
     let received = 0, complete = 0, settled = false, head = Buffer.alloc(0);
     const end = (error) => {
       if (settled) return;

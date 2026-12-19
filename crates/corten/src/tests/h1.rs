@@ -526,6 +526,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("malformed Host", get, "Host: localhost:wrong\r\n", "", 0),
         ("disallowed Host", get, "Host: elsewhere.test\r\n", "", 0),
         ("absolute target", "GET http://localhost/api/slow HTTP/1.1", host, "", 1),
+        ("absolute target elsewhere", "GET http://elsewhere.test/api/slow HTTP/1.1", host, "", 0),
         ("authority target", "CONNECT localhost:443 HTTP/1.1", host, "", 0),
         ("different method", "POST /api/slow HTTP/1.1", host, "", 0),
         ("length", get, "Host: localhost\r\nContent-Length: 0\r\n", "", 0),
@@ -581,22 +582,50 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ),
         ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
+    // Heads the native connection holds outside their map behind a read the plan answered
+    // (`crate::h1::head::Fields`), and whether they go in the map: those the plan's host check
+    // refuses, which the stages answer, and the heads it answers, `HEAD` among them.
+    let held = |label: &str| match label {
+        "admitted GET" | "admitted HEAD" | "absolute target" | "HEAD with read fields" => Some(false),
+        "duplicate Host"
+        | "malformed Host"
+        | "disallowed Host"
+        | "absolute target elsewhere"
+        | "disallowed Host with admitted fields" => Some(true),
+        _ => None,
+    };
+    let first = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
     for (label, line, fields, body, planned) in
         cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
     {
         let request = format!("{line}\r\n{fields}\r\n{body}");
-        let mut replies = Vec::new();
-        for (server, count) in [(&native, planned), (&eager, 0)] {
-            let before = PLANNED_WRITES.get();
-            let mut client = TcpStream::connect(server.addr).await.unwrap();
-            client.write_all(request.as_bytes()).await.unwrap();
-            client.shutdown().await.unwrap();
-            let (reply, closed) = read(&mut client, SOON).await;
-            assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
-            assert_eq!(PLANNED_WRITES.get() - before, count, "{label}");
-            replies.push(undated(reply.as_bytes()));
+        // Each alone, and behind a read the plan answers on the same connection.
+        for behind in [false, true] {
+            let sent = if behind { format!("{first}{request}") } else { request.clone() };
+            let mut replies = Vec::new();
+            for (server, count, own) in [(&native, planned + usize::from(behind), true), (&eager, 0, false)] {
+                let before = PLANNED_WRITES.get();
+                let (deferred, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(sent.as_bytes()).await.unwrap();
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed && !statuses(&reply).is_empty(), "{label}: {reply:?}");
+                assert_eq!(PLANNED_WRITES.get() - before, count, "{label}, behind: {behind}");
+                let counted = (crate::h1::DEFERRED_HEADS.get() - deferred, crate::h1::FILLED_HEADS.get() - filled);
+                // The layered service plans nothing its connection sees, so it holds no head.
+                match (own, held(label)) {
+                    (false, _) => assert_eq!(counted, (0, 0), "{label}, behind: {behind}"),
+                    (true, Some(fills)) if behind => {
+                        assert_eq!(counted, (1, usize::from(fills)), "{label}, behind: {behind}");
+                    }
+                    (true, Some(_)) => assert_eq!(counted, (0, 0), "{label}, behind: {behind}"),
+                    (true, None) => {}
+                }
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}, behind: {behind}");
         }
-        assert_eq!(replies[0], replies[1], "{label}");
     }
     native.stop().await;
     eager.stop().await;
@@ -859,6 +888,218 @@ async fn planned_json_writes_connection_close_when_draining() {
     assert_eq!(replies[0], replies[1]);
 }
 
+/// A head a plan may answer reaches the router with its lines outside its map
+/// (`crate::h1::head::Fields`). A planned read answers it without putting them there; a route off
+/// the plan, and a read the plan declines on a value, are given every line in the map, in the
+/// order a head whose lines went in as they were read gives them. A head with a line both plans
+/// decline on goes in the map as it is read, as does a `POST` in an app that plans none. A
+/// connection holds the lines only behind a head a plan answered: not its first head's, nor those
+/// behind a head off the plan or one a plan declined.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/lines")]
+    struct Lines;
+    #[derive(crate::Route)]
+    #[route("/api/long")]
+    struct Long;
+    let app = App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+        api.route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move { crate::Json(at.id) }))
+            .route::<Lines>(crate::route::get(|headers: http::HeaderMap| async move {
+                headers.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect::<String>()
+            }))
+            .route::<Long>(crate::route::get(|| async move { crate::Json("long ".repeat(1000)) }))
+    });
+    let served = Served::start(app, true).await;
+    let counts = || (DEFERRED_HEADS.get(), FILLED_HEADS.get());
+    let body = |reply: &str| reply.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).unwrap_or_default();
+    let lines = ["User-Agent: x", "Host: localhost", "Accept-Language: en", "X-Forwarded-For: 192.0.2.7", "Accept-Language: fr"];
+    let head = |line: &str, more: &[&str]| {
+        let mut head = format!("{line} HTTP/1.1\r\n");
+        for line in lines.iter().chain(more).chain(&["Connection: close"]) {
+            head.push_str(line);
+            head.push_str("\r\n");
+        }
+        head + "\r\n"
+    };
+    let mut made = http::HeaderMap::new();
+    for line in lines.iter().chain(&["Connection: close"]) {
+        let (name, value) = line.split_once(": ").unwrap();
+        made.append(http::HeaderName::from_bytes(name.as_bytes()).unwrap(), http::HeaderValue::from_str(value).unwrap());
+    }
+    let made: String = made.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect();
+    // A connection holds a head's lines outside its map only behind a head a plan answered.
+    let behind = |before: &str, request: String| format!("GET {before} HTTP/1.1\r\nHost: localhost\r\n\r\n{request}");
+    let planned = |request: String| behind("/api/read/1", request);
+    let last = |reply: &str| reply.rfind("HTTP/1.1 ").map(|at| reply[at..].to_owned()).unwrap_or_default();
+    for (label, request, deferred, filled, status, answer) in [
+        ("a planned read", planned(head("GET /api/read/7", &[])), 1, 0, 200, "7".to_owned()),
+        ("a route off the plan", planned(head("GET /api/lines", &[])), 1, 1, 200, made.clone()),
+        (
+            "a planned read offered a coding",
+            planned(head("GET /api/read/7", &["Accept-Encoding: gzip, deflate, br, zstd"])),
+            1,
+            0,
+            200,
+            "7".to_owned(),
+        ),
+        (
+            "a read the plan declines on a value",
+            planned(head("GET /api/read/7", &["Accept: text/html"])),
+            1,
+            1,
+            200,
+            "7".to_owned(),
+        ),
+        ("a line both plans decline on", planned(head("GET /api/read/7", &["X-Api-Key: k"])), 0, 0, 200, "7".to_owned()),
+        (
+            "a write where no write is planned",
+            planned(head("POST /api/read/7", &["Content-Length: 0"])),
+            0,
+            0,
+            501,
+            String::new(),
+        ),
+        ("a connection's first head", head("GET /api/read/7", &[]), 0, 0, 200, "7".to_owned()),
+        ("a head behind one off the plan", behind("/api/lines", head("GET /api/read/7", &[])), 0, 0, 200, "7".to_owned()),
+        (
+            "a head behind a declined one",
+            planned(format!(
+                "GET /api/read/2 HTTP/1.1\r\nHost: localhost\r\nX-Api-Key: k\r\n\r\n{}",
+                head("GET /api/read/7", &[])
+            )),
+            0,
+            0,
+            200,
+            "7".to_owned(),
+        ),
+    ] {
+        let before = counts();
+        let reply = served.closed(request).await;
+        assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply}");
+        if status == 200 {
+            assert_eq!(body(&last(&reply)), answer, "{label}");
+        }
+        assert_eq!((counts().0 - before.0, counts().1 - before.1), (deferred, filled), "{label}");
+    }
+    // A planned answer long enough to code takes the coding the lines offer, as from the map.
+    #[cfg(feature = "compress-rust")]
+    for (offer, coding) in [("gzip", Some("gzip")), ("identity", None), ("gzip;q=0", None)] {
+        let before = counts();
+        let reply = served.closed(planned(head("GET /api/long", &[&format!("Accept-Encoding: {offer}")]))).await;
+        let reply = last(&reply);
+        assert_eq!(statuses(&reply), [200], "{offer}: {reply}");
+        let said = reply.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-encoding: ").map(str::to_owned));
+        assert_eq!(said.as_deref(), coding, "{offer}");
+        assert_eq!((counts().0 - before.0, counts().1 - before.1), (1, 0), "{offer}");
+    }
+    served.stop().await;
+}
+
+/// A connection that fills a head it held behind a planned answer holds no head again: one that
+/// alternates a planned read with a route off the plan holds and fills one head, where one that
+/// held the head behind each planned read would fill every other. A connection whose requests a
+/// plan answers keeps holding each head behind the first. Every reply is the layered service's,
+/// byte for byte but `Date`.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_that_fills_a_held_head_holds_none_after_it() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/lines")]
+    struct Lines;
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move { crate::Json(at.id) }))
+                .route::<Lines>(crate::route::get(|headers: http::HeaderMap| async move {
+                    headers.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect::<String>()
+                }))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let browser = "Host: localhost\r\nUser-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let read = |id: usize| format!("GET /api/read/{id} HTTP/1.1\r\n{browser}\r\n");
+    let lines = format!("GET /api/lines HTTP/1.1\r\n{browser}\r\n");
+    let close = "GET /api/read/9 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    // Requests, then the heads the native connection holds and fills, and its planned answers.
+    let alternating: String = (0..4).map(|id| format!("{}{lines}", read(id))).collect::<String>() + close;
+    let planned: String = (0..8).map(read).collect::<String>() + close;
+    let offs: String = (0..4).map(|_| lines.clone()).collect::<String>() + close;
+    for (label, request, counted, answers) in [
+        ("alternating with a route off the plan", alternating, (1, 1), 5),
+        ("a planned read on every request", planned, (8, 0), 9),
+        ("off the plan, then a planned read", offs, (0, 0), 1),
+    ] {
+        let mut replies = Vec::new();
+        for (server, own) in [(&native, true), (&eager, false)] {
+            let (deferred, filled, writes) = (DEFERRED_HEADS.get(), FILLED_HEADS.get(), PLANNED_WRITES.get());
+            let reply = server.closed(&request).await;
+            assert!(statuses(&reply).iter().all(|&status| status == 200), "{label}: {reply}");
+            let got = (DEFERRED_HEADS.get() - deferred, FILLED_HEADS.get() - filled);
+            // The layered service plans nothing its connection sees, so it holds no head.
+            assert_eq!(got, if own { counted } else { (0, 0) }, "{label}, own: {own}");
+            assert_eq!(PLANNED_WRITES.get() - writes, if own { answers } else { 0 }, "{label}, own: {own}");
+            replies.push(undated(reply.as_bytes()));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A planned `Json<T>` write behind a planned answer comes with its head's lines held outside its
+/// map, and its reader still reads the request's `Content-Type`: the plan puts that line in the
+/// map as it is called (`crate::h1::fill_type`), while the lines are the connection's, not as the
+/// write's future runs, after the call that held them has returned and let them go.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_json_write_reads_its_content_type() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    #[derive(crate::Route)]
+    #[route("/api/sum/{id}")]
+    struct Sum {
+        id: u32,
+    }
+    let app = App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+        api.route::<Sum>(crate::route::post(|crate::Params(at): crate::Params<Sum>, crate::Json(n): crate::Json<i64>| async move {
+            crate::Json(i64::from(at.id) + n)
+        }))
+    });
+    let served = Served::start(app, true).await;
+    let write = |id: u32, body: &str, close: &str| {
+        format!(
+            "POST /api/sum/{id} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{close}\r\n{body}",
+            body.len()
+        )
+    };
+    let (deferred, filled, writes) = (DEFERRED_HEADS.get(), FILLED_HEADS.get(), PLANNED_WRITES.get());
+    let request = write(1, "20", "") + &write(7, "35", "Connection: close\r\n");
+    let reply = served.closed(&request).await;
+    assert_eq!(statuses(&reply), [200, 200], "{reply}");
+    assert!(reply.ends_with("\r\n\r\n42"), "{reply}");
+    let counted = (DEFERRED_HEADS.get() - deferred, FILLED_HEADS.get() - filled);
+    assert_eq!(counted, (1, 0), "the second head is held, and the plan answers it");
+    assert_eq!(PLANNED_WRITES.get() - writes, 2);
+    served.stop().await;
+}
+
 /// A JSON write's reply and side effects through native connections on both sides, the planned
 /// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
 /// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
@@ -961,6 +1202,28 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("disallowed Host", fixed(post, json, "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
         ("absolute target elsewhere", fixed("POST http://elsewhere.test/api/write/7", json, "20"), 421, false, false),
         (
+            "two hosts",
+            fixed(post, json, "20").replace("Host: localhost\r\n", "Host: localhost\r\nHost: localhost\r\n"),
+            400,
+            false,
+            false,
+        ),
+        // The check reads the first `Origin` line, from the map or from the held lines.
+        (
+            "two origins, its own first",
+            fixed(post, &format!("{json}Origin: http://localhost\r\nOrigin: https://elsewhere.test\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        (
+            "two origins, another's first",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nOrigin: http://localhost\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
             "cross-site with authorization",
             fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nAuthorization: Bearer test\r\n"), "20"),
             403,
@@ -1015,32 +1278,48 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
         ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
     ];
+    // Each case alone, and behind a write the plan answers on the same connection, which has the
+    // native connection hold a head the plan may answer outside its map (`crate::h1::head::Fields`):
+    // every HTTP/1.1 head here with `Host` and no coding offered or name the write declines on,
+    // put in the map only where the plan does not answer it.
+    let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let mut replies = Vec::new();
-        for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
-            let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
-            let refusals = PLANNED_REFUSALS.get();
-            let mut client = TcpStream::connect(server.addr).await.unwrap();
-            client.write_all(request.as_bytes()).await.unwrap();
-            assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
-            client.shutdown().await.unwrap();
-            let (reply, closed) = read(&mut client, SOON).await;
-            assert!(closed, "{label}: {reply:?}");
-            assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
-            let planned_here = ran && plan;
-            assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
-            assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
-            // The plan answers the same-origin check's refusals itself, credentials or not, with
-            // the stages' bytes; a refused host is the stages' to answer.
-            let refused_here = ran && status == 403;
-            assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
-            assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
-            if status == 200 {
-                assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+        let held = !matches!(label, "coding offer" | "expect" | "unknown field" | "HTTP/1.0");
+        for behind in [false, true] {
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+                let refusals = PLANNED_REFUSALS.get();
+                let (deferred, filled) = (crate::h1::DEFERRED_HEADS.get(), crate::h1::FILLED_HEADS.get());
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                let sent = if behind { format!("{first}{request}") } else { request.clone() };
+                client.write_all(sent.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                let ahead = usize::from(behind);
+                let planned_here = ran && plan;
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran) * ahead + usize::from(planned_here), "{label}");
+                let wrote = usize::from(planned_here && status == 200);
+                assert_eq!(PLANNED_WRITES.get() - writes, usize::from(ran) * ahead + wrote, "{label}");
+                // The plan answers the same-origin check's refusals itself, credentials or not, with
+                // the stages' bytes; a refused host is the stages' to answer.
+                let refused_here = ran && status == 403;
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, ahead + usize::from(runs), "{label}: handler runs");
+                let held_here = ran && behind && held;
+                let filled_here = held_here && !plan && status != 403;
+                let counted = (crate::h1::DEFERRED_HEADS.get() - deferred, crate::h1::FILLED_HEADS.get() - filled);
+                assert_eq!(counted, (usize::from(held_here), usize::from(filled_here)), "{label}, behind: {behind}");
+                if status == 200 {
+                    assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+                }
+                replies.push(undated(reply.as_bytes()));
             }
-            replies.push(undated(reply.as_bytes()));
+            assert_eq!(replies[0], replies[1], "{label}, behind: {behind}");
         }
-        assert_eq!(replies[0], replies[1], "{label}");
     }
     native.stop().await;
     eager.stop().await;
@@ -8998,7 +9277,7 @@ fn built_with_body(
     let mut indices = Vec::new();
     let scanned = crate::h1::head::scan(&bytes, limit, &mut indices)?.expect("a whole head");
     assert_eq!(scanned.len, bytes.len(), "{head:?} is one head");
-    crate::h1::head::build(bytes, scanned, &indices, &mut None, body)
+    crate::h1::head::build_mapped(bytes, scanned, &indices, &mut None, body)
 }
 
 /// A head's lines as a request's map holds them: each name's text and each value, in the map's
@@ -9262,7 +9541,7 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
 /// as `scan` gives them, so the refusal read is `build`'s own.
 #[test]
 fn a_header_name_http_refuses_is_refused() {
-    use crate::h1::head::{build, Refusal, Scanned};
+    use crate::h1::head::{build_mapped, Refusal, Scanned};
     let refused = [
         "",
         "x a",
@@ -9284,7 +9563,7 @@ fn a_header_name_http_refuses_is_refused() {
         let bytes = Bytes::from(format!("{request}{name}: v\r\n\r\n"));
         let (at, end) = (request.len(), request.len() + name.len());
         let scanned = Scanned { len: bytes.len(), method: ::http::Method::GET, target: (4, 5), http11: true };
-        let made = build(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None);
+        let made = build_mapped(bytes, scanned, &[(at, end, end + 2, end + 3)], &mut None, &mut None);
         assert!(matches!(made, Err(Refusal::Bad)), "{name:?}");
     }
 }
@@ -9432,7 +9711,7 @@ fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
         let mut indices = Vec::new();
         let scanned = crate::h1::head::scan(&bytes, 64 * 1024, &mut indices).ok().flatten().expect(&name);
         let mut offered = None;
-        crate::h1::head::build(bytes, scanned, &indices, &mut None, &mut None).expect(&name).offer(&mut offered, true);
+        crate::h1::head::build_mapped(bytes, scanned, &indices, &mut None, &mut None).expect(&name).offer(&mut offered, true);
         assert!(offered.is_some(), "{name}");
     }
     for name in ["connection", "Connection", "CONNECTION", "cOnNeCtIoN"] {

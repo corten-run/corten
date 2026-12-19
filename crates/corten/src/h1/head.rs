@@ -181,6 +181,9 @@ pub(crate) struct Head {
     /// connection notes it for its service's call with the request (`super::Forget::note`), and
     /// only there.
     pub(crate) names: u8,
+    /// Its field lines are not in its map but in the `Fields` [`build`] was given, until something
+    /// reads them.
+    pub(crate) held: bool,
 }
 
 impl Head {
@@ -311,6 +314,7 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// for example, goes through `http` and gets the same name and class.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
+#[inline(always)]
 fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
     // A name a planned read declines (`PlannedRead::names`) is noted in `names` here, known from
     // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
@@ -413,6 +417,294 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
     Ok(taken)
 }
 
+/// The field lines of a head a plan may answer, not yet in its request's header map: the head's
+/// bytes and where each value is in them, with the name `build` made of each line. Held by the
+/// thread while its connection calls its service with the request (`crate::h1::fields`), and
+/// put in the map, in the head's order and with the room `build` gives it, by whatever reads
+/// the map first ([`Fields::fill`]): the router, before the stages, a layer or a handler that is
+/// not a plan's sees the request. A planned answer that reads no field never makes the map. The
+/// plans' own checks read the lines here ([`Fields::host`], [`Fields::values`]).
+///
+/// Each value is the bytes `httparse` let through, which are the bytes `HeaderValue` admits
+/// (`a_field_value_is_admitted_by_the_parser_as_by_the_header_value`), so the value made of them
+/// when the map is filled is the one `build` would have made, and a head is refused for the same
+/// bytes either way.
+#[derive(Default)]
+pub(crate) struct Fields {
+    /// The head's own handle, the values' bytes.
+    head: Bytes,
+    /// Each line's name, and where its value is in `head`, in the head's order. Kept by the
+    /// thread from one request to the next, emptied.
+    lines: Vec<(HeaderName, usize, usize)>,
+    /// The room `build` gives a map for these lines: one for each line of the head.
+    room: usize,
+    /// Where the first `Host` line's value is, and whether another follows it.
+    host: Option<(usize, usize)>,
+    hosts: bool,
+    /// It has a `Content-Type` line, which a planned write's reader reads ([`Fields::fill_type`]).
+    typed: bool,
+}
+
+/// A service plans some `GET` or `HEAD` ([`declines`]).
+pub(crate) const READS_PLANNED: u8 = 1;
+/// A service plans some `POST` ([`declines`]).
+pub(crate) const WRITES_PLANNED: u8 = 2;
+
+/// The names on which a plan declines a head (`PlannedRead::names`), by its method, where its
+/// service plans that method (`plans`, of [`READS_PLANNED`] and [`WRITES_PLANNED`]); 0 where no
+/// plan may answer it, so [`build`] puts its `lines` lines in its map as it reads them.
+#[inline]
+pub(crate) fn declines(scanned: &Scanned, lines: usize, plans: u8) -> u8 {
+    match scanned.method {
+        _ if plans == 0 || !scanned.http11 || lines == 0 => 0,
+        Method::GET | Method::HEAD if plans & READS_PLANNED != 0 => PlannedRead::DECLINES,
+        Method::POST if plans & WRITES_PLANNED != 0 => PlannedRead::WRITE_DECLINES | PlannedRead::CODED,
+        _ => 0,
+    }
+}
+
+impl Fields {
+    /// No lines, for a thread's first request.
+    pub(crate) const fn new() -> Fields {
+        Fields { head: Bytes::new(), lines: Vec::new(), room: 0, host: None, hosts: false, typed: false }
+    }
+
+    /// No lines yet, for a head `build` begins to read: the lines a refused head left go.
+    #[inline]
+    fn begin(&mut self) {
+        self.lines.clear();
+        self.host = None;
+        self.hosts = false;
+        self.typed = false;
+    }
+
+    /// Lets the lines go, with the head's bytes, and keeps their room for the next head.
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.begin();
+        self.head = Bytes::new();
+    }
+
+    /// The first `Host` line's value, and whether another follows it: what the host check reads
+    /// of the head (`crate::security::HostCheck::here_with_line`).
+    #[inline]
+    pub(crate) fn host(&self) -> (Option<&[u8]>, bool) {
+        (self.host.map(|(start, end)| &self.head[start..end]), self.hosts)
+    }
+
+    /// The value of each line named `name`, in the head's order.
+    #[inline]
+    pub(crate) fn values<'a>(&'a self, name: &'a HeaderName) -> impl Iterator<Item = &'a [u8]> + Clone {
+        self.lines.iter().filter(move |(each, ..)| each == name).map(|&(_, start, end)| &self.head[start..end])
+    }
+
+    /// How many lines there are, as `HeaderMap::len` counts them once they are in the map.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Each line's name, in the head's order.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &HeaderName> {
+        self.lines.iter().map(|(name, ..)| name)
+    }
+
+    /// Puts the lines in `headers`, as [`build`] puts a head's lines in its request's map, and
+    /// lets the head's bytes go. Out of line: the router's and `build`'s for a head a plan
+    /// declines.
+    ///
+    /// The lines were not checked as `HeaderValue`s as they were read: `httparse` admits a value
+    /// exactly where `HeaderValue` does, byte for byte, which
+    /// `a_field_value_is_admitted_by_the_parser_as_by_the_header_value` checks for every byte. A
+    /// value `HeaderValue` refused all the same is `Refusal::Bad`, the answer [`build`] gives it
+    /// in the map, and the lines after it are not put in; [`Fields::filled`] is the router's, which
+    /// can no longer refuse.
+    #[inline(never)]
+    pub(crate) fn fill(&mut self, headers: &mut HeaderMap) -> Result<(), Refusal> {
+        let last = self.lines.last().map_or(0, |&(_, _, end)| end);
+        let filled = fill(headers, &mut self.head, self.room, last, self.lines.drain(..));
+        self.clear();
+        filled
+    }
+
+    /// [`Fields::fill`] where the request is past refusing: a value `HeaderValue` refuses there
+    /// is a parser that let through what it did not before, and the request goes no further
+    /// rather than on without the line, as a host check or a same-origin check would read it.
+    #[inline(never)]
+    pub(crate) fn filled(&mut self, headers: &mut HeaderMap) {
+        if self.fill(headers).is_err() {
+            unadmitted();
+        }
+    }
+
+    /// The first line named `name`'s value, as the map would give it (`HeaderMap::get`): what the
+    /// write plan's same-origin check reads of the head (`crate::security::write_allowed_lines`).
+    /// A value `HeaderValue` refuses goes no further, as in [`Fields::filled`].
+    pub(crate) fn first(&self, name: &HeaderName) -> Option<HeaderValue> {
+        let &(_, start, end) = self.lines.iter().find(|(each, ..)| each == name)?;
+        match HeaderValue::from_maybe_shared(self.head.slice(start..end)) {
+            Ok(value) => Some(value),
+            Err(_) => unadmitted(),
+        }
+    }
+
+    /// Puts the `Content-Type` lines alone in `headers`, the one field a planned write's reader
+    /// reads (`Json<T>`), and nothing else. A value `HeaderValue` refuses goes no further, as in
+    /// [`Fields::filled`].
+    pub(crate) fn fill_type(&self, headers: &mut HeaderMap) {
+        if !self.typed {
+            return;
+        }
+        for &(ref name, start, end) in &self.lines {
+            if name == header::CONTENT_TYPE {
+                match HeaderValue::from_maybe_shared(self.head.slice(start..end)) {
+                    Ok(value) => {
+                        headers.append(header::CONTENT_TYPE, value);
+                    }
+                    Err(_) => unadmitted(),
+                }
+            }
+        }
+    }
+}
+
+/// A held line's value that `HeaderValue` refuses, where the request can no longer be refused
+/// ([`Fields::filled`]): the parser and `HeaderValue` admit the same bytes, so this is a change
+/// in one of them, which ends the request loudly rather than giving it on without the line.
+#[cold]
+#[inline(never)]
+fn unadmitted() -> ! {
+    panic!("httparse admitted a field value HeaderValue refuses; the two must admit the same bytes")
+}
+
+/// Puts `lines`, a head's lines whose values are in `head`, in `headers` in their order, after
+/// giving the map `room` for a head's lines when it has less. The value that ends at `last`, the
+/// head's last, is given `head`'s own handle ([`cut`]), as [`build`] gives it.
+#[inline]
+fn fill(
+    headers: &mut HeaderMap,
+    head: &mut Bytes,
+    room: usize,
+    last: usize,
+    lines: impl Iterator<Item = (HeaderName, usize, usize)>,
+) -> Result<(), Refusal> {
+    if headers.capacity() < room {
+        headers.reserve(room);
+    }
+    for (name, start, end) in lines {
+        let value = if end == last { cut(head, start, end) } else { head.slice(start..end) };
+        headers.append(name, HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?);
+    }
+    Ok(())
+}
+
+/// What [`build`] reads of a head's lines as it goes: what they say of the body and the
+/// connection, and what a planned read makes of their names.
+struct Reading {
+    http11: bool,
+    keep_alive: bool,
+    closes: bool,
+    may_switch: bool,
+    length: Option<u64>,
+    is_te: bool,
+    expects: bool,
+    /// What a planned read makes of the names, as each is read, so the plan need not read them
+    /// again (`Head::names`, `super::names`).
+    names: u8,
+}
+
+impl Reading {
+    /// Reads the line `name` with `value`: `false` for a `Content-Length` that says the length
+    /// again, which the app is not given, and a refusal for a line that frames the body wrongly.
+    #[inline(always)]
+    fn line(&mut self, name: &HeaderName, value: &[u8]) -> Result<bool, Refusal> {
+        match *name {
+            header::TRANSFER_ENCODING => {
+                if !self.http11 {
+                    return Err(Refusal::Bad);
+                }
+                // Behind a `Content-Length` (every one that was read is a number): refused, where
+                // hyper reads the chunks (the module's comment, item 1).
+                if self.length.is_some() {
+                    return Err(both());
+                }
+                // A later length still conflicts. Read the coding once, after all lines.
+                self.is_te = true;
+            }
+            header::CONTENT_LENGTH => {
+                // Behind a `Transfer-Encoding`, whatever it says.
+                if self.is_te {
+                    return Err(both());
+                }
+                let said = digits(value).ok_or(Refusal::Bad)?;
+                if let Some(first) = self.length {
+                    if first != said {
+                        return Err(Refusal::Bad);
+                    }
+                    // The same length again: the app is given the first line alone.
+                    return Ok(false);
+                }
+                if said > MAX_LENGTH {
+                    return Err(Refusal::TooLarge);
+                }
+                self.length = Some(said);
+            }
+            // The names whose values a planned read reads, as its list says.
+            header::ACCEPT => self.names |= PlannedRead::names(&header::ACCEPT),
+            header::ACCEPT_ENCODING => {
+                self.names |= PlannedRead::names(&header::ACCEPT_ENCODING);
+                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
+                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
+                if value != b"identity" && !value.eq_ignore_ascii_case(b"identity") {
+                    self.names |= PlannedRead::CODED;
+                }
+            }
+            header::CONNECTION => {
+                self.names |= PlannedRead::names(&header::CONNECTION);
+                // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
+                if value == b"keep-alive" {
+                    self.keep_alive = !self.closes;
+                } else if self.closes || has_token_in(value, "close") {
+                    self.closes = true;
+                    self.keep_alive = false;
+                } else if !self.keep_alive {
+                    self.keep_alive = has_token_in(value, "keep-alive");
+                }
+            }
+            header::UPGRADE => self.may_switch = true,
+            header::EXPECT => self.expects = value.eq_ignore_ascii_case(b"100-continue"),
+            _ => {}
+        }
+        Ok(true)
+    }
+}
+
+/// [`build`] of a head no plan may answer, which goes in its map as it is read.
+pub(crate) fn build_mapped(
+    bytes: Bytes,
+    scanned: Scanned,
+    indices: &[Indices],
+    cached: &mut Option<HeaderMap>,
+    body: &mut Option<Said>,
+) -> Result<Head, Refusal> {
+    build::<false>(bytes, scanned, indices, cached, body, None, 0)
+}
+
+/// [`build`] with `fields`, for a head a plan may answer. This and [`build_mapped`] are this
+/// crate's own functions, compiled with it rather than with each connection that calls them,
+/// as `build` was before it took `DEFER`.
+pub(crate) fn build_held(
+    bytes: Bytes,
+    scanned: Scanned,
+    indices: &[Indices],
+    cached: &mut Option<HeaderMap>,
+    body: &mut Option<Said>,
+    fields: &mut Fields,
+    declines: u8,
+) -> Result<Head, Refusal> {
+    build::<true>(bytes, scanned, indices, cached, body, Some(fields), declines)
+}
+
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
 /// is a header map to fill, emptied by the answer before.
 /// `body` receives the framing only when the head declares a nonempty body.
@@ -422,12 +714,26 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
 /// rather than another: one count on the shared bytes fewer to take, and one fewer to give back
 /// when the head is dropped. An empty last value is the static empty value instead, as
 /// [`Bytes::slice`] makes it, so a value the app keeps does not keep the head's bytes.
-pub(crate) fn build(
+///
+/// With `DEFER`, `fields` and the names a plan declines on ([`declines`]), a head a plan may
+/// answer leaves its lines there ([`Fields`], `Head::held`) and its request's map empty: an
+/// HTTP/1.1 `GET`, `HEAD` or `POST` of a method its service plans, with a `Host` line and no name
+/// in `declines` (`PlannedRead::names`): none a plan declines and, for a `POST`, no coding offered
+/// (`PlannedRead::CODED`); the write plan reads a line the same-origin check reads where it is
+/// (`Fields::first`). Every
+/// line is read into `fields` first, and those of a head that turns out not to be one then go in
+/// the map, in order, as without `fields`. Every check of the lines is made as they are read either
+/// way, so a head is refused for the same line with the same answer. Without `DEFER`, the
+/// connection's path for every other head, none of that is compiled in.
+#[inline(always)]
+fn build<const DEFER: bool>(
     mut bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
+    mut fields: Option<&mut Fields>,
+    declines: u8,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
     let target = if indices.is_empty() { cut(&mut bytes, target.0, target.1) } else { bytes.slice(target.0..target.1) };
@@ -440,91 +746,85 @@ pub(crate) fn build(
     }
     .map_err(|_| Refusal::Bad)?;
     let mut headers = cached.take().unwrap_or_default();
-    if headers.capacity() < indices.len() {
-        headers.reserve(indices.len());
-    }
-    let mut keep_alive = http11;
-    let mut closes = false;
-    let mut may_switch = method == Method::CONNECT;
-    let mut length: Option<u64> = None;
-    let (mut is_te, mut expects) = (false, false);
-    // What a planned read makes of the names, as each is read, so the plan need not read them
-    // again (`Head::names`, `super::names`).
-    let mut names = PlannedRead::READ;
-    // Where the last field's value ends: no other field's does, so the loop knows the last by it.
-    debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
-    let last = indices.last().map_or(0, |&(.., end)| end);
-    for &(name, name_end, value, value_end) in indices {
-        let name = field_name(&bytes[name..name_end], &mut names)?;
-        let value = if value_end == last { cut(&mut bytes, value, value_end) } else { bytes.slice(value..value_end) };
-        // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
-        // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
-        let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
-        match name {
-            header::TRANSFER_ENCODING => {
-                if !http11 {
-                    return Err(Refusal::Bad);
-                }
-                // Behind a `Content-Length` (every one that was read is a number): refused, where
-                // hyper reads the chunks (the module's comment, item 1).
-                if length.is_some() {
-                    return Err(both());
-                }
-                // A later length still conflicts. Read the coding once, after all lines.
-                is_te = true;
-            }
-            header::CONTENT_LENGTH => {
-                // Behind a `Transfer-Encoding`, whatever it says.
-                if is_te {
-                    return Err(both());
-                }
-                let said = digits(value.as_bytes()).ok_or(Refusal::Bad)?;
-                if let Some(first) = length {
-                    if first != said {
-                        return Err(Refusal::Bad);
+    let mut reading = Reading {
+        http11,
+        keep_alive: http11,
+        closes: false,
+        may_switch: method == Method::CONNECT,
+        length: None,
+        is_te: false,
+        expects: false,
+        names: PlannedRead::READ,
+    };
+    // The lines stay in `fields` until one of them is read: those of a head a plan may answer.
+    let deferring = match fields.as_deref_mut() {
+        Some(fields) if DEFER && declines != 0 => {
+            fields.begin();
+            for &(name, name_end, value_start, value_end) in indices {
+                let name = field_name(&bytes[name..name_end], &mut reading.names)?;
+                if reading.line(&name, &bytes[value_start..value_end])? {
+                    match name {
+                        header::HOST if fields.host.is_none() => fields.host = Some((value_start, value_end)),
+                        header::HOST => fields.hosts = true,
+                        header::CONTENT_TYPE => fields.typed = true,
+                        _ => {}
                     }
-                    // The same length again: the app is given the first line alone.
-                    continue;
-                }
-                if said > MAX_LENGTH {
-                    return Err(Refusal::TooLarge);
-                }
-                length = Some(said);
-            }
-            // The names whose values a planned read reads, as its list says.
-            header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
-            header::ACCEPT_ENCODING => {
-                names |= PlannedRead::names(&header::ACCEPT_ENCODING);
-                // An offer of a coding, which the write plan declines (`PlannedRead::CODED`).
-                // The exact bytes first, as `PlannedRead::accepts_values` reads them.
-                let offer = value.as_bytes();
-                if offer != b"identity" && !offer.eq_ignore_ascii_case(b"identity") {
-                    names |= PlannedRead::CODED;
+                    fields.lines.push((name, value_start, value_end));
                 }
             }
-            header::CONNECTION => {
-                names |= PlannedRead::names(&header::CONNECTION);
-                // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
-                if value.as_bytes() == b"keep-alive" {
-                    keep_alive = !closes;
-                } else if closes || has_token(&value, "close") {
-                    closes = true;
-                    keep_alive = false;
-                } else if !keep_alive {
-                    keep_alive = has_token(&value, "keep-alive");
-                }
+            // A head a plan declines, or one without a `Host` line, which no plan admits, goes in
+            // the map as it would have gone without `fields`.
+            let deferring = reading.names & declines == 0 && fields.host.is_some();
+            if !deferring {
+                fields.head = std::mem::take(&mut bytes);
+                fields.room = indices.len();
+                fields.fill(&mut headers)?;
             }
-            header::UPGRADE => may_switch = true,
-            header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
-            _ => {}
+            deferring
         }
-        headers.append(name, value);
-    }
+        _ => {
+            if headers.capacity() < indices.len() {
+                headers.reserve(indices.len());
+            }
+            // Where the last field's value ends: no other field's does, so the loop knows the
+            // last by it.
+            debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
+            let last = indices.last().map_or(0, |&(.., end)| end);
+            for &(name, name_end, value_start, value_end) in indices {
+                let name = field_name(&bytes[name..name_end], &mut reading.names)?;
+                let value =
+                    if value_end == last { cut(&mut bytes, value_start, value_end) } else { bytes.slice(value_start..value_end) };
+                // `httparse` let the same bytes through as `HeaderValue` does, which checks them
+                // again: skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
+                let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
+                if reading.line(&name, value.as_bytes())? {
+                    headers.append(name, value);
+                }
+            }
+            false
+        }
+    };
+    let Reading { keep_alive, may_switch, length, is_te, expects, names, .. } = reading;
     let framing = match length {
-        _ if is_te => transfer_framing(&headers)?,
+        _ if is_te && deferring => {
+            let fields = fields.as_deref().expect("a head is kept in fields only where it has them");
+            transfer_framing(
+                fields
+                    .lines
+                    .iter()
+                    .filter(|(name, ..)| name == header::TRANSFER_ENCODING)
+                    .map(|&(_, start, end)| &bytes[start..end]),
+            )?
+        }
+        _ if is_te => transfer_framing(headers.get_all(header::TRANSFER_ENCODING).iter().map(HeaderValue::as_bytes))?,
         Some(length) if length > 0 => Framing::Length(length),
         _ => Framing::None,
     };
+    if deferring {
+        let fields = fields.expect("a head is kept in fields only where it has them");
+        fields.head = bytes;
+        fields.room = indices.len();
+    }
     // A client that expects to be told, with no body to send, is told nothing.
     if framing != Framing::None {
         *body = Some(Said { framing, expects, switches: may_switch });
@@ -542,7 +842,7 @@ pub(crate) fn build(
     // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
     debug_assert_eq!(parts.headers.capacity(), 0);
     std::mem::forget(std::mem::replace(&mut parts.headers, headers));
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names, held: deferring })
 }
 
 /// `bytes[start..end]` in `bytes`'s own handle, which is left empty: the same view of the shared
@@ -745,17 +1045,19 @@ fn both() -> Refusal {
 }
 
 /// Keep the coding list out of the loop over every request's headers. Only its last
-/// item decides the framing error; only a single bare chunked can be decoded.
+/// item decides the framing error; only a single bare chunked can be decoded. `lines` is the
+/// value of each `Transfer-Encoding` line, in the head's order.
 #[inline(never)]
-fn transfer_framing(headers: &HeaderMap) -> Result<Framing, Refusal> {
-    let mut lines = headers.get_all(header::TRANSFER_ENCODING).iter();
+fn transfer_framing<'v>(mut lines: impl DoubleEndedIterator<Item = &'v [u8]>) -> Result<Framing, Refusal> {
     let last = lines.next_back().ok_or(Refusal::Bad)?;
     // httparse already stripped the surrounding spaces and tabs.
-    if last.as_bytes().eq_ignore_ascii_case(b"chunked") && lines.next().is_none() {
+    if last.eq_ignore_ascii_case(b"chunked") && lines.next().is_none() {
         return Ok(Framing::Chunked);
     }
-    let list = last.to_str().map_err(|_| Refusal::Bad)?;
-    if !list.rsplit(',').next().is_some_and(|item| item.trim().eq_ignore_ascii_case("chunked")) {
+    // As `HeaderValue::to_str` reads it ([`has_token_in`]).
+    if !text(last)
+        || !last.rsplit(|&byte| byte == b',').next().is_some_and(|item| item.trim_ascii().eq_ignore_ascii_case(b"chunked"))
+    {
         return Err(Refusal::Bad);
     }
     #[cfg(test)]
@@ -766,6 +1068,19 @@ fn transfer_framing(headers: &HeaderMap) -> Result<Framing, Refusal> {
 /// Whether `value`, a comma-separated list, has `token` (in any case).
 pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
+}
+
+/// [`has_token`] of a value's bytes: in a list of visible ASCII and tabs, whose only whitespace
+/// a `str`'s `trim` takes is spaces and tabs, as `trim_ascii` takes them.
+fn has_token_in(value: &[u8], token: &str) -> bool {
+    text(value) && value.split(|&byte| byte == b',').any(|each| each.trim_ascii().eq_ignore_ascii_case(token.as_bytes()))
+}
+
+/// Whether `HeaderValue::to_str` gives a value with these bytes as text: each is visible ASCII or
+/// a tab.
+#[inline]
+fn text(value: &[u8]) -> bool {
+    value.iter().all(|&byte| (b' '..0x7f).contains(&byte) || byte == b'\t')
 }
 
 fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
@@ -1458,6 +1773,116 @@ fn date(out: &mut Vec<u8>) {
 mod tests {
     use super::*;
 
+    /// The bytes `httparse` lets through in a field value are the bytes `HeaderValue` admits:
+    /// each byte alone, and in a value long enough for the parser's vector search. So the value
+    /// made of a line `build` left outside its map ([`Fields::fill`]) is the one it would have
+    /// made, and a head is refused for the same bytes either way: no held value reaches
+    /// `unadmitted`.
+    #[test]
+    fn a_field_value_is_admitted_by_the_parser_as_by_the_header_value() {
+        for byte in 0..=u8::MAX {
+            for around in [1, 40] {
+                let mut value = vec![b'a'; around];
+                value.push(byte);
+                value.extend(std::iter::repeat_n(b'a', around));
+                let head = [b"GET / HTTP/1.1\r\nX-Value: ".as_slice(), &value, b"\r\n\r\n"].concat();
+                let parsed = matches!(scan(&head, 64 * 1024, &mut Vec::new()), Ok(Some(_)));
+                assert_eq!(parsed, HeaderValue::from_bytes(&value).is_ok(), "byte {byte:#04x}, {around} on each side");
+            }
+        }
+    }
+
+    /// A head `build` leaves its lines outside its map for ([`Fields`]) fills, when anything
+    /// reads it, the map it makes of the same head without: the same lines in the same order, with
+    /// the same room, and the same request, framing and names; a head it refuses is refused with
+    /// the same answer. Each head is left outside or put in the map as the list says: a line a
+    /// plan declines on puts the lines before it in the map, at the head's last line and before.
+    #[test]
+    fn a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made() {
+        const ANY: &str = "Host: localhost\r\n";
+        let cases: &[(&str, String, Option<bool>)] = &[
+            ("a host alone", format!("GET /a?b=1 HTTP/1.1\r\n{ANY}\r\n"), Some(true)),
+            (
+                "admitted names",
+                "GET /a HTTP/1.1\r\nUser-Agent: x\r\nHost: localhost:8080\r\nAccept-Language: en\r\nAccept: */*\r\nConnection: keep-alive\r\nPriority: u=1\r\nX-Forwarded-For: 192.0.2.7\r\nAccept-Language: fr\r\n\r\n".into(),
+                Some(true),
+            ),
+            ("an empty last value", format!("GET / HTTP/1.1\r\n{ANY}Referer:\r\n\r\n"), Some(true)),
+            ("a close", format!("GET / HTTP/1.1\r\n{ANY}Connection: close\r\n\r\n"), Some(true)),
+            ("two hosts", format!("GET / HTTP/1.1\r\n{ANY}{ANY}\r\n"), Some(true)),
+            ("a head", format!("HEAD / HTTP/1.1\r\n{ANY}Cookie: a=b\r\n\r\n"), Some(true)),
+            ("a coding offer", format!("GET / HTTP/1.1\r\n{ANY}Accept-Encoding: gzip\r\nUser-Agent: x\r\n\r\n"), Some(true)),
+            ("a declined name first", format!("GET / HTTP/1.1\r\nX-Api-Key: k\r\n{ANY}User-Agent: x\r\n\r\n"), Some(false)),
+            ("a declined name alone", "GET / HTTP/1.1\r\nIf-None-Match: \"a\"\r\n\r\n".into(), Some(false)),
+            ("a declined name last", format!("GET / HTTP/1.1\r\nUser-Agent: x\r\n{ANY}X-Api-Key: k\r\n\r\n"), Some(false)),
+            ("a declined name between", format!("GET / HTTP/1.1\r\n{ANY}X-Api-Key: k\r\nUser-Agent: x\r\n\r\n"), Some(false)),
+            ("a read's type", format!("GET / HTTP/1.1\r\n{ANY}Content-Type: a/b\r\n\r\n"), Some(false)),
+            ("no host", "GET / HTTP/1.1\r\nUser-Agent: x\r\nAccept: */*\r\n\r\n".into(), Some(false)),
+            ("an upgrade", format!("GET / HTTP/1.1\r\n{ANY}Connection: upgrade\r\nUpgrade: websocket\r\n\r\n"), Some(false)),
+            ("HTTP/1.0", format!("GET / HTTP/1.0\r\n{ANY}\r\n"), Some(false)),
+            ("another method", format!("PUT / HTTP/1.1\r\n{ANY}Content-Length: 2\r\n\r\n"), Some(false)),
+            ("a write", format!("POST /w HTTP/1.1\r\n{ANY}Content-Type: application/json\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's type last", format!("POST /w HTTP/1.1\r\nContent-Length: 2\r\n{ANY}Content-Type: text/plain\r\n\r\n"), Some(true)),
+            ("a chunked write", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\n\r\n"), Some(true)),
+            ("a write's equal lengths", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's length last", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nUser-Agent: x\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's origin", format!("POST /w HTTP/1.1\r\n{ANY}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), Some(true)),
+            ("a write's fetch site", format!("POST /w HTTP/1.1\r\n{ANY}Sec-Fetch-Site: none\r\n\r\n"), Some(true)),
+            ("a write that waits", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"), Some(false)),
+            ("a write's coding offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: br\r\n\r\n"), Some(false)),
+            ("a write's identity offer", format!("POST /w HTTP/1.1\r\n{ANY}Accept-Encoding: identity\r\n\r\n"), Some(true)),
+            ("both framings", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
+            ("framing behind a coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n"), None),
+            ("another coding", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: gzip, chunked\r\n\r\n"), None),
+            ("a coding with a parameter", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: chunked;q=1\r\n\r\n"), None),
+            ("two codings", format!("POST /w HTTP/1.1\r\n{ANY}Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"), None),
+            ("unequal lengths", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2\r\nContent-Length: 3\r\n\r\n"), None),
+            ("a length past the largest", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 18446744073709551615\r\n\r\n"), None),
+            ("a length that is no number", format!("POST /w HTTP/1.1\r\n{ANY}Content-Length: 2a\r\n\r\n"), None),
+        ];
+        for (label, head, outside) in cases {
+            let bytes = Bytes::from(head.clone());
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
+            let mut said = None;
+            let made = build_mapped(bytes.clone(), scanned, &indices, &mut None, &mut said);
+            let scanned = scan(&bytes, 64 * 1024, &mut indices).unwrap().unwrap();
+            let (mut fields, mut left) = (Fields::new(), None);
+            let declines = declines(&scanned, indices.len(), READS_PLANNED | WRITES_PLANNED);
+            let waited = build_held(bytes.clone(), scanned, &indices, &mut None, &mut left, &mut fields, declines);
+            let (made, waited) = match (made, waited, outside) {
+                (Err(made), Err(waited), None) => {
+                    assert_eq!(made, waited, "{label}");
+                    continue;
+                }
+                (Ok(made), Ok(waited), Some(outside)) => {
+                    assert_eq!(waited.held, *outside, "{label}");
+                    (made, waited)
+                }
+                (made, waited, _) => panic!("{label}: {:?} and {:?}", made.err(), waited.err()),
+            };
+            let mut waited = waited;
+            if waited.held {
+                assert!(waited.parts.headers.is_empty(), "{label}");
+                assert_eq!(fields.names().count(), made.parts.headers.len(), "{label}");
+                fields.filled(&mut waited.parts.headers);
+                assert!(fields.names().next().is_none(), "{label}");
+            } else {
+                assert!(fields.names().next().is_none(), "{label}: the lines went in the map");
+            }
+            let each =
+                |head: &Head| head.parts.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>();
+            assert_eq!(each(&waited), each(&made), "{label}");
+            assert_eq!(waited.parts.headers.capacity(), made.parts.headers.capacity(), "{label}");
+            assert_eq!(
+                (&waited.parts.method, &waited.parts.uri, waited.parts.version, waited.keep_alive, waited.names, waited.offer),
+                (&made.parts.method, &made.parts.uri, made.parts.version, made.keep_alive, made.names, made.offer),
+                "{label}"
+            );
+            assert_eq!(left, said, "{label}");
+        }
+    }
+
     #[test]
     fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
         for (fields, skipped) in [
@@ -1471,7 +1896,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let head = build_mapped(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
@@ -1502,7 +1927,7 @@ mod tests {
             let bytes = read.split_to(scanned.len).freeze();
             let within = bytes.as_ptr_range();
             let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
-            let made = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let made = build_mapped(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             let path = made.parts.uri.path_and_query().unwrap().as_str();
             assert!(path == target && within(path.as_bytes()), "{head:?}");
             let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
@@ -1532,7 +1957,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(bytes, scanned, &indices, &mut None, &mut None);
+            let result = build_mapped(bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1621,7 +2046,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            build_mapped(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1639,7 +2064,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
+                    build_mapped(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1665,7 +2090,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(head, scanned, &indices, &mut None, &mut body).map(|head| {
+            build_mapped(head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)
