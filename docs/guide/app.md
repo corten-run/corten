@@ -1081,6 +1081,94 @@ so with the database down every page that reads it waits the whole deadline and 
 nothing sooner. `PgPoolOptions::new().acquire_timeout(Duration::from_secs(5))` fails those pages
 in 5 seconds. The readiness check needs no timeout of its own.
 
+## Data
+
+Persistence belongs to the app. Put its pool or other database handle in the app state and give
+that state to the routes. The app owns the migrations, models, queries and transactions. Corten
+does not own a database connection or a schema.
+
+### Read and render
+
+A read follows the request path: the handler takes the state it needs, asks the app's store or
+driver for committed data, builds the view data, and renders with `req.page`. The auction example
+keeps its `Store` in `Auction`, reads a lot's standing from it, and builds the page in
+`lot_page`; the listings example reads a feed backed by Postgres, builds `Line` values, and passes
+them to `page::page`.
+
+```rust,ignore
+let feed = cluster.feed(&at.seller).await.map_err(unavailable)?.ok_or_else(Error::not_found)?;
+let (shown, total) = feed.read(|rows| (rows.values().take(SHOWN).cloned().collect(), rows.len()));
+let lines: Vec<Line> = shown.iter().map(|listing| Line::new(t, listing)).collect();
+req.page(page::page(&req, &at.seller, &instance.name, &lines, total, false, t))
+```
+
+The store or driver error is an `Error` returned with `?`. Corten turns that failure into the
+request's answer: an error page for a page or patch, or the JSON failure for a data or API request.
+If the database is used while identifying the caller, return `Refused::unavailable(error)` instead.
+That is the 503 unidentified answer, not a sign-in redirect. `auction-room` does this in its
+`session` function when its session query fails.
+
+### Write and redirect
+
+Keep the check and the write in one transaction. Store a `SubmitKey` with a write that belongs to
+one submission, so a lost answer or a retry is answered once. The form and the retry rules are in
+[Requests and forms](requests-and-forms.md#forms).
+
+```rust,ignore
+async fn save(req: Req, State(db): State<PgPool>, Form(input): Form<OrderInput>) -> HtmlResult {
+    let mut tx = db.begin().await?;
+    record_cost(&mut tx, &input.order, input.submit.as_str()).await?;
+    tx.commit().await?;
+    req.redirect(&url::Order { id: input.order.id })
+}
+```
+
+The example's `store.bid` starts `BEGIN IMMEDIATE`, checks the submit key and lot state, inserts
+the bid, updates the lot version, and calls `tx.commit()`. For a Postgres feed, the same boundary
+is `corten_cluster::begin`, changes on `write.conn()`, and `write.commit(&changes)`: the database
+rows and the feed outbox write commit together.
+
+Validation is not a database failure. Add field messages to `Errors` and answer with
+`req.invalid(&errors, form, page)`. Corten answers those errors per request mode: a 422 form
+patch, a page for a browser without JavaScript, or a Problem Details response for JSON. After a
+successful write, use `req.redirect` so reloading the destination does not submit the write again.
+
+### Cancellation and live data
+
+When the client leaves or the request deadline passes, Corten drops the handler future, so an
+in-flight query awaited by the handler is dropped with it. A query running in another task is not
+reached by that drop; use the request `Signal` as described in
+[Cancellation](cancellation.md#work-that-must-finish). That guide also explains the caveat:
+session state left on a pooled connection, such as a Postgres advisory lock, `SET` without
+`LOCAL`, or a temporary table, returns with the connection and must be cleared or the connection
+closed before another request uses it.
+
+When a write must be visible to a feed, observe the committed path, not an in-memory value. The
+[live-data guide's committed write path](live-data.md#rows-feeds) describes `Write::commit`: the
+database change and outbox row commit together, then the feed observes the committed change and
+clients receive its snapshot or patch.
+
+### Testing and library choice
+
+For database tests, use the app's pool or connection in the app state and follow the existing
+[database testing subsection](#with-a-database). A fresh database per test is the preferred
+choice when the test needs the handler to open its own transaction; a transaction rolled back by
+the test is useful when the code under test accepts the test connection.
+
+Corten will not ship an ORM or a database dependency in `corten`. The app may use SQLx, Diesel,
+SeaORM, rusqlite, tokio-postgres, or another Rust library. Corten only sees the handler's future,
+its result, and the request boundary. This is the app-owned Persistence surface in the
+[architecture table](../architecture.md#what-belongs-in-the-framework) and the decision recorded
+in [Choice 89](../design.md#choice-background-work-app). Revisit that decision only if its stated
+signal changes: repeated app demand for one Corten-owned integration contract, or a request-path
+guarantee that an external integration cannot keep.
+
+For an end-to-end example, read [`examples/auction-room`](../../examples/auction-room/README.md):
+it follows state, reads, a transactional `SubmitKey` write, errors, and live updates in one app.
+Its README points to [`smoke.mjs`](../../examples/auction-room/smoke.mjs) as its browser test, and
+CI runs that test after building the example. For a multi-instance Postgres and feed path, see
+[`examples/listings-feed`](../../examples/listings-feed/README.md).
+
 ## Testing an app
 
 A test asks the app as a browser would, through every middleware, area and error page and
