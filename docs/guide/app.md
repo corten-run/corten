@@ -2543,9 +2543,10 @@ An app that serves no one signed in, or whose every answer is the same for every
 no default: with `Policy::new().without_default_cache_control()` an answer that says nothing of
 caching goes out with no `Cache-Control` and caches apply their own rules. One Corten knows is a
 visitor's (it sets a cookie, carries the nonce, drew a form's submit key, or something read a
-`Caller`) is still `private, no-cache`, and so are the answers Corten makes itself and never
-shares: a host check's refusal, a CORS preflight's answer, a write the same-origin check turns
-away and Corten's own failures (an API's `404`, for example). The setting is the whole app's;
+`Caller` or a value provided for the request, `req.provided`) is still `private, no-cache`, and
+so are the answers Corten makes itself and never shares: a host check's refusal, a CORS
+preflight's answer, a write the same-origin check turns away and Corten's own failures (an
+API's `404`, for example). The setting is the whole app's;
 no area or route can choose otherwise. The request's credentials no longer decide it: an
 answer to a request with a cookie, for which nothing read a `Caller`, goes out with no line, and a shared cache
 may keep it (one to a request with `Authorization` it keeps only when a line allows it).
@@ -2600,7 +2601,7 @@ but an unstaged one):
 | The request or response | Sent |
 |---|---|
 | a full document, no `Cookie` or `Authorization`, nothing read a caller | as asked, plus `Vary: cookie` |
-| a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller | `private, no-cache` |
+| a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller, or whose page read a value provided for the request ([`req.provided`](views.md#the-document)) | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
 
