@@ -73,7 +73,7 @@ async fn the_wait_for_shutdown_is_polled_when_it_wakes_not_at_each_accept() {
     let counted = polls.clone();
     let wait = std::future::poll_fn(move |cx| {
         counted.fetch_add(1, Relaxed);
-        std::pin::Pin::new(&mut stopped).poll(cx).map(drop)
+        std::future::Future::poll(std::pin::Pin::new(&mut stopped), cx).map(drop)
     });
     let service = tower::service_fn(|_: Request| async { Ok::<_, Infallible>(Response::new("ok".into())) });
     let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, wait));
