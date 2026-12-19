@@ -16763,6 +16763,41 @@ rules something out.
     1.155 (1.150..1.160) and 1.109 (1.094..1.125) of main's requests a second, at 4,000 0.980
     (0.971..0.990) and 0.984 (0.956..1.013).
 
+    The queue by step and the busy worker's look (`4e0e021c53` and `4e6528ff62`; every wait was in
+    the heap until then) came from counting a wait's instructions on main `3fcc18ca9f`: the
+    arena's entry on a local Linux machine (AMD Ryzen 9 9955HX), the server on two cores and their
+    siblings and the load generator on two more, `/delay/10`, 10 s runs under `perf stat`, with a
+    profile's shares scaled to the count. At 4,000 connections a request ran 10,378 to 10,564 user
+    instructions, against 9,251 to 9,278 for the same commit waiting with `tokio::time::sleep`
+    and 8,803 for the commit before this Choice (`67df237c33`). Of the difference the heap's
+    `take` was 697 and its `swap` 289, the clock's reads 337 (430 against 93), `Sleep::poll` 271,
+    and cloning and waking a waker 331, where Tokio's own `Sleep::poll`, `sleep`, drop and
+    `wake_all` ran 771. With the ring a request ran 8,972 to 9,048 (`4e6528ff62`, three runs):
+    the heap's two functions run for no such wait, the clock's reads are 142 and `Sleep::poll` 69.
+    It was then screened with the placement and settings of the first 8-vCPU screens (above) on
+    one 8-vCPU cloud VM (Xeon Platinum 8280), ten alternated rounds of five arms: the commit
+    before this Choice, main `3fcc18ca9f`, the ring alone (`4e0e021c53`), the ring with the busy
+    worker's look (`4e6528ff62`, this form) and this form with FX (Not chosen below). Against
+    main, this form read requests a second 1.004 (1.001..1.006) at 500 async connections, 1.011
+    (0.981..1.042) at 2,000, 1.038 (1.007..1.070) at 4,000, 1.061 (0.986..1.142) at 8,000 and
+    1.036 (1.020..1.052) at 16,000, with p99 0.994 (0.988..0.999), 0.939 (0.823..1.071), 0.911
+    (0.795..1.043), 0.868 (0.773..0.974) and 0.880 (0.867..0.894), and CPU a request 0.969
+    (0.946..0.993) at 4,000 and 0.965 (0.951..0.980) at 16,000; baseline read 1.012
+    (0.988..1.037) and json 1.043 (0.988..1.100), no change shown. Against the commit before this
+    Choice it keeps the gain at 500 and 2,000 (1.134, 1.131..1.137, and 1.156, 1.137..1.175),
+    shows no change at 4,000 (1.004, 0.966..1.044, with p99 0.972, 0.925..1.021) and at 16,000
+    answers 3.7% more (1.037, 1.027..1.048) at a p99 of 1.014 (1.006..1.023), where main's p99
+    read 1.152 (1.138..1.166). At 8,000 it is not shown to be no worse than that commit: 0.962 of
+    its requests a second (0.887..1.043) at a p99 of 1.115 (0.931..1.335), both intervals wide
+    because a round's p99 there was either about 39 ms or about 53 ms. The lower came in 7 of the
+    10 rounds for the commit before this Choice, 5 for the ring alone, 4 for this form, 4 with
+    FX and none for main, which read 0.906 of that commit's requests a second (0.851..0.966) at a
+    p99 of 1.285 (1.156..1.428). So this form recovers most of what this Choice lost at 8,000
+    connections and is not shown to recover all of it. The hardware counters of two more passes an
+    arm on that VM read 7,582 and 7,782 user instructions a request at 2,000 and 4,000
+    connections, against main's 8,742 and 9,102 and the earlier commit's 7,290 and 7,367. The
+    screened code is this form's but for comments.
+
     Earlier, on the form that also kept the connection's timers in the worker's queue (`2f4f327d33`
     against main `5d34fe2454`, 32 workers on one 64-vCPU VM, three rounds, 8 s runs), the mean
     response at 1,024, 4,096 and 16,000 connections took 10.35, 10.43 and 10.85 ms against 11.37,
@@ -16901,7 +16936,23 @@ rules something out.
     requests a second at 4,000, 0.971 of this form's, at 5.9% and 7.1% more CPU a request than
     main; and PD with a 1 ms step while the driver ends a worker's waits (PDC), no different from
     PD (requests a second within 1.3% of PD's at every load, each interval reaching 1), at 0.956
-    (0.935..0.977) of main's requests a second at 4,000 and p99 1.035 (1.012..1.059) at 8,000. A timer thread with no
+    (0.935..0.977) of main's requests a second at 4,000 and p99 1.035 (1.012..1.059) at 8,000.
+    Also not chosen, each an arm of the five-arm screen above: every wait in the heap, the form
+    until `4e0e021c53`, which is main in those rounds and costs each wait the instructions counted
+    above; the ring without the busy worker's look (`4e0e021c53`), the same as this form from 500
+    to 8,000 connections (at 8,000, 1.004 of the earlier commit's requests a second, 0.944..1.067,
+    at a p99 of 1.078, 0.925..1.256), but it keeps main's tail at 16,000, a p99 of 1.151 of the
+    earlier commit's (1.122..1.180) and 0.999 of main's (0.973..1.026), against this form's 1.014
+    and 0.880; and this form with the worker's I/O driver ending the due waits in its own turn,
+    by the timer's readiness waker and an `eventfd` the worker owns, written when the next wait
+    is due within 1 ms so that the next read of I/O looks at the queue again (FX; it needs
+    rustix's `event` feature, and is PD's idea carried onto the ring). It read no different from
+    this form against main (requests a second 1.005, 1.021, 1.031, 1.058 and 1.033 of main's at
+    500 to 16,000 connections against this form's 1.004, 1.011, 1.038, 1.061 and 1.036, p99
+    within 0.013 of this form's at each), and against the commit before this Choice it is a
+    clear miss at 8,000, 0.959 of its requests a second (0.925..0.994) at a p99 of 1.113
+    (0.996..1.243): a second descriptor, a system call a turn and a feature of the dependency for
+    nothing the busy worker's look does not give. A timer thread with no
     new dependency, holding the waits' deadlines and wakers behind a lock, sleeping with
     `std::thread::park_timeout` until the earliest and waking each due wait's task through its
     `Waker` from its own thread: the standard library cannot remove the kernel's timer slack
@@ -16979,14 +17030,21 @@ rules something out.
     summaries with every round, the per-path counts and handler resume times (`diag.txt`), the
     scripts that took and read them, and the patches PA, PD and the counters added, are kept
     under `evidence/worker-timer-tail` (`worker-timer-tail/`), each receipts archive given by its
-    SHA-256 and not kept; the PA, PD and PDC builds are not kept, nor is PDC's change.
+    SHA-256 and not kept; the PA, PD and PDC builds are not kept, nor is PDC's change. The queue
+    by step's counts, the five-arm screen's summary with every round, the scripts that took and
+    read them and the FX patch are kept under `evidence/timer-perwait-plans`
+    (`timer-perwait-plans/`), with the placement plan that form is read under; the screen's
+    receipts archive is given there by its SHA-256 and not kept, nor are the arms' builds.
 
     Stands on: measured (the placement reading and the no-wait control, the 8-vCPU screens and the
     64-vCPU screens and stock-harness A/B above, closed-loop loopback, not a deploy, and the counted
     kit, which runs no per-core worker; the tail at saturation and its cause, the backstop task's
     place at the back of a busy worker's run queue, read by path and by handler resume at 8,000
     and 16,000 connections, with PA, PD and PDC screened beside it, kept under
-    `evidence/worker-timer-tail`, where the PA, PD and PDC builds are not kept); platform
+    `evidence/worker-timer-tail`, where the PA, PD and PDC builds are not kept; the queue by step
+    and the busy worker's look, counted on a local machine and screened in five arms on one
+    8-vCPU VM, a closed loop over loopback like the rest, kept under
+    `evidence/timer-perwait-plans`); platform
     (Tokio's millisecond timer, its park hooks and that `park` still polls its driver when
     `on_thread_park` left work, from 1.53, the crate's minimum since this Choice; `timerfd` on Linux, Tokio's
     `AsyncFd`, registered with `AsyncFd::with_interest`, which Tokio deprecated in 1.53.3 as
@@ -17019,13 +17077,25 @@ rules something out.
     the extra wakes cost more than the waits gain, or a saturated worker's tail (p99 +17% to +23%
     at 8,000 connections, and at 16,000 on one host p99 +31%, 8.3% fewer requests a second and a
     mean 10.7% longer, above) matters to an app more than the gain where workers have CPU to
-    spare; a
-    design ends a busy worker's due waits without waiting for the backstop task's turn and without
-    PD's cost at 4,000 connections (above), or Tokio gives the runtime a hook in its driver's turn
+    spare (from `4e6528ff62` the tail at 8,000 is a p99 of 1.115 of the commit before this
+    Choice's, 0.931..1.335, in one screen, and at 16,000 1.014); a
+    design ends a busy worker's due waits while no wait is being made there, or sooner than a
+    millisecond's worth at a time, without waiting for the backstop task's turn and without PD's
+    cost at 4,000 connections or FX's at 8,000 (above; the busy worker's look, from `4e6528ff62`,
+    ends them only as a wait is queued), or a screen shows this form worse than Tokio's timer at
+    8,000 connections with an interval that excludes no change, or Tokio gives the runtime a hook
+    in its driver's turn
     (then the waits end there, as a park hook ends them); or the workers' I/O driver changes
     (io_uring) so the `timerfd` is no longer read with the sockets.
 
-    Last checked: 2026-12-18,
+    Last checked: 2026-12-19, the queue by step and the busy worker's look, counted and screened
+    on `4e6528ff62` against main `3fcc18ca9f` and the commit before this Choice, `67df237c33`,
+    with the ring alone and FX beside it (kept under `evidence/timer-perwait-plans`), and on
+    `a3097a2899`, whose code is the same, tested: a wait behind the timer's step reading no clock
+    as it is queued, a wait further off than the ring kept in the heap and filed once it is
+    near, a step's waits ending in the order they were queued, a wait reset near and far, an
+    already-due wait behind a timer that has gone off, waits of many lengths as their steps come
+    round, and a busy worker ending its due waits as a later wait is queued; 2026-12-18,
     [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
     [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
     and
