@@ -1157,3 +1157,37 @@ fn waits_end_after_their_deadlines_as_the_steps_come_round() {
     });
     assert_eq!((ended, left), (600, 0), "every wait ended after its deadline, and none is left");
 }
+
+/// A worker too busy to park, whose timer brings no look, ends its due waits as a later wait is
+/// queued, by the reading of the clock that wait took for its deadline, and not while it last
+/// looked under a millisecond ago.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_worker_ends_its_due_waits_as_a_later_wait_is_queued() {
+    let (soon, reads, woken, ended, left) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            // The worker's queue first: starting one can take longer than the waits below.
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(1))).await.expect("the first wait ended");
+            // From here the timer never goes off, and this task gives the worker no park.
+            crate::time::quiet_timer_here();
+            let (count, waker) = counted();
+            let mut due = Box::pin(sleep(Duration::from_millis(3)));
+            assert!(poll_with(due.as_mut(), &waker).is_pending());
+            let mut other = Box::pin(sleep(Duration::from_millis(500)));
+            assert!(poll_with(other.as_mut(), &Waker::noop().clone()).is_pending());
+            let soon = count.0.load(SeqCst);
+            std::thread::sleep(Duration::from_millis(6));
+            let before = crate::time::clock_reads_here();
+            let mut later = Box::pin(sleep(Duration::from_millis(500)));
+            assert!(poll_with(later.as_mut(), &Waker::noop().clone()).is_pending());
+            let reads = crate::time::clock_reads_here() - before;
+            let woken = count.0.load(SeqCst);
+            let ended = poll_with(due.as_mut(), &waker).is_ready();
+            (soon, reads, woken, ended, crate::time::queued_here().1)
+        })
+    });
+    assert_eq!(soon, 0, "not due, the first wait was not woken");
+    assert_eq!(reads, 0, "the queue read no clock to look");
+    assert_eq!((woken, ended), (1, true), "the later wait's queueing ended the due one");
+    assert_eq!(left, 2, "the two waits not yet due are still queued");
+}

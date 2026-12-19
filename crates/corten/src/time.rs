@@ -51,6 +51,14 @@ const GRAIN: Duration = Duration::from_micros(100);
 #[cfg(target_os = "linux")]
 const STEP: Duration = Duration::from_micros(50);
 
+/// How long a worker goes without looking at its queue before a wait being queued has it look. A
+/// worker looks each time it parks and each time it wakes, so one that has not for this long has
+/// been busy that long, and checks its timer only between runs of tasks: the waits due meanwhile
+/// would end behind every task already waiting to run. Tokio's timer, too, ends a busy runtime's
+/// waits a millisecond's worth at a time.
+#[cfg(target_os = "linux")]
+const BUSY: Duration = Duration::from_millis(1);
+
 /// About thirty years: as Tokio does, a later deadline than an `Instant` can hold waits this long.
 const FAR: Duration = Duration::from_secs(86_400 * 365 * 30);
 
@@ -159,7 +167,7 @@ impl Interval {
             return Poll::Pending;
         }
         let due = self.sleep.deadline();
-        let now = Instant::now();
+        let now = now();
         let next = if now > due + Duration::from_millis(5) {
             match self.missed {
                 MissedTickBehavior::Delay => now.checked_add(self.period).unwrap_or_else(|| now + FAR),
@@ -218,8 +226,16 @@ impl Interval {
 }
 
 fn after(duration: Duration) -> Instant {
-    let now = Instant::now();
+    let now = now();
     now.checked_add(duration).unwrap_or_else(|| now + FAR)
+}
+
+/// The clock, read for a deadline. A worker's queue is told the reading: the time is no earlier
+/// when the wait is queued, which lets the queue know what is due without reading the clock again.
+fn now() -> Instant {
+    let now = Instant::now();
+    worker::read_for_a_deadline(now.into_std());
+    now
 }
 
 pin_project_lite::pin_project! {
@@ -542,12 +558,14 @@ mod worker {
         false
     }
 
+    pub(super) fn read_for_a_deadline(_: Instant) {}
+
     pub(super) fn mark(_: tokio::runtime::Id) {}
 }
 
 #[cfg(target_os = "linux")]
 mod worker {
-    use super::{GRAIN, STEP};
+    use super::{BUSY, GRAIN, STEP};
     use rustix::time::{timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
     use std::cell::{Cell, RefCell};
     use std::future::Future;
@@ -565,6 +583,8 @@ mod worker {
         /// The worker's own runtime: only a wait polled under it starts the queue.
         static RUNTIME: Cell<Option<tokio::runtime::Id>> = const { Cell::new(None) };
         static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
+        /// The clock as this thread last read it for a deadline (`read_for_a_deadline`).
+        static LATEST: Cell<Option<Instant>> = const { Cell::new(None) };
     }
 
     #[cfg(test)]
@@ -668,6 +688,7 @@ mod worker {
 
     const STEP_NS: u64 = STEP.as_nanos() as u64;
     const GRAIN_NS: u64 = GRAIN.as_nanos() as u64;
+    const BUSY_NS: u64 = BUSY.as_nanos() as u64;
 
     /// `at` in nanoseconds from `start`, which is how a queue keeps time: zero before `start`, and
     /// at most a step under what a `u64` holds, so the step after it is a `u64` of nanoseconds too.
@@ -692,6 +713,12 @@ mod worker {
 
     pub(super) fn here() -> bool {
         ON_WORKER.get()
+    }
+
+    /// Keeps a reading of the clock this thread took for a deadline: a lower bound of the time
+    /// from then on, which the queue takes as a wait is queued (`Queue::insert`).
+    pub(super) fn read_for_a_deadline(now: Instant) {
+        LATEST.set(Some(now));
     }
 
     pub(super) fn mark(runtime: tokio::runtime::Id) {
@@ -815,6 +842,11 @@ mod worker {
         cursor: u64,
         /// The clock as last read (`since`): it is no earlier than this now.
         seen: u64,
+        /// When the queue last looked for due waits (`since`).
+        looked: u64,
+        /// Kept for the wakers of the waits a look ends as a wait is queued, so that look
+        /// allocates nothing.
+        spare: Vec<Waker>,
         /// How many waits are waiting, by step or in the heap.
         waiting: usize,
         timer: Arc<AsyncFd<OwnedFd>>,
@@ -840,14 +872,24 @@ mod worker {
                 return Queued::Due;
             }
             let Some(queue) = start_in(&mut slot) else { return Queued::Elsewhere };
-            let Some(key) = queue.insert(deadline, waker) else { return Queued::Due };
+            let Some(key) = queue.insert(deadline, waker, &mut gone) else { return Queued::Due };
             if queue.failed {
                 end(&mut slot, &mut gone);
                 return Queued::Elsewhere;
             }
             Queued::Here(Entry(key))
         });
-        gone.into_iter().for_each(Waker::wake);
+        if gone.capacity() != 0 {
+            // Woken with the queue released, and the buffer given back for the next look.
+            gone.drain(..).for_each(Waker::wake);
+            QUEUE.with(|slot| {
+                if let Ok(mut slot) = slot.try_borrow_mut() {
+                    if let Some(queue) = slot.as_mut() {
+                        queue.spare = gone;
+                    }
+                }
+            });
+        }
         queued
     }
 
@@ -1009,6 +1051,8 @@ mod worker {
                 far: Vec::new(),
                 cursor: 0,
                 seen: 0,
+                looked: 0,
+                spare: Vec::new(),
                 waiting: 0,
                 timer,
                 armed: None,
@@ -1031,8 +1075,22 @@ mod worker {
         /// that step brings ends it: one already due is queued all the same when the timer is
         /// set for its own step (under `STEP` off) or has gone off with its look still to come,
         /// and ends at that look.
-        fn insert(&mut self, deadline: Instant, waker: &Waker) -> Option<Key> {
+        ///
+        /// The reading this thread last took for a deadline, as a rule this wait's own, is a
+        /// lower bound of the time. By it, a queue that has not looked for `BUSY` looks now, and
+        /// gives the wakers of the waits that are due in `due`: its worker has been too busy to
+        /// park, and its timer is read only between runs of tasks.
+        fn insert(&mut self, deadline: Instant, waker: &Waker, due: &mut Vec<Waker>) -> Option<Key> {
             let at = since(self.start, deadline);
+            if let Some(read) = LATEST.get() {
+                self.seen = self.seen.max(since(self.start, read));
+            }
+            if self.waiting != 0 && self.seen.saturating_sub(self.looked) >= BUSY_NS {
+                *due = std::mem::take(&mut self.spare);
+                // A timer that has gone off stays as it is: its readiness brings the backstop
+                // task, which sets it for the next wait.
+                self.end_due(self.seen, due);
+            }
             if at <= self.seen {
                 return None;
             }
@@ -1272,13 +1330,20 @@ mod worker {
             }
         }
 
-        /// Takes the wakers of the waits due by `now`, soonest step first.
+        /// Takes the wakers of the waits due by `now`, soonest step first. A timer that has gone
+        /// off by `now` reads as not set from here on, for the caller to set for the next wait.
         fn fire(&mut self, now: u64, wakers: &mut Vec<Waker>) {
-            // The last step wholly past: every wait filed under it or an earlier one is due.
-            let past = now / STEP_NS;
-            if self.armed.is_some_and(|armed| armed <= past) {
+            if self.armed.is_some_and(|armed| armed <= now / STEP_NS) {
                 self.armed = None;
             }
+            self.end_due(now, wakers);
+        }
+
+        /// Takes the wakers of the waits due by `now`, and leaves the timer as it is.
+        fn end_due(&mut self, now: u64, wakers: &mut Vec<Waker>) {
+            self.looked = now;
+            // The last step wholly past: every wait filed under it or an earlier one is due.
+            let past = now / STEP_NS;
             while let Some(step) = self.next_near().filter(|&step| step <= past) {
                 let slot = (step % NEAR as u64) as usize;
                 let first = self.near[slot];
