@@ -199,9 +199,13 @@ const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
 /// Read as bytes, and a q-value parsed only where an item has one: every request reads this header.
 /// A browser's line is compared whole first ([`BROWSER_LINES`]), which costs less than parsing its
 /// four items.
-fn each_accepted(headers: &HeaderMap, mut f: impl FnMut(u16, Coding)) {
-    for value in headers.get_all(header::ACCEPT_ENCODING) {
-        let header = value.as_bytes();
+fn each_accepted(headers: &HeaderMap, f: impl FnMut(u16, Coding)) {
+    each_offered(headers.get_all(header::ACCEPT_ENCODING).iter().map(HeaderValue::as_bytes), f);
+}
+
+/// [`each_accepted`] over the `Accept-Encoding` lines' values, wherever they are.
+fn each_offered<'a>(lines: impl Iterator<Item = &'a [u8]>, mut f: impl FnMut(u16, Coding)) {
+    for header in lines {
         if let Some((_, codings)) = BROWSER_LINES.iter().find(|(line, _)| *line == header) {
             codings.iter().for_each(|&coding| f(1000, coding));
             continue;
@@ -899,8 +903,14 @@ impl Accepts {
 
 /// The codings a response to this request may use, in one pass over `Accept-Encoding`.
 pub(crate) fn negotiate(headers: &HeaderMap) -> Accepts {
+    negotiate_lines(headers.get_all(header::ACCEPT_ENCODING).iter().map(HeaderValue::as_bytes))
+}
+
+/// [`negotiate`] over the `Accept-Encoding` lines' values, wherever they are: those of a head
+/// Corten's connection left outside its request's map (`crate::h1::fields`) as well.
+pub(crate) fn negotiate_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Accepts {
     let mut q = [0u16; 3];
-    each_accepted(headers, |value, coding| {
+    each_offered(lines, |value, coding| {
         let slot = &mut q[coding as usize];
         *slot = (*slot).max(value);
     });

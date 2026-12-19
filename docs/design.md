@@ -2755,7 +2755,9 @@ rules something out.
     conversion, with the policy's headers and settled private, its unread body dropped. The
     handler never sees a refused write on either path. The same-origin check is not moved or
     weakened: its answer is decided after the host check and before the handler on both paths,
-    from the note for a head with neither field and by `Origin::permits` otherwise, and the wire
+    from the note for a head with neither field and by `Origin::permits` otherwise (of the first
+    `Origin`, `Sec-Fetch-Site` and `Host` lines where the head's lines are held outside its map,
+    below, which a debug build asserts against the map's answer), and the wire
     tests compare the refusal's bytes with the stages'. The body reader is given the scope's
     limit instead of reading it from a request signal, which no reader on the plan can observe;
     the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
@@ -2884,6 +2886,90 @@ rules something out.
     each name's tag with `Cookie` left a bearer token to the plan's scan (`json-read-node-auth`
     +202); and hashed lookups of `Cookie` and `Authorization` cost an admitted Node `fetch` read
     about 250 instructions.
+    Behind a request a plan answered, the connection also leaves the field lines of a head a plan
+    may answer (a `GET` or `HEAD` to a service with a planned read, a `POST` to one with a planned
+    write) out of the request's map. It reads every line as before, with each limit, framing
+    check and refusal, and classes each name, but keeps the name and where its value lies in the
+    head's own bytes in a thread-local beside the note (`h1::head::Fields`), for the plan's checks
+    to read there: the host check, the write plan's same-origin check (`Fields::first`) and a
+    coded read's negotiation (`compress::negotiate_lines`). Anything else that reads the request
+    finds the map filled first, with the names, values and order the connection would have given
+    it, each value sharing the head's bytes as before: the router fills it before a declined
+    plan's stages, another route's stages or handler, or its own answers (`Dispatch::fill`), and a
+    planned write puts in only `Content-Type`, for a handler that reads its body. A head with a
+    name the note declines on (for a `POST`, a coding offered too), or with no `Host`, goes in its
+    map before its read ends, from the lines it was read into; a connection's first head and every
+    head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
+    requests a plan declines does not pay to keep the lines and fill them later. A connection
+    that has filled a head it held holds no head again: the guard notes the fill as the call
+    returns (`h1::release`; a call that unwinds notes none, which no connection would read), beside the note that a plan answered, and the connection keeps it as
+    a bit in place of the methods it holds heads for (`h1::MIXES`), set only behind a held
+    head, so a request behind an unplanned one does the work it did before and the connection is
+    no larger. A client that alternates a planned read with a page pays one fill, then has every
+    head put in its map as it is read, as on a service that plans nothing, while one whose
+    requests a plan answers keeps holding each head behind the first. The guard that clears the
+    note clears the lines with it. At `5c931ffa3b` against `2f2f139a92`, with `main` merged in,
+    the kit's count (median of three 1,000-request windows a case, both parts) put it at 106 fewer
+    instructions a request on `json-read-host`, 755 to 3,809 on the planned reads with more lines
+    than `Host` (`json-read-curl` to `json-read-browser-cookie`, and 5,114 on `json-read-wide`),
+    211 to 692 on the planned writes (`json-write` to `json-write-cross-site`), 608 on `post` and
+    838 on `post-chunked`, and up to 49 more a request on the requests it does not hold where a
+    case's three windows agree (`text` 16, `get` 21, `pipeline` 22, `unstaged` 23,
+    `json-read-node-apikey` 46, `quiet-timeout-10-own` 49), at most +0.32% (`pipeline` and
+    `pipeline-own`, 16 at a time), with no case's allocations and no idle reading rising
+    (`json-read-wide` 2 fewer allocations a request). `quiet-timeout-10-own` sits at the 50 this
+    Choice's revisit names, and the hosted count at `784348b9d1` read it +50 and `reset-own` +80
+    (whose base windows there spread by 146; +31 here). Not traced to a function: those two, the
+    rows counted a connection, which carry a refusal or sixteen requests (`post-long-method-byte`
+    +89 and `post-long-many-fields` +82 for two requests, `stalled-offer-own` +339 for sixteen),
+    and `closing-drain-own`, whose windows spread by more than 100 on each build and which read
+    -57, +62 and -85 in the last three counts. The coded pages (`page-browser`,
+    `page-browser-own`), whose compressed body carries a key hashed from each binary's build ID,
+    read +76 and +77 at `aaa1d76b1a`, -8 and -9 at `6b3b19365c` and -38 here. At `aaa1d76b1a`, against the same count
+    at `1dc8d812aa`, before the connection stopped holding once it mixes, the head took about 3
+    more instructions a request on almost every case, the planned reads about 8, where the base's own counts moved
+    by up to 1 between the two counts. Holding every head a plan may answer, as the first version did, cost
+    a declined read 650 to 1,300 more as it filled the map later. Holding behind every planned
+    answer for the connection's whole life, the version before `h1::MIXES`, missed the
+    placement margin on a connection that alternates a planned browser read with a page written
+    with it: +3.58% user and kernel cycles a request across placements, bound +4.08% against
+    +2% (user instructions +3.22% in every placement; placement plan 2, `1dc8d812aa` against
+    `5c80bf6485`, tags `evidence/cpu-headers-plans-2` and `evidence/cpu-headers-run`). Each page
+    was held and filled, and each planned read behind a page went in its map as it was read, so
+    that connection paid the fill on every other request and kept none of the saving. With the
+    rule above, placement plan 3 at `aaa1d76b1a` read the same workload at +0.46% (bound +0.73%)
+    and a request no plan answers on a router that plans at +0.33% (bound +0.91%), each against
+    +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). That those
+    readings stand for the code merged with `main` is reasoned, not placed: the merge moved the
+    same calls around the planned arm's early return in `Dispatch::answer`, and the merged counts
+    (at `6b3b19365c` and `5c931ffa3b`) give every planned row and `unstaged` within 2
+    instructions of its difference at `aaa1d76b1a` (`json-read-wide` 12 and 11 more saved). The merged code was not placed again, plan
+    3's hosts ran the base `5c80bf6485`, and code changed after the merge: a fill is noted only
+    where the service's call returned, and `h1::release` is not marked cold. Not
+    chosen: that version, which the miss stands against; and holding again after some number of
+    planned answers in a row, a counter where a bit does, which a connection that alternates
+    never reaches and which no counted case would show anything for, since each sends one
+    request shape on its connections; a flag of its own on the connection, which made
+    `Conn<TcpStream>` 8 bytes larger (344 from 336 at `5c80bf6485`, release); and finding the mix from the note the connection reads
+    after every call, which put two more operations on every request of a service that plans;
+    building the head in one function generic over holding, inlined into each connection, moved
+    `http`'s inlining in the map's insert and cost every request about 20 more than the two
+    functions the connection now calls (`head::build_mapped`, `head::build_held`); declining a
+    write with `Origin` or `Sec-Fetch-Site` to the map cost `json-write-origin`,
+    `json-write-cross-site` and `post-absolute` 639 to 658 more; and reading whether a plan
+    answered in the parse, after the service's call, had it copy the call's answer, 29 more on
+    every request.
+    `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
+    map to the one the head would have made,
+    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held,
+    `a_connection_that_fills_a_held_head_holds_none_after_it` that an alternating connection
+    holds and fills one head and a planned one keeps holding, each byte for byte against the
+    stages, `a_held_json_write_reads_its_content_type` that a held `Json<T>` write's reader still
+    reads its `Content-Type` (put in the map as the plan is called, not in the write's future),
+    and `planned_json_write_wire_matches_the_layered_service` each write
+    behind a planned one, held, against the stages, as `planned_json_wire_heads_match_the_layered_service`
+    does each read, a `HEAD` and the reads the host check refuses (a wrong or second `Host`, an
+    absolute target elsewhere) among them.
     For a request the connection did not read, the field names are read next, once each in order,
     before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
@@ -3936,7 +4022,28 @@ rules something out.
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
-    plan above, and its wire tests against the stages); value
+    plan above, and its wire tests against the stages);
+    measured (a head's field lines held outside its map behind a planned answer,
+    `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
+    3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
+    the lines above, every one of the 129 instruction rows between -24.78% (`json-read-wide`) and
+    +0.32% (`pipeline` and `pipeline-own`, 16 at a time), the 124 allocation rows the same but
+    `json-read-wide` (9 to 7), the six idle readings unchanged and the native syscall totals of
+    the three cases it reports the same; the record is the tag `evidence/cpu-headers-count-4`,
+    the count at `6b3b19365c` against `3fcc18ca9f` the tag `evidence/cpu-headers-count-3`, and
+    the counts at `aaa1d76b1a` and `1dc8d812aa` against `5c80bf6485` the tags
+    `evidence/cpu-headers-count-2` and `evidence/cpu-headers-count`); measured (holding
+    behind every planned answer missed the placement margin on a connection that alternates a
+    planned read with a page, the plan-2 reading given with the lines above, which is why a
+    connection that mixes holds no head, and plan 3's readings of that connection and of an
+    unplanned request at `aaa1d76b1a`, both within it); reasoned (a held
+    line's value is made a `HeaderValue` only when the map is filled, and the map holds every
+    value the parser admits: `a_field_value_is_admitted_by_the_parser_as_by_the_header_value`
+    puts each of the 256 byte values in a field value, short and long enough for the parser's
+    vector search, and requires the connection's scan (httparse 1.10.1) to accept the head
+    exactly when `HeaderValue::from_bytes` admits the value, so a value the parser admitted
+    reaches no refusal when it is filled, and one that did would panic (`head::unadmitted`)
+    rather than drop the line unseen); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -4006,7 +4113,14 @@ rules something out.
     runs inside the note's window, so a layer that changed the fields first would be planned on
     names the request no longer has (a debug build asserts the note against the fields in
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
-    (14 at `495e81b986`). The write plan's same-origin answer stands on the note as well: a head
+    (14 at `495e81b986`). Put every head's lines in its map as it is read again when a plan comes
+    to read a field the head's lines do not hold for it, or something between the head's read and
+    `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to be
+    answered by a plan (today a plan binds only on a router built for Corten's own connection,
+    `direct`, which `App::router()` and the hyper connection the differential tests compare
+    against build without, and both plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's lines
+    fewer than about 1,000 instructions, or costs a request it does not hold more than about 50.
+    The write plan's same-origin answer stands on the note as well: a head
     without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a
     field `Origin::permits` comes to read must set that mark as the head is read, and a coding the
     stages come to choose from a field other than `Accept-Encoding` must set `PlannedRead::CODED`,
@@ -4055,7 +4169,11 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-18, the route matched handed beside the request and the planned body
+    Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
+    `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
+    counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the plan-2 placement reading at `1dc8d812aa` and
+    the plan-3 readings at `aaa1d76b1a`;
+    2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
     on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
     `planned_read_future_sizes` read 1,424 bytes for the stage in debug and release builds, from
@@ -4963,8 +5081,10 @@ rules something out.
     the one above: a client whose SYN the full queue dropped had waited a second or more to
     connect, which gcannon's request latency leaves out (it times a request from its send), and
     now connects at once and waits behind the others. At 2x the p99.9 rose 2.60 times
-    [2.33-2.90] while the p99 held (1.006 [0.962-1.052]): by the counters (reasoned), because
-    the first requests of all 4,000 connections arrived in the same instant. At 4x the p99 rose
+    [2.33-2.90] while the p99 held (1.006 [0.962-1.052]). It was read from the counters as the
+    first requests of all 4,000 connections arriving in the same instant; the 2026-12-19 revisit
+    below finds that it holds only in part: spreading the connects removed the tail, but the
+    first requests arriving together do not account for it alone. At 4x the p99 rose
     1.145 times [1.029-1.273] and the p99.9 fell to 0.249 [0.121-0.511]. The container's peak memory held
     at 1x to 4x and rose 7.9% [4.0-12.0%] at 8x (195.4 to 212.9 MiB), serving 1,418 more
     connections; by Linux's source (reasoned), a queued socket is charged to the container's
@@ -4972,6 +5092,49 @@ rules something out.
     segments per response on `main` (`nstat`'s `TcpOutSegs` over gcannon's responses, medians
     over the rounds) were 2.12 at 1x (mean latency 12.5 ms), 2.09 at 2x (16.8 ms), 2.31 at 4x
     (36.7 ms) and 3.34 at 8x (90.0 ms), the figures [Performance](performance.md) cites.
+
+    Revisited 2026-12-19, on that p99.9 at 2x `async` (measured; tag
+    `evidence/fd-pregrow-run-3`). On a c-8 with a Xeon Platinum 8168 (Skylake), Linux 7.0.0, the
+    server on 4 CPUs and builds without PGO, twelve interleaved rounds of `main` `7d599f84ca`
+    (one queue of 4,096, as `ss` showed) on `per_core` gave a p99.9 of 88.3 ms [70.2-97.7] against
+    a p99 of 26.6 ms [26.0-28.6], median [min-max] over the rounds. With the same 4,000
+    connections spread instead (gcannon `--ramp 4 --ramp-up 2s`: 4 opened before the window and
+    the other 3,996 evenly over its first 2 s), the p99.9 was 28.9 ms [26.6-32.2]: the tail
+    comes with the connections opening together. The first requests arriving together do not
+    account for it alone: with the process's descriptor table grown to 65,536 before the first
+    accept, whether by #3458's head `24c2e6581f`
+    ([#3458 Grow the descriptor table before serving, so a connect burst does not stall every worker in accept4](https://github.com/corten-run/corten/pull/3458))
+    or by starting `main`'s own binary with the table already grown, the connections still opened
+    at once and the p99.9 was 0.390 [0.337-0.451] and 0.408 [0.371-0.449] of `main`'s (geometric
+    mean of per-round ratios, 95% interval). Neither part explains it all: with the table grown
+    and the connects still together, the p99 rose 1.215 [1.085-1.361] times, so a slower group of
+    requests remains when the connections open at once. `main`'s table starts at 64 slots and
+    grows as connections arrive, and by the kernel's source (reasoned) a thread that needs a slot
+    past the table waits while a table its threads share grows, so accepts during the burst
+    would wait on it. The run tried to measure that wait and did not confirm it: in two
+    diagnostic trials of each, `main` accepted 99% of the connections within 280 and 380 ms and
+    #3458's head within 320 and 150 ms, and the worst 10 ms bin's p99 in the first trial was
+    274.4 ms for `main` and 286.9 ms for the head. The accept bins did not separate the builds, so
+    the wait stays reasoned. With the connects spread, growing the table first changed the p99.9
+    by 1.035 [0.971-1.103] and the p99 by 0.989 [0.965-1.015]. The depth is not what this revisit
+    measured: every run here had the same queue, and none overflowed.
+
+    Not chosen: growing the descriptor table before serving (#3458 above, closed), which removed
+    that tail only when every connection opened at once. On the 8168 it cost the `per_core`
+    `baseline` rate 0.954 [0.922-0.986] and the `async` 1x rate 0.942 [0.910-0.975] of `main`'s,
+    and `main`'s binary with only the table grown cost 0.970 [0.960-0.979] and 0.944
+    [0.905-0.985], so the cost is the grown table's, not the change's code. The head capped at
+    8,192 (`0de93185c5`, `24c2e6581f` with that one constant changed; tag
+    `evidence/fd-pregrow-arms`) held the `baseline` rate (0.989 [0.976-1.002]) but cost the
+    `async` 1x rate 0.953 [0.926-0.982]. Growing first raised the `async` 2x `per_core` p99 1.215
+    [1.085-1.361] times. On the default runtime the head's rate was 0.987 [0.963-1.012] at
+    `baseline`, 0.983 [0.960-1.007] at `async` 1x and 0.965 [0.943-0.989] at `async` 2x, where its
+    p99.9 was 0.777 [0.721-0.838]. An earlier run on a Xeon Platinum 8358 (Ice Lake) measured no
+    `per_core` `baseline` drop for `main`'s binary with the table grown (1.009 [0.982-1.036]) and
+    repeated the tail result at `async` 2x: rate 0.980 [0.967-0.993], p99 1.174 [1.079-1.278],
+    p99.9 0.448 [0.391-0.513]. That is one host of each CPU, so whether the CPU decides the
+    `baseline` drop is not established. With the connects spread over 2 s, growing first changed
+    neither the p99 nor the p99.9 (above).
 
     The synchronized burst above was then run on the default runtime, which the arena does not
     use: on a c-8 with the server on 4 CPUs (so `main` asked for 1,024 and this rule for 4,096; `ss`
@@ -5070,12 +5233,16 @@ rules something out.
     the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
     rounds of each `async` and `baseline` load above and twelve of the synchronized burst on the
     default runtime and `per_core`, each on one c-8 with 4 server CPUs, `nstat` and `ss` per
-    run); platform (Linux admits backlog plus one in these tests; the caps above;
+    run; for the p99.9 at 2x `async` and growing the descriptor table first, twelve interleaved
+    rounds of four builds on one c-8 with a Xeon Platinum 8168 with the connects together, two of
+    them (`main` and #3458's head) also with the connects spread over 2 s, two 10 ms time-series
+    trials of those two, and an earlier twelve rounds on a Xeon Platinum 8358, tags
+    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
     2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
     default runtime start one worker per CPU, and every connection comes through the one socket
-    below 32; why the p99.9 rose at 2x `async`; that a queued socket is charged to the
+    below 32; that accepts wait while a shared descriptor table grows; that a queued socket is charged to the
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
     default with no setting to find, Values 7, at the established clients' cost measured above,
@@ -5089,10 +5256,20 @@ rules something out.
     CPUs); the shared socket from 32 CPUs (the
     default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
     burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
-    `available_parallelism` stops counting the cgroup quota or affinity; or a platform's cap
-    changes or is shown to need a different default.
+    `available_parallelism` stops counting the cgroup quota or affinity; a descriptor table
+    grown before serving is shown not to cost the `per_core` rate on a host like the 8168 (the
+    drop is measured on one such host, its absence on one 8358), or the kernel grows a table
+    threads share without making them wait; or a
+    platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
+    Last checked: 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
+    65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
+    at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
+    0.16.1, receipts sha256 cae76e8a45b5b2e6799adb83b366b8a577f5b5185425e686834524abed39a279,
+    with the earlier run on a Xeon Platinum 8358 (receipts sha256
+    d547f69fce9eea7089c502c4280f4857b66432819064815b6442a17208f71a97), both summarized under the
+    tag `evidence/fd-pregrow-run-3`; 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
     `net.core.somaxconn` raised to 65,535 as HttpArena does), the arena entry with PGO at `main`
     `1609f40bcf` against `e220172d8e`, gcannon 0.16.1; 2026-12-18, the synchronized burst on
     Linux 7.0.0 (a c-8, Xeon Platinum 8358, the same host tuning, the server in the host's
@@ -14202,6 +14379,8 @@ rules something out.
     `HeaderName::from_bytes`. Neither equality nor the set of standard names changed.
 
     The connection clears the response header map and reuses it to decode the next request.
+    A head a plan may answer, behind one a plan answered, keeps its lines outside that map until
+    something other than the plan reads the request ([Choice 28](#choice-fixed-stages)).
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
     map had at most six slots: the answer needs only its content type and two security headers.
     Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).
