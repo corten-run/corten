@@ -16767,13 +16767,14 @@ rules something out.
     the heap until then) came from counting a wait's instructions on main `3fcc18ca9f`: the
     arena's entry on a local Linux machine (AMD Ryzen 9 9955HX), the server on two cores and their
     siblings and the load generator on two more, `/delay/10`, 10 s runs under `perf stat`, with a
-    profile's shares scaled to the count. At 4,000 connections a request ran 10,378 to 10,564 user
+    profile's shares scaled to the count. At 4,000 connections a request ran 10,378 to 10,516 user
     instructions, against 9,251 to 9,278 for the same commit waiting with `tokio::time::sleep`
     and 8,803 for the commit before this Choice (`67df237c33`). Of the difference the heap's
-    `take` was 697 and its `swap` 289, the clock's reads 337 (430 against 93), `Sleep::poll` 271,
-    and cloning and waking a waker 331, where Tokio's own `Sleep::poll`, `sleep`, drop and
+    `take` was 694 and its `swap` 287, the clock's reads 335 (428 against 93), `Sleep::poll` 270,
+    and cloning and waking a waker 329, where Tokio's own `Sleep::poll`, `sleep`, drop and
     `wake_all` ran 771. With the ring a request ran 8,972 to 9,048 (`4e6528ff62`, three runs):
-    the heap's two functions run for no such wait, the clock's reads are 142 and `Sleep::poll` 69.
+    the heap's two functions run for no such wait, the clock's reads are 165 and `Sleep::poll`
+    138.
     It was then screened with the placement and settings of the first 8-vCPU screens (above) on
     one 8-vCPU cloud VM (Xeon Platinum 8280), ten alternated rounds of five arms: the commit
     before this Choice, main `3fcc18ca9f`, the ring alone (`4e0e021c53`), the ring with the busy
