@@ -1,0 +1,63 @@
+{
+  "plan": 2,
+  "name": "accept-loop-2",
+  "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+  "head": "da83629d951e5d774c1367929b99e4f43bebe72a",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on one shared app with two per-core workers, each accepting from a listening socket of its own (App::per_core_sockets, on both sides). Each request wakes a worker's accept loop (serve_listener on a worker), which is the changed code: on the base the loop makes a new wait for shutdown at each accept and polls it, taking the shutdown channel's notification lock and reading its shared state; on the head it polls one wait only when that wait's own waker has fired, and makes it anew when the loop is polled by another task's waker (kinds 1 and 2). Class ordinary-shuffled: one short request a connection, no deliberate wait, no pipelining, no compression. Margin only, no reduction is claimed: the counted kit (Request Cost, both parts, da83629d95 against 2f2f139a92) counts 29 of its 30 connection-turnover cases 1,177 to 1,286 instructions a connection lower, which is estimated at under 2.5% of a connection's user plus kernel cycles, and the first plan's reading did not establish a 1% reduction. The load client does not count connections, so turnover is what the request asks for, not a measured count.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [
+          "Connection: close"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121931,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

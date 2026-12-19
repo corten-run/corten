@@ -1,0 +1,62 @@
+{
+  "plan": 2,
+  "name": "accept-loop-2-default",
+  "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+  "head": "da83629d951e5d774c1367929b99e4f43bebe72a",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "close",
+      "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on the kit's example probe: the default runtime path, a current-thread Tokio runtime with the app served by corten::serve_on on the caller's task (serve_on_caller), one listener, the default App (no per_core). Each request wakes the caller's task, which runs the listener's accept loop (serve_listener, not on a worker) beside the app's own wait for shutdown (beside, a shutdown_signal wait): the changed code. On the base each wake makes a new wait for the shutdown channel in the accept loop and polls it, and polls the app's signal wait; on the head each is polled only when its own waker has fired (kinds 1 and 2). This is the kit's example probe and its configuration plain, unchanged; the workload adds only the Connection: close header to the probe's /unstaged route. Class ordinary-shuffled: one short request a connection, no deliberate wait, no pipelining, no compression. Margin only, no reduction is claimed: the counted kit (da83629d95 against 2f2f139a92) counts 29 of its 30 connection-turnover cases 1,177 to 1,286 instructions a connection lower, estimated at under 2.5% of a connection's user plus kernel cycles.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [
+          "Connection: close"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121932,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

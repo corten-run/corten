@@ -1,0 +1,13 @@
+plan accept-loop-2, sha256 7b97239cf9c8da4e3d0ba04b2d8be8f3b23260ea63fed1061879b90491007c9f: base 2f2f139a928f884c5ccef317f1e8bff87db9c4af, head da83629d951e5d774c1367929b99e4f43bebe72a
+gated multiworker: K = 53 placements (fixed PR class: ordinary-shuffled), R = 4 recorded pairs each after one that is not, 3 s turns; comparisons aa-multiworker and change-multiworker
+two per-core workers pinned together to CPUs 2,3
+thresholds: the margin (+2%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 33rd smallest of the 53 placement medians, the lower bound the 21st; the order is drawn from seed 2026121931
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488 22192 32832 6672 17376 32176 1856 12560 27360 38064 11840 22544 33248 7088 17728 32528 2272 12976 27712
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400 832 29200 16656 7248 35664 23072 9504 37920 25440 12848 3376 31856 19312 5696 34240 21632 16256 40592
+106 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 14, 13, 13, 13, by quarter of a page: 14, 12, 14, 13; q: 16, 13, 12, 12 and 13, 12, 14, 14
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 53 distinct values, 14, 13, 13, 13 by quarter of a page (at least 6 asked in each)
+link order: shuffled; each placement's link is LLD's order for --shuffle-sections=.text.*=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed 2026121931 and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 ea48e0558361f99322bd8b7a0e05bf9a75df4a36f5178082db722f293f6122a3
+inputs: sha256 2a85cdab558757473171f733abcbcf256887273e0db00b41b7082086b86be7b7 over the 4 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/work/multiworker/plan

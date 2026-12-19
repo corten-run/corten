@@ -1,0 +1,1259 @@
+{
+ "workerCpus": [
+  2,
+  3
+ ],
+ "name": "accept-loop-2",
+ "part": "gated",
+ "workload": "multiworker",
+ "dry": null,
+ "K": 53,
+ "declaredK": "ordinary-shuffled",
+ "sizedFrom": null,
+ "R": 4,
+ "seconds": 3,
+ "seed": 2026121931,
+ "rank": 33,
+ "lowerRank": 21,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176,
+  36880,
+  10720,
+  21424,
+  36160,
+  5904,
+  16608,
+  31408,
+  1088,
+  15888,
+  26592,
+  37296,
+  11072,
+  21776,
+  36576,
+  6320,
+  16960,
+  31760,
+  1504,
+  16304,
+  26944,
+  37648,
+  11488,
+  22192,
+  32832,
+  6672,
+  17376,
+  32176,
+  1856,
+  12560,
+  27360,
+  38064,
+  11840,
+  22544,
+  33248,
+  7088,
+  17728,
+  32528,
+  2272,
+  12976,
+  27712
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000,
+  27312,
+  12528,
+  1840,
+  32064,
+  17280,
+  6592,
+  32768,
+  22096,
+  11408,
+  37584,
+  26896,
+  16224,
+  1440,
+  31712,
+  16928,
+  6256,
+  36528,
+  20528,
+  12080,
+  39424,
+  27008,
+  14400,
+  832,
+  29200,
+  16656,
+  7248,
+  35664,
+  23072,
+  9504,
+  37920,
+  25440,
+  12848,
+  3376,
+  31856,
+  19312,
+  5696,
+  34240,
+  21632,
+  16256,
+  40592
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    14,
+    13,
+    13,
+    13
+   ],
+   "pageQuarters": [
+    14,
+    12,
+    14,
+    13
+   ],
+   "pages": [
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    6,
+    5,
+    5,
+    5
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    16,
+    13,
+    12,
+    12
+   ],
+   "pageQuarters": [
+    13,
+    12,
+    14,
+    14
+   ],
+   "pages": [
+    5,
+    5,
+    5,
+    6,
+    5,
+    6,
+    5,
+    5,
+    5,
+    6
+   ],
+   "min": 832,
+   "max": 40592
+  },
+  "linePairCombos": 16,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632,
+   2720,
+   1808,
+   896,
+   0,
+   3184,
+   2272,
+   1360,
+   528,
+   3712,
+   2800,
+   1888,
+   1056,
+   144,
+   3328,
+   2416,
+   1584,
+   672,
+   2640,
+   3968,
+   192,
+   1648,
+   2912,
+   3216,
+   464,
+   1792,
+   2160,
+   3488,
+   736,
+   1040,
+   2368,
+   3760,
+   1008,
+   1312,
+   2704,
+   4032,
+   256,
+   1712,
+   2976,
+   3280,
+   592
+  ],
+  "distinctDiffs": 53,
+  "diffQuarters": [
+   14,
+   13,
+   13,
+   13
+  ]
+ },
+ "fixedK": "ordinary-shuffled",
+ "margin": 0.02,
+ "linkOrder": "shuffled",
+ "linkSeeds": [
+  [
+   320,
+   244047047
+  ],
+  [
+   15120,
+   2385695960
+  ],
+  [
+   25824,
+   3323011459
+  ],
+  [
+   40624,
+   3578598954
+  ],
+  [
+   10304,
+   422949157
+  ],
+  [
+   21008,
+   3344583984
+  ],
+  [
+   35808,
+   2650148367
+  ],
+  [
+   5552,
+   623842045
+  ],
+  [
+   20288,
+   1151254900
+  ],
+  [
+   30992,
+   4070407227
+  ],
+  [
+   736,
+   3155750144
+  ],
+  [
+   15536,
+   113690583
+  ],
+  [
+   26176,
+   2411931325
+  ],
+  [
+   36880,
+   1217642630
+  ],
+  [
+   10720,
+   2435716061
+  ],
+  [
+   21424,
+   1405185954
+  ],
+  [
+   36160,
+   2992031813
+  ],
+  [
+   5904,
+   2225186993
+  ],
+  [
+   16608,
+   69656749
+  ],
+  [
+   31408,
+   1292540199
+  ],
+  [
+   1088,
+   1909801456
+  ],
+  [
+   15888,
+   3216016678
+  ],
+  [
+   26592,
+   593872044
+  ],
+  [
+   37296,
+   2677928971
+  ],
+  [
+   11072,
+   69519317
+  ],
+  [
+   21776,
+   2423595889
+  ],
+  [
+   36576,
+   3584558387
+  ],
+  [
+   6320,
+   3477654092
+  ],
+  [
+   16960,
+   1081909029
+  ],
+  [
+   31760,
+   1058847802
+  ],
+  [
+   1504,
+   1826805716
+  ],
+  [
+   16304,
+   1497956568
+  ],
+  [
+   26944,
+   1277278225
+  ],
+  [
+   37648,
+   3263661897
+  ],
+  [
+   11488,
+   379253057
+  ],
+  [
+   22192,
+   1850226927
+  ],
+  [
+   32832,
+   1653198578
+  ],
+  [
+   6672,
+   1038799110
+  ],
+  [
+   17376,
+   1160965968
+  ],
+  [
+   32176,
+   3428552446
+  ],
+  [
+   1856,
+   3345695737
+  ],
+  [
+   12560,
+   2307366425
+  ],
+  [
+   27360,
+   1820124296
+  ],
+  [
+   38064,
+   839889696
+  ],
+  [
+   11840,
+   1903101055
+  ],
+  [
+   22544,
+   2912770262
+  ],
+  [
+   33248,
+   2348423461
+  ],
+  [
+   7088,
+   2869234148
+  ],
+  [
+   17728,
+   764371453
+  ],
+  [
+   32528,
+   954727439
+  ],
+  [
+   2272,
+   3819427274
+  ],
+  [
+   12976,
+   3196084974
+  ],
+  [
+   27712,
+   719509831
+  ],
+  [
+   22848,
+   374301765
+  ],
+  [
+   12160,
+   2576900078
+  ],
+  [
+   38336,
+   1986855327
+  ],
+  [
+   27648,
+   2790309500
+  ],
+  [
+   12880,
+   359202672
+  ],
+  [
+   2192,
+   3761161968
+  ],
+  [
+   32464,
+   2760215208
+  ],
+  [
+   17680,
+   3805466750
+  ],
+  [
+   7008,
+   2922971625
+  ],
+  [
+   33184,
+   2649462266
+  ],
+  [
+   22496,
+   1712799490
+  ],
+  [
+   11808,
+   1271816627
+  ],
+  [
+   38000,
+   2016467983
+  ],
+  [
+   27312,
+   2562648099
+  ],
+  [
+   12528,
+   3594656030
+  ],
+  [
+   1840,
+   873576634
+  ],
+  [
+   32064,
+   100008190
+  ],
+  [
+   17280,
+   2965741760
+  ],
+  [
+   6592,
+   977203997
+  ],
+  [
+   32768,
+   995457041
+  ],
+  [
+   22096,
+   2732582588
+  ],
+  [
+   11408,
+   192460291
+  ],
+  [
+   37584,
+   2072911129
+  ],
+  [
+   26896,
+   4142152319
+  ],
+  [
+   16224,
+   1522546164
+  ],
+  [
+   1440,
+   1170640117
+  ],
+  [
+   31712,
+   1565113554
+  ],
+  [
+   16928,
+   4284951535
+  ],
+  [
+   6256,
+   1452009945
+  ],
+  [
+   36528,
+   2194022869
+  ],
+  [
+   20528,
+   3545980766
+  ],
+  [
+   12080,
+   1944825543
+  ],
+  [
+   39424,
+   1614983885
+  ],
+  [
+   27008,
+   1903621171
+  ],
+  [
+   14400,
+   1594610394
+  ],
+  [
+   832,
+   3361589306
+  ],
+  [
+   29200,
+   2880167564
+  ],
+  [
+   16656,
+   2854399914
+  ],
+  [
+   7248,
+   3001676155
+  ],
+  [
+   35664,
+   1991918404
+  ],
+  [
+   23072,
+   3607138198
+  ],
+  [
+   9504,
+   248941991
+  ],
+  [
+   37920,
+   3095092476
+  ],
+  [
+   25440,
+   217837878
+  ],
+  [
+   12848,
+   60479364
+  ],
+  [
+   3376,
+   449405844
+  ],
+  [
+   31856,
+   676884966
+  ],
+  [
+   19312,
+   2661670357
+  ],
+  [
+   5696,
+   847286800
+  ],
+  [
+   34240,
+   247311913
+  ],
+  [
+   21632,
+   564520309
+  ],
+  [
+   16256,
+   3468406254
+  ],
+  [
+   40592,
+   1968257266
+  ]
+ ],
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-multiworker",
+  "change-multiworker"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-multiworker",
+   "i": 23
+  },
+  {
+   "seq": 2,
+   "comparison": "change-multiworker",
+   "i": 23
+  },
+  {
+   "seq": 3,
+   "comparison": "change-multiworker",
+   "i": 50
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-multiworker",
+   "i": 50
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-multiworker",
+   "i": 16
+  },
+  {
+   "seq": 6,
+   "comparison": "change-multiworker",
+   "i": 16
+  },
+  {
+   "seq": 7,
+   "comparison": "change-multiworker",
+   "i": 46
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-multiworker",
+   "i": 46
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-multiworker",
+   "i": 17
+  },
+  {
+   "seq": 10,
+   "comparison": "change-multiworker",
+   "i": 17
+  },
+  {
+   "seq": 11,
+   "comparison": "change-multiworker",
+   "i": 3
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-multiworker",
+   "i": 3
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-multiworker",
+   "i": 39
+  },
+  {
+   "seq": 14,
+   "comparison": "change-multiworker",
+   "i": 39
+  },
+  {
+   "seq": 15,
+   "comparison": "change-multiworker",
+   "i": 7
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-multiworker",
+   "i": 7
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-multiworker",
+   "i": 21
+  },
+  {
+   "seq": 18,
+   "comparison": "change-multiworker",
+   "i": 21
+  },
+  {
+   "seq": 19,
+   "comparison": "change-multiworker",
+   "i": 2
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-multiworker",
+   "i": 2
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-multiworker",
+   "i": 12
+  },
+  {
+   "seq": 22,
+   "comparison": "change-multiworker",
+   "i": 12
+  },
+  {
+   "seq": 23,
+   "comparison": "change-multiworker",
+   "i": 28
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-multiworker",
+   "i": 28
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-multiworker",
+   "i": 18
+  },
+  {
+   "seq": 26,
+   "comparison": "change-multiworker",
+   "i": 18
+  },
+  {
+   "seq": 27,
+   "comparison": "change-multiworker",
+   "i": 51
+  },
+  {
+   "seq": 28,
+   "comparison": "aa-multiworker",
+   "i": 51
+  },
+  {
+   "seq": 29,
+   "comparison": "aa-multiworker",
+   "i": 24
+  },
+  {
+   "seq": 30,
+   "comparison": "change-multiworker",
+   "i": 24
+  },
+  {
+   "seq": 31,
+   "comparison": "change-multiworker",
+   "i": 38
+  },
+  {
+   "seq": 32,
+   "comparison": "aa-multiworker",
+   "i": 38
+  },
+  {
+   "seq": 33,
+   "comparison": "aa-multiworker",
+   "i": 14
+  },
+  {
+   "seq": 34,
+   "comparison": "change-multiworker",
+   "i": 14
+  },
+  {
+   "seq": 35,
+   "comparison": "change-multiworker",
+   "i": 41
+  },
+  {
+   "seq": 36,
+   "comparison": "aa-multiworker",
+   "i": 41
+  },
+  {
+   "seq": 37,
+   "comparison": "aa-multiworker",
+   "i": 47
+  },
+  {
+   "seq": 38,
+   "comparison": "change-multiworker",
+   "i": 47
+  },
+  {
+   "seq": 39,
+   "comparison": "change-multiworker",
+   "i": 22
+  },
+  {
+   "seq": 40,
+   "comparison": "aa-multiworker",
+   "i": 22
+  },
+  {
+   "seq": 41,
+   "comparison": "aa-multiworker",
+   "i": 33
+  },
+  {
+   "seq": 42,
+   "comparison": "change-multiworker",
+   "i": 33
+  },
+  {
+   "seq": 43,
+   "comparison": "change-multiworker",
+   "i": 48
+  },
+  {
+   "seq": 44,
+   "comparison": "aa-multiworker",
+   "i": 48
+  },
+  {
+   "seq": 45,
+   "comparison": "aa-multiworker",
+   "i": 19
+  },
+  {
+   "seq": 46,
+   "comparison": "change-multiworker",
+   "i": 19
+  },
+  {
+   "seq": 47,
+   "comparison": "change-multiworker",
+   "i": 53
+  },
+  {
+   "seq": 48,
+   "comparison": "aa-multiworker",
+   "i": 53
+  },
+  {
+   "seq": 49,
+   "comparison": "aa-multiworker",
+   "i": 34
+  },
+  {
+   "seq": 50,
+   "comparison": "change-multiworker",
+   "i": 34
+  },
+  {
+   "seq": 51,
+   "comparison": "change-multiworker",
+   "i": 52
+  },
+  {
+   "seq": 52,
+   "comparison": "aa-multiworker",
+   "i": 52
+  },
+  {
+   "seq": 53,
+   "comparison": "aa-multiworker",
+   "i": 32
+  },
+  {
+   "seq": 54,
+   "comparison": "change-multiworker",
+   "i": 32
+  },
+  {
+   "seq": 55,
+   "comparison": "change-multiworker",
+   "i": 31
+  },
+  {
+   "seq": 56,
+   "comparison": "aa-multiworker",
+   "i": 31
+  },
+  {
+   "seq": 57,
+   "comparison": "aa-multiworker",
+   "i": 15
+  },
+  {
+   "seq": 58,
+   "comparison": "change-multiworker",
+   "i": 15
+  },
+  {
+   "seq": 59,
+   "comparison": "change-multiworker",
+   "i": 6
+  },
+  {
+   "seq": 60,
+   "comparison": "aa-multiworker",
+   "i": 6
+  },
+  {
+   "seq": 61,
+   "comparison": "aa-multiworker",
+   "i": 30
+  },
+  {
+   "seq": 62,
+   "comparison": "change-multiworker",
+   "i": 30
+  },
+  {
+   "seq": 63,
+   "comparison": "change-multiworker",
+   "i": 45
+  },
+  {
+   "seq": 64,
+   "comparison": "aa-multiworker",
+   "i": 45
+  },
+  {
+   "seq": 65,
+   "comparison": "aa-multiworker",
+   "i": 8
+  },
+  {
+   "seq": 66,
+   "comparison": "change-multiworker",
+   "i": 8
+  },
+  {
+   "seq": 67,
+   "comparison": "change-multiworker",
+   "i": 37
+  },
+  {
+   "seq": 68,
+   "comparison": "aa-multiworker",
+   "i": 37
+  },
+  {
+   "seq": 69,
+   "comparison": "aa-multiworker",
+   "i": 20
+  },
+  {
+   "seq": 70,
+   "comparison": "change-multiworker",
+   "i": 20
+  },
+  {
+   "seq": 71,
+   "comparison": "change-multiworker",
+   "i": 40
+  },
+  {
+   "seq": 72,
+   "comparison": "aa-multiworker",
+   "i": 40
+  },
+  {
+   "seq": 73,
+   "comparison": "aa-multiworker",
+   "i": 1
+  },
+  {
+   "seq": 74,
+   "comparison": "change-multiworker",
+   "i": 1
+  },
+  {
+   "seq": 75,
+   "comparison": "change-multiworker",
+   "i": 5
+  },
+  {
+   "seq": 76,
+   "comparison": "aa-multiworker",
+   "i": 5
+  },
+  {
+   "seq": 77,
+   "comparison": "aa-multiworker",
+   "i": 42
+  },
+  {
+   "seq": 78,
+   "comparison": "change-multiworker",
+   "i": 42
+  },
+  {
+   "seq": 79,
+   "comparison": "change-multiworker",
+   "i": 26
+  },
+  {
+   "seq": 80,
+   "comparison": "aa-multiworker",
+   "i": 26
+  },
+  {
+   "seq": 81,
+   "comparison": "aa-multiworker",
+   "i": 4
+  },
+  {
+   "seq": 82,
+   "comparison": "change-multiworker",
+   "i": 4
+  },
+  {
+   "seq": 83,
+   "comparison": "change-multiworker",
+   "i": 49
+  },
+  {
+   "seq": 84,
+   "comparison": "aa-multiworker",
+   "i": 49
+  },
+  {
+   "seq": 85,
+   "comparison": "aa-multiworker",
+   "i": 29
+  },
+  {
+   "seq": 86,
+   "comparison": "change-multiworker",
+   "i": 29
+  },
+  {
+   "seq": 87,
+   "comparison": "change-multiworker",
+   "i": 13
+  },
+  {
+   "seq": 88,
+   "comparison": "aa-multiworker",
+   "i": 13
+  },
+  {
+   "seq": 89,
+   "comparison": "aa-multiworker",
+   "i": 36
+  },
+  {
+   "seq": 90,
+   "comparison": "change-multiworker",
+   "i": 36
+  },
+  {
+   "seq": 91,
+   "comparison": "change-multiworker",
+   "i": 35
+  },
+  {
+   "seq": 92,
+   "comparison": "aa-multiworker",
+   "i": 35
+  },
+  {
+   "seq": 93,
+   "comparison": "aa-multiworker",
+   "i": 9
+  },
+  {
+   "seq": 94,
+   "comparison": "change-multiworker",
+   "i": 9
+  },
+  {
+   "seq": 95,
+   "comparison": "change-multiworker",
+   "i": 11
+  },
+  {
+   "seq": 96,
+   "comparison": "aa-multiworker",
+   "i": 11
+  },
+  {
+   "seq": 97,
+   "comparison": "aa-multiworker",
+   "i": 27
+  },
+  {
+   "seq": 98,
+   "comparison": "change-multiworker",
+   "i": 27
+  },
+  {
+   "seq": 99,
+   "comparison": "change-multiworker",
+   "i": 25
+  },
+  {
+   "seq": 100,
+   "comparison": "aa-multiworker",
+   "i": 25
+  },
+  {
+   "seq": 101,
+   "comparison": "aa-multiworker",
+   "i": 44
+  },
+  {
+   "seq": 102,
+   "comparison": "change-multiworker",
+   "i": 44
+  },
+  {
+   "seq": 103,
+   "comparison": "change-multiworker",
+   "i": 43
+  },
+  {
+   "seq": 104,
+   "comparison": "aa-multiworker",
+   "i": 43
+  },
+  {
+   "seq": 105,
+   "comparison": "aa-multiworker",
+   "i": 10
+  },
+  {
+   "seq": 106,
+   "comparison": "change-multiworker",
+   "i": 10
+  }
+ ],
+ "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+ "head": "da83629d951e5d774c1367929b99e4f43bebe72a",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on one shared app with two per-core workers, each accepting from a listening socket of its own (App::per_core_sockets, on both sides). Each request wakes a worker's accept loop (serve_listener on a worker), which is the changed code: on the base the loop makes a new wait for shutdown at each accept and polls it, taking the shutdown channel's notification lock and reading its shared state; on the head it polls one wait only when that wait's own waker has fired, and makes it anew when the loop is polled by another task's waker (kinds 1 and 2). Class ordinary-shuffled: one short request a connection, no deliberate wait, no pipelining, no compression. Margin only, no reduction is claimed: the counted kit (Request Cost, both parts, da83629d95 against 2f2f139a92) counts 29 of its 30 connection-turnover cases 1,177 to 1,286 instructions a connection lower, which is estimated at under 2.5% of a connection's user plus kernel cycles, and the first plan's reading did not establish a 1% reduction. The load client does not count connections, so turnover is what the request asks for, not a measured count.",
+ "plan": "7b97239cf9c8da4e3d0ba04b2d8be8f3b23260ea63fed1061879b90491007c9f",
+ "inputs": "2a85cdab558757473171f733abcbcf256887273e0db00b41b7082086b86be7b7",
+ "sized": null,
+ "request": {
+  "path": "/unstaged",
+  "headers": [
+   "Connection: close"
+  ]
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

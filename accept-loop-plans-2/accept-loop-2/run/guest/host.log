@@ -1,0 +1,8 @@
+14:53:39 START setup
+14:54:33 READY
+14:54:58 GO 96a2bb68718298afbfb0e120356ed00bc32ddcf9
+14:55:01 PLAN multiworker
+14:55:01 BUILD multiworker
+14:59:03 RUN multiworker
+16:33:30 RUN-ENDED complete: every comparison complete; results/report.md multiworker
+16:33:30 END complete
