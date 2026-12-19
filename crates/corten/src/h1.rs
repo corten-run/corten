@@ -736,9 +736,15 @@ struct Conn<I> {
     /// its map ([`FIELDS`], `Readiness::defers`).
     defers: u8,
     /// A plan answered the last request ([`planned`]): a connection holds a head's lines outside
-    /// its map only behind one a plan answered, so a client whose requests no plan answers, or
-    /// whose heads a plan declines, has its lines put in the map as they are read.
+    /// its map only behind one a plan answered, and only until it mixes ([`Conn::mixes`]), so a
+    /// client whose requests no plan answers, or whose heads a plan declines, has its lines put in
+    /// the map as they are read.
     planned: bool,
+    /// A request behind a planned answer was one no plan answered, which costs the fill where its
+    /// lines were held ([`fill`]): the connection mixes planned requests with others, and holds no
+    /// head again. A client that alternates a planned read with a page pays one fill, not one on
+    /// every other request, and then has each head put in its map as it is read.
+    mixes: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -949,6 +955,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             tunnels: false,
             defers: 0,
             planned: false,
+            mixes: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -2858,9 +2865,13 @@ where
                         match conn.parse::<_, true>(&mut service) {
                             Ok(Some(started)) => {
                                 // Whether a plan answered the request just called for: read here,
-                                // not in `parse`, whose answer the read would have it copy.
+                                // not in `parse`, whose answer the read would have it copy. Read
+                                // and cleared on every call, once the connection mixes too, so a
+                                // planned answer never leaves it set for another connection.
                                 if conn.defers != 0 {
-                                    conn.planned = PLANNED.replace(false);
+                                    let planned = PLANNED.replace(false);
+                                    conn.mixes |= conn.planned & !planned;
+                                    conn.planned = planned & !conn.mixes;
                                 }
                                 break started;
                             }

@@ -915,6 +915,66 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
     served.stop().await;
 }
 
+/// A connection that fills a head it held behind a planned answer holds no head again: one that
+/// alternates a planned read with a route off the plan holds and fills one head, where one that
+/// held the head behind each planned read would fill every other. A connection whose requests a
+/// plan answers keeps holding each head behind the first. Every reply is the layered service's,
+/// byte for byte but `Date`.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_that_fills_a_held_head_holds_none_after_it() {
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    use crate::h1::head::PLANNED_WRITES;
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/lines")]
+    struct Lines;
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move { crate::Json(at.id) }))
+                .route::<Lines>(crate::route::get(|headers: http::HeaderMap| async move {
+                    headers.iter().map(|(name, value)| format!("{name}={}\n", value.to_str().unwrap())).collect::<String>()
+                }))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    let browser = "Host: localhost\r\nUser-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let read = |id: usize| format!("GET /api/read/{id} HTTP/1.1\r\n{browser}\r\n");
+    let lines = format!("GET /api/lines HTTP/1.1\r\n{browser}\r\n");
+    let close = "GET /api/read/9 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    // Requests, then the heads the native connection holds and fills, and its planned answers.
+    let alternating: String = (0..4).map(|id| format!("{}{lines}", read(id))).collect::<String>() + close;
+    let planned: String = (0..8).map(read).collect::<String>() + close;
+    let offs: String = (0..4).map(|_| lines.clone()).collect::<String>() + close;
+    for (label, request, counted, answers) in [
+        ("alternating with a route off the plan", alternating, (1, 1), 5),
+        ("a planned read on every request", planned, (8, 0), 9),
+        ("off the plan, then a planned read", offs, (0, 0), 1),
+    ] {
+        let mut replies = Vec::new();
+        for (server, own) in [(&native, true), (&eager, false)] {
+            let (deferred, filled, writes) = (DEFERRED_HEADS.get(), FILLED_HEADS.get(), PLANNED_WRITES.get());
+            let reply = server.closed(&request).await;
+            assert!(statuses(&reply).iter().all(|&status| status == 200), "{label}: {reply}");
+            let got = (DEFERRED_HEADS.get() - deferred, FILLED_HEADS.get() - filled);
+            // The layered service plans nothing its connection sees, so it holds no head.
+            assert_eq!(got, if own { counted } else { (0, 0) }, "{label}, own: {own}");
+            assert_eq!(PLANNED_WRITES.get() - writes, if own { answers } else { 0 }, "{label}, own: {own}");
+            replies.push(undated(reply.as_bytes()));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
 /// A JSON write's reply and side effects through native connections on both sides, the planned
 /// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
 /// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
