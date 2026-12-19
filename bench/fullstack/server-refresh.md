@@ -11,9 +11,11 @@ Future Fullstack builds use Astro 7.5.2 and `@astrojs/node` 11.2.1, both publish
 December 15 at 18:52 UTC; `isbot` 5.2.6, published December 16 at 09:51 UTC; Vite
 8.4.4, published December 15 at 11:32 UTC, in React Router, SvelteKit and TanStack
 Start; SvelteKit 3.5.3, published December 14 at 12:47 UTC; and `@types/react` 19.3.4,
-published December 14 at 16:42 UTC. Each was at least 72 hours old when this note was
-written at 14:49 UTC on December 19. The lockfiles retain exact direct versions and
-record the transitive updates required by those releases. Earlier results keep their
+published December 14 at 16:42 UTC. The four locks were regenerated at 15:21 UTC on
+December 19 with npm's `--before=2026-12-16T15:21:25Z` cutoff. A registry audit of
+every new name@version entry in those locks, transitives included, found no version
+published after that cutoff. The lockfiles retain exact direct versions and record the
+eligible transitive resolutions required by those releases. Earlier results keep their
 measured inputs; this changes future build inputs only.
 
 The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
