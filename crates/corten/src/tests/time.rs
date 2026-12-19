@@ -1227,12 +1227,22 @@ fn on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back
 
 /// As `on_a_worker`, failed if `body` has not returned within `LATE` of the system's clock: a
 /// wait nothing ends fails the test rather than hanging it. For a body that pauses its runtime's
-/// clock, where `within_late`'s timeout, Tokio's, follows the paused clock and not the time.
+/// clock, where `within_late`'s timeout, Tokio's, follows the paused clock and not the time. A
+/// body that panics fails the test with its own panic.
 #[cfg(target_os = "linux")]
 fn on_a_worker_within_late<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::sync::mpsc::RecvTimeoutError;
     let (done, returned) = std::sync::mpsc::channel();
-    std::thread::spawn(move || done.send(body()));
-    returned.recv_timeout(LATE).expect("the worker's body returned within LATE")
+    let worker = std::thread::spawn(move || done.send(body()));
+    match returned.recv_timeout(LATE) {
+        Ok(value) => value,
+        Err(RecvTimeoutError::Timeout) => panic!("the worker's body did not return within LATE"),
+        // The sender went without sending: the body panicked, and that panic is the failure.
+        Err(RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(_) => panic!("the worker's body ended without its value"),
+        },
+    }
 }
 
 /// The rest of what reads the clock on a worker, under a paused clock moved an hour ahead of

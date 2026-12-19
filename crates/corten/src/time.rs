@@ -35,13 +35,13 @@
 //! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
 //! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
 //! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, and
-//! a wait made there for a duration counts it on that clock, so a wait there can end before the
-//! paused clock reaches its deadline, and also long after it: Tokio's auto-advance and `advance`
-//! do not see the queue, so moving the paused clock past a deadline does not end the wait, which
-//! ends when the system's clock reaches it. A
-//! wait polled away from the worker it was made on is
-//! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
-//! runtime, it panics, as a Tokio wait made there would.
+//! a wait made there for a duration counts it on that clock, as an interval's start,
+//! `reset_immediately` and `is_elapsed` read it; so a wait there can end before the paused clock
+//! reaches its deadline, and also long after it: Tokio's auto-advance and `advance` do not see the
+//! queue, so moving the paused clock past a deadline does not end the wait, which ends when the
+//! system's clock reaches it. A wait polled away from the worker it was made on is Tokio's from
+//! then on, and must be polled on a thread with a Tokio runtime: polled first off any runtime, it
+//! panics, as a Tokio wait made there would.
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::task::{Context, Poll};
