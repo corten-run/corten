@@ -69,6 +69,7 @@ fn millis(timeout: Option<Duration>) -> u64 {
 /// A test's mark for freeing ([`Clock::test_mark`]), in milliseconds, which it can move while its
 /// server runs. Leaked, so that a server's `Connections` can hold it and stay `Copy`.
 #[cfg(test)]
+#[derive(Debug)]
 pub(crate) struct TestMark(AtomicU64);
 
 #[cfg(test)]

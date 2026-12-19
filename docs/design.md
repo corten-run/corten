@@ -15022,9 +15022,8 @@ rules something out.
     its buffers does not: three allocations, its read buffer, the shared count `BytesMut` makes
     for it once a head is split off it, and its buffer of answers. Counted on the serving thread
     by `returning.mjs` (the kit's probe under callgrind, case `pipeline-own`, connections that
-    each had one answer and waited 9 seconds, then one request on each; its source is in the
-    description of [#3435 Free an idle connection's read and answer buffers after six seconds](https://github.com/corten-run/corten/pull/3435)),
-    a request on such a
+    each had one answer and waited 9 seconds, then one request on each; the script and its
+    readings are under the tag `evidence/idle-buffers-returning`), a request on such a
     connection took 9,202 instructions where `main` took 8,673 with 30 of them, and 9,602 where
     it took 8,642 with 100 (two runs alike), 7 allocations where `main` made 4; after a wait of a
     second, before the mark, 8,651 where `main` took 8,642, with the same allocations. The more
