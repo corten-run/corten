@@ -6179,6 +6179,7 @@ async fn a_connection_with_part_of_a_head_frees_only_its_buffer_of_answers() {
     assert!(one(&mut client).await.ends_with("\r\n\r\nhi"));
     own.stop().await;
 }
+
 /// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
 /// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
 /// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
