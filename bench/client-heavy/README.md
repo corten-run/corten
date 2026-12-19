@@ -54,10 +54,10 @@ native addon and the runtime files in esbuild's production input list to the
 integrity-checked npm archives. The historical Solid 1 check still
 [requires Babel 7](../fullstack/refresh-node-runtime.md#babel-8-is-blocked).
 
-The build uses Svelte 5.61.0, the newest stable release at least three days
-old on December 16. The separate [Svelte check](https://registry.npmjs.org/svelte)
-that day found 5.61.1, published on December 15, so the freshness check
-still reports Svelte as behind. This changes no earlier result.
+The build uses Svelte 5.61.1, published on December 15 and eligible after the
+three-day freshness wait. The separate [Svelte check](https://registry.npmjs.org/svelte)
+on December 16 recorded that release, so the freshness check no longer reports
+Svelte as behind. This changes no earlier result.
 
 ## Checks
 

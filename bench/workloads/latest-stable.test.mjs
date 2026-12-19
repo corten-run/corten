@@ -110,10 +110,10 @@ for (const name of ["svelte", "vue", "@vue/compiler-sfc"]) for (const field of [
   });
 }
 
-test("the held Svelte archive still requires its published dependencies", () => {
+test("the Svelte archive still requires its published dependencies", () => {
   invalid(mutateCandidate("lockfile", ({ packages }) => {
     delete packages["node_modules/svelte"].dependencies.acorn;
-  }), "lockfile:unreviewed-svelte-dependencies");
+  }), "lockfile:svelte:dependencies-differs-from-registry");
 });
 
 test("the separate Svelte observation cannot be backdated to the original batch", () => {
@@ -144,7 +144,7 @@ test("production builder recomputes candidate-specific latest targets without in
   assert.deepEqual(result.candidates.map((r) => r.app), selectedApps("client-heavy"));
   for (const row of result.candidates) {
     assert.deepEqual(row.roots, row.app === "solid" ? ["@solidjs/compiler", "@solidjs/web", "esbuild", "solid-js"] : candidateDependencies[row.app]);
-    const held = row.app === "remix" || row.app === "svelte";
+    const held = row.app === "remix";
     assert.equal(row.measurements, null); assert.equal(row.latestStableEligible, !held);
     assert.deepEqual(row.blockers, held ? [`not-latest-stable:${row.app}`] : []);
     assert.deepEqual(row.incompatible, []);
@@ -265,7 +265,7 @@ test("the Remix test package cannot fall back to the incompatible root esbuild",
   assert.equal(remix.latestStableEligible, false);
   assert.deepEqual(remix.incompatible, [{ from: "node_modules/@remix-run/test", kind: "dependency",
     package: "esbuild", range: "^0.27.1", resolved: "node_modules/esbuild", version: "0.28.2" }]);
-  assert.deepEqual(r.candidates.filter((row) => !row.latestStableEligible).map((row) => row.app).sort(), ["remix", "svelte"]);
+  assert.deepEqual(r.candidates.filter((row) => !row.latestStableEligible).map((row) => row.app).sort(), ["remix"]);
 });
 
 test("Remix still needs the observed latest root bundler even with a compatible private tool", () => {
