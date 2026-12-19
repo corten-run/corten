@@ -2,11 +2,13 @@
 //! (`build.rs`, `app::app_with`): a count of the requests that reach the server for each URL under
 //! `/smoke` and at `/mcp`, read at `/smoke/requests`, so the test counts on the server what a
 //! navigation under the service worker sends; a one-time link under a `network_only` prefix, as an
-//! OAuth callback or a magic link is, that redirects to a page; and that page, which the worker
-//! answers as any page.
+//! OAuth callback or a magic link is, that redirects to a page; that page, which the worker
+//! answers as any page; and a page that is the same for everyone (`Public`), which Back shows from
+//! the browser's cache while its lifetime lasts.
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use corten::{
@@ -33,6 +35,10 @@ pub mod url {
     /// The page the link lands on, which is not network-only.
     #[route("/smoke/landed", get = landed)]
     pub struct Landed;
+
+    /// A page that is the same for everyone, kept for a minute.
+    #[route("/smoke/shared", get = shared)]
+    pub struct Shared;
 }
 
 /// The requests counted so far, by [`key`].
@@ -49,8 +55,8 @@ impl Middleware for Requests {
 }
 
 /// The paths the test sends, and the queries it adds to them, each naming the engine it runs in.
-const PATHS: [&str; 3] = ["/mcp", "/smoke/once", "/smoke/landed"];
-const QUERIES: [&str; 3] = ["code", "again", "offline"];
+const PATHS: [&str; 4] = ["/mcp", "/smoke/once", "/smoke/landed", "/smoke/shared"];
+const QUERIES: [&str; 4] = ["code", "again", "offline", "back"];
 const ENGINES: [&str; 3] = ["Chromium", "Firefox", "WebKit"];
 
 /// What a request is counted as: its path and query when they are ones the test sends, `other`
@@ -88,6 +94,16 @@ async fn landed(req: Req) -> HtmlResult {
     })
 }
 
+// Test fixture text, not a message, as above.
+async fn shared(req: Req) -> Public<HtmlResult> {
+    let page = req.page(html! {
+        <Layout req={&req} title="Shared" head="">
+            <h1>"Shared"</h1>
+        </Layout>
+    });
+    Public::new(Duration::from_secs(60), page)
+}
+
 #[cfg(test)]
 mod tests {
     use super::key;
@@ -98,6 +114,7 @@ mod tests {
         assert_eq!(key("/smoke/once", Some("code=WebKit")).as_deref(), Some("/smoke/once?code=WebKit"));
         assert_eq!(key("/smoke/once", Some("code=anything")).as_deref(), Some("/smoke/once?other"));
         assert_eq!(key("/smoke/landed", Some("a=1&b=2")).as_deref(), Some("/smoke/landed?other"));
+        assert_eq!(key("/smoke/shared", Some("back=Firefox")).as_deref(), Some("/smoke/shared?back=Firefox"));
         assert_eq!(key("/smoke/nowhere", None).as_deref(), Some("other"));
         assert_eq!(key("/smoke/requests", None), None, "reading the count is not counted");
     }

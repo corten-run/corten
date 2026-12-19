@@ -1,9 +1,12 @@
 // Browser smoke test of the production pieces, against the card-market example (API or fixture mode).
 // Usage: node examples/card-market/smoke.mjs [http://localhost:18410]
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
+import { quiet, retrying, steady } from "../../scripts/steady.mjs";
 import { stall } from "../../scripts/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
 
@@ -696,6 +699,45 @@ try {
     } finally {
       await swContext.close();
       await own?.close();
+    }
+  }
+  // Back to a page that is the same for everyone (`Public`, kept a minute: src/smoke.rs) shows it
+  // from the browser's own HTTP cache while its lifetime lasts, with no request to the server: the
+  // runtime's navigation is a plain `fetch`, and its answer goes out `private` with the page's
+  // `max-age` (docs/design.md#choice-no-page-snapshot). Back to a private page (`no-cache`) reaches
+  // the server, so the count sees a traversal's request. Each engine runs in a profile on disk, as a
+  // browser's is: Playwright's WebKit keeps nothing in an ephemeral context's HTTP cache. WebKit runs
+  // without the service worker, under which it sends every such `fetch` to the server again.
+  for (const [name, type] of /** @type {const} */ ([["Chromium", chromium], ["Firefox", firefox], ["WebKit", webkit]])) {
+    const profile = mkdtempSync(join(tmpdir(), "card-market-back-"));
+    const kept = await type.launchPersistentContext(profile, { headless: true, serviceWorkers: name === "WebKit" ? "block" : "allow" });
+    try {
+      const page = quiet(retrying(await kept.newPage()));
+      const go = (/** @type {string} */ to) =>
+        page.evaluate((to) => /** @type {any} */ (window).navigation.navigate(to).finished.then(() => document.querySelector("h1")?.textContent), to);
+      const back = () => page.evaluate(() => /** @type {any} */ (window).navigation.back().finished.then(() => document.querySelector("h1")?.textContent));
+      await page.goto(`${base}/grading`);
+      await page.waitForFunction(() => typeof (/** @type {any} */ (window)).__hydratedAt === "number");
+      const shared = `/smoke/shared?back=${name}`;
+      const first = await sentBy(() => go(shared));
+      await go("/grading");
+      /** @type {unknown} */
+      let shown;
+      const again = await sentBy(async () => (shown = await back()));
+      const runs = name === "WebKit" ? ", with no service worker," : "";
+      check(
+        `${name}${runs}: Back to a Public page within its max-age is shown from the browser's cache, with no request to the server`,
+        once(first, [shared]) && Object.keys(again).length === 0 && shown === "Shared",
+        `first visit: ${JSON.stringify(first)}; Back: ${JSON.stringify(again)}, showing ${shown}`,
+      );
+      const own = `/smoke/landed?back=${name}`;
+      await go(own);
+      await go("/grading");
+      const read = await sentBy(async () => (shown = await back()));
+      check(`${name}${runs}: Back to a private page reaches the server once`, once(read, [own]) && shown === "Landed", `${JSON.stringify(read)}, showing ${shown}`);
+    } finally {
+      await kept.close();
+      rmSync(profile, { recursive: true, force: true });
     }
   }
   // The grading page's condition clip plays from the embedded files in every engine: each byte range
