@@ -1,0 +1,64 @@
+{
+  "plan": 2,
+  "name": "accept-loop-1",
+  "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+  "head": "81a525ab835664fcf37fa0b9b71e189409de7b2f",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on one shared app with two per-core workers, each accepting from a listening socket of its own (App::per_core_sockets, on both sides). Each request wakes a worker's accept loop, which is the changed code: on the base the loop makes a new wait for shutdown at each accept and polls it, taking the shutdown channel's notification lock and reading its shared state; on the head it polls one wait only when that wait's waker has fired (kinds 1 and 2). Class ordinary-shuffled: one short request a connection, no deliberate wait, no pipelining, no compression. Reduction 0.01, not 0.02: Request Cost counts the saving at -1,324 instructions per connection (text-planned-reset, 19,096 to 17,772; every turnover case of the kit drops 1,282 to 1,332), estimated under 2.5% of a connection's user plus kernel cycles, most of which are the kernel's work to open and close it, so a 2% claim would likely fail on a real saving. The load client does not count connections, so turnover is what the request asks for, not a measured count.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [
+          "Connection: close"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121921,
+      "reads": [
+        "margin",
+        "reduction"
+      ],
+      "reduction": 0.01,
+      "recordsSpread": false
+    }
+  ]
+}

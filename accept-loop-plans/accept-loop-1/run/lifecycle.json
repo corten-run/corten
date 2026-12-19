@@ -1,0 +1,23 @@
+{
+  "name": "httparena-gap-cc-accept",
+  "size": "c-16",
+  "region": "sfo2",
+  "args": [
+    "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+    "accept-loop-1",
+    "none",
+    "multiworker"
+  ],
+  "cap_hours": 2.0,
+  "hours_needed_at_go": 1.7,
+  "id": 631694434,
+  "created_local": "2026-12-19T11:29:30.228703+00:00",
+  "go_commit": "8f185d7e4db92ac4a3d765073ab4c63ed293319a",
+  "go_local": "2026-12-19T11:31:22.150368+00:00",
+  "guest_end": "complete",
+  "archive_sha256": "0c4e4d99d2a3f3a5a3e17dcdf76130acc637e9bfbb67f016890b7869cace2405",
+  "verified_files": 6321,
+  "deleted_local": "2026-12-19T13:12:34.599268+00:00",
+  "absent": true,
+  "droplet_hours": 1.718
+}
