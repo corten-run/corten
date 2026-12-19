@@ -520,7 +520,9 @@ try {
     /^W\/"[0-9a-f]{16}"$/.test(asked ?? "") && revisit.decoded > 5000 && revisit.transfer < 2000 && revisit.h1.includes("Card Name 5"),
     `${asked} ${JSON.stringify(revisit)}`,
   );
-  // The runtime's navigation fetch revalidates the same way (Chromium; WebKit does not ask). Chromium
+  // The runtime's navigation fetch revalidates the same way (Chromium here; this context is
+  // ephemeral, and Playwright's WebKit keeps no HTTP cache in one, so it would send no tag, though in
+  // a profile on disk it asks: the Back checks below). Chromium
   // sends the document's tag on the first one, though the copy varies on `corten`: the server
   // compares what it rendered, so the swap is sent whole, and the next fetch names the swap's tag.
   const navTags = [];

@@ -229,12 +229,20 @@ after that, the kept copy is drawn at once while the browser asks the server for
 the background, which the next visit gets. Every other page is asked for again (it is
 `private, no-cache`), and so is a `Public` page when the request carries a cookie, since a
 `Public` answer to one is `private, no-cache`. A kept copy varies on `cookie`, so Chromium and
-Firefox ask again after a sign-in or sign-out. WebKit does not match that, and may show a copy
-kept before a sign-in until its `max_age` ends: the page anyone is shown, since a `Public` handler
-cannot read who is asking. The page a visit first loaded in full is asked for again on the first
-Back to it, since the runtime's answer is not the document the browser kept. While a service
-worker (an app's PWA worker) controls the page, WebKit asks again each time; Chromium and Firefox
-still use their cache.
+Firefox ask again after a sign-in or sign-out. WebKit did not match that for a cookie a script set,
+and may show a copy kept before a sign-in until its `max_age` ends: the page anyone is shown, since
+a `Public` handler cannot read who is asking. The page a visit first loaded in full is asked for
+again on the first Back to it, since the runtime's answer is not the document the browser kept.
+While a service worker (an app's PWA worker) controls the page, WebKit asks again each time;
+Chromium and Firefox still use their cache.
+
+After a write sent through the runtime (a `data-patch` form, a sign-in among them) is answered,
+the runtime has the browser check each page with the server the first time it reads that page
+after the write (`cache: "no-cache"`, a `304` when the page is unchanged), so the visitor who wrote
+never sees a copy kept from before their write. The read after that one uses the cache again. A write the
+runtime does not send (a plain `method="post"` form, which loads a new document, a script's own
+`fetch`, a write in another tab) does not do this, and neither does another visitor's write: a
+kept `Public` page shows it once its `max_age` ends, as the route allows.
 
 For a page that is the same for everyone and costly to draw, such as search results that join
 several reads, `max_age` is how old a copy a visitor may be shown on Back or on a return with no
@@ -242,7 +250,9 @@ request at all, and it is every shared cache's lifetime for the document too (`.
 theirs apart). `stale_while_revalidate` is how much longer a return still shows the kept copy at
 once while the browser reads a fresh one for next time. The card-market example's pages say a
 minute and ten minutes: a return within eleven minutes is drawn at once, and the copy it shows is
-never older than that. A page whose answer must be fresh on every return is not `Public`.
+never older than that. A write by another visitor does not refresh a copy already kept: it shows
+once that copy's `max_age` ends, and a return within `stale_while_revalidate` after that still
+shows the kept copy once. A page whose answer must be fresh on every return is not `Public`.
 When you return to a page you left by following a focused link in `<main>`, focus
 returns to that link without scrolling, so Tab goes on from there. The link must still have
 the same address and be in the same place among the links in `<main>`. If anything takes
@@ -2381,7 +2391,8 @@ when it is shown, but without the browser's steps that first reveal a target ins
 ancestor (`hidden="until-found"`), focus it and start the next Tab from it, which a full load at
 that address takes: such a target stays hidden. A section that must show when linked to does not
 rely on `:target` or `hidden="until-found"` alone there. The runtime fetches the page again even
-when only the `#id` differs from the address, since the write may have changed it.
+when only the `#id` differs from the address, since the write may have changed it, and asks the
+server for it rather than take a copy the browser kept ([Back and forward](#request-modes)).
 A client navigation the server sends to a place gets `corten-location` instead of a 303,
 because `fetch` follows a redirect but drops its fragment, and so does the whole page the
 runtime fetches after a write (`corten: page`), so a page a write leads to that sends the browser

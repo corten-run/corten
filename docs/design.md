@@ -8182,7 +8182,10 @@ rules something out.
     revalidates it with `If-None-Match`, a 304 answering it from the kept copy: the smoke's read
     checks, where in Chromium the second read names the first answer's tag and in Firefox it is
     answered 304, and the server answers that tag with a 304 and no body; Playwright's WebKit asks
-    again without the tag and is sent the whole answer, as it does the runtime's navigation fetch;
+    again without the tag and is sent the whole answer, as it does the runtime's navigation fetch,
+    in an ephemeral context, which keeps no HTTP cache in Playwright's WebKit: in a profile on disk
+    WebKit 27.2 revalidated the runtime's Back to a private page and was answered 304
+    ([Choice 91](#choice-no-page-snapshot)'s table);
     `redirect: "manual"` answers a redirect as an opaque answer without following it, a
     `ReadError` 0 with `redirected` in all three; Corten's sign-in refusal answers a data client
     401, which `a_handlers_refusal_signs_in_and_answers_a_data_client_as_an_extractors` tests);
@@ -8216,7 +8219,8 @@ rules something out.
     Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), two default-mode fetches of a tagged `private, no-cache` answer over loopback HTTP.
     Chromium and Firefox sent `If-None-Match` on the second and got 304. WebKit sent no tag on the
-    second fetch or on a page reload;
+    second fetch or on a page reload, in Playwright's ephemeral context (scoped so on 2026-12-19 by
+    [Choice 91](#choice-no-page-snapshot)'s measurement in a profile on disk, at `6249a56f60`);
     2026-11-15, the runtime's size, the instruction counts and the import-map entry
     on `dea1788d2` and `4eb3d62d1`; 2026-11-15, the module's size and the smoke's read checks on
     `c74c4fa83`; 2026-11-15, the module's size and the smoke's read checks again on
@@ -17272,26 +17276,53 @@ rules something out.
     Last checked: 2026-12-19, `Signal`, `Req`, `page::Asked::parts`, `cache::settle`, `kept`'s
     refusal of a personal answer and where `App` reads the personal mark read at `076bcf5b5a`.
 
-91. <a id="choice-no-page-snapshot"></a>**The runtime keeps no copy of the pages it drew: Back, forward and a return to a `Public` page are the browser's HTTP cache.**
+91. <a id="choice-no-page-snapshot"></a>**The runtime keeps no copy of the pages it drew: Back, forward and a return to a `Public` page are the browser's HTTP cache, which the runtime asks to check with the server after a write.**
     The runtime asks for a page, on a link, on Back and forward and on a hover's prefetch, with a
-    plain `fetch` in its default cache mode, and the answer to it is a normal HTTP answer: a
-    `Public` route's goes out `private` with the route's `max-age` and `stale-while-revalidate`,
-    and varies on `corten`, `accept`, `cookie` and `accept-encoding` (with `accept-language` where
-    the app has messages), never on `Purpose`. So the browser's own cache already does what a
-    page snapshot in the runtime would ([Back and forward always wait on a full server read, so a
-    public page left a moment ago cannot be shown at once and read
+    plain `fetch`, and the answer to it is a normal HTTP answer: a `Public` route's goes out
+    `private` with the route's `max-age` and `stale-while-revalidate`, and varies on `corten`,
+    `accept`, `cookie` and `accept-encoding` (with `accept-language` where the app has messages,
+    unless the handler took the locale from the URL), never on `Purpose`. So the browser's own
+    cache already does what a page snapshot in the runtime would ([Back and forward always wait on
+    a full server read, so a public page left a moment ago cannot be shown at once and read
     again](https://github.com/corten-run/corten/issues/3484)): within the page's `max-age` it is
     drawn at once with no request, and within `stale-while-revalidate` after that the kept copy is
     drawn at once while the browser revalidates it for the next visit. What it keeps fails closed
     as HTTP does: a page that is not `Public` is `private, no-cache` and asked for again, and so is
     a `Public` answer to a request with a cookie. A kept one varies on `cookie`, so Chromium and
-    Firefox ask again after a sign-in or sign-out (a new cookie). WebKit does not match
-    `Vary: cookie` and shows the copy kept before it until its `max-age` ends; that copy is what a
-    `Public` handler made for a request with no credentials, which by its type reads nothing of
-    who is asking, so it holds nothing private. A runtime snapshot would be a second cache
-    beside the browser's, with a key, lifetime, bound and drop rules of its own (a write, a shell
-    change, an aborted navigation) that the server could no longer set per answer, and a second
-    way for an app to say how long a page may be shown.
+    Firefox ask again after a cookie changes. WebKit does not match `Vary: cookie` for a cookie a
+    script or the test harness set, and shows the copy kept before it until its `max-age` ends;
+    a cookie the server sets at a sign-in is expected to be the same there, which was not
+    measured. That copy is what a `Public` handler made for a request with no credentials, which
+    by its type reads none of Corten's inputs about who is asking (an extractor of the app's own
+    reads there only when the app marks it `Anonymous`, the app vouching for it), so it holds
+    nothing private. A runtime snapshot would be a second cache beside the browser's, with a key,
+    lifetime, bound and drop rules of its own that the server could no longer set per answer, and
+    a second way for an app to say how long a page may be shown.
+
+    A write changes that for the visitor who sent it. Once a write the runtime sent (a
+    `data-patch` form) is answered, or cut off by a navigation, or fails where the page says so,
+    the runtime's next read of each page, a navigation's or a prefetch's, is a `fetch` with
+    `cache: "no-cache"`: the browser asks the server with the tag it kept (a 304 when the page is
+    unchanged) and keeps the answer, and a later read of that page takes the copy it refreshed.
+    The runtime keeps only which pages it has read since the last write (by URL and `corten`
+    header, at most 64, past which it asks again), not their answers. A read does not count while
+    the write's change may still be on its way (a write a navigation cut off, or whose page is not
+    drawn yet). This is that issue's fourth requirement for a write; a shell change loads the page in
+    full, a new document, and an aborted fetch leaves no answer a cache may reuse for it (RFC 9111
+    section 3.3), so those need nothing more. It costs the visitor who wrote one conditional
+    request for each page they return to, and costs nothing to a visit with no write.
+
+    Not built, from that issue's requirements: an opt-in per route with a key, lifetime and bound of
+    its own (1 and 2), since `Public` with `max_age` and `stale_while_revalidate` is that opt-in
+    and the browser's cache keys, times and bounds it; and showing the page as last drawn, marking
+    `main` `aria-busy` and swapping a fresh read in over it on the same visit (3). Within
+    `stale-while-revalidate` the browser already shows the kept copy at once and reads a fresh one
+    for the next visit. Swapping that read in on the same visit would ask the server on every
+    return, within `max-age` too, where a return now costs it nothing, take two fetches (one that
+    may only read the cache, `force-cache`, then one that asks) and two draws of `<main>` per
+    return, and redraw the page under a visitor who has started reading, after the runtime has put
+    back their scroll and focus (requirement 5 keeps those). A page that must not be shown old
+    says so with a shorter `max_age` or by not being `Public`.
 
     Measured on card-market's `Public` category pages (`public, max-age=60,
     stale-while-revalidate=600`), each request to a page delayed 700 ms by a counting proxy, in a
@@ -17311,46 +17342,70 @@ rules something out.
     answer it (card-market's PWA worker leaves these to the network: 2 reads of 2 at each step
     measured, and 3 of 3 with a minimal worker that answers only navigations), and keeps nothing
     in Playwright's ephemeral contexts, so the smoke runs each engine in a profile on disk and
-    WebKit without the worker. Chromium and Firefox reuse under the worker.
+    WebKit without the worker. Chromium and Firefox reuse under the worker. The card-market smoke
+    checks the write in each engine the same way, on its own `Public` page: after a `data-patch`
+    post that redirects, Back to the page kept before it reaches the server once, and the next
+    Back does not.
 
     Applications asking to seed, await or watch the runtime's prefetch ([Expose bounded
     navigation-prefetch readiness and reuse to
     applications](https://github.com/corten-run/corten/issues/3483)) are covered as far as anything
-    measured: a tap while the prefetch is still on its way is answered by that request (one read
-    in each engine, the page drawn 760 to 830 ms after the tap), and a `Public` page prefetched
-    stays in the HTTP cache for its `max-age` after the runtime drops its 10-second entry (the
-    table's last row). Nothing measured needs an
-    API to put a page in or to watch one, and an app that rendered a page's data cannot vouch for
-    the runtime's answer for it, so none is added.
+    measured: a tap while the prefetch is still on its way is answered by that request. Driven with
+    Playwright's `page.tap` on a link in a context with `hasTouch` (its `touchstart` starts the
+    prefetch, then the click), the page's request held 700 ms by `page.route`, three times in each
+    of Chromium, Firefox and WebKit, the server counted one request, the prefetch's, every time,
+    and the page was drawn in the same document 770 to 773 ms after the tap in Chromium, 771 to
+    779 in Firefox and 951 to 1,009 in WebKit, and a `Public` page prefetched stays in the HTTP cache for its `max-age`
+    after the runtime drops its 10-second entry (the table's last row). The reporter's duplicate
+    request was not reproduced. The runtime's code shows where a tap reads twice: without the
+    Navigation API, `prefetch` returns before it fetches (`if (!("navigation" in window)) return`)
+    and the click is a full load; outside `FULL && ALONE` (the handlers-only runtime, or a second
+    runtime on the page) nothing prefetches or takes the click; and before the first document's
+    `load`, a `touchstart` already prefetches while the runtime leaves the click to the browser, a
+    full load that asks again, which fits a tap shortly after first paint. That last one was read
+    from the code, not measured. Nothing measured needs an API to put a page in or to watch one,
+    and an app that rendered a page's data cannot vouch for the runtime's answer for it, so none
+    is added.
 
     What this does not do: it never swaps a fresh read in over the copy it drew (the revalidated
     answer is the next visit's); the first Back to a page loaded in full reads it (the document
     the browser kept is another variant, `Vary: corten`); a request with any cookie but the time
     zone's (a signed-in visitor, a site that sets a session cookie for everyone) gets no reuse of
-    a `Public` page; and a write that sets no cookie leaves a kept `Public` page shown until its
-    `max-age` ends, as the route said it may (in WebKit a sign-in too).
+    a `Public` page; and a write the runtime did not send (a plain post, which starts a new
+    document, a script's own `fetch`, another tab's or another visitor's) leaves a kept `Public`
+    page shown until its `max-age` ends, as the route said it may (in WebKit a sign-in that is
+    not a `data-patch` form too), as does a revalidation the browser began before a write and
+    stores after it.
 
-    Stands on: measured (the table, card-market at the commit below, each case once per engine in
+    Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
     a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
-    and under card-market's service worker with the same reads); platform (`fetch` in its default
-    mode follows RFC 9111 and RFC 5861 in Chromium and Firefox, under a service worker too, and in
-    WebKit with no worker, which does not match `Vary: cookie`, for a cookie a script or the test
-    harness set); reasoned (a snapshot in the runtime would be a second cache with rules of its
-    own, keyed apart from the cookie that decides what a visitor may see, and a kept `Public`
-    answer holds nothing private because its handler cannot read who is asking);
+    and under card-market's service worker with the same reads; the write and the tap at the
+    commit below, the write once per engine by the smoke and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
+    RFC 5861 in Chromium and Firefox, under a service worker too, and in WebKit with no worker,
+    which does not match `Vary: cookie` for a cookie a script or the test harness set; the Fetch
+    standard's `no-cache` mode sends a conditional request and stores what it gets; RFC 9111
+    section 3.3 on an incomplete answer); reasoned (a snapshot in the runtime would be a second
+    cache with rules of its own, keyed apart from the cookie that decides what a visitor may see;
+    a kept `Public` answer holds nothing private because its handler cannot read who is asking
+    through Corten's inputs; WebKit treats a cookie the server sets as it does one a script sets;
+    a tap before `load` reads twice; a swap on the same visit costs what is said above);
     value (standards first, build only what the platform lacks, and one way to say how long a page
-    may be shown, Values 2 and 5, a small surface, Value 6, and privacy ahead of speed in the
-    order).
+    may be shown, Values 2 and 5, a small surface, Value 6, and correctness and privacy ahead of
+    speed in the order: the visitor who wrote pays one conditional request a page rather than see
+    what they wrote missing).
 
     Revisit when: an engine the repository's Playwright runs sends the runtime's `fetch` to the
-    server within a `Public` page's `max-age` in a profile on disk with no service worker (the
-    card-market smoke checks Back in each); an app measures a need to show a stale page and swap
-    the server's fresh read in over it on the same visit; WebKit's reads under a service worker
-    are shown to cost a PWA's users in a measured app; an app measures a duplicate request the
-    prefetch should have answered; or a `Public` answer could hold something of one visitor's.
+    server within a `Public` page's `max-age` in a profile on disk with no service worker, or
+    does not after a write (the card-market smoke checks Back in each); an app measures a need to
+    show a stale page and swap the server's fresh read in over it on the same visit; the
+    conditional reads after a write are shown to cost an app's users (a visitor who writes often
+    and returns to costly pages); WebKit's reads under a service worker are shown to cost a PWA's
+    users in a measured app; an app measures a duplicate request the prefetch should have
+    answered; or a `Public` answer could hold something of one visitor's.
 
     Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
-    Linux), against card-market at `6249a56f60`.
+    Linux), the table against card-market at `6249a56f60`, and the write and the tap at
+    `a0e252592b`.
 
 ## Rules
 

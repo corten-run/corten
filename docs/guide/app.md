@@ -3089,8 +3089,12 @@ and its `corten-*` headers, and a request whose `If-None-Match` names it is answ
 Modified`: the answer is still made (unless it is one the app kept), but not compressed
 or sent. The browser keeps a `private,
 no-cache` page and asks before reusing it, so this is what lets it reuse its copy: on a page loaded
-again by a typed URL or a link without the runtime (every browser), and on a reload and the
-runtime's navigations and prefetches (Chromium and Firefox; WebKit does not ask on those). Chromium
+again by a typed URL or a link without the runtime (every browser), on a reload (Chromium and
+Firefox; WebKit was seen sending no tag on one in Playwright's ephemeral context), and on the
+runtime's navigations and prefetches (Chromium and Firefox, and WebKit in a profile on disk, which
+answered the runtime's Back to a private page with a `304`; Playwright's WebKit keeps no HTTP cache
+in an ephemeral context, so there it asks without a tag,
+[design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
 whoever is asking, since the tag is the hash of the answer this request would be sent; it still
