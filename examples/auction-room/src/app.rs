@@ -129,6 +129,9 @@ pub fn app(auction: Auction) -> App {
         .messages::<Msg>()
         .error_page(views::error_page, auction.clone())
         .task("closing", move |signal| close_lots(closing, signal))
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
 }
 
 /// Anyone may look: the lots, a lot, its bids.

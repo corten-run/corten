@@ -206,6 +206,9 @@ pub fn app(desk: Desk) -> App<ServerTiming> {
         .error_page(views::error_page, ())
         .middleware(ServerTiming)
         .task("sales", move |signal| simulate_sales(sales, signal))
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
 }
 
 /// Tells the browser's developer tools how long the server took to answer (`Server-Timing`): the

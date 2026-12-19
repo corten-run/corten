@@ -14,7 +14,7 @@ what is in use of that limit instead, and each gauge says which it is.
 | `provision.sh` | sets up a fresh Ubuntu 26.04 machine, and leaves what is in place when run again |
 | `corten-site.service` | the systemd service: the binary as a user that owns nothing |
 | `corten-*.service`, `corten-*-reset.timer` and `examples.slice` | the live examples ([below](#the-live-examples)): a service for each, the timers that reset them, and the slice that holds the six below the site |
-| `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), the streams asked for as zstd or uncompressed, and other names sent on to the site's |
+| `nginx.conf` | TLS and HTTP/2 in front, as [the deploy guide](../../../docs/guide/deploy.md) lists, limits on what one reader may ask for and on the live streams it may hold ([below](#what-one-address-can-do)), and other names sent on to the site's |
 | `release.sh` | what a deploy runs on the machine: check each upload, switch the site and the examples it serves together, and prune old ones |
 | `hold.mjs` | measures what the site holds: memory idle and with streams open, uncompressed or as a browser asks for them, and pages a second meanwhile, with the CPU and memory the server says are in use |
 | [`site.yml`](../../../.github/workflows/site.yml) | the workflow that builds and ships each change on `main` |
@@ -90,23 +90,28 @@ else of theirs.
 
 They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-intel`):
 
-1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to
-   128 MiB. All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an
-   example, measured on a Linux build host as they were added (not on the droplet). What else an
-   example holds is mostly for answers it is still sending: one it streams compressed holds a
-   coder of up to 480 KiB (zstd; gzip 360 KiB), about 500 KiB with the stream, and one sent as it
-   is about 14 KiB (the site's streams, [What it holds](#what-it-holds)). nginx asks an example
-   for every stream and WebSocket uncompressed (`nginx.conf`; the auction room's `/me/notices`
-   asked for without its page's header, and its streamed CSV of a lot's bids, are the answers
-   that can still be streamed compressed), and holds an example to 128 requests in flight and the
-   six to 512 (3. below). So were every one of those a compressed answer still being sent, an
-   example would hold about 12 + 128 × 0.5 = 76 MiB of its 128 MiB, and the six about
-   70 + 512 × 0.5 = 326 MiB of their 384 MiB (estimated from those parts, not measured whole);
-   with streams uncompressed, as browsers ask for them, about 12 + 128 × 0.014 = 14 MiB and
-   70 + 512 × 0.014 = 77 MiB. That leaves 640 MiB for the site, nginx and the system, where the
-   site holds at most about 115 MiB with streams asked for as zstd and 237 MiB as gzip
-   ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended there
-   and started again; where the machine runs out, the kernel ends an example before the site
+1. Memory. The six run in one slice, `examples.slice`, held to 384 MiB together and each to 128 MiB.
+   All six held about 55 MiB idle and 70 MiB after 100 requests each, about 12 MiB an example,
+   measured on a Linux build host as they were added (not on the droplet). What else an example
+   holds is mostly for answers it is still sending: a stream sent as it is holds about 14 KiB, and
+   one it compresses its coder besides, about 130 KiB resident as zstd and 270 KiB as gzip (the
+   site's streams, [What it holds](#what-it-holds)). nginx sends every request on as the browser
+   asked, and holds an example to 128 requests in flight and the six to 512 (3. below). Each example
+   compresses its streams up to a budget of 32 MiB (`.compressed_streams(32 << 20)` in its
+   `app.rs`), from which a zstd stream reserves 480 KiB and a gzip one 360 KiB, 68 or 91 streams,
+   and sends the rest as they are. At most, then, an example holds about 12 MiB, 2 MiB for 128
+   connections (128 × 0.014) and 24 MiB for 91 gzip coders (91 × 270 KiB), 38 MiB of its 128 MiB,
+   and the watchlist 16 MB of pictures more (54 MiB); and the six about 70 + 512 × 0.014 + 6 × 24 +
+   16 = 237 MiB of their 384 MiB (estimated from those parts, not measured whole). Measured at
+   `362bad75a` on a Linux build host (not the droplet), the watchlist's release build held to
+   `MemoryMax=128M` with no swap, 600 of its `/live/trades` streams asked for as gzip with a script
+   like `hold.mjs` for 150 seconds: 91 were compressed, it held 29 to 38 MiB (`memory.current` every
+   30 seconds) and at most 39 MiB (`memory.peak`), and no limit was reached. Built from `aa5dfcbc4`,
+   before the budget, every stream was compressed: it reached 128 MiB within 30 seconds and the
+   kernel ended it a minute in. That leaves 640 MiB for the site, nginx and the system, where the
+   site, under a budget of its own, holds about 118 MiB with 3,000 streams open as gzip and 72 MiB
+   as zstd ([What it holds](#what-it-holds)). An example over its own limit or the slice's is ended
+   there and started again; where the machine runs out, the kernel ends an example before the site
    (`OOMScoreAdjust=500`).
 2. CPU. The slice takes half the CPU at most (`CPUQuota=50%`) and each example a fifth. It sits
    directly under the root slice, beside `system.slice`, where the site and nginx run (its name
@@ -534,18 +539,25 @@ itself part of what the machine's CPU reading counts; run as above, the CPU and 
 as in use are the container's, and `hold.mjs` is in neither.
 
 A compressed stream holds its coder for as long as it is open. The app compresses streams up to a
-budget, `App::compressed_streams` (256 MiB unless set; the site sets none), and sends the rest as
-they are, which is why 546 or 728 of them were compressed however many were open: the rows above are
-what the streams hold at most, about 69 MiB more as zstd and about 191 MiB more as gzip than the
-same streams sent as they are. That is the memory the server holds resident, about 130 KiB for each
-zstd stream and 270 KiB for each gzip one, where the budget reserves the 480 KiB and 360 KiB a coder
-may allocate. A browser asks for its stream compressed, so without a proxy in front the gzip rows
-are what readers whose browsers take no zstd would cost. `nginx.conf` therefore asks the app for a
-stream as zstd where the browser lists it with no q-value, and as it is otherwise, which keeps the
-machine to the zstd rows. It keeps zstd because of what a stream then sends: a reading is 1,513
-bytes as it is, and 16 bytes in a zstd stream once it is under way (41 in a gzip one), by reading
-one stream of each kind for eight seconds and taking the mean size of the pieces after the first two
-(a script that is not in the repository; `hold.mjs` counts readings, not bytes).
+budget, `App::compressed_streams`, and sends the rest as they are, which is why 546 or 728 of them
+were compressed however many were open: these rows were measured with the default budget of
+256 MiB, and are what the streams hold at most under it, about 69 MiB more as zstd and about
+191 MiB more as gzip than the same streams sent as they are. That is the memory the server holds
+resident, about 130 KiB for each zstd stream and 270 KiB for each gzip one, where the budget
+reserves the 480 KiB and 360 KiB a coder may allocate. A browser asks for its stream compressed, and
+one that takes no zstd gets gzip, so the gzip rows are what such readers would cost. The site
+therefore sets its budget to 96 MiB (`STREAM_CODERS` in `src/lib.rs`): 273 gzip streams, about
+72 MiB resident, about what the default's zstd streams held, or 204 zstd ones, about 26 MiB. With
+3,000 streams open that is about 118 MiB as gzip and 72 MiB as zstd (estimated from the rows above,
+not measured), and nginx sends every stream on as the browser asked. Measured at `362bad75a`
+with `hold.mjs` against the site's release build on a Linux build host, held to 512 MiB with no
+swap, one run of 1,000 streams asked for as gzip: 273 compressed, 93.0 MiB held with them open and
+101.3 MiB after the page loads, by the server's reading, and at most 112.9 MiB by its group's
+`memory.peak`, where the default budget's 728 held 210 MiB in the table. Streams past the budget are
+sent as they are, and cost bytes rather than memory: a reading is 1,513 bytes as it is, and 16 bytes
+in a zstd stream once it is under way (41 in a gzip one), by reading one stream of each kind for
+eight seconds and taking the mean size of the pieces after the first two (a script that is not in
+the repository; `hold.mjs` counts readings, not bytes).
 
 What the two gauges cost, measured at `7f65d026d` against `4291a1545`, the commit before them,
 in the same container: a reading went from 733 bytes to 1,539 as it is, and stayed at 16 to 20
@@ -708,13 +720,10 @@ another host is refused, and of 70 streams opened from one address 64 are served
 429 while 20 of 20 pages asked for from that address are served. With the limit for one reader
 lifted, of 3,600 streams 3,584 are served and 16 answered 429. What the reader map makes of an
 address was asked of the same nginx for IPv4 and IPv6 addresses as nginx writes them, folded at
-each group and not; the limits themselves were only exercised over IPv4. Asked through it for a
-stream, the app compressed it as zstd for `gzip, deflate, br, zstd`, `zstd`, `br,zstd,gzip` and
-`zstd , gzip`, and sent it as it is for `gzip, deflate, br`, `gzip`, `zstd;q=0, gzip`,
-`zstd ;q=0, gzip`, `gzip, zstd ; q=0.5`, `gzip, x-zstd` and no `Accept-Encoding`, while the page
-came back as zstd, Brotli or gzip as each asked. A browser that gives zstd a q-value, even
-`q=1`, is sent its stream as it is: the map reads no q-values, and errs to the stream that
-holds less. The service file was
+each group and not; the limits themselves were only exercised over IPv4. nginx then asked the
+app for a stream as zstd or as it is, by a map since removed: it now sends a stream on as the
+browser asked, as `nginx.test.sh` checks for the examples, and the app bounds what its
+coders hold itself ([What it holds](#what-it-holds)). The service file was
 checked by `systemd-analyze verify` (systemd 255).
 
 What the server says is in use was checked in containers only: one with no limit, where it

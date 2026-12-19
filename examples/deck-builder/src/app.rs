@@ -242,6 +242,9 @@ pub fn app(builder: Builder) -> App {
         .components(&[corten_ui::CopyButton])
         .messages::<Msg>()
         .error_page(views::error_page, ())
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
 }
 
 #[corten::routes(state = Builder)]
