@@ -874,9 +874,10 @@ fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::r
 
 std::thread_local! {
     /// An empty extension map whose table a request's extractors gave back, for the next request
-    /// read on this thread: the router puts the route it matched in every routed request's map,
+    /// read on this thread: the router puts the route it matched in every staged request's map,
     /// and a map made for each request is two allocations and a table filled from nothing.
-    static SPARE_EXTENSIONS: std::cell::Cell<http::Extensions> = std::cell::Cell::new(http::Extensions::new());
+    /// `None` once a request has taken it, until one gives a map back.
+    static SPARE_EXTENSIONS: std::cell::Cell<Option<http::Extensions>> = const { std::cell::Cell::new(None) };
 }
 
 /// The thread's spare extension map, or a new one, which allocates nothing until it is used.
@@ -884,7 +885,7 @@ std::thread_local! {
 /// not, it left values of the field loop on the stack, about two to three instructions a field.
 #[inline]
 pub(crate) fn spare_extensions() -> http::Extensions {
-    SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
+    SPARE_EXTENSIONS.try_with(std::cell::Cell::take).ok().flatten().unwrap_or_default()
 }
 
 /// The most entries a request's extension map may hold as it is given back and be kept: as many
@@ -894,18 +895,32 @@ pub(crate) fn spare_extensions() -> http::Extensions {
 const KEPT_ENTRIES: usize = 7;
 
 /// Gives back a request's extension map once nothing reads it, emptied, for the next request read
-/// on this thread. Only a map that holds one to [`KEPT_ENTRIES`] entries as it is given back is
-/// kept: that bounds its entries then, not its table's room, so a map whose extractors put more
+/// on this thread. A map that holds more than [`KEPT_ENTRIES`] entries as it is given back is
+/// dropped: that bounds its entries then, not its table's room, so a map whose extractors put more
 /// values in and took them out again keeps its larger table on the thread from one request to
-/// the next. An empty one is not kept either: it may have no table, and it would take the place
-/// of a spare that has one.
+/// the next. A map that holds one to [`KEPT_ENTRIES`] is emptied and becomes the thread's spare.
+/// An empty one becomes the spare only where the thread keeps none: it may have no table, and it
+/// would take the place of a spare that has one. Where the thread keeps none it is most often
+/// the spare this request took, given back as it was by a planned answer, whose route the
+/// router does not put in the map ([`crate::router::ReadWriter`]).
 #[inline]
 pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
-    if extensions.is_empty() || extensions.len() > KEPT_ENTRIES {
+    if extensions.len() > KEPT_ENTRIES {
+        return;
+    }
+    if extensions.is_empty() {
+        let _ = SPARE_EXTENSIONS.try_with(|spare| {
+            let kept = spare.take();
+            #[cfg(test)]
+            if kept.is_none() {
+                KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
+            }
+            spare.set(Some(kept.unwrap_or(extensions)));
+        });
         return;
     }
     extensions.clear();
-    let _ = SPARE_EXTENSIONS.try_with(|spare| spare.set(extensions));
+    let _ = SPARE_EXTENSIONS.try_with(|spare| spare.set(Some(extensions)));
     #[cfg(test)]
     KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
 }

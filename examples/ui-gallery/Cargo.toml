@@ -6,7 +6,11 @@ publish = false
 description = "corten-ui's components on one screen, a seller's draft listing for a card, styled by a small design system, with a browser smoke test."
 
 [dependencies]
-corten = { package = "corten-run", path = "../../crates/corten", features = ["zones"] }
+# compress-rust: App::compressed_streams, the budget its streams' coders hold, when it builds
+# alone (its Dockerfile, CI's smoke): gzip and brotli, which Playwright's `route.fetch` decodes
+# for a smoke that rewrites an answer, where it hands zstd over undecoded. The site's deploy builds it
+# with examples that turn on `compress`, so it is served with zstd too (.github/workflows/site.yml).
+corten = { package = "corten-run", path = "../../crates/corten", features = ["zones", "compress-rust"] }
 corten-ui = { path = "../../crates/corten-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }

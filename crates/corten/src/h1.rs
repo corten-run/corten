@@ -127,7 +127,13 @@
 //! and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing unsent.
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
-//! the room that answer's headers made it take.
+//! the room that answer's headers made it take. Once it has waited past
+//! [`FREE_AFTER`](crate::watch::FREE_AFTER) by the connection's clock, it holds neither buffer where they hold
+//! nothing ([`Conn::give_back`]): both are freed, and the next read and answer make them again as
+//! a new connection's first do. (A request that still holds a part of the read buffer, a handler that
+//! kept a header value past its answer, keeps that part as it was.) Requests that come one after
+//! another keep their buffers as they did: the connection only looks at its clock's mark when a
+//! read waits. Without a clock (no header timeout and no send timeout), it keeps them.
 //!
 //! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
 //! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
@@ -192,7 +198,7 @@ pub(crate) const OUT_KEPT: usize = FLUSH_AT;
 pub(crate) const LINES_KEPT: usize = 64;
 /// The largest body piece copied into the buffer of answers; a larger one is written from where
 /// it is, with the buffer in one vectored write where the IO has one.
-const COPIED: usize = 8 * 1024;
+pub(crate) const COPIED: usize = 8 * 1024;
 /// How many answers can be finished without a complete send. A batch of sixteen small answers
 /// still fits in one write when the IO is ready.
 pub(crate) const AHEAD: u8 = 16;
@@ -247,6 +253,9 @@ std::thread_local! {
     /// How many times a read buffer of this thread was moved to a new allocation with bytes in
     /// it, and how many bytes were copied in all, for a test of the bound.
     pub(crate) static MOVED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// How many read buffers and buffers of answers connections of this thread freed once they had
+    /// waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) ([`Conn::give_back`]), for the tests of that.
+    pub(crate) static FREED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// The most bytes the buffer of answers of a connection of this thread has held as a send
     /// began, and the most room it had, for a test of the bound.
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
@@ -255,6 +264,9 @@ std::thread_local! {
     /// How many of those bodies were given to the app through a feed, not as one frame that had
     /// already arrived with the head ([`Conn::request`]).
     pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many planned answers the connections of this thread have copied behind their heads
+    /// ([`Conn::planned_content`]).
+    pub(crate) static PLANNED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many bodies their app dropped unfinished the connections of this thread have read
     /// past or given up ([`Conn::pass`]), and how many times a piece that a read of the
     /// connection's had cut was taken for one with what followed.
@@ -284,7 +296,10 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes.
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes,
+/// and none once it has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) with nothing unread: it frees
+/// them ([`Inbox::give_back`]), and its next read makes a buffer as a new connection's first
+/// does (a request that still holds its head keeps that part).
 /// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
 /// [`KEPT_READ`] or one started larger than [`FIRST`] after a long head. On that reset the next
 /// read starts at the power of two that holds the last head, from [`READ`] to [`READ_MOST`], if
@@ -337,6 +352,21 @@ impl Inbox {
             let raised = head_room != 0;
             *self = Inbox { room: if raised { head_room as usize } else { FIRST }, head_room, raised, ..Inbox::new() };
         }
+    }
+
+    /// The connection has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER): with nothing unread, the
+    /// buffer is freed (what a request still holds of it stays the request's), and the next read
+    /// makes one of the room it would have been offered.
+    fn give_back(&mut self) {
+        if !self.buf.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if self.buf.capacity() != 0 {
+            FREED.set((FREED.get().0 + 1, FREED.get().1));
+        }
+        self.buf = BytesMut::new();
+        self.grown = false;
     }
 
     /// How much room the buffer has, counted from what has been taken of it.
@@ -443,6 +473,7 @@ impl Inbox {
             // and not past it.
             let most = limit.saturating_sub(self.buf.len()).max(1);
             let more = self.room.saturating_sub(self.buf.len()).max(self.room / 2 + self.buf.len() / 2).min(most);
+            // (A buffer freed at the mark holds no allocation, which takes back nothing.)
             if roomy || !self.buf.try_reclaim(more) {
                 let mut fresh = BytesMut::with_capacity(self.buf.len() + more);
                 fresh.extend_from_slice(&self.buf);
@@ -1343,6 +1374,23 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
     }
 
+    /// The connection has waited for a request past [`FREE_AFTER`](crate::watch::FREE_AFTER), and its clock
+    /// has woken it ([`crate::watch::Watch::to_free`]): its read buffer, where nothing is unread
+    /// ([`Inbox::give_back`]), and its buffer of answers, where nothing is unsent, are freed to the
+    /// allocator. Its next read and its next answer make them again as a new connection's first
+    /// do ([`Conn::lend`]). Never while requests come one after another: the mark it looks at is
+    /// cleared as each head arrives.
+    #[cold]
+    fn give_back(&mut self) {
+        self.inbox.give_back();
+        if self.out.is_empty() && self.large.is_none() && self.out.capacity() != 0 {
+            // Freed, not given to the thread's spare as a closing connection's is (`Out`'s drop).
+            drop(std::mem::take(&mut self.out.0));
+            #[cfg(test)]
+            FREED.set((FREED.get().0, FREED.get().1 + 1));
+        }
+    }
+
     /// Room for an answer's head, where the connection has none yet or has freed what it had.
     #[inline]
     fn lend(&mut self) {
@@ -2138,7 +2186,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {
-                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+                let written = read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing });
+                self.planned_content(read.content(), written)
             }
             crate::body::Framing::RelayedHead => {
                 head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
@@ -2237,9 +2286,45 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(())
     }
 
+    /// A planned answer's bytes behind its head, where [`Conn::poll_body`] would copy them as its
+    /// one piece without a wait or a write before them: the head says their length, nothing is
+    /// left of the request's body to read, and the buffer has room for them as [`Conn::put`]
+    /// copies. The answer is then written whole (`Coding::Length(0)`), and its body is not asked
+    /// for a frame: its bytes are read where they are, not made `Bytes` (`body::Content`). Any
+    /// other is written by [`Conn::poll_body`] as before.
+    #[inline(always)]
+    fn planned_content(&mut self, content: &[u8], written: head::Written) -> head::Written {
+        match written {
+            Ok((Coding::Length(length), last))
+                if length != 0
+                    && length == content.len() as u64
+                    && self.feed.is_none()
+                    && self.large.is_none()
+                    && self.out.len() - self.sent < FLUSH_AT
+                    && content.len() <= self.copied() =>
+            {
+                #[cfg(test)]
+                PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
+                self.out.extend_from_slice(content);
+                Ok((Coding::Length(0), last))
+            }
+            written => written,
+        }
+    }
+
+    /// The largest piece [`Conn::put`] copies into the buffer of answers.
+    #[inline(always)]
+    fn copied(&self) -> usize {
+        if self.vectored {
+            COPIED
+        } else {
+            FLUSH_AT
+        }
+    }
+
     /// A piece of an answer's body, with what follows it on the wire.
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
-        let copied = if self.vectored { COPIED } else { FLUSH_AT };
+        let copied = self.copied();
         if piece.len() <= copied {
             self.out.extend_from_slice(&piece);
             self.out.extend_from_slice(after);
@@ -2905,7 +2990,13 @@ where
                                 .map(|admitted| admitted.map(|admitted| !admitted));
                         }
                         let read = conn.poll_head(cx, closing, first);
-                        conn.waited |= read.is_pending();
+                        if read.is_pending() {
+                            conn.waited = true;
+                            // Waited past the clock's mark: the buffers are freed.
+                            if R::watch(&service).is_some_and(crate::watch::Watch::to_free) {
+                                conn.give_back();
+                            }
+                        }
                         read.map(|read| match read {
                             Ok(count) => Some(count == 0),
                             Err(error) if crate::watch::header_timed_out(&error) => Some(true),
@@ -3318,6 +3409,73 @@ mod tests {
         next.out.resize(OUT_FIRST + 1, 0);
         drop(next);
         assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
+    }
+
+    /// A connection that waits keeps its buffers; once it has waited past the clock's mark
+    /// ([`Conn::give_back`]) with nothing unread and nothing unsent, it frees its read buffer and
+    /// its buffer of answers, and makes them again for its next request. A request that still holds
+    /// a part of the read buffer keeps that part as it came, and a buffer with part of a head in it
+    /// stays.
+    #[tokio::test]
+    async fn a_connection_idle_past_the_mark_frees_its_buffers() {
+        FREED.set((0, 0));
+        drop(SPARE_OUT.take());
+        let (io, mut client) = tokio::io::duplex(64 * 1024);
+        let mut conn = Conn::new(io, 64 * 1024, None, true);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let closing = AtomicBool::new(false);
+        // A wait for a head, and with `marked`, the clock's mark found as it waits (as
+        // `serve_with_readiness` finds it).
+        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>, marked: bool| {
+            let read = conn.poll_head(&mut cx, &closing, false);
+            if read.is_pending() && marked {
+                conn.give_back();
+            }
+            read
+        };
+        // Nothing has come: a wait keeps the buffer made for the first read, and past the mark it
+        // is freed.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!(conn.inbox.room(), FIRST);
+        assert_eq!(FREED.get(), (0, 0));
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!(conn.inbox.room(), 0);
+        assert_eq!(FREED.get(), (1, 0));
+        // A head comes: it is read into a buffer made for it, and its request holds it while it is
+        // answered.
+        let head = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
+        assert!(matches!(wait(&mut conn, true), Poll::Ready(Ok(read)) if read == head.len()));
+        assert_eq!(conn.inbox.data(), head);
+        let request = conn.inbox.take_head(head.len());
+        conn.lend();
+        conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        // The answer goes out and the connection waits: both buffers stay.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!((conn.inbox.room(), conn.out.capacity()), (FIRST - head.len(), OUT_FIRST));
+        // Past the mark, while the request still holds its head, both are freed, and what the
+        // request holds is as it came. The buffer of answers is not kept as the thread's spare.
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!((conn.inbox.room(), conn.out.capacity()), (0, 0));
+        assert_eq!(FREED.get(), (2, 1));
+        assert_eq!(&request[..], head);
+        assert_eq!(SPARE_OUT.take().capacity(), 0);
+        // The next head and answer make them again.
+        tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(read)) if read == head.len()));
+        let next = conn.inbox.take_head(head.len());
+        assert_eq!((&request[..], &next[..]), (&head[..], &head[..]));
+        drop((request, next));
+        conn.lend();
+        assert_eq!(conn.out.capacity(), OUT_FIRST);
+        conn.out.clear();
+        // Part of a head stays where it is while the connection waits for the rest, past the mark
+        // too; the empty buffer of answers is freed.
+        tokio::io::AsyncWriteExt::write_all(&mut client, b"GET / HT").await.unwrap();
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(8))));
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!(conn.inbox.data(), b"GET / HT");
+        assert_eq!(FREED.get(), (2, 2));
     }
 
     /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,

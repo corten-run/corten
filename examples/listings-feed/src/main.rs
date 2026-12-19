@@ -81,7 +81,7 @@ where
             Ok(v) => return v,
             Err(e) => {
                 eprintln!("{what}: {e}; retrying");
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                corten::time::sleep(Duration::from_millis(500)).await;
             }
         }
     }

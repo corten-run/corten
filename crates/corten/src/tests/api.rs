@@ -503,42 +503,58 @@ pub(super) fn planned_read_app() -> App {
     })
 }
 
-/// A planned read, with an argument or none, and a planned write give their request's extension
-/// map back for the next request read on the thread, as a route whose last argument reads only
-/// the parts does.
+/// A planned read, with an argument or none, and a planned write are given the route the router
+/// matched beside their request, not in its extension map, which they give back as it came for
+/// the next request read on the thread: kept where the thread keeps no map, and in the place of
+/// none it keeps, as it would be with the route in it.
 #[cfg(feature = "json")]
 #[tokio::test(flavor = "current_thread")]
-async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
-    use crate::h1::head::KEPT_EXTENSIONS;
+async fn a_planned_answer_finds_its_route_beside_its_request_and_gives_its_extension_map_back() {
+    use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
     use std::sync::{atomic::AtomicUsize, Arc};
     let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
-    let read = Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
-    let before = kept();
-    let got = planned_read_app().build_router(true).oneshot(read).await.unwrap();
-    assert!(got.body().read_fields().is_some(), "the read was planned");
-    assert_eq!(kept(), before + 1, "a planned read gives its map back");
-    let bare = App::new(Routes::new())
-        .dev(false)
-        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
-        .build_router(true);
-    let read = Request::builder().uri(ApiSlow::PATH).header(header::HOST, "localhost").body(Body::empty()).unwrap();
-    let got = bare.oneshot(read).await.unwrap();
-    assert!(got.body().read_fields().is_some(), "the read with no argument was planned");
-    assert_eq!(kept(), before + 2, "a planned read with no argument gives its map back");
     let runs = Arc::new(AtomicUsize::new(0));
-    let router = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
-    let write = Request::builder()
-        .method("POST")
-        .uri("/api/write/7")
-        .header(header::HOST, "localhost")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from("20"))
-        .unwrap();
-    let plans = crate::app::PLANNED_WRITE_RUNS.get();
-    let got = router.oneshot(write).await.unwrap();
-    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the write was planned");
-    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
-    assert_eq!(kept(), before + 3, "a planned write gives its map back");
+    let routers = [
+        planned_read_app().build_router(true),
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+            .build_router(true),
+        planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true),
+    ];
+    let requests = || {
+        [
+            Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap(),
+            Request::builder().uri(ApiSlow::PATH).header(header::HOST, "localhost").body(Body::empty()).unwrap(),
+            Request::builder()
+                .method("POST")
+                .uri("/api/write/7")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("20"))
+                .unwrap(),
+        ]
+    };
+    for spare in [false, true] {
+        for ((router, req), answer) in routers.iter().zip(requests()).zip(["7", "42", "27"]) {
+            // The thread keeps a map, or none, as the request's map is taken.
+            drop(spare_extensions());
+            if spare {
+                let mut map = http::Extensions::new();
+                map.insert(1_u8);
+                give_back_extensions(map);
+            }
+            let (before, writes) = (kept(), crate::app::PLANNED_WRITE_RUNS.get());
+            let got = router.clone().oneshot(req).await.unwrap();
+            assert!(
+                got.body().read_fields().is_some() || crate::app::PLANNED_WRITE_RUNS.get() - writes == 1,
+                "{answer} was planned"
+            );
+            assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), answer);
+            // A map that held the route would be kept in the place of the thread's spare.
+            assert_eq!(kept() - before, usize::from(!spare), "{answer}: given back empty, kept only where none is");
+        }
+    }
 }
 
 /// The plans take a request with its `Host` line only: one built in the process without the

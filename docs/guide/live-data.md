@@ -88,7 +88,7 @@ async fn batch_live(Params(at): Params<url::BatchLive>, State(jobs): State<Jobs>
         async move {
             let mut wait = wait?;
             loop {
-                tokio::time::sleep(wait).await;
+                corten::time::sleep(wait).await;
                 wait = Duration::from_secs(1);
                 match jobs.batch(id).await {
                     Ok(batch) => {
@@ -216,10 +216,11 @@ back only 32 KB, so most of the one before is out of its reach). A stream is nev
 (Playwright's build on Windows, measured; Safari was not tried) dispatches a flushed brotli event
 that decodes to more than 16 KiB only when more of the stream arrives, so the last change before a
 quiet spell would show late ([design Choice 32](../design.md#choice-stream-coding)). Each open
-stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MB for all of them
-(about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. A build with
-`compress-rust` alone has no zstd, so every browser that accepts gzip gets gzip, Chromium and
-Firefox included ([deploy guide](deploy.md#response-compression)).
+stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MiB for all of them
+(about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. An app in less memory
+sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)). A
+build with `compress-rust` alone has no zstd, so every browser that accepts gzip gets gzip, Chromium
+and Firefox included ([deploy guide](deploy.md#response-compression)).
 
 ## A slow part
 

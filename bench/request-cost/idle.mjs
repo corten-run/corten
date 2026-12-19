@@ -2,7 +2,7 @@
 // grows for each of many connections. Needs Linux with taskset and libjemalloc.so.2 (README.md).
 //
 // Usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent]
-//          [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator]
+//          [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator] [--wait 1000]
 //
 // `--json` prints the run as a line of JSON in place of the sentence, for compare.mjs to read,
 // once the probe has been stopped: a run that fails there has printed no reading. A case with
@@ -10,13 +10,17 @@
 // (with `--json`, its `unsupported` holds the probe's word), and the run exits 0.
 // Starts the probe (not under callgrind), opens the connections one after another, sends one
 // request of the case on each (or `--requests` of them, each after the answer before it) and
-// reads its answer (`--silent`: sends nothing), waits a second with nothing sent, and divides
-// the growth of the process's resident memory (VmRSS) by the connections. It prints that growth in
-// bytes and the page size (`getconf PAGESIZE`). With --allocator it also samples jemalloc and
+// reads its answer (`--silent`: sends nothing), waits a second with nothing sent (`--wait`, in
+// milliseconds), and divides the growth of the process's resident memory (VmRSS) by the
+// connections. It prints that growth in bytes and the page size (`getconf PAGESIZE`). With --allocator it also samples jemalloc and
 // the serving thread; the gate decides on jemalloc live growth. The kernel's socket
 // buffers are not the process's and are not counted. A run prints no figure when an answer was
-// not the case's or did not come in 30 seconds, when the probe had closed a connection, or when
-// its open files did not grow by the number of connections.
+// not the case's or did not come in 30 seconds, when the probe had closed a connection, when
+// its open files did not grow by the number of connections, or when the reading ended more than
+// five seconds after the first connection opened (IDLE_READ_WITHIN: past it, connections of
+// Corten's own HTTP/1.1 may have freed their buffers). A `--wait` other than a second is a reading
+// taken on purpose past that, which that check does not refuse: it prints the sentence alone, never
+// `--json`, so no run of the plan reads it.
 //
 // One client address has ports for about 28,000 connections to the probe: `--addresses 4` opens
 // them from 127.0.0.1 to 127.0.0.4, for 100,000. This process and the probe each need that many
@@ -25,7 +29,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { spawnSync } from "node:child_process";
-import { held, resident } from "./figures.mjs";
+import { held, resident, timely } from "./figures.mjs";
 import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
 import { cases, selectConnection, named } from "./requests.mjs";
 
@@ -44,10 +48,11 @@ const { values, positionals } = parseArgs({
     port: { type: "string", default: "8080" },
     json: { type: "boolean", default: false },
     allocator: { type: "boolean", default: false },
+    wait: { type: "string", default: "1000" },
   },
 });
 const [binary] = positionals;
-if (!binary || positionals.length !== 1) throw new Error("usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent] [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator]");
+if (!binary || positionals.length !== 1) throw new Error("usage: node idle.mjs <probe binary> [--connections 5000] [--case pipeline] [--requests 1 | --silent] [--addresses 1] [--cpu 0] [--port 8080] [--json] [--allocator] [--wait 1000]");
 const whole = (/** @type {string} */ name, /** @type {string} */ text) => {
   if (!/^[1-9]\d*$/.test(text)) throw new Error(`--${name} takes a whole number above 0, not ${JSON.stringify(text)}`);
   return Number(text);
@@ -58,6 +63,10 @@ const requests = whole("requests", values.requests ?? "1");
 const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
+const wait = whole("wait", values.wait);
+// Any other wait is a reading past the mark, which `timely` would refuse and the plan never takes.
+const onTime = wait === 1000;
+if (!onTime && values.json) throw new Error("--wait other than 1000 is not a plan reading: it takes no --json");
 const [name] = /** @type {[string]} */ (named(values.case));
 const { configuration, hosts, own, accessLog, turnover } = /** @type {typeof cases[string]} */ (cases[name]);
 if (turnover) throw new Error(`${name} closes after one request; it cannot measure an idle connection`);
@@ -106,7 +115,7 @@ try {
   }
   const seconds = (performance.now() - began) / 1000;
   const took = `${seconds.toFixed(1)} s`;
-  await sleep(1000);
+  await sleep(wait);
   const after = memory();
   const checkHeld = () => {
     const accepted = files() - open;
@@ -125,6 +134,7 @@ try {
       const afterAllocator = await probe.memory();
       // A close during the sweep would put the two readings over different connections.
       checkHeld();
+      if (onTime) timely((performance.now() - began) / 1000);
       const allocator = {
         live: afterAllocator.live - beforeAllocator.live,
         threadNet: afterAllocator.threadNet - beforeAllocator.threadNet,
@@ -132,7 +142,7 @@ try {
       };
       if (!Object.values(allocator).every(Number.isSafeInteger)) throw new Error("idle allocator growth exceeds safe integer range");
       diagnostic = { allocator, sweepNanos: [beforeAllocator.nanos, afterAllocator.nanos] };
-    }
+    } else if (onTime) timely((performance.now() - began) / 1000);
   } finally {
     for (const connection of all) connection.socket.destroy();
   }
@@ -142,7 +152,8 @@ try {
   const measured = { kind: diagnostic ? "idle-allocator" : "idle", case: name, requests: values.silent ? 0 : requests, connections, addresses, connection: nativeConnection ? "native" : "historical", bytes, before, after, grown: after - before, page, seconds, ...diagnostic };
   if (values.json) json = JSON.stringify(measured);
   else {
-    const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;
+    const waited = onTime ? "" : `, read ${wait} ms after the last answer`;
+    const rss = `${bytes} bytes a connection (${connections} that ${what}, opened in ${took}${waited}; ${before} before, ${after} after, ${after - before} grown, in ${page}-byte pages)`;
     const allocator = diagnostic?.allocator;
     console.log(allocator ? `Observer on: ${rss}; allocator growth in bytes: ${allocator.live} live, ${allocator.threadNet} serving-thread net, ${allocator.active} active` : rss);
   }

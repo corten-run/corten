@@ -3010,19 +3010,26 @@ where
     }
 
     #[inline]
-    fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
-        Made::<_, O>::new(self.handler.read(req, state, fields))
+    fn read(
+        self,
+        req: Request,
+        matched: crate::router::MatchedPath,
+        state: S,
+        fields: crate::app::ReadOutput,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, matched, state, fields))
     }
 
     #[inline]
     fn write(
         self,
         req: Request,
+        matched: crate::router::MatchedPath,
         state: S,
         fields: crate::app::ReadFields,
         limit: usize,
     ) -> impl Future<Output = Response> + Send + 'static {
-        Made::<_, O>::new(self.handler.write(req, state, fields, limit))
+        Made::<_, O>::new(self.handler.write(req, matched, state, fields, limit))
     }
 
     #[inline]

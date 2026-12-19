@@ -65,7 +65,7 @@ impl Market {
     /// Picks for a visitor: the two stocks they do not watch that moved most since the open,
     /// asked of an analyst service that takes its time (`PICKS_TAKE`).
     pub async fn picks(&self, watching: &[&str]) -> Vec<Stock> {
-        tokio::time::sleep(PICKS_TAKE).await;
+        corten::time::sleep(PICKS_TAKE).await;
         let mut others: Vec<Stock> =
             self.stocks.read(|rows| rows.values().filter(|s| !watching.contains(&s.id.as_str())).cloned().collect());
         // Stable, so stocks that moved as much stay in the market's order.
@@ -103,8 +103,8 @@ impl Market {
 /// Trades once a second until the app shuts down: the signal aborts, and the task returns between
 /// trades, never in the middle of one.
 pub async fn simulate(market: Market, signal: Signal) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = corten::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(corten::time::MissedTickBehavior::Skip);
     for n in 0.. {
         tokio::select! {
             biased;

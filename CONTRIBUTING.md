@@ -184,13 +184,12 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
-The `corten-run` library needs Tokio 1.47. CI checks that floor in the starter app it
+The `corten-run` library needs Tokio 1.53. CI checks that floor in the starter app it
 generates outside the workspace: after the `compress-rust` check it runs
-`cargo update -p tokio --precise 1.47.0` and `cargo check --locked -p corten-run --lib`
-there. Only the starter's lock changes. The crate's own tests need Tokio 1.50 for
-`TcpStream::set_zero_linger` and normally run with the workspace lock. To try their floor
-in a disposable checkout, run `cargo update -p tokio-util --precise 0.7.19` first
-(0.7.20 needs Tokio 1.51), then `cargo update -p tokio --precise 1.50.0`.
+`cargo update -p tokio --precise 1.53.0` and `cargo check --locked -p corten-run --lib`
+there. Only the starter's lock changes. The crate's own tests need no later Tokio than the
+library and normally run with the workspace lock. To try their floor in a disposable
+checkout, run `cargo update -p tokio --precise 1.53.0`.
 
 A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
 `npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
@@ -890,7 +889,13 @@ establish a general ranking.
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
          with its own same-run A/A as well as the applicable controls. Use a request that
-         reaches the changed lock or atomic. An unavailable CPU pair gives no reading.
+         reaches the changed lock or atomic. An unavailable CPU pair gives no reading. Not this
+         kind: a change to an existing atomic that changes only its type or the arithmetic around it
+         and keeps everything a second worker contends on: the same loads, read-modify-writes and
+         compare-and-swap loops, with the same orderings, on the same shared locations, from the
+         same call sites, as many times on every request or stream that reaches them, with no
+         operation moved to a path that runs more often. The description says so, and the
+         independent reviewer confirms it from the code of base and head.
       2. A change to when a task is woken, a timer is set or a system call is made. Also a change
          whose native syscall report trips the threshold below, or that changes a connection's
          socket handling and leaves a case without both figures. These are triggers to measure,
@@ -975,7 +980,12 @@ establish a general ranking.
       (which it does not print, so the description names it), over at least as many connections as
       the page has bytes (the default 5,000 with 4,096-byte pages; 65,536 or more with 65,536-byte
       pages, over `--addresses 3`), so four pages are at most four bytes a connection, since a reading over
-      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
+      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it); a reading
+      that ends more than five seconds after its first connection opened has no figure
+      ([`timely`](bench/request-cost/figures.mjs) refuses it, as a connection of Corten's own HTTP/1.1
+      frees its buffers past six), so a reading over 65,536 connections that take longer to open has
+      none and that rule cannot be met there until the kit opens them faster
+      ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)); and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
       pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare
@@ -1150,7 +1160,8 @@ establish a general ranking.
       missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
       Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
       its scope, and measured changes to locks or shared atomics use
-      [`multiworker`](bench/placement/README.md#two-workers)
+      [`multiworker`](bench/placement/README.md#two-workers) (a change that keeps an atomic's
+      operations, as item 2's first kind says, is not one)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above.
 

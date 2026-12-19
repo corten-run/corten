@@ -517,6 +517,10 @@ pub struct App<M = ()> {
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
     invalidation: Option<crate::KeptAnswers>,
+    /// How many bytes compressed streams' coders may hold at once ([`App::compressed_streams`]);
+    /// `None` leaves the process's budget as it is.
+    #[cfg(feature = "compress-rust")]
+    compressed_streams: Option<usize>,
     middleware: M,
 }
 
@@ -539,6 +543,10 @@ pub(crate) struct Connections {
     pub(crate) reference: bool,
     #[cfg(test)]
     pub(crate) eager_policy: bool,
+    /// How long a connection waits for a request before it frees its buffers, where a test sets
+    /// it other than [crate::watch::FREE_AFTER] and can move it while the server runs.
+    #[cfg(test)]
+    pub(crate) free_after: Option<&'static crate::watch::TestMark>,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -626,6 +634,8 @@ impl Default for Connections {
             reference: false,
             #[cfg(test)]
             eager_policy: false,
+            #[cfg(test)]
+            free_after: None,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -673,12 +683,15 @@ impl Server {
     /// same clock. At expiry a complete head that can dispatch is answered; a complete head
     /// still waiting for readiness gets a `503` and a close. With no complete head the server
     /// closes without a reply. `None` removes this bound. It is not a body-read timeout.
+    /// With this and [`Server::send_timeout`] both `None` no idle connection frees its buffers
+    /// (see [`App::header_timeout`]).
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
     }
 
     /// Bounds the wait for write progress: 60 seconds by default. See [`App::send_timeout`].
+    /// With this and [`Server::header_timeout`] both `None` no idle connection frees its buffers.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.send_timeout = timeout.into();
         self
@@ -1076,6 +1089,8 @@ impl App {
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
             invalidation: None,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: None,
             middleware: (),
         }
     }
@@ -1120,6 +1135,8 @@ impl App {
             layout_reads: self.layout_reads,
             kept: self.kept,
             invalidation: self.invalidation,
+            #[cfg(feature = "compress-rust")]
+            compressed_streams: self.compressed_streams,
             middleware,
         }
     }
@@ -1498,6 +1515,32 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    /// How many bytes the coders of compressed streams (live streams, feeds, a streamed
+    /// [`crate::Media`]) may hold at once: 256 MiB unless set; `0` compresses none. Each open
+    /// stream reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, from
+    /// when its answer is wrapped for streaming, before its first byte is sent, until it ends,
+    /// however it ends; a stream that would pass the bound is sent as it is, uncompressed, for as
+    /// long as it is open. The default holds 546 zstd or 728 gzip streams. What a coder holds
+    /// resident is less than it reserves, but an app in less memory than its streams can hold, such
+    /// as a 128 MiB container, sets this below its memory with room for everything else it holds
+    /// ([the guide's memory
+    /// sizing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#stream-coders),
+    /// `docs/design.md#choice-stream-coding`). [`App::max_connections`] bounds every connection,
+    /// streams among them; this bounds only what their compression holds.
+    ///
+    /// The bound is the process's, not the app's: building the app's router ([`serve`] and the
+    /// rest, [`App::router`], [`App::test`]) sets it for every compressed stream in the
+    /// process, and an app that does not set it leaves it as it is. With more than one `App` in
+    /// a process, the last one built that sets it decides it, and the streams of all of them
+    /// share it: set it on one of them, or the same on each. Streams already open keep their
+    /// shares; a bound lowered below what they hold sends new streams as they are until enough
+    /// of them end.
+    #[cfg(feature = "compress-rust")]
+    pub fn compressed_streams(mut self, bytes: usize) -> Self {
+        self.compressed_streams = Some(bytes);
+        self
+    }
+
     /// The security policy (default [`Policy::new`]: same-origin everything).
     pub fn policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
@@ -1529,9 +1572,10 @@ impl<M: Middleware> App<M> {
     /// name, and so is one that panics; restarting a task is the app's choice. [`App::router`]
     /// starts none, so a test of the app does not run them.
     ///
-    /// Work on a schedule is a task with tokio's intervals. Two jobs in one task's loop never
-    /// overlap. With `MissedTickBehavior::Skip` a run that overran a mark is followed by one late
-    /// run, and then the marks again (tokio's default, `Burst`, runs once for each mark missed,
+    /// Work on a schedule is a task with `corten::time`'s intervals (Tokio's, as Tokio's work, and
+    /// on a per-core worker the worker's own). Two jobs in one task's loop never overlap. With
+    /// `MissedTickBehavior::Skip` a run that overran a mark is followed by one late run, and then the
+    /// marks again (the default, `Burst`, runs once for each mark missed,
     /// back to back). `biased` puts the signal first, so no run starts once shutdown has begun; one
     /// in progress has until [`App::shutdown_grace`], and a run that can take longer is given the
     /// signal and stops its slow awaits there. A test aborts a task's signal as `serve` does with
@@ -1545,7 +1589,7 @@ impl<M: Middleware> App<M> {
     ///     sync::{Arc, Mutex},
     ///     time::{Duration, SystemTime, UNIX_EPOCH},
     /// };
-    /// use tokio::time::{interval, interval_at, Instant, MissedTickBehavior};
+    /// use corten::time::{interval, interval_at, Instant, MissedTickBehavior};
     /// # #[derive(Clone)]
     /// # struct Models { runs: Arc<Mutex<Vec<(Job, Duration)>>>, start: Instant }
     /// # impl Models {
@@ -1555,7 +1599,7 @@ impl<M: Middleware> App<M> {
     /// #         tokio::select! {
     /// #             biased;
     /// #             _ = signal.aborted() => return Err("stopped for shutdown".into()),
-    /// #             _ = tokio::time::sleep(Duration::from_secs(11 * 60)) => {}
+    /// #             _ = corten::time::sleep(Duration::from_secs(11 * 60)) => {}
     /// #         }
     /// #         Err("the provider answered 503".into())
     /// #     }
@@ -1614,7 +1658,7 @@ impl<M: Middleware> App<M> {
     /// #     let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     /// #     let (signal, shutdown) = Signal::task();
     /// #     let task = tokio::spawn(models(shared.clone(), status.clone(), signal));
-    /// #     tokio::time::sleep(3 * HOUR).await;
+    /// #     corten::time::sleep(3 * HOUR).await;
     /// #     let runs = shared.runs.lock().unwrap().clone();
     /// #     let refreshes: Vec<_> = runs.iter().filter(|r| r.0 == Job::Refresh).map(|r| r.1).collect();
     /// #     assert_eq!(refreshes.len(), 3, "{runs:?}");
@@ -1632,7 +1676,7 @@ impl<M: Middleware> App<M> {
     /// #     assert_eq!(ran[&Job::Recheck].outcome, Ok(()));
     /// #     drop(ran);
     /// #     // Shutdown begins 2 minutes into the fourth refresh: the loop returns at once.
-    /// #     tokio::time::sleep(refreshes[2] + HOUR + Duration::from_secs(120) - shared.start.elapsed()).await;
+    /// #     corten::time::sleep(refreshes[2] + HOUR + Duration::from_secs(120) - shared.start.elapsed()).await;
     /// #     let at = Instant::now();
     /// #     shutdown.begin();
     /// #     task.await.unwrap();
@@ -1713,7 +1757,9 @@ impl<M: Middleware> App<M> {
     /// route's: neither this nor the deadline, which covers only the handler, bounds it, and
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
-    /// reaches.
+    /// reaches. The same clock has a connection of Corten's own HTTP/1.1 that has waited for a
+    /// request for six to seven seconds free its two buffers (`docs/design.md#choice-own-http1`):
+    /// with neither this nor [`App::send_timeout`] set there is no clock, and none frees them.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.header_timeout = timeout.into();
         self
@@ -1755,7 +1801,8 @@ impl<M: Middleware> App<M> {
     /// such bound, and the connection closes without draining unread input, which can turn the
     /// close into a reset. Built with `panic = "abort"`, such a server now exits as it starts,
     /// from that check, where it served before with [`App::deadline`] `None`: a compatibility
-    /// change.
+    /// change. With this and [`App::header_timeout`] both `None` no idle connection frees its
+    /// buffers (see [`App::header_timeout`]).
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
@@ -1839,7 +1886,8 @@ impl<M: Middleware> App<M> {
     /// at a shorter p99 latency, and three to five times as many with 48 or 56, where every
     /// worker woke for each connection and one socket's workers spent 89-117 µs of CPU a request.
     /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
-    /// requests, and with 8 their p99 latency was 50-55 ms against one socket's 20
+    /// requests. One socket's lower p99 there at 4,096 connections left out the clients its full
+    /// queue turned away, so it is not counted until measured again
     /// (`docs/design.md#choice-per-core`).
     ///
     /// The trade of sockets of their own: the share is uneven, since connections go by hash and
@@ -1856,7 +1904,10 @@ impl<M: Middleware> App<M> {
     /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
-    /// `TCP_FASTOPEN`.
+    /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set:
+    /// [`listeners`] takes only a port, and sizing the socket [`serve`] binds by the app's
+    /// runtime is left to a later change.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -1874,6 +1925,12 @@ impl<M: Middleware> App<M> {
     #[cfg(test)]
     pub(crate) fn test_connection(mut self, native: bool) -> Self {
         self.connections.reference = !native;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_free_after(mut self, mark: &'static crate::watch::TestMark) -> Self {
+        self.connections.free_after = Some(mark);
         self
     }
 
@@ -1979,6 +2036,12 @@ impl<M: Middleware> App<M> {
     }
 
     pub(crate) fn build_router(mut self, native: bool) -> Router {
+        // The process's stream budget, if the app sets it: set before any request of this app
+        // can reserve from it.
+        #[cfg(feature = "compress-rust")]
+        if let Some(bytes) = self.compressed_streams {
+            crate::compress::set_stream_budget(bytes);
+        }
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // An API inside another takes what it leaves unset from the nearest one around it, which
@@ -2430,9 +2493,16 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// ([`serve_wrapped`]), or whose own default port is not 3000
 /// (`corten::serve_on(corten::listeners(8320).await?, app)`, with no `PORT` to set from the
 /// program). Each asks the system to queue 1,024 connections that have finished their TCP
-/// handshake but have not been accepted, where `TcpListener::bind` asks for 128. The system may
-/// hold fewer: Linux caps it at `net.core.somaxconn`, and macOS at `kern.ipc.somaxconn` (128 by
-/// default). Windows 11 held 200 in an earlier loopback test that asked for 511.
+/// handshake but have not been accepted for each CPU the process may use below 32, where
+/// `TcpListener::bind` asks for 128: there every connection comes through this one queue, on
+/// the default runtime, on [`App::per_core`] and with [`App::max_connections`]. From 32 CPUs on
+/// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
+/// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
+/// `per_core_sockets(false)` share that one queue of 1,024 among every worker, since this takes
+/// only a port and not the app (sizing [`serve`]'s socket by its app is deferred). Off Linux it is
+/// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
+/// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
+/// Windows 11 held 200 in an earlier loopback test that asked for 511.
 pub async fn listeners(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     let host = std::env::var("HOST").ok();
     let port: u16 = match std::env::var("PORT") {
@@ -2680,21 +2750,46 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
     }
 }
 
-/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted.
+/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted, for each
+/// worker that accepts from the queue: a socket a worker has to itself asks for this
+/// ([`sibling`]), one every worker shares this times the workers ([`backlog`]).
 /// 1,024 was the smallest tested depth that avoided retransmits in a 1,024-client burst on
 /// Linux. A deeper queue can use more kernel memory when [`App::max_connections`] holds off
 /// accepts (`docs/design.md#choice-listen-backlog`).
 const BACKLOG: u32 = 1024;
 
-/// A listener on `addr` with [`BACKLOG`], otherwise as `TcpListener::bind` makes it
-/// (`SO_REUSEADDR` on Unix, so a restarted server binds a port its last connections still hold
-/// in `TIME_WAIT`).
+/// The depth [`listen`] asks for when `workers` workers may serve what the socket queues:
+/// [`BACKLOG`] for each below [`OWN_SOCKETS_FROM`], and off Linux at any number, where every
+/// connection comes through this one queue. From [`OWN_SOCKETS_FROM`] on Linux, [`BACKLOG`]:
+/// `per_core` gives each worker a socket of its own there, and this one is the first worker's.
+/// [`listeners`] takes only a port, so from [`OWN_SOCKETS_FROM`] the default runtime,
+/// [`App::max_connections`] and `per_core_sockets(false)`, which share this socket among every
+/// worker, have [`BACKLOG`] in all. [`serve`] holds the app when it binds and could size that
+/// shared socket by its workers; that is deferred to a change measured on such a host
+/// (`docs/design.md#choice-listen-backlog`).
+/// The system lowers it to its cap without an error (Linux to `net.core.somaxconn`).
+pub(crate) fn backlog(workers: usize) -> u32 {
+    if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {
+        return BACKLOG;
+    }
+    BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
+}
+
+/// The CPUs this process may use: how many per-core workers it starts ([`workers`]), and how
+/// many threads Tokio's default runtime starts unless told otherwise.
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get())
+}
+
+/// A listener on `addr` with [`backlog`] for this machine's [`cores`], otherwise as
+/// `TcpListener::bind` makes it (`SO_REUSEADDR` on Unix, so a restarted server binds a port its
+/// last connections still hold in `TIME_WAIT`).
 fn listen(addr: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
     let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
     #[cfg(unix)]
     socket.set_reuseaddr(true)?;
     socket.bind(addr)?;
-    socket.listen(BACKLOG)
+    socket.listen(backlog(cores()))
 }
 
 /// Serves `router` on every listener, each connection after its step `wrap`, until `stop`
@@ -2760,9 +2855,20 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 }
 
 impl Connections {
+    /// The clock for the header and send timeouts, which also wakes a connection that has waited
+    /// for a request past [`crate::watch::FREE_AFTER`] to free its buffers.
+    fn clock(&self) -> Option<Arc<crate::watch::Clock>> {
+        let clock = crate::watch::Clock::start(self.header_timeout, self.send_timeout);
+        #[cfg(test)]
+        if let (Some(clock), Some(mark)) = (&clock, self.free_after) {
+            clock.test_mark(mark);
+        }
+        clock
+    }
+
     fn limits(self, has_clock: impl FnOnce() -> bool) -> Held {
         Held {
-            clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
+            clock: self.clock(),
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,
@@ -2964,10 +3070,7 @@ fn report_drain(drain: Drain, cut: usize) {
 /// stay on the caller's runtime. A failed start leaves the slot empty so a later server can retry.
 fn workers() -> std::io::Result<Arc<[tokio::runtime::Handle]>> {
     static WORKERS: std::sync::Mutex<Option<WorkerPool>> = std::sync::Mutex::new(None);
-    WorkerPool::get_or_start(&WORKERS, || {
-        let count = std::thread::available_parallelism().map_or(1, |count| count.get());
-        WorkerPool::start(count, |_| WorkerPool::runtime())
-    })
+    WorkerPool::get_or_start(&WORKERS, || WorkerPool::start(cores(), |_| WorkerPool::runtime()))
 }
 
 pub(crate) struct WorkerPool {
@@ -2978,7 +3081,8 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub(crate) fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()
+        // The hooks end the worker's own waits (`corten::time`) as it parks and wakes.
+        crate::time::worker_hooks(tokio::runtime::Builder::new_current_thread().enable_all()).build()
     }
 
     pub(crate) fn get_or_start(
@@ -3014,16 +3118,21 @@ impl WorkerPool {
             // Keep creation and destruction of the runtime off the caller's async runtime.
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
-                Box::new(move || match build(n) {
-                    Ok(runtime) => {
-                        if ready.send(Ok(runtime.handle().clone())).is_ok() {
-                            runtime.block_on(async {
-                                let _ = stop.wait_for(|&stop| stop).await;
-                            });
+                Box::new(move || {
+                    match build(n) {
+                        Ok(runtime) => {
+                            // `corten::time::sleep` queues its waits made under this runtime on
+                            // this worker's own timer, which starts at the worker's first wait.
+                            crate::time::on_worker_thread(runtime.handle());
+                            if ready.send(Ok(runtime.handle().clone())).is_ok() {
+                                runtime.block_on(async {
+                                    let _ = stop.wait_for(|&stop| stop).await;
+                                });
+                            }
                         }
-                    }
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
+                        Err(error) => {
+                            let _ = ready.send(Err(error));
+                        }
                     }
                 }),
             )?;
@@ -3289,9 +3398,9 @@ fn register_tcp<'a>(
 }
 
 /// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with its
-/// IPv6-only setting and bound device, and Corten's [`BACKLOG`]. Without the device, a sibling
-/// of a listener bound to one interface (`SO_BINDTODEVICE`, a VRF, systemd's `BindToDevice=`)
-/// would listen on every interface.
+/// IPv6-only setting and bound device, and Corten's [`BACKLOG`] for the one worker it is for.
+/// Without the device, a sibling of a listener bound to one interface (`SO_BINDTODEVICE`, a
+/// VRF, systemd's `BindToDevice=`) would listen on every interface.
 #[cfg(target_os = "linux")]
 pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockRef, Socket, Type};
@@ -3561,6 +3670,12 @@ pub(crate) struct Closing {
 pub(crate) static DRAIN_WAITERS: std::sync::Mutex<Vec<(tokio::task::Id, tokio::sync::oneshot::Sender<()>)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Tests can wait for a listener to accept the connection from a particular peer address: one
+/// still queued when shutdown begins is served apart, under the drain grace ([`serve_emptied`]).
+#[cfg(test)]
+pub(crate) static ACCEPT_WAITERS: std::sync::Mutex<Vec<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>)>> =
+    std::sync::Mutex::new(Vec::new());
+
 impl Closing {
     /// When a connection, with its request's deadline where it keeps one, is to close
     /// ([`Bound::drain`]).
@@ -3686,6 +3801,13 @@ where
         };
         let Some((permit, (io, addr))) = next else { break };
         let addr: &dyn std::any::Any = &addr;
+        #[cfg(test)]
+        if let Some(addr) = addr.downcast_ref::<std::net::SocketAddr>() {
+            let mut waiting = ACCEPT_WAITERS.lock().unwrap();
+            if let Some(i) = waiting.iter().position(|(peer, _)| peer == addr) {
+                let _ = waiting.swap_remove(i).1.send(());
+            }
+        }
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {
             Some(addr) => Peer::Ip(addr.ip()),
             #[cfg(unix)]
@@ -4334,8 +4456,8 @@ impl ReadOutput {
         *headers = http::HeaderMap::new();
     }
 
-    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
+    pub(crate) fn finish(self, content: impl Into<crate::body::Content>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(content.into(), fields))
     }
 }
 
@@ -4946,9 +5068,15 @@ impl PlannedWrite {
 
 // After the deadline and panic catch, but before HEAD drops the body. The recycled
 // request map already has room for its two fields: keep the coding there, not in the body box.
+// The length is read before `held_mut`, which makes a handler's vector `Bytes`: an answer too
+// short to encode keeps its vector for the connection to copy behind its head.
 #[cfg(feature = "compress-rust")]
 fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Response {
-    if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
+    let len = http_body::Body::size_hint(res.body()).exact();
+    if !len.is_some_and(crate::compress::buffered_size) {
+        return res;
+    }
+    if let Some(bytes) = res.body_mut().held_mut() {
         let coding = winner.coding(bytes.len());
         *bytes = crate::compress::encode_now(coding, bytes);
         res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
@@ -5873,36 +6001,77 @@ mod tests {
                 .unwrap()
         };
         let handler = || async { crate::Json(7_i64) };
-        let read = |req, fields| handler.read(req, (), fields);
+        // The route matched goes beside the request: the router's future holds it once and the
+        // plan's call borrows it until the handler's call takes it, as `router::read_method`'s.
+        let matched = || crate::router::MatchedPath::without_params("/api/item", &"/api/item".parse().unwrap());
         let mut req = request();
         let output = ReadOutput::prepare(req.headers_mut(), plan.fields.clone());
-        let handler_size = size_of_val(&read(req, output));
-        let stage_size = size_of_val(&plan.run(request(), Default::default(), read));
+        let handler_size = size_of_val(&handler.read(req, matched(), (), output));
+        let mut held = Some(matched());
+        let stage_size =
+            size_of_val(&plan.run(request(), Default::default(), |req, fields| {
+                handler.read(req, held.take().expect("called once"), (), fields)
+            }));
         let plan_size = size_of::<PlannedRead>();
         let compiled_size = size_of::<CompiledRead>();
         let fields_size = size_of::<ReadFields>();
-        let body_size = size_of::<crate::body::Whole<false, ReadFields>>();
+        let body_size = size_of::<crate::body::Planned>();
         eprintln!("planned read: stage {stage_size}, handler {handler_size}, plan {plan_size}, compiled {compiled_size}, fields {fields_size}, body {body_size} bytes");
         // The body box and the plan hold their coding in room they already had: one pointer to
-        // the compiled fields, and a bit of the plan's flag byte.
+        // the compiled fields, and a bit of the plan's flag byte. The box holds the handler's
+        // bytes as it made them, a `Vec<u8>` or `Bytes` in the same 32 bytes.
         assert_eq!(fields_size, 8);
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features:
-        // 1,400 bytes for the stage future and 80 for the handler's, in debug and release builds,
-        // with a request of 192 bytes. As in
+        // 1,424 bytes for the stage future and 80 for the handler's, in debug and release builds,
+        // with a request of 192 bytes (1,400 for the stage before the route matched went beside
+        // the request, whose plan's call borrows it from the stage future). As in
         // `router::tests::staged_page_future_sizes`, each is held within the size of one request
         // of that: a future that grew by a request or more holds something that size again, and
         // one that shrank that far, or another rustc that moved the layout, needs both profiles
         // measured again and the figures moved with them.
         const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
-        for (name, size, measured) in [("stage", stage_size, 1400), ("handler", handler_size, 80)] {
+        for (name, size, measured) in [("stage", stage_size, 1424), ("handler", handler_size, 80)] {
             assert!(
                 size < measured + REQUEST && size + REQUEST > measured,
                 "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
                  measured. See this test's comment before moving a measurement"
             );
         }
+    }
+
+    /// A planned answer the offer would encode, but too short to, keeps the handler's vector:
+    /// reading its length must not make it `Bytes`, which allocates a count for a vector with
+    /// room to spare. One long enough is encoded.
+    #[cfg(all(feature = "json", feature = "compress-rust"))]
+    #[test]
+    fn a_planned_answer_too_short_to_encode_keeps_its_vector() {
+        use crate::body::{Content, Framing};
+        use crate::compress::{Coding, Winner, MIN_SIZE};
+
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
+        let own = super::Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
+        let scopes = super::Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
+        let (fields, _) = super::ReadFields::new(&scopes.app.lines, crate::api::JSON, true).unwrap();
+        let answer = |len: usize| {
+            let mut vec = Vec::with_capacity(len * 2);
+            vec.resize(len, b'7');
+            let res = crate::http::Response::new(crate::http::Body::planned_read(Content::Owned(vec), fields.clone()));
+            super::encode_planned(res, Winner::Only(Coding::Gzip))
+        };
+        let kept = |res: &crate::http::Response| match res.body().framing() {
+            Framing::Planned(planned) => planned.kept_vector(),
+            _ => panic!("a planned answer keeps its planned body"),
+        };
+
+        let short = answer(MIN_SIZE as usize - 1);
+        assert!(short.headers().get(http::header::CONTENT_ENCODING).is_none());
+        assert!(kept(&short), "an answer too short to encode keeps its vector");
+
+        let long = answer(MIN_SIZE as usize);
+        assert_eq!(long.headers()[http::header::CONTENT_ENCODING], "gzip");
+        assert!(!kept(&long), "an encoded answer holds the encoder's bytes");
     }
 
     /// A connection's bound at shutdown: the longer of the grace and its request's deadline; the

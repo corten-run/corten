@@ -81,6 +81,9 @@ pub(crate) fn app_with(market: Market, alerts: AlertStore, smoke: bool) -> App {
         // none, so its prices stay put.
         .task("market", move |signal| market::simulate(trading, signal))
         .client_zone()
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
 }
 
 /// Whether the browser test runs the app (`SMOKE_TRUSTED_TYPES=1`): it then gets its own policy

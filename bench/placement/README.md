@@ -227,20 +227,23 @@ alone differed, not to the bodies.
 
 ## Two workers
 
-For a change to a lock or shared atomic, include a two-worker reading on a request that
-reaches it, **beside** the applicable controls. [The multiworker plan](multiworker/plan.json)
-uses the example's short, unstaged GET with 64 kept connections to one shared
-[`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). Its probe also serves an
-API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and takes
-`1` after the port to serve one worker on one server CPU. The example compares
-one commit to itself. Set the base, head and CPU assignments before declaring a change.
-Adapt the probe and request if these GETs miss the changed work. This GET is
-`ordinary` (no deliberate wait, pipelining or compression); classify other work by what it does.
-[The turnover plan](turnover/plan.json) is that adaptation for accepting: the same GET with
-`Connection: close`, so each request opens a connection, served from the shared queue
-(`App::per_core`) on a side whose Corten lacks `App::per_core_sockets` and with a socket for each
-worker on a side that has it (its probe's `build.rs` chooses). `wrk` does not count
-connections, so the turnover is what the request asks for, not a count ([item 15](#what-it-does-not-do)).
+For a change to a lock or shared atomic, include a two-worker reading on a request that reaches it,
+**beside** the applicable controls. A change that changes only an existing atomic's type or
+arithmetic, and keeps its operations, orderings, shared locations, call sites and counts per
+request, with no operation moved to a path that runs more often, needs none
+([CONTRIBUTING](../../CONTRIBUTING.md#pull-requests), item 2). [The multiworker
+plan](multiworker/plan.json) uses the example's short, unstaged GET with 64 kept connections to one
+shared [`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). Its probe also serves
+an API's planned JSON and text reads, through the stages, at `/api/json` and `/api/text`, and takes
+`1` after the port to serve one worker on one server CPU. The example compares one commit to itself.
+Set the base, head and CPU assignments before declaring a change. Adapt the probe and request if
+these GETs miss the changed work. This GET is `ordinary` (no deliberate wait, pipelining or
+compression); classify other work by what it does. [The turnover plan](turnover/plan.json) is that
+adaptation for accepting: the same GET with `Connection: close`, so each request opens a connection,
+served from the shared queue (`App::per_core`) on a side whose Corten lacks `App::per_core_sockets`
+and with a socket for each worker on a side that has it (its probe's `build.rs` chooses). `wrk` does
+not count connections, so the turnover is what the request asks for, not a count ([item
+15](#what-it-does-not-do)).
 
 From `bench/placement`, select it just like any other [gated part](#the-commands-in-order):
 
