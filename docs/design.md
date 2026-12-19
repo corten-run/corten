@@ -15373,8 +15373,8 @@ rules something out.
     unless `mio_unsupported_force_poll_poll` is set); measured (the placement readings of the
     look, each at its own head: plan 1, `unstaged` and `pipelined`, at `873593888b` against
     `2f2f139a92`; plan 2, `multiworker` (kind 1), at `7242a556db` against `46ac20be9d`; plan 3,
-    `unstaged` and `pipelined`, at PLAN3HEAD against PLAN3BASE; its Request Cost counts at
-    `7242a556db` and PLAN3HEAD; and the `epoll_wait` counts of 64 connections writing 16
+    `unstaged` and `pipelined`, at `0f1e80de64` against `5ff590ad49`; its Request Cost counts at
+    `7242a556db` and `0f1e80de64`; and the `epoll_wait` counts of 64 connections writing 16
     requests at a time with and without the look before the yield, in
     [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462));
     value (proven user performance, correctness and deliberate dependencies, with the direct
