@@ -280,6 +280,11 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     let target = place(target.as_bytes())?;
     let http11 = version == 1;
     indices.clear();
+    // A connection's list with no room yet is the thread's spare one, where one is kept, before
+    // its first line is pushed (`super::Lines`).
+    if indices.capacity() == 0 && !req.headers.is_empty() {
+        super::borrow_lines(indices);
+    }
     for header in req.headers.iter() {
         // As hyper, where it notes each line's place (`record_header_indices`): a name `http`
         // has no `HeaderName` for is a head too long, whatever the app's limit.
