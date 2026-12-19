@@ -7053,7 +7053,8 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
         let _ = stopped.await;
     };
     // A plain listener's connections take no turns at a step, and their task has no room for one.
-    let plain = task_size(|listener, service, stopped| crate::Server::default().serve_on(vec![listener], service, stops(stopped))).await;
+    let plain =
+        task_size(|listener, service, stopped| crate::Server::default().serve_on(vec![listener], service, stops(stopped))).await;
     let tcp = task_size(|listener, service, stopped| {
         crate::Server::default().serve_wrapped(
             vec![listener],
