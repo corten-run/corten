@@ -3002,7 +3002,12 @@ rules something out.
     connection as it came, and the matched route costs no box of its own. The method passes it
     to each `Params` reader. The reader itself is the private proof that the argument needs only the
     URL. No middleware or earlier argument can rewrite it, so the matched query is still the
-    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    request's. Nothing on a planned read reads the request's URI after the match, so the plan
+    moves it into what a panic or deadline failure logs (`RequestTarget::taken`) rather than
+    copying it, which saves a count on the request's bytes and its drop. On either path a
+    `Params` reader runs a path value through the percent decoder only when it holds a `%`: one
+    without decodes to itself and is already UTF-8, so it is read as written, as a query's
+    fields are. The ordinary path keeps the matched ranges but reads the current query: an
     app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
     of the answer that can bring their own headers, status or stream stay staged, as do routes
     outside an API, where HEAD can get a page tag and failures can use an error page. The public
