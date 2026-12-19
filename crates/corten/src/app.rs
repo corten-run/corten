@@ -2755,8 +2755,8 @@ pub(crate) fn cores() -> usize {
 }
 
 /// The most descriptor slots [`grow_descriptor_table`] has the system make room for: 65,536,
-/// 512 KiB of pointers and 16 KiB of bitmaps in the kernel. A process that holds more
-/// connections grows its table past this as it would without it
+/// 512 KiB of pointers and their bitmaps, about 548 KiB of kernel memory charged to the process.
+/// A process that holds more connections grows its table past this as it would without it
 /// (`docs/design.md#choice-descriptor-table`).
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const DESCRIPTOR_TABLE: u64 = 65_536;
@@ -2773,10 +2773,11 @@ pub(crate) fn descriptor_slots(soft: Option<u64>) -> u64 {
 /// table when a descriptor does not fit, and while it does, in a process with more than one
 /// thread, it waits for every CPU to pass a quiescent state (RCU), with every other thread
 /// that opens a descriptor waiting on it: under a burst every worker stalled in `accept4`
-/// together, for 7 to 17 ms a doubling, and the listen queue filled behind them. Duplicating a
-/// descriptor onto the table's last slot and closing it makes the table that size at once, while
-/// nothing is waiting. The system never shrinks the table. Elsewhere this does nothing, and so
-/// does a failure here: the table then grows as it would have.
+/// together, for 5 to 22 ms a doubling, and the listen queue filled behind them. Duplicating a
+/// descriptor onto the table's last slot and closing it makes the table that size at once, with
+/// one such wait (17 to 28 ms measured) here, before any connection is accepted. The system never
+/// shrinks the table, and a child process starts with a small one. Elsewhere this does nothing,
+/// and so does a failure here: the table then grows as it would have.
 pub(crate) fn grow_descriptor_table() {
     #[cfg(target_os = "linux")]
     {

@@ -5031,6 +5031,28 @@ rules something out.
     It does not cover the shared socket from 32 CPUs on Linux (below), which stays a separate
     change.
 
+    Revisited 2026-12-19 ([Choice 89](#choice-descriptor-table)): the overflows above were not
+    the queue's depth alone. While Linux grew the process's descriptor table as a burst's
+    connections arrived, every worker waited in `accept4` (six growths of 5 to 22 ms in a
+    traced burst of 2,048), and the queue filled behind them. Serving now grows the table first.
+    A research build with it and the shared queue put back to 1,024, run beside the arms of
+    [Choice 89](#choice-descriptor-table) (the same c-8, ten interleaved rounds, 4 server CPUs; overflows as median [min-max]),
+    overflowed on `per_core` in none of its bursts of 1,024, 2,048 and 4,096 newcomers or its
+    `async` 1x and 2x runs, where `main` at 1,024 with the table growing had overflowed 896 and
+    3,980 times a burst and 944 and 3,903 times a run (above; another c-8 and run, so not
+    paired). On the default runtime it overflowed in none at 1,024 newcomers, 0 [0-221] times
+    at 2,048, 534 [0-2,644] at 4,096, 0 [0-283] at `async` 1x and 1,206 [1,008-1,507] at `async`
+    2x, where it also spent 1.133 [1.071-1.199] times the CPU a request. So with the table
+    grown, the deeper queue still buys the default runtime its bursts of 4,096 and `async` 2x
+    without overflows. On `per_core` at these loads it buys nothing measured and costs nothing
+    measured: against the 1,024 queue, the established clients' p99 in the burst's first second
+    was 0.998 [0.721-1.381], 0.939 [0.636-1.386] and 0.781 [0.519-1.173] times at 1,024, 2,048
+    and 4,096 newcomers (the default runtime 1.015 [0.827-1.244], 0.977 [0.828-1.154] and 1.108
+    [0.897-1.368], and 1.310 [1.016-1.689] over the whole run at 4,096). The `per_core` rise the
+    maintainer accepted above was measured against newcomers that the table's stalls had
+    turned away; with the table grown, a queue of 1,024 turns none of them away there either.
+    The depth stays: the default runtime still needs it, and `per_core` is no worse for it.
+
     The premises of the depth, for the shared queue:
     - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
       by default since 5.4), so on a default kernel the shared queue stops growing at 4 CPUs.
@@ -5070,7 +5092,8 @@ rules something out.
     the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
     rounds of each `async` and `baseline` load above and twelve of the synchronized burst on the
     default runtime and `per_core`, each on one c-8 with 4 server CPUs, `nstat` and `ss` per
-    run); platform (Linux admits backlog plus one in these tests; the caps above;
+    run; ten rounds of the burst and of `baseline` and `async` with the descriptor table grown,
+    against a research build at 1,024, on one c-8); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
     2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
@@ -5089,10 +5112,14 @@ rules something out.
     CPUs); the shared socket from 32 CPUs (the
     default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
     burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
-    `available_parallelism` stops counting the cgroup quota or affinity; or a platform's cap
-    changes or is shown to need a different default.
+    `available_parallelism` stops counting the cgroup quota or affinity; a platform's cap
+    changes or is shown to need a different default; or serving stops growing the descriptor
+    table first ([Choice 89](#choice-descriptor-table)), since the 2026-12-19 revisit's reading
+    of what the depth buys stands on it.
 
-    Last checked: 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
+    Last checked: 2026-12-19, the depth with the descriptor table grown on Linux 7.0.0 (a c-8,
+    Xeon Platinum 8168), `559bea80ed` beside a research build of it with the shared queue at
+    1,024 and `main` `7d599f84ca`; 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
     `net.core.somaxconn` raised to 65,535 as HttpArena does), the arena entry with PGO at `main`
     `1609f40bcf` against `e220172d8e`, gcannon 0.16.1; 2026-12-18, the synchronized burst on
     Linux 7.0.0 (a c-8, Xeon Platinum 8358, the same host tuning, the server in the host's
@@ -16744,6 +16771,120 @@ rules something out.
     64-vCPU cloud VM (AMD EPYC 9555P, Linux 7.0), server on 32 CPUs and the load generator on the
     other 32; 2026-12-15, the earlier screens (`b51137a2f2`, `f5e05bd0df`, `2ae036b42f`,
     `f86e88d60c`, `8fcd7f7292`) on VMs of the same size against main `5c2139ad09`.
+
+89. <a id="choice-descriptor-table"></a>**Serving grows the process's descriptor table once,
+    before it accepts, to the soft `RLIMIT_NOFILE`, up to 65,536 descriptors.** On Linux the
+    first of `serve`, `serve_on`, `serve_wrapped`, `serve_wrapped_with` and `Server`'s serving to
+    run, before its first accept, opens a pipe of its own, duplicates its descriptor onto the
+    table's last slot (`fcntl(F_DUPFD_CLOEXEC)` from slot N - 1, where N is the soft limit or
+    65,536, whichever is lower) and closes the copy and the pipe, once per process. The calls are rustix's safe
+    `getrlimit` and `fcntl_dupfd_cloexec` and the standard library's `pipe`
+    ([Rule 11](#rule-no-unsafe)). If any of them fails, or off Linux, nothing happens and the
+    table grows as it did before.
+
+    Why: Linux starts a process with room for 64 descriptors and doubles the table when a new
+    one does not fit. In a process with more than one thread it waits for RCU
+    (`synchronize_rcu`) as it grows it, and every other thread that opens a descriptor
+    meanwhile waits for the new table. So under a connect burst every worker waits in
+    `accept4` together, once a doubling, while the listen queue fills behind them. Traced with
+    bpftrace on a local Linux 7.0.0 machine (the arena entry on 4 CPUs, one TLS burst of 2,048
+    newcomers per row, functional rather than a benchmark):
+
+    | Build | Runtime | Table, before to after | Growths | Each wait, ms | `accept4` calls over 1 ms |
+    |---|---|---|---|---|---|
+    | `main` | `per_core` | 64 to 4,096 | 6 | 6.1 to 10.7 | 25 |
+    | `main` | default | 64 to 4,096 | 6 | 5.2 to 22.0 | 6 |
+    | this rule | `per_core` | 65,536 to 65,536 | 0 | none | 1 |
+    | this rule | default | 65,536 to 65,536 | 0 | none | 0 |
+
+    Each wait was called from `alloc_fd` under `accept4`, and on `per_core` all four workers'
+    `accept4` returned together after each one (a stack and per-call times were recorded).
+
+    On a c-8 (Xeon Platinum 8168, Linux 7.0.0, the server on 4 CPUs, HttpArena's host tuning
+    and `nofile` 1,048,576), ten interleaved rounds of `main` against this rule, a fresh container
+    each trial, with [Choice 34](#choice-listen-backlog)'s synchronized TLS burst and gcannon's
+    plain HTTP (head over `main`, geometric mean of per-round ratios [95% interval], measured):
+
+    | Load | Runtime | Overflows, `main` / this | Newcomers' mean ready | Established p99, first second | p99.9 (plain HTTP) |
+    |---|---|---|---|---|---|
+    | 1,024 TLS newcomers | default | 0 / 0 | 1.013 [0.911-1.125] | 1.029 [0.806-1.315] | |
+    | 2,048 | default | 0 / 0 | 1.014 [0.964-1.065] | 0.989 [0.850-1.151] | |
+    | 4,096 | default | 0 / 0 | 0.975 [0.927-1.025] | 1.157 [0.846-1.582] | |
+    | 1,024 | `per_core` | 0 / 0 | 1.022 [0.980-1.066] | 0.774 [0.515-1.162] | |
+    | 2,048 | `per_core` | 0 / 0 | 0.987 [0.938-1.039] | 1.021 [0.768-1.356] | |
+    | 4,096 | `per_core` | 0 / 0 | 1.016 [0.977-1.057] | 0.724 [0.435-1.207] | |
+    | `async` 1x (2,000) | default | 0 / 0 | | | 0.579 [0.473-0.709] |
+    | `async` 2x (4,000) | default | 0 / 0 | | | 0.760 [0.684-0.846] |
+    | `async` 1x (2,000) | `per_core` | 0 / 0 | | | 0.612 [0.438-0.857] |
+    | `async` 2x (4,000) | `per_core` | 0 / 0 | | | 0.387 [0.314-0.478] |
+
+    With [Choice 34](#choice-listen-backlog)'s deeper queue on both sides nothing overflowed
+    or reset, and the TLS bursts moved in nothing measured: their handshakes kept the server's
+    CPUs busy for 0.4 to 1.8 s, against about 50 ms of stalls (reasoned). Plain HTTP, where
+    admission is cheap, lost its stalled connects: the slowest requests of `async`, all of whose
+    connections open at once, fell to 0.39 to 0.76 times (medians 102.8 to 34.8 ms at 2x on
+    `per_core`, 34.3 to 18.0 ms at 1x on the default runtime), while at 2x on `per_core` the p99
+    rose 1.329 [1.048-1.685] times (27.8 to 33.1 ms): by the counters (reasoned), as at 2x in
+    [Choice 34](#choice-listen-backlog), the first requests of all 4,000 connections now arrive together. Requests per
+    second held on the default runtime (`baseline` 1.009 [0.980-1.038], `async` 1x 0.983
+    [0.957-1.010], 2x 0.999 [0.961-1.038]) and at `async` 2x on `per_core` (0.992
+    [0.958-1.028]). On `per_core`, `baseline` served 0.964 [0.936-0.993] times `main`'s rate at
+    1.039 [1.008-1.070] times its CPU a request, and `async` 1x 0.974 [0.950-0.998]. That is
+    not shown to be the table's: a screen on another machine (ten rounds of `per_core`
+    `baseline`) of `main`'s own binary with the table grown by the shell before it started the
+    server measured 1.010 [0.980-1.042] times `main`'s rate and 0.996 [0.972-1.019] its CPU a
+    request, and this rule's binary 1.008 [0.961-1.057] and 1.000 [0.969-1.032]; no request
+    reads the table's size (reasoned). The droplet's difference is unexplained; the head
+    binary's code layout is not ruled out.
+
+    The cost:
+    - Memory: the table is 8 bytes a slot and two bitmaps, about 548 KiB of kernel memory at
+      65,536, charged to the process's cgroup (`memory.stat`'s `kernel` rose 561,152 bytes in
+      each of three paired idle starts, at `nofile` 1,048,576, the arena's), and about 8 KiB at a
+      soft limit of 1,024, systemd's default (within the readings' noise). The system never
+      shrinks a table, so this stays, as a table that connections grew stays. A child process
+      starts with a table sized by the descriptors it inherits (`FDSize` 64 in a child that a
+      process with a grown table started).
+    - Startup: the one growth waits for RCU as well, 17 to 28 ms in ten traced starts, on the
+      thread that runs the serve future, before the first accept. A connection that arrives
+      then waits in the listen queue.
+
+    Why 65,536: it is past what HttpArena's densest profiles open on the hosts Corten measures
+    on (`async` at 500 connections a server CPU is 2,000 on 4 CPUs and 32,000 on 64), so a
+    server under them never grows its table while it serves. The soft limit is the most a
+    process can open, so nothing past it is useful. Not chosen: the soft limit uncapped (the
+    arena's 1,048,576 is about 8 MiB of kernel memory for every server, most of it never used);
+    16,384 (about 140 KiB, but a 64-CPU host's 32,000 connections would still grow it twice
+    while serving); raising the soft limit to the hard one (a deploy's policy, which the app or
+    its supervisor sets); growing it on a thread of its own while serving starts (the first
+    accepts would wait on the same growth); leaving it to the app (each would need to know the
+    kernel's behavior).
+
+    Stands on: measured (the trace above, one burst for each build and runtime; the memory in
+    three paired idle starts at each limit, and in every trial of the c-8 run, where the
+    container's idle kernel memory rose from 816 to 1,360 KiB on `per_core` and from 640 to
+    1,184 KiB on the default runtime, medians; ten traced starts; a child's table, once; the c-8
+    run's ten rounds and the ten-round screen above); platform (Linux 7.0.0: a table shared by threads waits for RCU as it
+    grows, `alloc_fdtable` sizes the new table to a power of two from the slot asked for,
+    `F_DUPFD` takes a slot below the soft limit, and the table is not shrunk when descriptors
+    close, all as traced above); reasoned (an accept that needs a slot waits while another
+    thread grows the table, so every worker's accept stalls together, as the trace shows; a
+    pipe of its own keeps the close from releasing a POSIX lock the app holds on a file); value
+    (connects under a burst do not wait on a kernel structure Corten can size ahead, Values 1,
+    for kernel memory a server holding 32,768 descriptors would use anyway).
+
+    Revisit when: Linux grows the table without waiting for RCU, or a kernel Corten serves on
+    starts processes with a larger table; a server is shown to hold more than 65,536
+    descriptors under a burst, or the 548 KiB is shown to matter to a deploy (many small
+    processes per host); HttpArena or an app's bursts are shown to grow the table past the cap;
+    a run that pairs one binary with and without the grown table measures a cost a request
+    (the droplet's `per_core` `baseline` difference above).
+
+    Last checked: 2026-12-19, the trace, the memory, the startup, the child's table and the
+    screen on Linux 7.0.0 with cgroup v2, the arena entry without PGO at `main` `7d599f84ca`
+    against `559bea80ed`, bpftrace on that host; 2026-12-19, the c-8 run (Xeon Platinum 8168,
+    Linux 7.0.0, gcannon 0.16.1), the same builds, the burst generator a Python 3.14.4 `asyncio`
+    script not in the Corten repository.
 
 ## Rules
 
