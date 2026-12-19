@@ -238,20 +238,20 @@ impl Turns {
         // What this step waited through while its worker ran other tasks, and what the thread
         // had spent in step polls when that began.
         let (mut from, mut stepped) = (now, STEPPED.get());
-        let counted = COUNTED.get().map(|(until, then)| (self.at(until), then));
+        let counted = || COUNTED.get().map(|(until, then)| (self.at(until), then));
         if own && self.owed.load(Relaxed) < self.cost.load(Relaxed) && now.saturating_sub(last) < self.took.load(Relaxed) {
             // The last step poll took longer than the others have had since, and the steps are
             // not owed a poll: the others go first. Each of the listener's own turns counts its
             // own wait, since the listener has one for each worker.
             tokio::task::yield_now().await;
             began = Instant::now();
-            if let Some(counted) = counted.filter(|(until, _)| *until > from) {
+            if let Some(counted) = counted().filter(|(until, _)| *until > from) {
                 (from, stepped) = counted;
             }
         } else if in_line {
             // In the runtime's queue since it was handed its turn: no poll in a turn has ended
             // since the last, on any thread.
-            from = last.max(counted.map_or(0, |(until, _)| until));
+            from = last.max(counted().map_or(0, |(until, _)| until));
             COUNTED.set(Some((began, stepped)));
         }
         // Resumed on another thread, the count is not this wait's: nothing, or too little.
