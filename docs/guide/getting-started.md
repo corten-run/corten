@@ -170,6 +170,64 @@ crate whose checksum crates.io stores.
 | `AGENTS.md` | the rules for an AI agent working on the app |
 | `Dockerfile` | a release build in a slim image that preloads jemalloc, which gives back memory a burst of connections took (remove its three lines to run on glibc's allocator); zstd is linked to the build image's libzstd, so the server needs `libzstd.so.1` where it runs (the slim image has it; for one without it, distroless or scratch, remove the `ZSTD_SYS_USE_PKG_CONFIG` line); the build keeps the app's compiled crates in a cache of its own, named for the app, so other apps on the same Docker host build alongside it ([Building the image](deploy.md#building-the-image)); the server runs as an unprivileged user, `USER 10001:10001` (by number, so a cluster that requires non-root containers starts it; the server writes no file, and an app whose server does gives that user a directory) |
 
+## Laying out an app
+
+The template is the starting point. Keep the app as one library crate and add modules as its
+responsibilities grow. This is the recommended layout:
+
+| Path | What goes there |
+|---|---|
+| `src/lib.rs` | The template's app entry point: `#[corten::routes] mod url`, routes, handlers, `app()` and library tests. Declare modules here. |
+| `src/main.rs` | Only `main`, which serves `my_app::app()`. It does not declare a second copy of the app's modules. |
+| `src/app.rs` | When the app grows, move routes and handlers here. Keep the `#[corten::routes] mod url` beside the handlers it names. The larger examples use this module. |
+| `src/views.rs` | The layout, error page and page-level views in `html!`. |
+| `src/views/<component>.rs`, `.css`, `.js` | A component's Rust view, scoped stylesheet and browser behavior. Keep the files beside one another and list components in `App::components` when needed. |
+| `src/<data>.rs` | The app's data access and domain data. `auction-room` uses `store.rs` for SQLite sessions, lots and bids, and `room.rs` for in-memory live standings and notices. `card-market` uses `model.rs` for typed item data and `source.rs` for the API, fixture and demo catalog. |
+| The caller's module | Put the `Identify` implementation next to the caller type. `auction-room` keeps `Bidder`, `Buyer`, `Auctioneer` and their implementations in `src/app.rs`. |
+| `src/text.rs`, `locales/` | Message types and locale catalogs. `auction-room` keeps its `Msg` definition in `text.rs` and English messages in `locales/en.json`. |
+| `static/` | App-wide CSS, the favicon and other files embedded and served as assets. Component styles stay beside their components. |
+| Library tests and `tests/` | Unit and request tests stay with the library modules or in a library test target. Keep tests close to the route, data or component they exercise. |
+| `smoke.mjs` | A browser smoke test when the app has a browser journey. The examples name this file consistently. |
+
+[`auction-room`](../../examples/auction-room) follows this layout end to end. Its README runs the
+app with `HOUSE_KEY=<a long random key> corten dev`; its Docker commands are
+`docker build -f examples/auction-room/Dockerfile -t corten-auction-room .` and
+`docker run --rm -p 3000:8080 -e HOUSE_KEY=<a long random key> -v auction-data:/app/data
+corten-auction-room`. CI runs the browser smoke as
+`$PLAYWRIGHT node examples/auction-room/smoke.mjs http://localhost:18486 smoke-house` after
+building and starting that image. Its Rust tests are in `src/app.rs`, `src/room.rs` and
+`src/store.rs`; the workspace CI command is `cargo test --locked --release --workspace --all-features`.
+
+For a page route, the `GET` handler reads and builds the page data, then renders it. A write goes
+in the `POST` handler of that same route when the page owns both operations. Refusals and field
+errors use the request mode, so the same form works as a page, patch or JSON answer. See
+[Requests and forms](requests-and-forms.md) and the [Persistence row in the framework ownership
+table](../architecture.md#what-belongs-in-the-framework) for the boundaries around writes and data.
+
+An app that has routes with no screen can use `App::api` with a
+`#[corten::routes(api = ApiRoot)]` module and handlers returning `JsonResult<T>`. Every failure
+under that prefix, including an unknown URL, is JSON. See the app guide's
+[JSON-only routes](app.md#json-only-routes). It also documents the existing
+transport-only [`Server::default().serve_on`](app.md#serve-without-an-app) path, which does not
+provide an `App`'s production defaults. The remaining question of building those defaults from
+public primitives is tracked in
+[#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
+
+This layout does not standardize several valid choices. Several crates are left to an app whose
+boundaries or release process need them. A service or repository layer is left to an app whose
+domain needs that indirection. A database library is left to the app because persistence and its
+vendor are app decisions. A folder per feature or per kind is left to the app because either can
+be clear at a different size.
+
+Corten remains the web layer. Databases and persistence, queues and background jobs, mailers and
+notifications, and domain policy remain app concerns, as the [framework ownership table](../architecture.md#what-belongs-in-the-framework)
+and [design Choice 89](../design.md#choice-background-work-app) record.
+
+This layout is revisited when the examples or pilot apps need the same new boundary, or when a
+module split repeatedly moves files without clarifying ownership. Its success signal is pilot
+apps and examples keeping this layout without adding an app-owned layer, together with a shorter
+time from `corten new` to a first deployed production-shaped screen.
+
 `corten new` does not set a dependency publish-age policy. Apps using Cargo 1.100 or later can
 set their own [minimum publish age](https://doc.rust-lang.org/cargo/reference/config.html#registryglobal-min-publish-age)
 in `.cargo/config.toml`; older supported Cargo versions do not enforce it, and Cargo 1.99.1
