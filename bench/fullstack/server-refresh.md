@@ -5,6 +5,21 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Composer security release, 2026-12-19
+
+Both Laravel Dockerfiles (Fullstack and Live) copy Composer from the
+[2.11.4 image](https://hub.docker.com/_/composer) by its index digest
+`sha256:872f2298b722b665f5f3e6d8589d77fdc37f509da946e6835e59d08b86d0f9d6`, pushed
+2026-12-16T09:13Z, in place of 2.11.3.
+[Composer 2.11.4](https://github.com/composer/composer/releases/tag/2.11.4) is a security
+release (GHSA-9hpw-685q-356f, and the Perforce and archive symlink fixes). Docker Hub's
+`2.11.4` tag has since moved to a rebuild pushed 2026-12-17T21:13Z, still under the
+three-day wait; both images carry the same `/usr/bin/composer` (SHA-256
+`564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de`, `Composer version 2.11.4
+2026-12-09`), the only file the Dockerfiles take from it. Composer runs only at build time, to
+install the locked packages; the lock files are unchanged. These are new build inputs, not
+measurements.
+
 ## Next.js security refresh, 2026-12-18
 
 The Next.js app locks [Next.js 16.5.2](https://registry.npmjs.org/next/16.5.2), the
