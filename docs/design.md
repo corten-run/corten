@@ -2927,7 +2927,10 @@ rules something out.
     +2% (user instructions +3.22% in every placement; placement plan 2, `1dc8d812aa` against
     `5c80bf6485`, tags `evidence/cpu-headers-plans-2` and `evidence/cpu-headers-run`). Each page
     was held and filled, and each planned read behind a page went in its map as it was read, so
-    that connection paid the fill on every other request and kept none of the saving. Not
+    that connection paid the fill on every other request and kept none of the saving. With the
+    rule above, placement plan 3 at `aaa1d76b1a` read the same workload at +0.46% (bound +0.73%)
+    and a request no plan answers on a router that plans at +0.33% (bound +0.91%), each against
+    +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). Not
     chosen: that version, which the miss stands against; and holding again after some number of
     planned answers in a row, a counter where a bit does, which a connection that alternates
     never reaches and which no counted case would show anything for, since each sends one
@@ -4008,7 +4011,8 @@ rules something out.
     and the count at `1dc8d812aa` the tag `evidence/cpu-headers-count`); measured (holding
     behind every planned answer missed the placement margin on a connection that alternates a
     planned read with a page, the plan-2 reading given with the lines above, which is why a
-    connection that mixes holds no head); reasoned (a held
+    connection that mixes holds no head, and plan 3's readings of that connection and of an
+    unplanned request at `aaa1d76b1a`, both within it); reasoned (a held
     line's value is made a `HeaderValue` only when the map is filled, and the map holds every
     value the parser admits: `a_field_value_is_admitted_by_the_parser_as_by_the_header_value`
     puts each of the 256 byte values in a field value, short and long enough for the parser's
@@ -4140,8 +4144,8 @@ rules something out.
     counted range and page cases no longer save instructions with them.
 
     Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
-    `aaa1d76b1a` against `5c80bf6485` (the counted figures above), and the plan-2 placement
-    reading at `1dc8d812aa`; 2026-12-16, the write plan's
+    `aaa1d76b1a` against `5c80bf6485` (the counted figures above), the plan-2 placement reading
+    at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`; 2026-12-16, the write plan's
     readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the
