@@ -43,7 +43,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
 | `workloads[].secondCpu` | Optional second server CPU, distinct from `host.cpus.server`, both load CPUs and the driver. Selects the [two-worker checks](#two-workers); required for `multiworker`. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
-| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
+| `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), `batch` (identical requests per write, 1 to 256, default 1), and `next` (a GET written after each of them on the same connection, `{ "path", "headers" }` alone, so a write is `batch` pairs). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
 | `workloads[].K` | In a new plan, a [shuffled class](#link-order), or `"brotli"`; a class of pads alone only where a side has code aligned beyond 16 bytes. For a previously declared plan or standing trend (plan 1), `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
@@ -68,7 +68,12 @@ example, declare `{"path":"/post","headers":["Content-Type: text/plain"],"method
 To send it with `Transfer-Encoding: chunked` instead of `Content-Length`, add `"chunked":[1,1]`.
 The list must be nonempty and add up to the UTF-8 byte length of `body`. The kit prefixes each
 chunk with its hexadecimal size and ends the body with a zero chunk, with no extensions or
-trailers. To read 16 requests written together, use `"batch":16`. With any of these options set,
+trailers. To read 16 requests written together, use `"batch":16`. To read a connection whose
+requests alternate between two kinds, a planned read followed by a request to another route, say,
+add `"next":{"path":"/page","headers":[]}`: each request is followed by that GET, whose path and
+headers follow the same rules, and a write of `batch` pairs gets twice `batch` replies, each with
+the workload's status. A request is then one of either kind, and the cycles a request are those of
+the pair halved. With any of these options set,
 [`request.mjs`](request.mjs) builds the HTTP/1.1 bytes both the generated `request.lua` and
 the answer check send. The plan can provide one `Host`; otherwise it is `127.0.0.1:<port>`.
 This mode takes no plan-supplied framing or connection headers and does not support HEAD or
@@ -411,7 +416,11 @@ or `gated`) for one workload runs in a work directory of its own, an absolute pa
 space outside the checkout.
 
 1. `sh setup.sh <toolchain>` once on a fresh Debian 13 host, as root: the packages, the toolchain
-   and the two kernel settings `perf` needs. On another system install the same tools by hand.
+   and the two kernel settings `perf` needs. On another system install the same tools by hand,
+   `libzstd-dev` and `pkg-config` among them: the kit's plans link zstd to the system's `libzstd`
+   (`ZSTD_SYS_USE_PKG_CONFIG=1`), and without it the build stops. Leaving that setting out is no way
+   round: `zstd-sys` then compiles its own C, whose input sections of `.text` aligned to 32 and 64
+   bytes (132 of them in a `multiworker` probe in December 2026) a shuffled class refuses.
 2. `node plan.mjs <plan.json> <pilot|gated> <workload> <work dir>` writes `<work dir>/plan/`: the
    plan's bytes and SHA-256, the pad lists, the seeded order, the request, the mask, and
    `inputs.sha256`, the probe's files, the kit's request script and the expected answer, each

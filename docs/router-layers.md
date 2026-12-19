@@ -735,12 +735,12 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    ([What is refused, and when](#what-is-refused-and-when), item 4). The surface is not
    smaller: a function goes, and a type and the bound `App::connect` names, as
    `ErrorPageFn` is `App::error_page`'s, come. The handler is not shorter either. The
-   guide's proxy (`docs/guide/app.md:3442-3468`), as the step would rewrite it:
+   guide's proxy ([CONNECT tunnels](guide/app.md#connect-tunnels)), as the step would rewrite it:
 
    ```rust,ignore
-   use corten::{http::{header, HeaderMap, IntoResponse, StatusCode}, prelude::*, upgrade::Connect};
+   use corten::{http::{header, HeaderMap, IntoResponse, StatusCode}, prelude::*, time::timeout, upgrade::Connect};
    use std::{net::SocketAddr, time::Duration};
-   use tokio::{io::copy_bidirectional, net::TcpStream, time::timeout};
+   use tokio::{io::copy_bidirectional, net::TcpStream};
 
    fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
        let relay = move |connect: Connect, headers: HeaderMap| async move {
@@ -986,8 +986,8 @@ to the issue that stays open for them.
    [The smallest API](#the-smallest-api). `Connect` and its `tunnel` method,
    `App::connect(handler, state)`, and `upgrade::tunnel` removed. Its changelog note is
    marked breaking and shows the handler before and after. Rewritten with it: the guide's
-   tunnel section and example (`docs/guide/app.md:3442-3484`) and its line on moving from
-   raw hyper upgrades (`docs/guide/app.md:257-258`);
+   tunnel section and example ([CONNECT tunnels](guide/app.md#connect-tunnels)) and its line on moving from
+   raw hyper upgrades ([Corten's own connection](guide/app.md#cortens-own-connection));
    [design Choice 78](design.md#choice-own-http1), where a success with no acceptance is
    "the handler never called `upgrade::tunnel`" (`docs/design.md:13386-13387`); and the
    documentation of `App::connect` (`app.rs:1090-1095`), of `Switch`, which says it is a
