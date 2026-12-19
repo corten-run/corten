@@ -1,0 +1,15 @@
+h1.rs total change -21.0
+  +547.5 head line 0: }
+  -546.5 base-only line 0: }
+  -128.0 head line 2952: answer.await
+  +128.0 head line 2950: answer
+  +112.0 head line 1311 (new): if self.eof || self.feed.is_some() || self.ends || !self.nothing_unread() {
+   -96.0 head line 1268: if !self.eof && self.feed.is_none() {
+   +45.0 head line 1104: self.inbox.is_empty() && self.dropped == 0
+   -32.0 head line 1269: if self.ends {
+   -16.0 head line 1012: self.partial = 0;
+   -16.0 head line 2945: let answer = poll_fn(|cx| {
+   -16.0 head line 2948: .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service,
+    -3.0 head line 538: ready!(read.as_mut().poll(cx))?
+    -1.0 head line 1273: if let Poll::Ready(read) = self.inbox.poll_look(&mut self.io, cx) {
+    +1.0 head line 1330 (new): let tcp = (&self.io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net

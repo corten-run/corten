@@ -1,0 +1,3 @@
+ALLOCATOR glibc
+READY plain on 18101
+2026-12-19T16:30:11.719736Z  INFO corten: shutting down

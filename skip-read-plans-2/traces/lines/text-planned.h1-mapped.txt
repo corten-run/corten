@@ -1,0 +1,20 @@
+h1.rs total change +19.0
+   +61.0 head line 0: }
+   -58.0 base-only line 0: }
+    +9.0 head line 1311 (new): if self.eof || self.feed.is_some() || self.ends || !self.nothing_unread() {
+    +8.0 head line 552 (new): fn try_look(&mut self, tcp: &tokio::net::TcpStream) -> io::Result<usize> {
+    +8.0 head line 574: }
+    +8.0 head line 2950: answer
+    -7.0 head line 538: ready!(read.as_mut().poll(cx))?
+    -7.0 head line 2952: answer.await
+    -6.0 head line 1268: if !self.eof && self.feed.is_none() {
+    +5.0 head line 1338 (new): match self.inbox.try_look(&tcp.io) {
+    -2.0 head line 532: if self.buf.capacity() == self.buf.len() {
+    -2.0 head line 1269: if self.ends {
+    +2.0 head line 553 (new): if self.buf.capacity() == self.buf.len() {
+    -1.0 head line 1012: self.partial = 0;
+    -1.0 head line 1273: if let Poll::Ready(read) = self.inbox.poll_look(&mut self.io, cx) {
+    -1.0 head line 2948: .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service,
+    +1.0 head line 2967: let Some((mut coding, mut last)) = written else {
+    +1.0 head line 1330 (new): let tcp = (&self.io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net
+    +1.0 head line 1344 (new): Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}

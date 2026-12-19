@@ -1,0 +1,12 @@
+h1.rs total change +72.0
+  +476.3 head line 0: }
+  -448.3 base-only line 0: }
+   +81.0 head line 1311 (new): if self.eof || self.feed.is_some() || self.ends || !self.nothing_unread() {
+   -54.0 head line 1268: if !self.eof && self.feed.is_none() {
+   +16.0 head line 2006 (new): if !heard {
+    +8.0 head line 2950: answer
+    -7.0 head line 2952: answer.await
+    -1.0 head line 1012: self.partial = 0;
+    +1.0 head line 1971: if self.read_failed {
+    -1.0 head line 2948: .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service,
+    +1.0 head line 2967: let Some((mut coding, mut last)) = written else {
