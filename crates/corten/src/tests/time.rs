@@ -1191,3 +1191,280 @@ fn a_busy_worker_ends_its_due_waits_as_a_later_wait_is_queued() {
     assert_eq!((woken, ended), (1, true), "the later wait's queueing ended the due one");
     assert_eq!(left, 2, "the two waits not yet due are still queued");
 }
+
+/// A test's paused clock moved ahead of the system's, on a worker: a wait made for a duration
+/// counts it on the system's clock, as the worker's queue does. Were its deadline read from the
+/// paused clock, the queue would take that reading for the time: the wait queued before would
+/// end 50 ms early (a debug build panicked at its next poll), and the wait made after would end
+/// only when the system's clock had made up the 100 ms as well.
+#[cfg(target_os = "linux")]
+#[test]
+fn on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back() {
+    let (woken, ahead, first, second) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            tokio::time::pause();
+            let start = std::time::Instant::now();
+            let (count, waker) = counted();
+            let mut first = pin!(sleep(Duration::from_millis(50)));
+            assert!(poll_with(first.as_mut(), &waker).is_pending(), "the first wait is queued");
+            tokio::time::advance(Duration::from_millis(100)).await;
+            let mut second = pin!(sleep(Duration::from_millis(500)));
+            let ahead = second.deadline().into_std().saturating_duration_since(std::time::Instant::now());
+            assert!(poll_with(second.as_mut(), &waker).is_pending(), "the second wait is queued");
+            assert!(poll_with(first.as_mut(), &waker).is_pending(), "the first wait has not ended early");
+            let woken = count.0.load(SeqCst);
+            first.await;
+            let first = start.elapsed();
+            second.await;
+            (woken, ahead, first, start.elapsed())
+        })
+    });
+    assert_eq!(woken, 0, "queueing the second wait ended nothing");
+    assert!(ahead <= Duration::from_millis(500), "due its own length on, not the paused clock's lead later: {ahead:?}");
+    assert!(first >= Duration::from_millis(50) && first < LATE, "{first:?}");
+    assert!(second >= Duration::from_millis(500) && second < LATE, "{second:?}");
+}
+
+/// A worker timer's step and the steps a queue files waits by, in the nanoseconds a queue keeps
+/// time in: 0.05 ms and 4,096 of them, 204.8 ms.
+#[cfg(target_os = "linux")]
+const STEP: u64 = 50_000;
+#[cfg(target_os = "linux")]
+const NEAR: u64 = 4_096;
+
+/// What a look that ends no wait gives.
+#[cfg(target_os = "linux")]
+const NOTHING: [usize; 0] = [];
+
+/// A waker that writes down which wait it was given to, in the order they are woken.
+#[cfg(target_os = "linux")]
+struct Named(usize, Arc<std::sync::Mutex<Vec<usize>>>);
+
+#[cfg(target_os = "linux")]
+impl Wake for Named {
+    fn wake(self: Arc<Self>) {
+        self.1.lock().unwrap().push(self.0);
+    }
+}
+
+/// A worker's queue driven with made-up times, each wait named by the order it was filed in.
+#[cfg(target_os = "linux")]
+struct Ring {
+    queue: crate::time::Driven,
+    places: Vec<u32>,
+    ended: Arc<std::sync::Mutex<Vec<usize>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Ring {
+    fn start() -> Ring {
+        Ring { queue: crate::time::Driven::start(), places: Vec::new(), ended: Arc::default() }
+    }
+
+    /// Files a wait due at `at`: its name.
+    fn file(&mut self, at: u64) -> usize {
+        let name = self.places.len();
+        self.places.push(self.queue.file(at, &Waker::from(Arc::new(Named(name, self.ended.clone())))));
+        name
+    }
+
+    /// Takes the wait out: whether it was still waiting.
+    fn cancel(&mut self, name: usize) -> bool {
+        self.queue.cancel(self.places[name])
+    }
+
+    /// The waits a look at `now` ends, in the order it ends them.
+    fn look(&mut self, now: u64) -> Vec<usize> {
+        self.queue.look(now);
+        std::mem::take(&mut *self.ended.lock().unwrap())
+    }
+
+    fn next(&self) -> Option<u64> {
+        self.queue.next()
+    }
+
+    fn filed(&self) -> (usize, usize) {
+        self.queue.filed()
+    }
+}
+
+/// Runs `body` with a queue to drive, under a runtime for the queue's `timerfd`.
+#[cfg(target_os = "linux")]
+fn driven(body: impl FnOnce(&mut Ring) + Send + 'static) {
+    on_a_worker(|| {
+        worker_runtime().block_on(async {
+            let mut ring = Ring::start();
+            body(&mut ring);
+            ring.queue.close();
+        });
+    });
+}
+
+/// A look ends each wait whose deadline is no later than its time and no other, to the
+/// nanosecond, at both ends of a step: a step's waits that are not yet due stay for a later look.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_look_ends_the_waits_due_by_its_time_and_no_other_at_each_end_of_a_step() {
+    driven(|ring| {
+        let on_one = ring.file(STEP);
+        let after_one = ring.file(STEP + 1);
+        let before_two = ring.file(2 * STEP - 1);
+        let on_two = ring.file(2 * STEP);
+        let after_two = ring.file(2 * STEP + 1);
+        let first = ring.file(1);
+        assert_eq!((ring.filed(), ring.next()), ((6, 0), Some(1)));
+        assert_eq!(ring.look(0), NOTHING);
+        assert_eq!(ring.look(1), [first]);
+        assert_eq!(ring.look(STEP - 1), NOTHING);
+        assert_eq!((ring.look(STEP), ring.next()), (vec![on_one], Some(2)), "a wait due on a step ends at the step");
+        assert_eq!(ring.look(STEP + 1), [after_one], "one of the step under way that is due, and not the two that are not");
+        assert_eq!(ring.look(2 * STEP - 2), NOTHING);
+        assert_eq!(ring.look(2 * STEP - 1), [before_two]);
+        assert_eq!((ring.look(2 * STEP), ring.next()), (vec![on_two], Some(3)));
+        assert_eq!((ring.look(2 * STEP + 1), ring.next()), (vec![after_two], None));
+        assert_eq!(ring.filed(), (0, 0));
+    });
+}
+
+/// A look that comes several steps on ends their waits soonest step first, and a step's waits in
+/// the order they were filed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_look_ends_the_steps_it_passed_in_order_and_each_steps_waits_as_filed() {
+    driven(|ring| {
+        let five = ring.file(5 * STEP);
+        let three = ring.file(3 * STEP);
+        let in_five = ring.file(5 * STEP - 10);
+        let in_three = ring.file(3 * STEP - 1);
+        let eight = ring.file(7 * STEP + 1);
+        assert_eq!(ring.next(), Some(3));
+        assert_eq!(ring.look(6 * STEP), [three, in_three, five, in_five]);
+        assert_eq!((ring.next(), ring.filed()), (Some(8), (1, 0)));
+        assert_eq!(ring.look(8 * STEP), [eight]);
+    });
+}
+
+/// A wait 4,095 steps from the queue's cursor is filed by its step and one 4,096 steps off waits
+/// in the heap, until a look brings the cursor within 4,096 steps of it. The steps past 4,095
+/// come round to the slots the cursor has left, and end in their own turn.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round() {
+    driven(|ring| {
+        let last = ring.file((NEAR - 1) * STEP);
+        assert_eq!(ring.filed(), (1, 0), "4,095 steps off: by its step");
+        let over = ring.file((NEAR - 1) * STEP + 1);
+        let round = ring.file(NEAR * STEP);
+        assert_eq!(ring.filed(), (1, 2), "4,096 steps off, to the nanosecond: in the heap");
+        assert_eq!(ring.next(), Some(NEAR - 1));
+        // The first look puts the cursor at step 1: step 4,096 is 4,095 from it, in the slot of step 0.
+        assert_eq!((ring.look(0), ring.filed()), (vec![], (3, 0)));
+        let further = ring.file((NEAR + 1) * STEP);
+        let further_first = ring.file(NEAR * STEP + 1);
+        assert_eq!(ring.filed(), (3, 2), "step 4,097 is 4,096 from the cursor");
+        assert_eq!((ring.look(STEP - 1), ring.filed()), (vec![], (3, 2)), "the cursor has not moved");
+        assert_eq!((ring.look(STEP), ring.filed()), (vec![], (5, 0)), "the cursor is at step 2");
+        // Steps 4,096 and 4,097 are in the slots before the cursor's; step 4,095 is still the soonest.
+        assert_eq!(ring.next(), Some(NEAR - 1));
+        assert_eq!(ring.look((NEAR - 1) * STEP - 1), NOTHING);
+        assert_eq!((ring.look((NEAR - 1) * STEP), ring.next()), (vec![last], Some(NEAR)));
+        assert_eq!(ring.look((NEAR - 1) * STEP + 1), [over]);
+        assert_eq!((ring.look(NEAR * STEP), ring.next()), (vec![round], Some(NEAR + 1)));
+        assert_eq!(ring.look(NEAR * STEP + 1), [further_first]);
+        assert_eq!((ring.look((NEAR + 1) * STEP), ring.next()), (vec![further], None));
+        assert_eq!(ring.filed(), (0, 0));
+    });
+}
+
+/// The step under way holds waits of three kinds: those due before it that were filed late, those
+/// due within it, and those due as it ends. A look within the step ends the ones that are due,
+/// in the order filed, and leaves the rest; the furthest step filed is in the slot just behind.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due() {
+    driven(|ring| {
+        let at = 10_000 * STEP + 7;
+        // The cursor is at step 10,001, in slot 1,809.
+        assert_eq!(ring.look(at), NOTHING);
+        let long_due = ring.file(3 * STEP);
+        let due = ring.file(at);
+        let next_nanosecond = ring.file(at + 1);
+        let on_the_step = ring.file(10_001 * STEP);
+        let after_the_step = ring.file(10_001 * STEP + 1);
+        let furthest = ring.file((10_001 + NEAR - 1) * STEP);
+        let beyond = ring.file((10_001 + NEAR) * STEP);
+        assert_eq!((ring.filed(), ring.next()), ((6, 1), Some(10_001)));
+        assert_eq!(ring.look(at), [long_due, due]);
+        assert_eq!(ring.look(at + 1), [next_nanosecond]);
+        assert_eq!(ring.look(10_001 * STEP - 1), NOTHING);
+        // The cursor moves to step 10,002, and the wait in the heap is 4,095 steps from it: it is
+        // filed in the slot the cursor has just left.
+        assert_eq!((ring.look(10_001 * STEP), ring.filed()), (vec![on_the_step], (3, 0)));
+        assert_eq!(ring.next(), Some(10_002));
+        assert_eq!((ring.look(10_001 * STEP + 1), ring.next()), (vec![after_the_step], Some(10_001 + NEAR - 1)));
+        assert_eq!(ring.look((10_001 + NEAR - 1) * STEP - 1), NOTHING);
+        assert_eq!((ring.look((10_001 + NEAR) * STEP), ring.next()), (vec![furthest, beyond], None));
+    });
+}
+
+/// A wait taken out of a step leaves the step's others to end in the order filed, whether it was
+/// the first, the last, one between or the only one, and one filed late under the cursor's step
+/// is taken out of that step.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_taken_out_of_its_step_leaves_the_others_to_end_as_filed() {
+    driven(|ring| {
+        let first = ring.file(3 * STEP);
+        let second = ring.file(3 * STEP - 5);
+        let third = ring.file(3 * STEP - 9);
+        let alone = ring.file(4 * STEP);
+        let later = ring.file(9 * STEP);
+        assert!(ring.cancel(first));
+        assert_eq!(ring.next(), Some(3));
+        let fourth = ring.file(3 * STEP - 1);
+        let fifth = ring.file(3 * STEP - 2);
+        assert!(ring.cancel(third) && ring.cancel(fifth), "one between, and the last");
+        assert!(ring.cancel(alone) && !ring.cancel(alone), "the only one of its step, and not twice");
+        assert_eq!((ring.filed(), ring.next()), ((3, 0), Some(3)));
+        assert_eq!((ring.look(3 * STEP), ring.next()), (vec![second, fourth], Some(9)));
+        assert!(!ring.cancel(second), "it has ended");
+        assert!(ring.cancel(later));
+        assert_eq!((ring.next(), ring.filed()), (None, (0, 0)));
+        // The cursor is at step 21: a wait due before it is filed under that step.
+        assert_eq!(ring.look(20 * STEP), NOTHING);
+        let late = ring.file(2 * STEP);
+        let on_the_step = ring.file(21 * STEP);
+        assert_eq!(ring.next(), Some(21));
+        assert!(ring.cancel(late));
+        assert_eq!((ring.look(20 * STEP + 1), ring.next()), (vec![], Some(21)));
+        assert_eq!((ring.look(21 * STEP), ring.filed()), (vec![on_the_step], (0, 0)));
+    });
+}
+
+/// A wait taken out of the heap leaves the others to come near and end soonest first, whether it
+/// was the soonest, the furthest, one between or the one filed last.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_taken_out_of_the_heap_leaves_the_others_to_end_soonest_first() {
+    driven(|ring| {
+        let steps = [9_000, 5_000, 7_000, 6_000, 8_000, 5_500];
+        let far: Vec<usize> = steps.iter().map(|step| ring.file(step * STEP)).collect();
+        let after_soonest = ring.file(5_000 * STEP + 3);
+        assert_eq!((ring.filed(), ring.next()), ((0, 7), Some(5_000)));
+        assert!(ring.cancel(far[1]), "the soonest");
+        assert_eq!(ring.next(), Some(5_001));
+        assert!(ring.cancel(far[3]) && ring.cancel(far[0]), "one between, and the furthest");
+        let last = ring.file(9_500 * STEP);
+        assert!(ring.cancel(last) && !ring.cancel(last), "the one filed last, and not twice");
+        assert_eq!((ring.filed(), ring.next()), ((0, 4), Some(5_001)));
+        // The cursor is at step 906, 4,095 steps short of the soonest: it is filed by its step.
+        assert_eq!((ring.look(905 * STEP), ring.filed()), (vec![], (1, 3)));
+        assert!(ring.cancel(after_soonest), "by then in a step");
+        assert_eq!(ring.next(), Some(5_500));
+        // The cursor is at step 5,500: the three left are within 4,096 steps of it.
+        assert_eq!((ring.look(5_500 * STEP - 1), ring.filed()), (vec![], (3, 0)));
+        assert_eq!((ring.look(5_500 * STEP), ring.next()), (vec![far[5]], Some(7_000)));
+        assert_eq!((ring.look(8_000 * STEP), ring.next()), (vec![far[2], far[4]], None));
+        assert_eq!(ring.filed(), (0, 0));
+    });
+}

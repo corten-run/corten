@@ -35,10 +35,10 @@
 //! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
 //! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
 //! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, and
-//! takes each reading of the paused clock a wait made for its deadline as no later than the
-//! system's, so a wait there can end before the paused clock reaches its deadline, and also long
-//! after it: Tokio's auto-advance and `advance` do not see the queue, so moving the paused clock
-//! past a deadline does not by itself end the wait. No test covers that. A
+//! a wait made there for a duration counts it on that clock, so a wait there can end before the
+//! paused clock reaches its deadline, and also long after it: Tokio's auto-advance and `advance`
+//! do not see the queue, so moving the paused clock past a deadline does not end the wait, which
+//! ends when the system's clock reaches it. A
 //! wait polled away from the worker it was made on is
 //! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
 //! runtime, it panics, as a Tokio wait made there would.
@@ -239,10 +239,10 @@ fn after(duration: Duration) -> Instant {
     now.checked_add(duration).unwrap_or_else(|| now + FAR)
 }
 
-/// The clock, read for a deadline. A worker's queue is told the reading: the time is no earlier
-/// when the wait is queued, which lets the queue know what is due without reading the clock again.
+/// The clock, read for a deadline, which a worker's queue is told (`read_for_a_deadline`). On a
+/// worker it is the system's, not Tokio's: paused and moved ahead, that is a time yet to come.
 fn now() -> Instant {
-    let now = Instant::now();
+    let now = if worker::here() { Instant::from_std(std::time::Instant::now()) } else { Instant::now() };
     worker::read_for_a_deadline(now.into_std());
     now
 }
@@ -724,8 +724,8 @@ mod worker {
         ON_WORKER.get()
     }
 
-    /// Keeps a reading of the clock this thread took for a deadline: a lower bound of the time
-    /// from then on, which the queue takes as a wait is queued (`Queue::insert`).
+    /// Keeps a reading of the system's clock this thread took for a deadline: a lower bound of
+    /// the time from then on, which the queue takes as a wait is queued (`Queue::insert`).
     pub(super) fn read_for_a_deadline(now: Instant) {
         LATEST.set(Some(now));
     }
@@ -1589,4 +1589,62 @@ mod worker {
         timerfd_settime(timer, TimerfdTimerFlags::empty(), &value)?;
         Ok(())
     }
+
+    /// A queue for a test to drive with made-up times: in no thread's slot, so nothing looks at
+    /// it but the test, its timer never set and its clock never read. Times are nanoseconds from
+    /// its start, as a queue keeps them (`since`).
+    #[cfg(test)]
+    pub(crate) struct Driven(Queue);
+
+    #[cfg(test)]
+    impl Driven {
+        /// Under a Tokio runtime, which the queue's `timerfd` is registered with.
+        pub(crate) fn start() -> Driven {
+            Driven(Queue::start().expect("a timerfd"))
+        }
+
+        /// Files a wait due at `at` in a place of its own, as `Queue::insert` does: its place.
+        pub(crate) fn file(&mut self, at: u64, waker: &Waker) -> u32 {
+            let place = self.0.places.len() as u32;
+            self.0.places.push(Place { generation: 0, waker: Some(waker.clone()), at, before: NONE, after: NONE });
+            self.0.file(place);
+            self.0.waiting += 1;
+            place
+        }
+
+        /// Takes the wait at `place` out, as dropping it does (`Queue::take`): `false` if it had
+        /// ended or been taken out already.
+        pub(crate) fn cancel(&mut self, place: u32) -> bool {
+            self.0.places[place as usize].waker.is_some() && self.0.take(place).is_some()
+        }
+
+        /// A look at `now` (`Queue::end_due`), which wakes the waits it ends in the order it
+        /// ends them.
+        pub(crate) fn look(&mut self, now: u64) {
+            let mut wakers = Vec::new();
+            self.0.end_due(now, &mut wakers);
+            wakers.into_iter().for_each(Waker::wake);
+        }
+
+        /// The step the soonest wait is due by (`Queue::next`).
+        pub(crate) fn next(&self) -> Option<u64> {
+            self.0.next()
+        }
+
+        /// The waits filed by their step, and those in the heap.
+        pub(crate) fn filed(&self) -> (usize, usize) {
+            (self.0.waiting - self.0.far.len(), self.0.far.len())
+        }
+
+        /// Ends the queue, so other threads stop looking for it.
+        pub(crate) fn close(self) {
+            let mut wakers = Vec::new();
+            let backstop = self.0.close(&mut wakers);
+            backstop.into_iter().for_each(Waker::wake);
+        }
+    }
 }
+
+/// A worker's queue for a test to drive with made-up times (`tests/time.rs`).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use worker::Driven;
