@@ -705,9 +705,12 @@ try {
   // from the browser's own HTTP cache while its lifetime lasts, with no request to the server: the
   // runtime's navigation is a plain `fetch`, and its answer goes out `private` with the page's
   // `max-age` (docs/design.md#choice-no-page-snapshot). Back to a private page (`no-cache`) reaches
-  // the server, so the count sees a traversal's request. Each engine runs in a profile on disk, as a
-  // browser's is: Playwright's WebKit keeps nothing in an ephemeral context's HTTP cache. WebKit runs
-  // without the service worker, under which it sends every such `fetch` to the server again.
+  // the server, so the count sees a traversal's request. After a write the runtime sent (a
+  // `data-patch` form posted to /smoke/once, which redirects to Landed), Back to a `Public` page
+  // kept before it asks the server once (`no-cache`), and a later Back takes the copy that read
+  // refreshed. Each engine runs in a profile on disk, as a browser's is: Playwright's WebKit keeps
+  // nothing in an ephemeral context's HTTP cache. WebKit runs without the service worker, under
+  // which it sends every such `fetch` to the server again.
   for (const [name, type] of /** @type {const} */ ([["Chromium", chromium], ["Firefox", firefox], ["WebKit", webkit]])) {
     const profile = mkdtempSync(join(tmpdir(), "card-market-back-"));
     const kept = await type.launchPersistentContext(profile, { headless: true, serviceWorkers: name === "WebKit" ? "block" : "allow" });
@@ -735,9 +738,37 @@ try {
       await go("/grading");
       const read = await sentBy(async () => (shown = await back()));
       check(`${name}${runs}: Back to a private page reaches the server once`, once(read, [own]) && shown === "Landed", `${JSON.stringify(read)}, showing ${shown}`);
+      const written = `/smoke/shared?write=${name}`;
+      const firstRead = await sentBy(() => go(written));
+      const wrote = await sentBy(async () => {
+        await page.evaluate(() => {
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = "/smoke/once";
+          form.setAttribute("data-patch", "");
+          document.querySelector("main")?.append(form);
+          form.requestSubmit();
+        });
+        await page.waitForFunction(() => location.pathname === "/smoke/landed" && document.querySelector("h1")?.textContent === "Landed" && !document.querySelector("main[aria-busy]"));
+      });
+      const asked = await sentBy(async () => (shown = await back()));
+      const afterWrite = shown;
+      await go("/grading");
+      const later = await sentBy(async () => (shown = await back()));
+      check(
+        `${name}${runs}: after a write the runtime sent, Back to a Public page kept before it reaches the server once, and a later Back is shown from the cache`,
+        once(firstRead, [written]) &&
+          once(wrote, ["/smoke/once", "/smoke/landed"]) &&
+          once(asked, [written]) &&
+          afterWrite === "Shared" &&
+          Object.keys(later).length === 0 &&
+          shown === "Shared",
+        `first visit: ${JSON.stringify(firstRead)}; write: ${JSON.stringify(wrote)}; Back: ${JSON.stringify(asked)}, showing ${afterWrite}; later Back: ${JSON.stringify(later)}, showing ${shown}`,
+      );
     } finally {
       await kept.close();
-      rmSync(profile, { recursive: true, force: true });
+      // Windows can still hold a file of the closed browser's profile for a moment.
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
     }
   }
   // The grading page's condition clip plays from the embedded files in every engine: each byte range

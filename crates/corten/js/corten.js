@@ -4,7 +4,8 @@
 //
 // What it does, and nothing else:
 // 1. Same-origin navigations: fetch the next page with `corten: nav` and swap it into <main>; a
-//    redirect's notice the page did not draw is `corten:notice` on the document.
+//    redirect's notice the page did not draw is `corten:notice` on the document. The browser's
+//    HTTP cache answers the fetch; after a write, each page's first fetch asks the server.
 // 2. <form data-patch>: submit with `corten: action` and apply the returned fragments by id (a
 //    `<template id data-remove>` removes its element, `<template id data-append>` adds to it). A newer
 //    submit of a form replaces a pending read and waits for a pending write; a navigation abandons
@@ -2639,7 +2640,7 @@ function prefetch(target) {
   // not handed to the click, which fetches the page again rather than load the document in full;
   // its body is not read, so the request is aborted. The entry stays until it is stale, so a
   // hover does not ask a refusing proxy again sooner.
-  const response = fetch(key, { headers: { corten: "nav", purpose: "prefetch" }, priority: "low", signal: stop.signal }).then(
+  const response = fetchPage(key, { corten: "nav", purpose: "prefetch" }, { priority: "low", signal: stop.signal }).then(
     (res) => (res.headers.has("corten-page") || res.headers.has("corten-location") ? res : Promise.reject(res)),
   );
   response.catch(() => stop.abort());
@@ -2731,10 +2732,10 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       res = redirected
         ? redirected
         : hit && fresh
-          ? await hit.response.catch(() => fetch(url, { headers: { corten: "nav" }, signal }))
+          ? await hit.response.catch(() => fetchPage(url, { corten: "nav" }, { signal }))
           : // After a write, the whole document, as a full load reads it. A read again sends back
             // the notice the page drew, which it draws the same.
-            await fetch(url, { headers: readHeaders(!!whole, again), signal });
+            await fetchPage(url, readHeaders(!!whole, again), { signal });
     } catch (error) {
       if (signal.aborted) throw error;
       if (deferWholeRead(whole && again)) return;
@@ -2980,6 +2981,37 @@ function drew({ through, write }) {
  * @type {WeakMap<Response, number>}
  */
 const askedAfter = new WeakMap();
+
+/**
+ * The pages the server answered since the write numbered `readFor` (the `corten` header each was
+ * asked with, and its URL). At most 64: past that it starts again, which only asks the server again.
+ * @type {Set<string>}
+ */
+const readSince = new Set();
+let readFor = 0;
+/**
+ * Fetches a page, for a navigation or a prefetch, through the browser's HTTP cache, which keeps a
+ * `Public` page for its lifetime (docs/design.md#choice-no-page-snapshot). Once this document has
+ * a write answered, a page's first read after it asks the server (`no-cache`: a 304 when the page
+ * is unchanged), so the user who wrote is not shown a copy kept from before the write; a later read
+ * takes the copy that read refreshed. A read does not count as one while a write's change may still
+ * be on its way (one a navigation cut off, one whose page is not drawn yet), or when another write
+ * is answered before it is.
+ * @param {URL | string} url @param {Record<string, string>} headers @param {RequestInit} init
+ */
+function fetchPage(url, headers, init) {
+  const n = writesIn;
+  if (readFor !== n) (readFor = n), readSince.clear();
+  const page = `${headers.corten} ${pageKey(new URL(url, location.href))}`;
+  const settled = !undrawn.size;
+  return fetch(url, { ...init, headers, cache: n && !readSince.has(page) ? "no-cache" : "default" }).then((res) => {
+    if (res.ok && settled && writesIn === n) {
+      if (readSince.size >= 64) readSince.clear();
+      readSince.add(page);
+    }
+    return res;
+  });
+}
 
 /**
  * Whether the first document has fired `load`. Before it, a navigation is the browser's own (a

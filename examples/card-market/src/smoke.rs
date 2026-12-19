@@ -4,7 +4,7 @@
 //! navigation under the service worker sends; a one-time link under a `network_only` prefix, as an
 //! OAuth callback or a magic link is, that redirects to a page; that page, which the worker
 //! answers as any page; and a page that is the same for everyone (`Public`), which Back shows from
-//! the browser's cache while its lifetime lasts.
+//! the browser's cache while its lifetime lasts, and asks the server for again after a write.
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -56,7 +56,7 @@ impl Middleware for Requests {
 
 /// The paths the test sends, and the queries it adds to them, each naming the engine it runs in.
 const PATHS: [&str; 4] = ["/mcp", "/smoke/once", "/smoke/landed", "/smoke/shared"];
-const QUERIES: [&str; 4] = ["code", "again", "offline", "back"];
+const QUERIES: [&str; 5] = ["code", "again", "offline", "back", "write"];
 const ENGINES: [&str; 3] = ["Chromium", "Firefox", "WebKit"];
 
 /// What a request is counted as: its path and query when they are ones the test sends, `other`
@@ -115,6 +115,7 @@ mod tests {
         assert_eq!(key("/smoke/once", Some("code=anything")).as_deref(), Some("/smoke/once?other"));
         assert_eq!(key("/smoke/landed", Some("a=1&b=2")).as_deref(), Some("/smoke/landed?other"));
         assert_eq!(key("/smoke/shared", Some("back=Firefox")).as_deref(), Some("/smoke/shared?back=Firefox"));
+        assert_eq!(key("/smoke/shared", Some("write=WebKit")).as_deref(), Some("/smoke/shared?write=WebKit"));
         assert_eq!(key("/smoke/nowhere", None).as_deref(), Some("other"));
         assert_eq!(key("/smoke/requests", None), None, "reading the count is not counted");
     }
