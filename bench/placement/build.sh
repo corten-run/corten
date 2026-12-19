@@ -91,7 +91,9 @@ echo corten_layout_pad >"$WORK/pads/order.txt"
 for n in $PADS_P $PADS_Q; do pad "pad-$n" corten_layout_pad "$n"; done
 for n in 16 32 48 64; do pad "pad2-$n" corten_layout_pad2 "$n"; done
 sum() { echo "$1 $(sha256sum "$B/$1" | cut -d' ' -f1) $(stat -c %s "$B/$1") bytes" | tee -a "$B/sha256.txt"; }
-versions() { awk '/^name = /{n=$3} /^version = /{print n, $3}' "$1" | tr -d '"' | sort -u; }
+# Sorted and compared byte by byte: a comm that compares bytes (as uutils' does) refuses a list
+# that sort ordered by the locale.
+versions() { awk '/^name = /{n=$3} /^version = /{print n, $3}' "$1" | tr -d '"' | LC_ALL=C sort -u; }
 
 build() { # <side> <commit>
     side=$1; T=$WORK/target-$side; started=$(date +%s)
@@ -112,7 +114,7 @@ build() { # <side> <commit>
     [ -f "$WORK/capture/$side/args.json" ] || fail "$side: no link was captured (the probe's binary is named probe)"
     versions "$WORK/work/Cargo.lock" >"$WORK/lock-$side.txt"
     own=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$WORK/probe/Cargo.toml" | head -1)
-    new=$(versions "$WORK/probe/Cargo.lock" | grep -v "^$own " | comm -23 - "$WORK/lock-$side.txt")
+    new=$(versions "$WORK/probe/Cargo.lock" | grep -v "^$own " | LC_ALL=C comm -23 - "$WORK/lock-$side.txt")
     [ -z "$new" ] || fail "$side resolved versions its commit's Cargo.lock does not have: $new"
     cp "$T/$BINARY" "$B/$side"
     readelf -p .comment "$B/$side" | grep -q 'Linker: LLD' || fail "$side was not linked by LLD"
