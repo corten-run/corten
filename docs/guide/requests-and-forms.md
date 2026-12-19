@@ -222,7 +222,7 @@ the visit's abort only until the visit ends.
 
 Back and forward draw the page again and let the browser restore the scroll position. The runtime
 asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
-request ([design Choice 90](../design.md#choice-no-page-snapshot)). So a
+request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
 [`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
 server, on Back, on forward and on a link back to it. Within its `stale_while_revalidate` time
 after that, the kept copy is drawn at once while the browser asks the server for a fresh one in

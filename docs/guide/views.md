@@ -304,6 +304,35 @@ for caching it per request and for the page key. In the handler the lookup runs 
 routes that ask for it, and the type says which pages show a viewer. A page with more than one call site keeps the viewer in its own
 function's parameters (`fn alerts_page(req: &Req, viewer: Option<&Viewer>, ..)`), as watchlist does.
 
+A value the whole document draws and that a request carries (a color mode from a cookie, on
+`<html data-theme>`) is provided for the request by a middleware and read by the layout, so no
+handler passes it and the error page draws it too. The middleware reads the cookie and calls
+`signal.provide(mode)` on the request's `Signal` (in its extensions); any `Req` for that request,
+the error page's included, reads it with `req.provided::<ColorMode>()`, `None` where nothing
+provided one, so the layout writes `.unwrap_or_default()` for the app's default. A value is
+typed, one of each type a request; providing it again replaces it.
+
+Reading it makes the answer that visitor's: `private, no-cache`, without a caching header a CDN
+reads first, and never kept by `App::kept_answers`, whether or not a value was provided, since a
+middleware may provide one from a header a shared cache does not vary on. So a layout that reads
+it on every page makes every page private, an anonymous visitor's with no cookie too, which a
+shared cache or a CDN then no longer keeps. A `Public` page that reads it goes out private (a
+debug build says so); a page meant to be shared draws the default instead, and a theme there
+follows `prefers-color-scheme` in its stylesheet. A read while a live part's fragments are drawn,
+as its stream is read, comes after the answer's head was sent and cannot make it private: draw
+the value in the page, not in a fragment.
+
+The app's own middleware runs for every request but a route that says `unstaged` and a write
+another site sent (refused before it), so an unknown URL's 404 has the value; a value an area's
+or an API's middleware provides is missing on an unknown URL outside that prefix, and the page
+draws the default. The value is held by the request's `Signal`, so a middleware that rebuilds the
+request carries its extensions over (without the signal the handler has no `Req`). Like the time
+zone it is not part of the page's key: a navigation keeps the `<html>` drawn with the value it
+had, and a write that changes it and redirects loads the page in full, since the page differs
+around `<main>`. Write the attribute for every value, the default too (`data-theme="light"`, not
+no attribute): the runtime compares what the new page writes, so an attribute it stops writing
+stays until a full load (below).
+
 A value only the layout shows and that needs a read of its own (a cart's count, an unread count)
 is a layout read: declared once, `impl LayoutRead for CartCount`, registered with
 `App::layout_read(CartCount(shared.clone()))`, and drawn where the layout puts
