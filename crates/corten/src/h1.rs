@@ -607,12 +607,13 @@ impl Drop for Forget {
 
 /// Lets the lines of a head [`FIELDS`] holds go, where they have not gone in its map ([`fill`]).
 /// Where they have, notes it for the connection ([`FILLED`]), which then holds no head again.
-#[cold]
+/// Runs behind every head the connection held. Not noted where the call unwinds: the connection
+/// does not read [`PLANNED`] after it, and the next connection on this thread would hold no head.
 #[inline(never)]
 fn release() {
     if OUTSIDE.replace(false) {
         FIELDS.with_borrow_mut(head::Fields::clear);
-    } else {
+    } else if !std::thread::panicking() {
         PLANNED.set(FILLED);
     }
 }
@@ -3386,6 +3387,34 @@ mod tests {
         assert_eq!(NAMES.get(), 0);
         assert!(!deferred(), "no lines are left for the next request to be given");
         assert_eq!(FIELDS.with_borrow(head::Fields::len), 0, "the held lines went with the call");
+
+        // A call that puts the held lines in the map and then unwinds leaves no note that they
+        // went there ([`FILLED`]): the connection does not read it, and the next connection on
+        // this thread would hold no head for it.
+        struct FillsThenPanics;
+        impl tower_service::Service<http::Request<Body>> for FillsThenPanics {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, mut req: http::Request<Body>) -> Self::Future {
+                fill(req.headers_mut());
+                assert_eq!(req.headers().len(), 2, "the held lines went in the map");
+                panic!("the service panics after the fill");
+            }
+        }
+        PLANNED.set(0);
+        conn.planned = ANSWERED;
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut FillsThenPanics).map(drop)));
+        let unwound = unwound.expect_err("the service's call unwound through the parse");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics after the fill"));
+        assert_eq!(PLANNED.get(), 0, "no fill is noted for another connection");
+        assert!(!deferred());
     }
 
     #[test]
