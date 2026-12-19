@@ -575,11 +575,14 @@ impl Drop for Forget {
 }
 
 /// Lets the lines of a head [`FIELDS`] holds go, where they have not gone in its map ([`fill`]).
+/// Where they have, notes it for the connection ([`FILLED`]), which then holds no head again.
 #[cold]
 #[inline(never)]
 fn release() {
     if OUTSIDE.replace(false) {
         FIELDS.with_borrow_mut(head::Fields::clear);
+    } else {
+        PLANNED.set(FILLED);
     }
 }
 
@@ -593,24 +596,32 @@ std::thread_local! {
     /// flag of its own, which every request reads where it may be read, so that a request with
     /// its lines in its map reads one byte.
     static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// A plan answered the request this thread's connection called its service with last
-    /// ([`planned`]): set by the router, read and cleared by the connection after its call, where
-    /// its service plans (`Conn::defers`). A connection that does not read it can leave it set: a
+    /// [`ANSWERED`] where a plan answered the request this thread's connection called its service
+    /// with last ([`planned`]), set by the router, and [`FILLED`] where that request's head had its
+    /// lines held and they went in its map, set as the call ends ([`release`]); read and cleared
+    /// by the connection after its call, where its service plans (`Conn::defers`), so both are
+    /// the connection's own. A connection that does not read it can leave [`ANSWERED`] set: a
     /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), one of a service
     /// that defers nothing (a layered router's), hyper's, or an HTTP/2 one. The next connection
     /// here that reads it then holds its next head's lines outside its map where it need not, at
     /// most one head for each such answer. That head costs the fill ([`fill`]) where no plan
-    /// answers it, and saves the map where one does; whatever reads the request reads the same map
-    /// either way. Not cleared before each call, which would cost every planned connection a store
-    /// for what is a cost-only miss.
-    static PLANNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// answers it, which a connection that served a request no plan answered would pay anyway,
+    /// and saves the map where one does; whatever reads the request reads the same map either way.
+    /// Not cleared before each call, which would cost every planned connection a store for what is
+    /// a cost-only miss.
+    static PLANNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
+
+/// [`PLANNED`]: a plan answered the request.
+const ANSWERED: u8 = 1;
+/// [`PLANNED`]: the request's head had its lines held outside its map, and they went in it.
+const FILLED: u8 = 2;
 
 /// Notes that a plan answers the request this thread's connection is calling its service with
 /// ([`PLANNED`]), so the connection holds the lines of its next head outside its map.
 #[inline(always)]
 pub(crate) fn planned() {
-    PLANNED.set(true);
+    PLANNED.set(ANSWERED);
 }
 
 /// Whether the request this thread's connection is calling its service with has field lines
@@ -735,15 +746,16 @@ struct Conn<I> {
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
     /// its map ([`FIELDS`], `Readiness::defers`).
     defers: u8,
-    /// A plan answered the last request ([`planned`]): a connection holds a head's lines outside
-    /// its map only behind one a plan answered, and only until it mixes ([`Conn::mixes`]), so a
-    /// client whose requests no plan answers, or whose heads a plan declines, has its lines put in
-    /// the map as they are read.
-    planned: bool,
-    /// A request behind a planned answer was one no plan answered, which costs the fill where its
-    /// lines were held ([`fill`]): the connection mixes planned requests with others, and holds no
-    /// head again. A client that alternates a planned read with a page pays one fill, not one on
-    /// every other request, and then has each head put in its map as it is read.
+    /// What became of the last request ([`PLANNED`]): a connection holds a head's lines outside
+    /// its map only behind one a plan answered ([`ANSWERED`]), and only until it mixes
+    /// ([`Conn::mixes`]), so a client whose requests no plan answers, or whose heads a plan
+    /// declines, has its lines put in the map as they are read.
+    planned: u8,
+    /// A head whose lines it held went in its map ([`FILLED`]): the connection mixes planned
+    /// requests with others, and holds no head again. A client that alternates a planned read with
+    /// a page pays one fill, not one on every other request, and then has each head put in its map
+    /// as it is read. Set and read only behind a head held or a planned answer, so a connection
+    /// whose requests no plan answers does no more than before.
     mixes: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
@@ -954,7 +966,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             http11: true,
             tunnels: false,
             defers: 0,
-            planned: false,
+            planned: 0,
             mixes: false,
             indices: Vec::new(),
             cached: None,
@@ -1092,7 +1104,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // A service that answers some requests with a plan is given a head a plan may answer
         // with its field lines outside its map, which it fills where anything else reads it
         // ([`FIELDS`]).
-        let declines = if self.planned { head::declines(&scanned, self.indices.len(), self.defers) } else { 0 };
+        let declines = match self.planned {
+            0 => 0,
+            ANSWERED if !self.mixes => head::declines(&scanned, self.indices.len(), self.defers),
+            // The last head's lines were held and went in its map ([`FILLED`]), or were before.
+            _ => {
+                self.mixes = true;
+                0
+            }
+        };
         let built = if declines != 0 {
             FIELDS.with_borrow_mut(|fields| {
                 head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
@@ -2864,14 +2884,11 @@ where
                     } else {
                         match conn.parse::<_, true>(&mut service) {
                             Ok(Some(started)) => {
-                                // Whether a plan answered the request just called for: read here,
-                                // not in `parse`, whose answer the read would have it copy. Read
-                                // and cleared on every call, once the connection mixes too, so a
-                                // planned answer never leaves it set for another connection.
+                                // Whether a plan answered the request just called for, or its held
+                                // lines went in its map: read here, not in `parse`, whose answer
+                                // the read would have it copy.
                                 if conn.defers != 0 {
-                                    let planned = PLANNED.replace(false);
-                                    conn.mixes |= conn.planned & !planned;
-                                    conn.planned = planned & !conn.mixes;
+                                    conn.planned = PLANNED.replace(0);
                                 }
                                 break started;
                             }
@@ -3267,7 +3284,7 @@ mod tests {
         // Behind a request a plan answered, on a connection whose service plans reads: the head's
         // lines are held in `FIELDS` for the call.
         conn.defers = head::READS_PLANNED;
-        conn.planned = true;
+        conn.planned = ANSWERED;
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
