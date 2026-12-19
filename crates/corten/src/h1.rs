@@ -128,7 +128,7 @@
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
 //! the room that answer's headers made it take. Once it has waited past
-//! [`LEND`](crate::watch::LEND) by the connection's clock, it holds neither buffer where they hold
+//! [`FREE_AFTER`](crate::watch::FREE_AFTER) by the connection's clock, it holds neither buffer where they hold
 //! nothing ([`Conn::give_back`]): both are freed, and the next read and answer make them again as
 //! a new connection's first do. (A request that still holds a part of the read buffer, a handler that
 //! kept a header value past its answer, keeps that part as it was.) Requests that come one after
@@ -254,7 +254,7 @@ std::thread_local! {
     /// it, and how many bytes were copied in all, for a test of the bound.
     pub(crate) static MOVED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many read buffers and buffers of answers connections of this thread freed once they had
-    /// waited past [`LEND`](crate::watch::LEND) ([`Conn::give_back`]), for the tests of that.
+    /// waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) ([`Conn::give_back`]), for the tests of that.
     pub(crate) static FREED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// The most bytes the buffer of answers of a connection of this thread has held as a send
     /// began, and the most room it had, for a test of the bound.
@@ -297,7 +297,7 @@ std::thread_local! {
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
 /// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes,
-/// and none once it has waited past [`LEND`](crate::watch::LEND) with nothing unread: it frees
+/// and none once it has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) with nothing unread: it frees
 /// them ([`Inbox::give_back`]), and its next read makes a buffer as a new connection's first
 /// does (a request that still holds its head keeps that part).
 /// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
@@ -354,7 +354,7 @@ impl Inbox {
         }
     }
 
-    /// The connection has waited past [`LEND`](crate::watch::LEND): with nothing unread, the
+    /// The connection has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER): with nothing unread, the
     /// buffer is freed (what a request still holds of it stays the request's), and the next read
     /// makes one of the room it would have been offered.
     fn give_back(&mut self) {
@@ -1199,8 +1199,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
     }
 
-    /// The connection has waited for a request past [`LEND`](crate::watch::LEND), and its clock
-    /// has woken it ([`crate::watch::Watch::lent`]): its read buffer, where nothing is unread
+    /// The connection has waited for a request past [`FREE_AFTER`](crate::watch::FREE_AFTER), and its clock
+    /// has woken it ([`crate::watch::Watch::to_free`]): its read buffer, where nothing is unread
     /// ([`Inbox::give_back`]), and its buffer of answers, where nothing is unsent, are freed to the
     /// allocator. Its next read and its next answer make them again as a new connection's first
     /// do ([`Conn::lend`]). Never while requests come one after another: the mark it looks at is
@@ -2802,7 +2802,7 @@ where
                         if read.is_pending() {
                             conn.waited = true;
                             // Waited past the clock's mark: the buffers are freed.
-                            if R::watch(&service).is_some_and(crate::watch::Watch::lent) {
+                            if R::watch(&service).is_some_and(crate::watch::Watch::to_free) {
                                 conn.give_back();
                             }
                         }
@@ -3223,11 +3223,11 @@ mod tests {
         let mut conn = Conn::new(io, 64 * 1024, None, true);
         let mut cx = Context::from_waker(std::task::Waker::noop());
         let closing = AtomicBool::new(false);
-        // A wait for a head, and with `lent`, the clock's mark found as it waits (as
+        // A wait for a head, and with `marked`, the clock's mark found as it waits (as
         // `serve_with_readiness` finds it).
-        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>, lent: bool| {
+        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>, marked: bool| {
             let read = conn.poll_head(&mut cx, &closing, false);
-            if read.is_pending() && lent {
+            if read.is_pending() && marked {
                 conn.give_back();
             }
             read

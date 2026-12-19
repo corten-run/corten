@@ -544,9 +544,9 @@ pub(crate) struct Connections {
     #[cfg(test)]
     pub(crate) eager_policy: bool,
     /// How long a connection waits for a request before it frees its buffers, where a test sets
-    /// it shorter than [crate::watch::LEND].
+    /// it other than [crate::watch::FREE_AFTER] and can move it while the server runs.
     #[cfg(test)]
-    pub(crate) lend: Option<Duration>,
+    pub(crate) free_after: Option<&'static crate::watch::TestMark>,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -635,7 +635,7 @@ impl Default for Connections {
             #[cfg(test)]
             eager_policy: false,
             #[cfg(test)]
-            lend: None,
+            free_after: None,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -1919,8 +1919,8 @@ impl<M: Middleware> App<M> {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_lend(mut self, after: Duration) -> Self {
-        self.connections.lend = Some(after);
+    pub(crate) fn test_free_after(mut self, mark: &'static crate::watch::TestMark) -> Self {
+        self.connections.free_after = Some(mark);
         self
     }
 
@@ -2846,12 +2846,12 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 
 impl Connections {
     /// The clock for the header and send timeouts, which also wakes a connection that has waited
-    /// for a request past [`crate::watch::LEND`] to free its buffers.
+    /// for a request past [`crate::watch::FREE_AFTER`] to free its buffers.
     fn clock(&self) -> Option<Arc<crate::watch::Clock>> {
         let clock = crate::watch::Clock::start(self.header_timeout, self.send_timeout);
         #[cfg(test)]
-        if let (Some(clock), Some(lend)) = (&clock, self.lend) {
-            clock.lend_after(lend);
+        if let (Some(clock), Some(mark)) = (&clock, self.free_after) {
+            clock.test_mark(mark);
         }
         clock
     }

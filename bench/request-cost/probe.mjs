@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { instructions, requestedSnapshot, watchProfile, watchSweep } from "./allocations.mjs";
-import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
+import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone, keptWarm } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
 
@@ -606,11 +606,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       connection ? send(connection, name, count, depth, reads, expected)
         : sendEach(name, port, count, undefined, { check, pace, feedSteps, headRead, beforeHead, firstRead, heldFin, resetRead, bodySteps });
     await requests(WARM);
+    const warmed = performance.now();
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
     if (bodySteps) resetTrace.warmBefore = bodySteps.cut(warmDumpStart);
     dump(1);
     if (bodySteps) resetTrace.warmAfter = bodySteps.cut(warmDumpEnd);
+    // A kept connection that waited past the mark through the dump would count making its buffers.
+    if (connection) keptWarm((performance.now() - warmed) / 1000);
     answer = await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     if (bodyReset) resetTrace.before = statSync(trace).size;

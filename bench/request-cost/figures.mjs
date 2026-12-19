@@ -86,7 +86,7 @@ export function held({ connections, before, after, closed, accepted }) {
 /**
  * The longest after the first of a run's connections was opened (before any was answered) that
  * its idle memory may be read, in seconds. A connection of Corten's own HTTP/1.1 frees its buffers
- * once it has waited `LEND`, 6 seconds after its last answer (crates/corten/src/watch.rs): a
+ * once it has waited `FREE_AFTER`, 6 seconds after its last answer (crates/corten/src/watch.rs): a
  * reading taken later can find some connections with them and others without, and one binary's runs
  * would differ by what they freed (docs/design.md#choice-own-http1).
  * Counting from the opening, which comes before the answer, five seconds leaves a second for the
@@ -102,6 +102,18 @@ export const IDLE_READ_WITHIN = 5;
  */
 export function timely(seconds) {
   if (!(seconds <= IDLE_READ_WITHIN)) throw new Error(`not a measurement: the reading ended ${seconds.toFixed(1)} s after the first connection opened, past the ${IDLE_READ_WITHIN} s within which no connection has freed its buffers`);
+  return seconds;
+}
+
+/**
+ * Refuses a counted reading whose kept connection waited `IDLE_READ_WITHIN` seconds or more between
+ * its last warm answer and its first counted request (the probe's first dump comes between them):
+ * waited past `FREE_AFTER`, a connection of Corten's own HTTP/1.1 frees its buffers, and its first
+ * counted request would pay to make them again. Returns the seconds otherwise.
+ * @param {number} seconds from the last warm answer to the first counted request
+ */
+export function keptWarm(seconds) {
+  if (!(seconds < IDLE_READ_WITHIN)) throw new Error(`not a measurement: the kept connection waited ${seconds.toFixed(1)} s between its warm and counted requests, not less than the ${IDLE_READ_WITHIN} s within which no connection has freed its buffers`);
   return seconds;
 }
 /**

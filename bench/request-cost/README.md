@@ -1100,9 +1100,12 @@ The kit's 5,000 open in well under that (at most 2.3 seconds on a hosted runner)
 wherever opening them takes more than about four seconds: at the rates the 5,000 opened, 65,536
 would take about 1.6 to 30 seconds (estimated, not read), so such a host's idle readings would
 mostly have no figure. No reading has been taken in such pages, and the hosted job leaves them
-not decided. `--wait` (milliseconds, a second by default) takes a reading on purpose that long after
+not decided ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)). `--wait` (milliseconds, a second by default) takes a reading on purpose that long after
 the last answer, past that check, for a person comparing connections before and after the mark: it
-prints the sentence alone and refuses `--json`, so compare.mjs never reads one.
+prints the sentence alone and refuses `--json`, so compare.mjs never reads one. A counted reading
+likewise refuses a case whose kept connection waited five seconds or more between its last warm
+answer and its first counted request (`keptWarm` in `figures.mjs`), since the probe's first dump
+comes between them and a connection that waited past the mark would count making its buffers again.
 A request on a connection waiting there is not answered while it waits, and such a run ends in
 one of two ways: no answer has come for 30 seconds, or the probe closed connections first,
 since Corten closes the ones it holds at its own 30 seconds and then accepts those that

@@ -984,7 +984,8 @@ establish a general ranking.
       that ends more than five seconds after its first connection opened has no figure
       ([`timely`](bench/request-cost/figures.mjs) refuses it, as a connection of Corten's own HTTP/1.1
       frees its buffers past six), so a reading over 65,536 connections that take longer to open has
-      none and that rule cannot be met there until the kit opens them faster; and the median of head's three growths of
+      none and that rule cannot be met there until the kit opens them faster
+      ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)); and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
       pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare

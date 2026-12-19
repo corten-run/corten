@@ -13,12 +13,12 @@
 //! This costs about 300 (callgrind, keep-alive requests over TCP), which Corten's accept loop saved
 //! against `axum::serve` when it was measured.
 //!
-//! The same tick wakes a connection that has waited for a request past [`LEND`] once, and the
-//! connection frees its buffers ([`Watch::lent`], `crate::h1::Conn::give_back`): requests that
-//! come one after another do no more for it than look at a mark (one load of `since`) as they
-//! wait. A server without a clock (neither timeout set) never lends. A connection that waits
-//! out the header timeout is so woken twice, at the mark and at expiry, each from the tick and
-//! under the clock's lock on its watches, where it was woken once before.
+//! The same tick wakes a connection that has waited for a request past [`FREE_AFTER`] once, and
+//! the connection frees its buffers ([`Watch::to_free`], `crate::h1::Conn::give_back`): requests
+//! that come one after another do no more for it than look at a mark (one load of `since`) as
+//! they wait. A server without a clock (neither timeout set) never frees them. A connection
+//! that waits out the header timeout is so woken twice, at the mark and at expiry, each from the
+//! tick and under the clock's lock on its watches, where it was woken once before.
 
 use crate::body::Body;
 use bytes::Bytes;
@@ -45,21 +45,45 @@ const EXPIRED: u64 = u64::MAX - 1;
 const DRAINING: u64 = u64::MAX - 2;
 /// A timeout that is not set.
 const NEVER: u64 = u64::MAX;
-/// Set beside the time a connection went idle once the clock has found it idle past [`LEND`]
-/// and woken it to free its buffers ([`Watch::lent`]). Every time is below it (it is
-/// 146 million years of milliseconds), and every mark above is above it, so a connection is lent
-/// while its `since` is from here up to twice this. A head that arrives stores [`BUSY`] over it.
-const LENT: u64 = 1 << 62;
+/// Set beside the time a connection went idle once the clock has found it idle past
+/// [`FREE_AFTER`] and woken it to free its buffers ([`Watch::to_free`]). Every time is below it
+/// (it is 146 million years of milliseconds), and every mark above is above it, so a connection is
+/// to free its buffers while its `since` is from here up to twice this. A head that arrives stores
+/// [`BUSY`] over it.
+const TO_FREE: u64 = 1 << 62;
 /// How long a connection waits for a request before it frees its buffers
-/// (`crate::h1::Conn::give_back`): 6 seconds. The clock lends (marks the connection lent and wakes
-/// it) once it counts this and a tick more from the tick before the last answer's flush, so between
-/// 6 and 7 seconds with its coarsest tick (a second); a tick that runs late after the flush lends
-/// later, and one that ran late before it lends sooner, by as much as it was late, as the header
+/// (`crate::h1::Conn::give_back`): 6 seconds. The clock marks the connection and wakes it once it
+/// counts this and a tick more from the tick before the last answer's flush, so between 6 and 7
+/// seconds with its coarsest tick (a second); a tick that runs late after the flush marks it
+/// later, and one that ran late before it marks it sooner, by as much as it was late, as the header
 /// timeout comes sooner then. Request Cost reads its idle connections a second after the last of
 /// 5,000 was answered, and opening them took at most 2.3 seconds on a hosted runner: this leaves
 /// room for twice that. A browser's requests on one connection while a page loads come a round trip
 /// or so apart (`docs/design.md`, Choices).
-pub(crate) const LEND: Duration = Duration::from_secs(6);
+pub(crate) const FREE_AFTER: Duration = Duration::from_secs(6);
+/// A timeout, or a mark, in milliseconds: [`NEVER`] for none.
+fn millis(timeout: Option<Duration>) -> u64 {
+    timeout.map_or(NEVER, |t| t.as_millis().try_into().unwrap_or(NEVER))
+}
+
+/// A test's mark for freeing ([`Clock::test_mark`]), in milliseconds, which it can move while its
+/// server runs. Leaked, so that a server's `Connections` can hold it and stay `Copy`.
+#[cfg(test)]
+pub(crate) struct TestMark(AtomicU64);
+
+#[cfg(test)]
+impl TestMark {
+    /// Free after `after` and a tick, or never with `None`.
+    pub(crate) fn new(after: Option<Duration>) -> &'static TestMark {
+        Box::leak(Box::new(TestMark(AtomicU64::new(millis(after)))))
+    }
+
+    /// From the clock's next tick, free after `after` and a tick, or never with `None`.
+    pub(crate) fn set(&self, after: Option<Duration>) {
+        self.0.store(millis(after), Relaxed);
+    }
+}
+
 /// A connection whose writes are going through (`Watch::stalled`).
 const FLOWING: u64 = 0;
 /// A connection whose write has waited past the send timeout (`Watch::stalled`).
@@ -72,9 +96,9 @@ pub(crate) struct Clock {
     /// The header timeout and the send timeout in milliseconds, [`NEVER`] when not set.
     timeout: u64,
     send: u64,
-    /// [`LEND`] in milliseconds, which a test sets shorter ([`Clock::lend_after`]).
+    /// A test's [`FREE_AFTER`] ([`Clock::test_mark`]), which it can move while the clock runs.
     #[cfg(test)]
-    lend: AtomicU64,
+    mark: std::sync::OnceLock<&'static TestMark>,
     watches: Mutex<Vec<Weak<Watch>>>,
 }
 
@@ -82,7 +106,7 @@ impl Clock {
     /// A clock that expires connections idle for `header` and those whose write has waited for
     /// `send`, to within a tick either way: a tenth of the shorter, at most a second. `None` when
     /// neither is set. It ticks on a thread of its own, which ends at the first tick after the
-    /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`LEND`] once, to free
+    /// clock's last [`Watch`] has dropped. It wakes a connection idle past [`FREE_AFTER`] once, to free
     /// its buffers.
     pub fn start(header: Option<Duration>, send: Option<Duration>) -> Option<Arc<Clock>> {
         let shortest = match (header, send) {
@@ -91,14 +115,13 @@ impl Clock {
             (Some(header), Some(send)) => header.min(send),
         };
         let tick = (shortest / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
-        let millis = |timeout: Option<Duration>| timeout.map_or(NEVER, |t| t.as_millis().try_into().unwrap_or(NEVER));
         let clock = Arc::new(Clock {
             base: Instant::now(),
             now: AtomicU64::new(0),
             timeout: millis(header),
             send: millis(send),
             #[cfg(test)]
-            lend: AtomicU64::new(millis(Some(LEND))),
+            mark: std::sync::OnceLock::new(),
             watches: Mutex::new(Vec::new()),
         });
         let weak = Arc::downgrade(&clock);
@@ -130,34 +153,40 @@ impl Clock {
         watch
     }
 
-    /// Connections free their buffers once idle past `lend`, not [`LEND`].
+    /// Connections free their buffers once idle past `mark`, not [`FREE_AFTER`].
     #[cfg(test)]
-    pub(crate) fn lend_after(&self, lend: Duration) {
-        self.lend.store(lend.as_millis().try_into().unwrap_or(NEVER), Relaxed);
+    pub(crate) fn test_mark(&self, mark: &'static TestMark) {
+        let _ = self.mark.set(mark);
     }
 
-    /// Advances the time, expires the connections idle or stalled past their timeout and wakes
-    /// them, wakes once each connection idle past [`LEND`] to free its buffers; forgets the
-    /// closed ones. A connection's `since` is the time of the tick before it went idle, up to a
-    /// tick (`millis_a_tick`) earlier, so it lends once [`LEND`] and a tick have passed since then.
+    /// Advances the time to now ([`Clock::tick_at`]).
     fn tick(&self, millis_a_tick: u64) {
-        let now = Instant::now().saturating_duration_since(self.base).as_millis() as u64;
+        self.tick_at(Instant::now().saturating_duration_since(self.base).as_millis() as u64, millis_a_tick);
+    }
+
+    /// Advances the time to `now`, expires the connections idle or stalled past their timeout and
+    /// wakes them, wakes once each connection idle past [`FREE_AFTER`] to free its buffers; forgets
+    /// the closed ones. A connection's `since` is the time of the tick before it went idle, up to a
+    /// tick (`millis_a_tick`) earlier, so it is marked once [`FREE_AFTER`] and a tick have passed
+    /// since then. A test calls this with a time of its own.
+    #[inline(always)]
+    fn tick_at(&self, now: u64, millis_a_tick: u64) {
         self.now.store(now, Relaxed);
         #[cfg(test)]
-        let lend = self.lend.load(Relaxed);
+        let after = self.mark.get().map_or(FREE_AFTER.as_millis() as u64, |mark| mark.0.load(Relaxed));
         #[cfg(not(test))]
-        let lend = LEND.as_millis() as u64;
-        let lend = lend.saturating_add(millis_a_tick);
+        let after = FREE_AFTER.as_millis() as u64;
+        let after = after.saturating_add(millis_a_tick);
         self.watches.lock().expect("never poisoned").retain(|watch| {
             let Some(watch) = watch.upgrade() else { return false };
             let since = watch.since.load(Relaxed);
             // A head that arrives meanwhile makes it busy, and the exchange fails.
             if since < DRAINING {
-                let idle = now.saturating_sub(since & !LENT);
+                let idle = now.saturating_sub(since & !TO_FREE);
                 let to = if idle >= self.timeout {
                     EXPIRED
-                } else if since & LENT == 0 && idle >= lend {
-                    since | LENT
+                } else if since & TO_FREE == 0 && idle >= after {
+                    since | TO_FREE
                 } else {
                     since
                 };
@@ -241,10 +270,10 @@ impl Watch {
         self.since.load(Relaxed) == EXPIRED
     }
 
-    /// The connection has waited for a request past [`LEND`]: the clock has woken it once to
-    /// free its buffers, and it stays so until a head arrives ([`Watch::busy`]).
+    /// The connection has waited for a request past [`FREE_AFTER`]: the clock has woken it once
+    /// to free its buffers, and it stays so until a head arrives ([`Watch::busy`]).
     #[inline]
-    pub(crate) fn lent(&self) -> bool {
+    pub(crate) fn to_free(&self) -> bool {
         self.since.load(Relaxed) >> 62 == 1
     }
 
@@ -1080,5 +1109,107 @@ mod tests {
         assert!(expired_at >= idle_at + 40, "idle at {idle_at} ms, expired by {expired_at} ms");
         watch.busy();
         assert!(!watch.expired(), "a head that arrives as it expires is read");
+    }
+
+    /// A clock with no thread of its own, which a test ticks with times of its own
+    /// ([`Clock::tick_at`]).
+    fn still(header: Option<Duration>) -> Arc<Clock> {
+        Arc::new(Clock {
+            base: Instant::now(),
+            now: AtomicU64::new(0),
+            timeout: millis(header),
+            send: NEVER,
+            mark: std::sync::OnceLock::new(),
+            watches: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Counts the wakes of the waker it is.
+    #[derive(Default)]
+    struct Wakes(AtomicU64);
+
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, SeqCst);
+        }
+    }
+
+    impl Wakes {
+        /// Registers for the watch's next wake, and returns how many it has had.
+        fn register(self: &Arc<Self>, watch: &Watch) -> u64 {
+            watch.waker.register(&Waker::from(self.clone()));
+            self.0.load(SeqCst)
+        }
+    }
+
+    /// The clock marks a connection waiting for a request once [`FREE_AFTER`] and a tick have
+    /// passed, wakes it once for that, and expires it at the header timeout counted from when it
+    /// went idle, as if it had not been marked.
+    #[test]
+    fn the_clock_marks_a_waiting_connection_once_and_expires_it_as_before() {
+        const TICK: u64 = 1_000;
+        let clock = still(Some(Duration::from_secs(30)));
+        let watch = clock.watch();
+        let wakes = Arc::new(Wakes::default());
+        let mark = FREE_AFTER.as_millis() as u64 + TICK;
+        wakes.register(&watch);
+        clock.tick_at(mark - 1, TICK);
+        assert!(!watch.to_free() && !watch.expired());
+        assert_eq!(wakes.register(&watch), 0, "not woken before the mark");
+        clock.tick_at(mark, TICK);
+        assert!(watch.to_free() && !watch.expired());
+        assert_eq!(wakes.register(&watch), 1, "woken at the mark");
+        for now in [mark + TICK, 29_999] {
+            clock.tick_at(now, TICK);
+            assert!(watch.to_free() && !watch.expired(), "at {now}");
+            assert_eq!(wakes.register(&watch), 1, "woken once, not at {now}");
+        }
+        clock.tick_at(30_000, TICK);
+        assert!(watch.expired() && !watch.to_free(), "expired at the timeout from going idle");
+        assert_eq!(wakes.register(&watch), 2, "woken again to expire");
+    }
+
+    /// A head that arrives clears the mark, and the next wait is marked again only once it has
+    /// lasted [`FREE_AFTER`] and a tick from its own start.
+    #[test]
+    fn a_head_clears_the_mark() {
+        const TICK: u64 = 1_000;
+        let clock = still(Some(Duration::from_secs(30)));
+        let watch = clock.watch();
+        let wakes = Arc::new(Wakes::default());
+        let mark = FREE_AFTER.as_millis() as u64 + TICK;
+        clock.tick_at(mark, TICK);
+        assert!(watch.to_free());
+        let head = watch.busy();
+        assert!(!watch.to_free(), "a head clears it");
+        clock.tick_at(mark + 1, TICK);
+        assert!(!watch.to_free(), "a busy connection is not marked");
+        watch.idle(head);
+        watch.flushed();
+        wakes.register(&watch);
+        // Idle from the tick at `mark + 1`.
+        clock.tick_at(mark + 1 + mark - 1, TICK);
+        assert!(!watch.to_free());
+        assert_eq!(wakes.register(&watch), 0);
+        clock.tick_at(mark + 1 + mark, TICK);
+        assert!(watch.to_free());
+        assert_eq!(wakes.register(&watch), 1);
+    }
+
+    /// A test's mark moves the freeing, and with none the clock never marks a connection; without
+    /// a timeout there is no clock to mark one at all.
+    #[test]
+    fn a_test_mark_moves_the_freeing_and_without_a_clock_nothing_is_marked() {
+        const TICK: u64 = 10;
+        let clock = still(Some(Duration::from_secs(30)));
+        let mark = TestMark::new(None);
+        clock.test_mark(mark);
+        let watch = clock.watch();
+        clock.tick_at(29_999, TICK);
+        assert!(!watch.to_free(), "never with no mark");
+        mark.set(Some(Duration::ZERO));
+        clock.tick_at(29_999, TICK);
+        assert!(watch.to_free(), "at once and a tick with a mark of nothing");
+        assert!(Clock::start(None, None).is_none(), "no clock without a timeout");
     }
 }

@@ -12952,7 +12952,8 @@ rules something out.
     reading that ends more than 5 seconds after its first connection opened (`timely` in
     `figures.mjs`, [Choice 78](#choice-own-http1)), so a reading over 65,536 connections whose
     opening takes more than about four seconds has no figure, and the rule cannot be met in such
-    pages until the kit opens them faster. The fewest connections stay
+    pages until the kit opens them faster
+    ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)). The fewest connections stay
     the page's bytes, since a floor kept to a byte a connection would take 16,384 of them in
     4,096-byte pages and refuse the 5,000 the ruling names. Both are this change's reading of
     the ruling, which spoke of 16,384 bytes over 5,000 connections, four 4,096-byte pages:
@@ -14925,7 +14926,7 @@ rules something out.
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
 
-    A connection that has waited for a request past `LEND`, 6 seconds, frees its two buffers: its
+    A connection that has waited for a request past `FREE_AFTER`, 6 seconds, frees its two buffers: its
     read buffer, where nothing is unread, and its buffer of answers, where nothing is unsent, go
     back to the allocator, and its next read and its next answer make them again as a new
     connection's first do (`Conn::give_back` in `h1.rs`). It kept both before, 3,584 of the 5,560
@@ -14940,7 +14941,7 @@ rules something out.
     (`6cbb751c2e`, at most 3.3%), four turns at a thread's lists a request; a timer of the
     connection's own would cost more again, as hyper's header timer did (`watch.rs`).
     A connection's idle time runs from the clock's last tick before its answer flushed, up to a
-    tick before the flush, so the clock marks it once it has counted `LEND` and a tick: 6 to 7
+    tick before the flush, so the clock marks it once it has counted `FREE_AFTER` and a tick: 6 to 7
     seconds after the flush with the clock's coarsest tick of a second. A clock thread that runs
     late moves that either way: a tick late after the flush marks it later, and one that was late
     before it left the time the connection went idle further back, so the clock marks it sooner,
@@ -14961,7 +14962,8 @@ rules something out.
     a host with 65,536-byte pages needs ([Choice 76](#choice-counted-or-measured)) wherever opening
     them takes more than about four seconds, which at the rates above it would mostly take (1.6
     to 30 seconds, estimated from the 5,000): such a host's idle readings would then have no
-    figure. None has been taken in such pages, and the hosted job leaves them not decided.
+    figure. None has been taken in such pages, and the hosted job leaves them not decided
+    ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)).
     Request Cost at `bb6151f79b` against `main` at `67df237c33` (three windows a case, one build
     directory) counted +1 to +36 instructions a request in the 99 kept readings, +8 to +10 in 87
     of them (`unstaged` 9,913 to 9,921, `get` 13,040 to 13,049, `page` 27,319 to 27,328; at most
@@ -14986,8 +14988,13 @@ rules something out.
     declared under the tag `evidence/idle-buffers-plans` and run under `evidence/idle-buffers-run`,
     `3c803650a6` against `f357a37284` on one 8-CPU host): on two per-core workers, -0.22% user and
     kernel cycles a request (bound +0.47%), and on one, -0.34% (bound +0.14%), with both A/As
-    resolved, within the +2% margin. `3c803650a6` kept the thread's lists (Not chosen, below), but
-    its look at the mark and its clock are this version's.
+    resolved, within the +2% margin. `3c803650a6` kept the thread's lists (Not chosen, below);
+    what the plan read is the same code here. From it to this version, `watch.rs` changes names
+    (`LEND`, `LENT` and `Watch::lent` became `FREE_AFTER`, `TO_FREE` and `Watch::to_free`),
+    comments and test-only code, makes the clock's closure that turns a timeout into
+    milliseconds a function, and splits the tick into `tick`, which reads the time, and
+    `tick_at`, inlined always, which a test also calls with times of its own; and the look in
+    `serve_with_readiness` is the same call in the same place, with the new name.
     The idle readings, taken a second after the last answer as the kit takes them, are base's:
     three runs of each of the six on each side read 30,698,400 bytes live for 5,000 connections
     after one request, 34,698,400 after three of a browser's and 21,347,168 before any byte, every
@@ -15029,8 +15036,11 @@ rules something out.
     trip or so to each). A browser keeps an idle connection open far longer than Corten does
     (Chromium 300 seconds for one it has used, Firefox 115), so the bet is that one that waits
     past the mark mostly waits on until the header timeout, 30 seconds unless set, closes it,
-    and holds no buffers for 23 of those 30 seconds; no reading of real clients' idle times
-    backs that. A connection with no clock (neither a header timeout nor a send timeout) never
+    and holds no buffers for 23 of those 30 seconds. Behind a proxy that keeps a pool of
+    connections to the app, where an app may set `header_timeout(None)` so that they stay open,
+    the bet is that one waits on for as long as the proxy keeps it, and holds no buffers for all
+    but the first 6 to 7 seconds of that while the send timeout keeps the clock. No reading of
+    real clients' or proxies' idle times backs either. A connection with no clock (neither a header timeout nor a send timeout) never
     frees them, and holds both as it waits as before. A connection that waits out the header
     timeout is woken twice, at the mark and at expiry, where it was woken once before; both wakes
     come from the clock's tick, under its lock on its list of watches.
@@ -15039,7 +15049,10 @@ rules something out.
     is freed when the request drops the last part of it. A connection that freed its buffers and
     then ends (its client closes, or the header timeout closes it) makes a read buffer for the
     read that finds the end and frees it as it closes, as a new connection that closes at once
-    does. That trade is this Choice's to keep: memory held by connections that wait for their
+    does. Any other wake of such a connection while it still waits for a request (none is known
+    but the clock's at expiry) makes its read buffer again too, since `Inbox::poll_fill` makes
+    room before the read it offers it to is polled, and frees it again as that read waits: an
+    allocation and a free of 2,560 bytes each time. That trade is this Choice's to keep: memory held by connections that wait for their
     client, which the app guide budgets, for the work of a connection that comes back after the
     mark. Every other buffer is kept as before: a grown read buffer or one started larger after a
     long head is given up when the connection waits, part of a head stays where it is, and a
@@ -15103,7 +15116,7 @@ rules something out.
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
     measured (request-cost's kept and turnover counts, allocations and idle readings of
-    `bb6151f79b`, which frees the buffers of connections idle past `LEND`, against `main` at
+    `bb6151f79b`, which frees the buffers of connections idle past `FREE_AFTER`, against `main` at
     `67df237c33`, three runs each, and of the thread lists' version `598f3109b1` against the same
     base, as reported above); measured (the idle readings past the mark of `bb6151f79b` against
     `67df237c33`, and the instructions and allocations of a request on a connection that comes
@@ -15113,7 +15126,9 @@ rules something out.
     above); platform (Chromium keeps a used idle connection 300 seconds,
     `g_used_idle_socket_timeout_s` in `net/socket/client_socket_pool.cc`, and Firefox 115,
     `network.http.keep-alive.timeout`); bet (a connection that waits past the mark mostly waits on
-    until the header timeout closes it, which no reading of real clients' idle times shows);
+    until the header timeout closes it, or, behind a proxy that pools connections to an app with
+    `header_timeout(None)`, for as long as the proxy keeps it, which no reading of real clients'
+    or proxies' idle times shows);
     measured (DHAT 3.24 of `f357a37284` on one worker, without jemalloc so that it sees every
     allocation: the heap at its peak with 1,500 connections held less with 500, per connection,
     5,560 bytes in 10 blocks, 3,584 of them the two buffers, one run of each count); measured (the
@@ -15204,10 +15219,10 @@ rules something out.
     which a buffer freed and made again costs more than jemalloc's, either of which reopens the
     freeing of idle buffers and the lists Not chosen; browsers, or
     a client that apps serve, are found sending requests on one connection more than half of
-    `LEND` (3 seconds) apart while a page is in use, the header timeout's default comes near the
+    `FREE_AFTER` (3 seconds) apart while a page is in use, the header timeout's default comes near the
     mark, or Request Cost's idle reading comes to need more than 5 seconds after the first of its
     connections opened (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later one), as a
-    reading in 65,536-byte pages would, any of which reopens `LEND`; a Request Cost reading of a
+    reading in 65,536-byte pages would, any of which reopens `FREE_AFTER`; a Request Cost reading of a
     kept case counts the look at the clock's mark as more than 0.5%;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement
@@ -15353,7 +15368,7 @@ rules something out.
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
-    2026-12-18, the freeing of idle buffers past `LEND`: Request Cost's kept and turnover readings
+    2026-12-18, the freeing of idle buffers past `FREE_AFTER`: Request Cost's kept and turnover readings
     (instructions, allocations and the allocator's idle reading, three runs each) of `bb6151f79b`
     and of the thread lists' version `598f3109b1` against `main` at `67df237c33`, the idle
     readings past the mark, the peak resident memory of idle and active connections and the
