@@ -322,6 +322,9 @@ async fn a_parameter_that_does_not_parse_is_a_400() {
 #[tokio::test]
 async fn a_parameter_is_percent_decoded_after_the_path_is_matched() {
     assert_eq!(get("/names/caf%C3%A9").await.body, "caf\u{e9}");
+    // A value with no `%` reads as written, and one whose `%` is no escape keeps it.
+    assert_eq!(get("/names/plain").await.body, "plain");
+    assert_eq!(get("/names/a%zz").await.body, "a%zz");
     // An encoded slash stays inside its segment.
     assert_eq!(get("/names/a%2Fb").await.body, "a/b");
     assert_eq!(get("/names/a%20b").await.body, "a b");
