@@ -1,0 +1,9 @@
+Created 631812231
+Inputs staged after 30 s
+launch ssh did not return; checking the guest is running
+0.04h running | lone.py: OK
+0.08h running | built handshake-turns:base in 159s: server af2fd9ef1a6adb40bbbd8bf38c317e6415c9ca85465e6785b2a63b7288a4706a
+0.11h running | built handshake-turns:head in 138s: server 28137d95bf67a46b60a2f8245cb7e251fa3c6f355ec66ba4d3b7729349b44c14
+0.14h done | guest exit 1 2026-12-19T21:49:58+00:00
+Verified evidence: 14 files
+Absent from doctl compute droplet list 631812231 droplet-hours 0.146
