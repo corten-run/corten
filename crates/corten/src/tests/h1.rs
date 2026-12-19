@@ -923,8 +923,8 @@ async fn a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan() {
 #[cfg(feature = "json")]
 #[tokio::test(flavor = "current_thread")]
 async fn a_connection_that_fills_a_held_head_holds_none_after_it() {
-    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
     use crate::h1::head::PLANNED_WRITES;
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
     #[derive(crate::Route)]
     #[route("/api/read/{id}")]
     struct Read {
