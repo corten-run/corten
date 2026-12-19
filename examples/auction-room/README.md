@@ -69,7 +69,24 @@ The routes and what each does are in the table at the top of [`src/app.rs`](src/
 | The layout with the bidder's notices, and the error page | [`src/views.rs`](src/views.rs) |
 | The lobby; a lot's page, its standing and the bid form; the house's desk | [`src/views/`](src/views) |
 
-Its browser test, with two bidders in two browsers: [`smoke.mjs`](smoke.mjs).
+## Test it
+
+The Rust tests (in `src/app.rs`, `src/room.rs` and `src/store.rs`), from the repository root:
+
+```sh
+cargo test -p auction-room
+```
+
+The browser test, [`smoke.mjs`](smoke.mjs), has two bidders in two browsers bid on one lot, a third
+bid without JavaScript, and the house end the lot. It needs the repository's Node packages
+(`npm ci` at the root, then `npx playwright install chromium`) and the app running with a house key:
+
+```sh
+HOUSE_KEY=smoke-house corten dev    # in examples/auction-room
+node examples/auction-room/smoke.mjs http://localhost:3000 smoke-house    # from the root
+```
+
+CI runs the same test against the built image.
 
 ## What a real auction adds
 

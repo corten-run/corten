@@ -25,3 +25,5 @@ without one: Brotli and gzip, no zstd, so browsers that offer zstd get more byte
 | `src/views.rs` | the layout (the whole document), the error page and the pages, in `html!` |
 | `src/click_counter.js`, `.css` | the `ClickCounter` component's handlers and stylesheet, next to its component |
 | `static/` | the app's own CSS (element defaults, the layout), images; compiled into the program (`views::Static`, a constant per file) and served at versioned URLs |
+
+See [Laying out an app](https://github.com/corten-run/corten/blob/main/docs/guide/getting-started.md#laying-out-an-app) for how the app grows beyond these files.
