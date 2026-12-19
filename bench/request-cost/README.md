@@ -1101,8 +1101,10 @@ before taking the next. With `--addresses` above 1 it binds at most 4,096 to eac
 `--connections 65536 --addresses 16`. On a 32-CPU x86-64 host (Linux, the default port range,
 `--allocator`, the pipeline case with one request, at `ebd845844`), 65,536 opened in 1.9 to 2.2
 seconds 64 at a time over 16 or 64 addresses (2.0 at 256 at a time), against 2.6 and 2.9 one
-after another; over 8 addresses (8,192 each) they took 12.3 seconds to the reading and were
-refused, and over 4 they had not all opened when the probe closed the first at its 30 seconds.
+after another. Those layouts are what the bound comes from: read 64 at a time before it existed,
+over 8 addresses (8,192 each) they took 12.3 seconds to the reading and were refused, and over 4
+they had not all opened when the probe closed the first at its 30 seconds; both are refused now
+before anything starts.
 Every reading that finished gave the same live growth, 402,121,760 bytes, one after another or
 64 at a time, and 5,000 gave 30,698,400 either way. Those were read in 4,096-byte pages; no
 reading has been taken on a host with 65,536-byte pages, whose opening rate is its own. The kit's
@@ -1120,7 +1122,7 @@ exits 1 and prints no figure. Corten waits 30 seconds for a connection's next re
 the app says otherwise, so a run reads only as many connections as open in that time. How long
 that takes is the machine's: on the 16-CPU host these were read on, 5,000 opened in 0.4 to 1.9
 seconds and
-100,000 over 16 addresses in 6 to 19 (before the 4,096 bound), reading 2,641 to 2,645 bytes a connection before any byte
+100,000 over 16 addresses (6,250 each, a layout the 4,096 bound now refuses) in 6 to 19, reading 2,641 to 2,645 bytes a connection before any byte
 and 8,421 after one request (on `c9666dc96`). A run of 100,000 started in the minute after
 another one, in the same network namespace, took 58 to 71 seconds to open and was refused (three
 runs). The earlier run's connections were then still in `TIME_WAIT` (100,027 sockets, counted
