@@ -2592,6 +2592,36 @@ impl Req {
         zone
     }
 
+    /// The value of type `T` a middleware or an extractor provided for this request
+    /// ([`crate::Signal::provide`]): a color mode read from a cookie, which the layout draws on
+    /// `<html data-theme>`. `None` when nothing provided one, so the page draws the app's own
+    /// default: a request the middleware did not reach has none (a route that says `unstaged`,
+    /// a write another site sent, which is refused before the middleware, and, for a value an
+    /// area's or an API's middleware provides, an unknown URL outside its prefix). A value the
+    /// app's own middleware provides reaches the error page for every other request, an unknown
+    /// URL's 404 included, as the app's middleware runs for it before the error page is drawn.
+    ///
+    /// Reading it, whether or not one was provided, makes the answer private (`private, no-cache`,
+    /// no caching header a CDN reads first), as reading a [`crate::Caller`] does, and the app
+    /// does not keep it ([`crate::App::kept_answers`]): an answer drawn from it is that visitor's.
+    /// So a [`crate::Public`] answer that reads it goes out private, and a debug build says so; a
+    /// page meant for everyone draws the default instead of reading it (a theme the browser picks
+    /// with `prefers-color-scheme`). Like the zone (`req.zone()`) it is not part of the page's key:
+    /// a navigation keeps the layout drawn with the value it had, and a write that changes it and
+    /// redirects has the runtime draw the attribute again (the page differs around `<main>`, so it
+    /// loads in full). See [`crate::Signal::provide`] for a middleware that provides one.
+    pub fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        #[cfg(debug_assertions)]
+        if self.signal.is_for_everyone() && !self.signal.is_error_page() {
+            tracing::warn!(
+                "corten: req.provided::<{}>() in a Public answer makes it private: a page for everyone draws the default instead",
+                std::any::type_name::<T>()
+            );
+        }
+        self.signal.mark_personal();
+        self.signal.provided()
+    }
+
     /// While Corten renders this request's answer: dates in the visitor's zone.
     #[cfg(feature = "zones")]
     fn zone_scope(&self) -> Option<crate::i18n::ZoneScope> {

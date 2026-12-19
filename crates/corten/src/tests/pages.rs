@@ -1938,3 +1938,186 @@ async fn a_page_rendered_inside_another_leaves_the_outer_page_failing_cleanly() 
         (StatusCode::OK, "corten: the document's <head> has no <Corten />, or a page was rendered inside this one")
     );
 }
+
+// ---- A value provided for the request (`Signal::provide`, `Req::provided`) ----
+
+/// The visitor's color mode, which [`Appearance`] provides from the `x-mode` header: a header,
+/// not a cookie, so a request's credentials do not make its answer private on their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum ColorMode {
+    #[default]
+    Light,
+    Dark,
+}
+
+impl ColorMode {
+    fn name(self) -> &'static str {
+        match self {
+            ColorMode::Light => "light",
+            ColorMode::Dark => "dark",
+        }
+    }
+}
+
+/// Provides the request's [`ColorMode`] when it names one, as an app's middleware reads its cookie.
+struct Appearance;
+
+impl crate::Middleware for Appearance {
+    async fn call(&self, req: Request, next: impl crate::Next) -> Response {
+        if let Some(mode) = req.headers().get("x-mode") {
+            let mode = if mode == "dark" { ColorMode::Dark } else { ColorMode::Light };
+            req.extensions().get::<crate::Signal>().expect("the request's signal").provide(mode);
+        }
+        next.run(req).await
+    }
+}
+
+/// Tells a CDN to keep every answer, as a middleware may: a personal answer loses it.
+struct CdnKeeps;
+
+impl crate::Middleware for CdnKeeps {
+    async fn call(&self, req: Request, next: impl crate::Next) -> Response {
+        let mut res = next.run(req).await;
+        res.headers_mut().insert("cdn-cache-control", http::HeaderValue::from_static("public, max-age=600"));
+        res
+    }
+}
+
+/// A layout whose `<html>` draws the request's color mode, the app's default where none was provided.
+#[crate::component]
+fn Themed(req: &Req, title: &str, children: impl Render) -> impl Document {
+    let mode = req.provided::<ColorMode>().unwrap_or_default();
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()} data-theme={mode.name()}>
+            <head>
+                <meta charset="utf-8">
+                <title>{title}</title>
+                <Corten />
+            </head>
+            <body><main>{children}</main></body>
+        </html>
+    }
+}
+
+/// The error page, in the same layout.
+async fn themed_error_page(failure: Failure, req: Req) -> HtmlResult {
+    req.page(Themed { req: &req, title: "Error", children: html! { <h1>{failure.status().as_str()}</h1> } })
+}
+
+/// One request's status, headers and body, sent as a browser asks for a page.
+async fn themed_fetch(
+    router: &crate::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&'static str, &'static str)],
+) -> (StatusCode, http::HeaderMap, String) {
+    let mut req = Request::builder().method(method).uri(uri).header("accept", "text/html");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+    let (parts, body) = res.into_parts();
+    (parts.status, parts.headers, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
+}
+
+/// A document component reads the value a middleware provided for the request, and the default
+/// where none was. Reading it makes the answer that visitor's, with one provided or not: private,
+/// and without the caching header a middleware gave it for a CDN, which a page that does not read
+/// it keeps, even when the request had a value provided.
+#[tokio::test]
+async fn a_document_draws_a_value_a_middleware_provided_and_its_answer_is_private() {
+    let routes = Table::new()
+        .route("/", get(|req: Req| async move {
+            let page: HtmlResult = req.page(Themed { req: &req, title: "Home", children: html! { <p>"home"</p> } });
+            page
+        }))
+        .route("/plain", get(|req: Req| async move { req.test_page("Plain", html! { <p>"plain"</p> }) }));
+    let router = App::new(Routes::from(routes)).middleware((Appearance, CdnKeeps)).router();
+    for (asked, drawn) in [(&[("x-mode", "dark")][..], "dark"), (&[("x-mode", "light")][..], "light"), (&[][..], "light")] {
+        let (status, headers, body) = themed_fetch(&router, "GET", "/", asked).await;
+        assert_eq!(status, StatusCode::OK, "{asked:?}");
+        assert!(body.contains(&format!(r#"data-theme="{drawn}""#)), "{asked:?}: {body}");
+        assert_eq!(headers[http::header::CACHE_CONTROL], "private, no-cache", "{asked:?}");
+        assert!(!headers.contains_key("cdn-cache-control"), "{asked:?}: the read makes it personal: {headers:?}");
+    }
+    // Provided but not read: nothing about the answer is the visitor's.
+    let (status, headers, _) = themed_fetch(&router, "GET", "/plain", &[("x-mode", "dark")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cdn-cache-control"], "public, max-age=600", "{headers:?}");
+}
+
+/// A `Public` answer that reads a provided value is that visitor's too: it goes out private, the
+/// app does not keep it, so the next visitor gets their own, and a debug build says so. One that
+/// does not read it stays shared and kept.
+#[tokio::test]
+async fn a_public_answer_that_reads_a_provided_value_is_private_and_not_kept() {
+    use crate::route::get as typed;
+    let minute = Duration::from_secs(60);
+    let routes = Table::new()
+        .route(
+            "/",
+            typed(move |req: Req| async move {
+                Public::new(minute, req.page(Themed { req: &req, title: "Home", children: html! { <p>"home"</p> } }))
+            })
+            .0,
+        )
+        .route(
+            "/everyone",
+            typed(move |req: Req| async move { Public::new(minute, req.test_page_for("Everyone", html! { <p>"everyone"</p> })) })
+                .0,
+        );
+    let router = App::new(Routes::from(routes)).middleware((Appearance, CdnKeeps)).router();
+    #[cfg(all(feature = "log", debug_assertions))]
+    let lines = Lines(std::sync::Arc::default());
+    #[cfg(all(feature = "log", debug_assertions))]
+    let logging = log_to(&lines);
+    for (mode, other) in [("dark", "light"), ("light", "dark"), ("dark", "light")] {
+        let (status, headers, body) = themed_fetch(&router, "GET", "/", &[("x-mode", mode)]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(&format!(r#"data-theme="{mode}""#)) && !body.contains(other), "{mode}: {body}");
+        assert_eq!(headers[http::header::CACHE_CONTROL], "private, no-cache", "{mode}");
+        assert!(!headers.contains_key("cdn-cache-control") && !headers.contains_key(http::header::AGE), "{mode}: {headers:?}");
+    }
+    #[cfg(all(feature = "log", debug_assertions))]
+    {
+        drop(logging);
+        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("in a Public answer makes it private"), "{logged}");
+    }
+    // The page that does not read it, for everyone: shared, and given again from the store.
+    let (_, headers, _) = themed_fetch(&router, "GET", "/everyone", &[("x-mode", "dark")]).await;
+    assert_eq!(headers[http::header::CACHE_CONTROL], "public, max-age=60");
+    let (_, headers, _) = themed_fetch(&router, "GET", "/everyone", &[("x-mode", "light")]).await;
+    assert!(headers.contains_key(http::header::AGE), "kept: {headers:?}");
+}
+
+/// The error page for a request reads what the app's middleware provided for it: for an unknown
+/// URL (the app's middleware runs for it before the error page is drawn) and for a handler's own
+/// failure. A write another site sent is refused before the middleware, so its error page draws
+/// the default. Each is private.
+#[tokio::test]
+async fn the_error_page_reads_the_value_the_app_s_middleware_provided() {
+    let routes = Table::new()
+        .route("/", get(|| async { "home" }).post(|| async { "saved" }))
+        .route("/gone", get(|| async { Err::<&'static str, Error>(Error::not_found()) }));
+    let router = App::new(Routes::from(routes)).middleware(Appearance).error_page(themed_error_page, ()).router();
+    let dark = [("x-mode", "dark")];
+    for (method, uri, asked, status, drawn) in [
+        ("GET", "/nope", &dark[..], StatusCode::NOT_FOUND, "dark"),
+        ("GET", "/gone", &dark[..], StatusCode::NOT_FOUND, "dark"),
+        ("GET", "/nope", &[][..], StatusCode::NOT_FOUND, "light"),
+        (
+            "POST",
+            "/",
+            &[("x-mode", "dark"), ("origin", "https://evil.example"), ("sec-fetch-site", "cross-site")][..],
+            StatusCode::FORBIDDEN,
+            "light",
+        ),
+    ] {
+        let (answered, headers, body) = themed_fetch(&router, method, uri, asked).await;
+        assert_eq!(answered, status, "{method} {uri} {asked:?}");
+        assert!(body.contains(&format!(r#"data-theme="{drawn}""#)), "{method} {uri} {asked:?}: {body}");
+        assert!(headers[http::header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{method} {uri}: {headers:?}");
+    }
+}
