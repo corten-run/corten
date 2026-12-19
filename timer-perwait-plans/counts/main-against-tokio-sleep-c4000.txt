@@ -1,0 +1,41 @@
+main-c4000: 10430   mt-c4000: 9251   difference +1179
+  +1151.9    1151.9      0.0  <corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::ap...
+   +693.9     693.9      0.0  <corten::time::worker::Queue>::take
+   +335.1     427.9     92.9  [[vdso]] 
+   +287.4     287.4      0.0  <corten::time::worker::Queue>::swap
+   +269.7     269.7      0.0  <corten::time::Sleep as core::future::future::Future>::poll
+   +244.7     510.8    266.1  <corten::answer::Made<<httparena_corten::delay as corten::handler::Handler<(corten::handler::private::ViaPa...
+   +242.5     243.0      0.5  tokio::runtime::task::waker::clone_waker
+   +107.2     726.1    618.9  <corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::parse::<corten::app::Connec...
+    +86.5      86.6      0.1  tokio::runtime::task::waker::wake_by_val
+    +74.9      75.1      0.3  core::ptr::drop_glue::<http::request::Request<corten::body::Body>>
+    +72.9     458.2    385.2  <corten::deadline::Timer>::poll
+    +35.4     496.2    460.8  [libjemalloc.so.2] 
+    +15.6     420.6    405.0  <<corten::app::WorkerPool>::start_with<corten::app::workers::{closure#0}::{closure#0}, <std::thread::builde...
+    +14.5      22.7      8.2  <std::sys::pal::unix::time::Timespec>::sub_timespec
+    +14.0     534.6    520.5  [[unknown]] 
+     +7.9       7.9      0.0  <corten::time::worker::Backstop as core::future::future::Future>::poll
+     +7.8       7.8      0.0  <corten::time::worker::Entry as core::ops::drop::Drop>::drop
+     +7.2       7.2      0.0  <alloc::vec::Vec<core::task::wake::Waker>>::reserve
+     +6.0      64.5     58.5  <corten::page::RequestTarget>::of
+     +5.9       5.9      0.0  <corten::time::worker::Queue>::up
+     +5.3       5.3      0.0  <tokio::time::instant::Instant>::now
+     +4.9      31.5     26.7  httparse::simd::avx2::match_header_value_vectored
+     +3.3       3.3      0.0  tokio::runtime::task::raw::poll::<corten::time::worker::Backstop, alloc::sync::Arc<tokio::runtime::schedule...
+     +2.1       2.2      0.1  <std::sys::pal::unix::time::Timespec>::now
+     -2.1       8.6     10.7  corten::h1::head::tick
+     -7.7       0.0      7.7  tokio::runtime::task::waker::drop_waker
+     -9.8      25.0     34.8  <corten::app::ReadOutput>::prepare
+    -10.5     375.9    386.4  <corten::router::Handled<corten::answer::Endpoint<httparena_corten::delay, alloc::string::String>, (corten:...
+    -12.4     192.3    204.6  <tokio::runtime::time::Driver>::park_internal
+    -25.6     309.2    334.8  <tokio::net::tcp::stream::TcpStream as tokio::io::async_read::AsyncRead>::poll_read
+    -34.0     571.0    605.0  <corten::router::Handled<corten::answer::Endpoint<httparena_corten::delay, alloc::string::String>, (corten:...
+    -43.0       0.0     43.0  <tokio::runtime::driver::IoStack>::park_timeout
+    -48.1     176.4    224.5  bytes::bytes_mut::shared_v_drop
+    -64.3       0.0     64.3  <tokio::util::wake_list::WakeList>::wake_all
+    -75.2     711.1    786.3  <corten::app::Connection<corten::router::Router> as tower_service::Service<http::request::Request<corten::b...
+    -79.9       0.0     79.9  core::ptr::drop_glue::<tokio::time::sleep::Sleep>
+   -126.6       0.0    126.6  tokio::time::sleep::sleep
+   -383.0     674.0   1057.0  [libc.so.6] 
+   -499.8       0.0    499.8  <tokio::time::sleep::Sleep as core::future::future::Future>::poll
+  -1099.2       0.0   1099.2  corten::h1::serve_with_readiness::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app:...

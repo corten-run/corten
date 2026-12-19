@@ -1,0 +1,6 @@
+Architecture:                            x86_64
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9955HX 16-Core Processor
+Thread(s) per core:                      2
+Core(s) per socket:                      16
+CPU(s) scaling MHz:                      72%

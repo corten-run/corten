@@ -1,0 +1,20 @@
+mt c2000 2xx=1648313 instructions:u=15315672809 cycles:u=11708988015 instr/req=9291.7 cycles/req=7103.6
+profile: 962 symbols, 1329084 requests in the window -> $S/count/mt-c2000.flat
+main c2000 2xx=1962073 instructions:u=20455654714 cycles:u=15344603323 instr/req=10425.5 cycles/req=7820.6
+profile: 961 symbols, 1570707 requests in the window -> $S/count/main-c2000.flat
+m c2000 2xx=1646624 instructions:u=14599395748 cycles:u=12392436892 instr/req=8866.3 cycles/req=7526.0
+profile: 749 symbols, 1328103 requests in the window -> $S/count/m-c2000.flat
+mt c4000 2xx=3136203 instructions:u=29055245260 cycles:u=38881013936 instr/req=9264.5 cycles/req=12397.5
+profile: 1072 symbols, 2523652 requests in the window -> $S/count/mt-c4000.flat
+main c4000 2xx=3790661 instructions:u=39340307428 cycles:u=49161033278 instr/req=10378.2 cycles/req=12969.0
+profile: 1244 symbols, 3002859 requests in the window -> $S/count/main-c4000.flat
+m c4000 2xx=3148282 instructions:u=27714021856 cycles:u=39167328593 instr/req=8802.9 cycles/req=12440.9
+profile: 922 symbols, 2508367 requests in the window -> $S/count/m-c4000.flat
+main c2000 2xx=1962705 instructions:u=20549020626 cycles:u=15016115605 instr/req=10469.7 cycles/req=7650.7
+main c4000 2xx=3661087 instructions:u=38499319432 cycles:u=51154842273 instr/req=10515.8 cycles/req=13972.6
+mt c2000 2xx=1646192 instructions:u=15263321763 cycles:u=11347114828 instr/req=9271.9 cycles/req=6892.9
+mt c4000 2xx=3142905 instructions:u=29159503964 cycles:u=39790066567 instr/req=9277.9 cycles/req=12660.3
+main c2000 2xx=1958142 instructions:u=20396717700 cycles:u=16435915509 instr/req=10416.4 cycles/req=8393.6
+main c4000 2xx=3793379 instructions:u=39717363022 cycles:u=47793669957 instr/req=10470.2 cycles/req=12599.2
+mt c2000 2xx=1645771 instructions:u=15330915600 cycles:u=11570695157 instr/req=9315.3 cycles/req=7030.6
+mt c4000 2xx=3143381 instructions:u=29079943166 cycles:u=39357203522 instr/req=9251.2 cycles/req=12520.7

@@ -1,0 +1,6 @@
+[timer-perwait:m] sha256:1039e1261869b930c80bfe3aeee0763c1ce3fdacd2f309e7adc8c7da40adadbc
+[timer-perwait:main] sha256:455f654da49381b6caa98f9448898895f7d59898e3df20b28b551e7fa2cade20
+[timer-perwait:ha] sha256:c39c38d587b1168fef6e55e291fdcba95224d36a53b809f7c07d23fd75a8db9d
+[timer-perwait:head] sha256:9e3de277ea53095b1f664dd43aab490eaf310444f933d3c0aae0ca5c5cc4c18f
+[timer-perwait:hfx] sha256:c57e7c1fbcd8ee56e83c86a5d1de893996db51f3fb60f03dfa0f9859a4ecb456
+[timer-perwait:gcannon] sha256:1bc87a001831f940c8af917a1e0b610a04d9938833f50fdddd2693d782a30f35

@@ -1,0 +1,682 @@
+{
+ "a2000": {
+  "arms": {
+   "m": [
+    {
+     "ok": 1888242,
+     "rps": 157353.5,
+     "cpu_us": 17.3179513007337,
+     "sys_us": 12.619168517594673,
+     "user_us": 4.6987822535458905,
+     "window_s": 6.067824125289917,
+     "window_cpus": 2.81998301972578,
+     "window_reqs": 933027.0,
+     "ev": {
+      "cycles:u": 10409987040.0,
+      "cycles:k": 22641605312.0,
+      "instructions:u": 6804312536.0,
+      "instructions:k": 15854383908.0,
+      "L1-dcache-load-misses": 905384535.0,
+      "L1-icache-load-misses": 2499457851.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 34061748.0,
+      "iTLB-load-misses": 51040152.0,
+      "branch-misses": 61509539.0,
+      "syscalls:sys_enter_sendto": 933027.0
+     }
+    },
+    {
+     "ok": 1893027,
+     "rps": 157752.25,
+     "cpu_us": 15.895311054728749,
+     "sys_us": 11.743265151527158,
+     "user_us": 4.152046431456076,
+     "window_s": 6.0778748989105225,
+     "window_cpus": 2.607836334841505,
+     "window_reqs": 939360.0,
+     "ev": {
+      "cycles:u": 9171905689.0,
+      "cycles:k": 21610960242.0,
+      "instructions:u": 6845061061.0,
+      "instructions:k": 15885071805.0,
+      "L1-dcache-load-misses": 903252074.0,
+      "L1-icache-load-misses": 2507807440.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 34511213.0,
+      "iTLB-load-misses": 53250793.0,
+      "branch-misses": 60888033.0,
+      "syscalls:sys_enter_sendto": 939360.0
+     }
+    }
+   ],
+   "main": [
+    {
+     "ok": 2066341,
+     "rps": 172195.08333333334,
+     "cpu_us": 17.35660716212861,
+     "sys_us": 12.644296851294147,
+     "user_us": 4.712310794781694,
+     "window_s": 6.073244333267212,
+     "window_cpus": 3.0750544478675943,
+     "window_reqs": 974449.0,
+     "ev": {
+      "cycles:u": 12101906576.0,
+      "cycles:k": 23884091206.0,
+      "instructions:u": 8516043732.0,
+      "instructions:k": 16239879304.0,
+      "L1-dcache-load-misses": 979066245.0,
+      "L1-icache-load-misses": 2668539779.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 38270458.0,
+      "iTLB-load-misses": 55005329.0,
+      "branch-misses": 70626730.0,
+      "syscalls:sys_enter_sendto": 974449.0
+     }
+    },
+    {
+     "ok": 2140333,
+     "rps": 178361.08333333334,
+     "cpu_us": 16.552946667644708,
+     "sys_us": 12.075641500644993,
+     "user_us": 4.477305166999715,
+     "window_s": 6.081254482269287,
+     "window_cpus": 3.079506548295561,
+     "window_reqs": 1030513.0,
+     "ev": {
+      "cycles:u": 11734515853.0,
+      "cycles:k": 24495658802.0,
+      "instructions:u": 9012408999.0,
+      "instructions:k": 17219950838.0,
+      "L1-dcache-load-misses": 1057877417.0,
+      "L1-icache-load-misses": 2878433221.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 41202515.0,
+      "iTLB-load-misses": 57546394.0,
+      "branch-misses": 73061048.0,
+      "syscalls:sys_enter_sendto": 1030513.0
+     }
+    }
+   ],
+   "ha": [
+    {
+     "ok": 2154998,
+     "rps": 179583.16666666666,
+     "cpu_us": 16.039707229426664,
+     "sys_us": 11.665613610778292,
+     "user_us": 4.374094082685923,
+     "window_s": 6.0711445808410645,
+     "window_cpus": 3.038742654592525,
+     "window_reqs": 1042476.0,
+     "ev": {
+      "cycles:u": 11089737902.0,
+      "cycles:k": 24782148597.0,
+      "instructions:u": 7797773255.0,
+      "instructions:k": 17587143538.0,
+      "L1-dcache-load-misses": 1039332121.0,
+      "L1-icache-load-misses": 2787760058.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 39428169.0,
+      "iTLB-load-misses": 59022670.0,
+      "branch-misses": 71112252.0,
+      "syscalls:sys_enter_sendto": 1042476.0
+     }
+    },
+    {
+     "ok": 2165420,
+     "rps": 180451.66666666666,
+     "cpu_us": 15.145343166683599,
+     "sys_us": 11.056456022388266,
+     "user_us": 4.088887144295333,
+     "window_s": 6.0828070640563965,
+     "window_cpus": 2.8874729734214624,
+     "window_reqs": 1051357.0,
+     "ev": {
+      "cycles:u": 10610174229.0,
+      "cycles:k": 23624874972.0,
+      "instructions:u": 7945043624.0,
+      "instructions:k": 17796243447.0,
+      "L1-dcache-load-misses": 1033582346.0,
+      "L1-icache-load-misses": 2775219519.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 38890672.0,
+      "iTLB-load-misses": 62318062.0,
+      "branch-misses": 72657485.0,
+      "syscalls:sys_enter_sendto": 1051357.0
+     }
+    }
+   ],
+   "head": [
+    {
+     "ok": 2177239,
+     "rps": 181436.58333333334,
+     "cpu_us": 15.205942021064294,
+     "sys_us": 11.209163532345324,
+     "user_us": 3.996778029421667,
+     "window_s": 6.070777654647827,
+     "window_cpus": 3.0336907473295334,
+     "window_reqs": 1061062.0,
+     "ev": {
+      "cycles:u": 10938030968.0,
+      "cycles:k": 24614464312.0,
+      "instructions:u": 8075017038.0,
+      "instructions:k": 18096081798.0,
+      "L1-dcache-load-misses": 1072468831.0,
+      "L1-icache-load-misses": 2843318444.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 44140642.0,
+      "iTLB-load-misses": 61311854.0,
+      "branch-misses": 72542184.0,
+      "syscalls:sys_enter_sendto": 1061062.0
+     }
+    },
+    {
+     "ok": 2177870,
+     "rps": 181489.16666666666,
+     "cpu_us": 15.522068810351398,
+     "sys_us": 11.415173081956222,
+     "user_us": 4.106895269230946,
+     "window_s": 6.067870616912842,
+     "window_cpus": 2.995699010017487,
+     "window_reqs": 1062816.0,
+     "ev": {
+      "cycles:u": 10755570375.0,
+      "cycles:k": 24708115700.0,
+      "instructions:u": 8028294250.0,
+      "instructions:k": 18004971318.0,
+      "L1-dcache-load-misses": 1079370566.0,
+      "L1-icache-load-misses": 2952560861.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 41906586.0,
+      "iTLB-load-misses": 60580937.0,
+      "branch-misses": 74567929.0,
+      "syscalls:sys_enter_sendto": 1062816.0
+     }
+    }
+   ],
+   "hfx": [
+    {
+     "ok": 2171855,
+     "rps": 180987.91666666666,
+     "cpu_us": 16.535695062515682,
+     "sys_us": 12.117763386598092,
+     "user_us": 4.4179316759175915,
+     "window_s": 6.083577394485474,
+     "window_cpus": 3.1477359057449115,
+     "window_reqs": 1059281.0,
+     "ev": {
+      "cycles:u": 11295494374.0,
+      "cycles:k": 25475652814.0,
+      "instructions:u": 8132610829.0,
+      "instructions:k": 17978649617.0,
+      "L1-dcache-load-misses": 1102581340.0,
+      "L1-icache-load-misses": 2931134831.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 43286471.0,
+      "iTLB-load-misses": 60491927.0,
+      "branch-misses": 73185755.0,
+      "syscalls:sys_enter_sendto": 1059281.0
+     }
+    },
+    {
+     "ok": 2188181,
+     "rps": 182348.41666666666,
+     "cpu_us": 15.80380325027957,
+     "sys_us": 11.628264298063094,
+     "user_us": 4.175538952216476,
+     "window_s": 6.077260732650757,
+     "window_cpus": 3.110898944721393,
+     "window_reqs": 1064381.0,
+     "ev": {
+      "cycles:u": 10977078759.0,
+      "cycles:k": 25308811007.0,
+      "instructions:u": 8155551440.0,
+      "instructions:k": 18232834105.0,
+      "L1-dcache-load-misses": 1100941916.0,
+      "L1-icache-load-misses": 2963678492.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 43343750.0,
+      "iTLB-load-misses": 59585289.0,
+      "branch-misses": 73122664.0,
+      "syscalls:sys_enter_sendto": 1064381.0
+     }
+    }
+   ]
+  },
+  "per_request": {
+   "cycles:u": {
+    "m": 10460.606902627416,
+    "main": 11903.146373811116,
+    "ha": 10364.884226522436,
+    "head": 10214.224556855153,
+    "hfx": 10488.235071698618
+   },
+   "cycles:k": {
+    "m": 23636.43724072664,
+    "main": 24140.354642401187,
+    "ha": 23121.616247570306,
+    "head": 23222.86699583952,
+    "hfx": 23913.954944264085
+   },
+   "instructions:u": {
+    "m": 7289.834805716482,
+    "main": 8742.4492649915,
+    "ha": 7518.496195201851,
+    "head": 7582.055493206602,
+    "hfx": 7669.865126909137
+   },
+   "instructions:k": {
+    "m": 16951.471581828155,
+    "main": 16687.890502947103,
+    "ha": 16898.73864920706,
+    "head": 16997.752686955344,
+    "hfx": 17051.245505930252
+   },
+   "L1-dcache-load-misses": {
+    "m": 965.9672454763195,
+    "main": 1015.6462416372199,
+    "ha": 990.038913447864,
+    "head": 1013.1632630602069,
+    "hfx": 1037.613283792324
+   },
+   "L1-icache-load-misses": {
+    "m": 2674.283859984781,
+    "main": 2765.857833889472,
+    "ha": 2656.913350041761,
+    "head": 2728.8728638191023,
+    "hfx": 2775.7567662240444
+   },
+   "LLC-load-misses": {
+    "m": null,
+    "main": null,
+    "ha": null,
+    "head": null,
+    "hfx": null
+   },
+   "LLC-loads": {
+    "m": null,
+    "main": null,
+    "ha": null,
+    "head": null,
+    "hfx": null
+   },
+   "dTLB-load-misses": {
+    "m": 36.62289112121582,
+    "main": 39.62823736465886,
+    "ha": 37.406292596059345,
+    "head": 40.515100998214436,
+    "hfx": 40.79301841108352
+   },
+   "iTLB-load-misses": {
+    "m": 55.69610392516972,
+    "main": 56.145047413629655,
+    "ha": 57.945852096885986,
+    "head": 57.39193953727897,
+    "hfx": 56.543878373891246
+   },
+   "branch-misses": {
+    "m": 65.37167498066349,
+    "main": 71.6881883087308,
+    "ha": 68.66152615113445,
+    "head": 69.26411986685116,
+    "hfx": 68.89486854230579
+   },
+   "syscalls:sys_enter_sendto": {
+    "m": 1.0,
+    "main": 1.0,
+    "ha": 1.0,
+    "head": 1.0,
+    "hfx": 1.0
+   }
+  }
+ },
+ "a4000": {
+  "arms": {
+   "m": [
+    {
+     "ok": 2656743,
+     "rps": 221395.25,
+     "cpu_us": 18.561993388144806,
+     "sys_us": 13.14286101440749,
+     "user_us": 5.419132750138045,
+     "window_s": 6.137710094451904,
+     "window_cpus": 3.99907630407426,
+     "window_reqs": 1248089.0,
+     "ev": {
+      "cycles:u": 17560307352.0,
+      "cycles:k": 31755799038.0,
+      "instructions:u": 9172509313.0,
+      "instructions:k": 20636132387.0,
+      "L1-dcache-load-misses": 1273184747.0,
+      "L1-icache-load-misses": 3427582532.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 55193421.0,
+      "iTLB-load-misses": 68782338.0,
+      "branch-misses": 79944145.0,
+      "syscalls:sys_enter_sendto": 1248089.0
+     }
+    },
+    {
+     "ok": 2749620,
+     "rps": 229135.0,
+     "cpu_us": 17.930587863050167,
+     "sys_us": 12.839828776340003,
+     "user_us": 5.090759450396782,
+     "window_s": 6.102936029434204,
+     "window_cpus": 3.999066823294665,
+     "window_reqs": 1274822.0,
+     "ev": {
+      "cycles:u": 17756546637.0,
+      "cycles:k": 32334850439.0,
+      "instructions:u": 9415265415.0,
+      "instructions:k": 21085173996.0,
+      "L1-dcache-load-misses": 1298813165.0,
+      "L1-icache-load-misses": 3408192655.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 53746785.0,
+      "iTLB-load-misses": 66331344.0,
+      "branch-misses": 79635840.0,
+      "syscalls:sys_enter_sendto": 1274822.0
+     }
+    }
+   ],
+   "main": [
+    {
+     "ok": 2637580,
+     "rps": 219798.33333333334,
+     "cpu_us": 18.23424464850355,
+     "sys_us": 12.660601763737972,
+     "user_us": 5.573642505630161,
+     "window_s": 6.103854656219482,
+     "window_cpus": 3.995724566466972,
+     "window_reqs": 1225054.0,
+     "ev": {
+      "cycles:u": 17895787695.0,
+      "cycles:k": 31236248121.0,
+      "instructions:u": 11078877417.0,
+      "instructions:k": 20315341146.0,
+      "L1-dcache-load-misses": 1243579756.0,
+      "L1-icache-load-misses": 3327556995.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 50421593.0,
+      "iTLB-load-misses": 63728650.0,
+      "branch-misses": 80020124.0,
+      "syscalls:sys_enter_sendto": 1225054.0
+     }
+    },
+    {
+     "ok": 2712255,
+     "rps": 226021.25,
+     "cpu_us": 17.72598409810287,
+     "sys_us": 12.320413456699315,
+     "user_us": 5.405571010100451,
+     "window_s": 6.099327564239502,
+     "window_cpus": 3.9987447375342002,
+     "window_reqs": 1262942.0,
+     "ev": {
+      "cycles:u": 18647011766.0,
+      "cycles:k": 31680224958.0,
+      "instructions:u": 11568140701.0,
+      "instructions:k": 20884039571.0,
+      "L1-dcache-load-misses": 1302384596.0,
+      "L1-icache-load-misses": 3300163107.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 52761850.0,
+      "iTLB-load-misses": 66087279.0,
+      "branch-misses": 80564985.0,
+      "syscalls:sys_enter_sendto": 1262942.0
+     }
+    }
+   ],
+   "ha": [
+    {
+     "ok": 2674319,
+     "rps": 222859.91666666666,
+     "cpu_us": 17.964536766182345,
+     "sys_us": 12.800474812466277,
+     "user_us": 5.164061579789098,
+     "window_s": 6.1047797203063965,
+     "window_cpus": 3.9975974757652923,
+     "window_reqs": 1242649.0,
+     "ev": {
+      "cycles:u": 17166667144.0,
+      "cycles:k": 31678094145.0,
+      "instructions:u": 9705554117.0,
+      "instructions:k": 20619069850.0,
+      "L1-dcache-load-misses": 1268993752.0,
+      "L1-icache-load-misses": 3298016457.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 51172944.0,
+      "iTLB-load-misses": 62893073.0,
+      "branch-misses": 76396164.0,
+      "syscalls:sys_enter_sendto": 1242649.0
+     }
+    },
+    {
+     "ok": 2773167,
+     "rps": 231097.25,
+     "cpu_us": 17.32198782114456,
+     "sys_us": 12.316831622473511,
+     "user_us": 5.00515619867105,
+     "window_s": 6.100403547286987,
+     "window_cpus": 3.997631765007682,
+     "window_reqs": 1295243.0,
+     "ev": {
+      "cycles:u": 17646777319.0,
+      "cycles:k": 32687028547.0,
+      "instructions:u": 9931592051.0,
+      "instructions:k": 21512159498.0,
+      "L1-dcache-load-misses": 1319684005.0,
+      "L1-icache-load-misses": 3347714601.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 50496339.0,
+      "iTLB-load-misses": 66536494.0,
+      "branch-misses": 80284262.0,
+      "syscalls:sys_enter_sendto": 1295243.0
+     }
+    }
+   ],
+   "head": [
+    {
+     "ok": 2516510,
+     "rps": 209709.16666666666,
+     "cpu_us": 19.100414860262823,
+     "sys_us": 13.564755156943544,
+     "user_us": 5.535659305943549,
+     "window_s": 6.107358694076538,
+     "window_cpus": 3.9983498961153328,
+     "window_reqs": 1159309.0,
+     "ev": {
+      "cycles:u": 17442112146.0,
+      "cycles:k": 31055390280.0,
+      "instructions:u": 8989690730.0,
+      "instructions:k": 19233204525.0,
+      "L1-dcache-load-misses": 1204237866.0,
+      "L1-icache-load-misses": 3199473677.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 48201901.0,
+      "iTLB-load-misses": 64877808.0,
+      "branch-misses": 72462738.0,
+      "syscalls:sys_enter_sendto": 1159309.0
+     }
+    },
+    {
+     "ok": 2653492,
+     "rps": 221124.33333333334,
+     "cpu_us": 18.124160163286717,
+     "sys_us": 12.785380170733509,
+     "user_us": 5.338779992553209,
+     "window_s": 6.076433181762695,
+     "window_cpus": 3.9989872797302786,
+     "window_reqs": 1239841.0,
+     "ev": {
+      "cycles:u": 17717064005.0,
+      "cycles:k": 32371288815.0,
+      "instructions:u": 9682198779.0,
+      "instructions:k": 20494009355.0,
+      "L1-dcache-load-misses": 1315518275.0,
+      "L1-icache-load-misses": 3239286016.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 57309199.0,
+      "iTLB-load-misses": 67563775.0,
+      "branch-misses": 78179714.0,
+      "syscalls:sys_enter_sendto": 1239841.0
+     }
+    }
+   ],
+   "hfx": [
+    {
+     "ok": 2590013,
+     "rps": 215834.41666666666,
+     "cpu_us": 18.556882919120483,
+     "sys_us": 13.191007535483413,
+     "user_us": 5.365874997538622,
+     "window_s": 6.101038932800293,
+     "window_cpus": 3.99743834921014,
+     "window_reqs": 1197242.0,
+     "ev": {
+      "cycles:u": 17505014965.0,
+      "cycles:k": 31687565352.0,
+      "instructions:u": 9195313205.0,
+      "instructions:k": 19852639367.0,
+      "L1-dcache-load-misses": 1283191056.0,
+      "L1-icache-load-misses": 3218015866.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 55733116.0,
+      "iTLB-load-misses": 67962339.0,
+      "branch-misses": 76304108.0,
+      "syscalls:sys_enter_sendto": 1197242.0
+     }
+    },
+    {
+     "ok": 2677143,
+     "rps": 223095.25,
+     "cpu_us": 17.933243013167395,
+     "sys_us": 12.782994408591547,
+     "user_us": 5.150248604575848,
+     "window_s": 6.096447706222534,
+     "window_cpus": 3.997638161502568,
+     "window_reqs": 1246033.0,
+     "ev": {
+      "cycles:u": 17692064897.0,
+      "cycles:k": 32132678435.0,
+      "instructions:u": 9519365127.0,
+      "instructions:k": 20811110016.0,
+      "L1-dcache-load-misses": 1306948072.0,
+      "L1-icache-load-misses": 3332780575.0,
+      "LLC-load-misses": null,
+      "LLC-loads": null,
+      "dTLB-load-misses": 54872287.0,
+      "iTLB-load-misses": 65642450.0,
+      "branch-misses": 78464802.0,
+      "syscalls:sys_enter_sendto": 1246033.0
+     }
+    }
+   ]
+  },
+  "per_request": {
+   "cycles:u": {
+    "m": 13999.201758666593,
+    "main": 14686.45175920927,
+    "ha": 13719.43650434593,
+    "head": 14667.526522804408,
+    "hfx": 14409.914811837883
+   },
+   "cycles:k": {
+    "m": 25403.872681799752,
+    "main": 25291.15975794578,
+    "ha": 25364.30210493844,
+    "head": 26448.535683989165,
+    "hfx": 26127.559125231885
+   },
+   "instructions:u": {
+    "m": 7367.3979741480525,
+    "main": 9101.629919369268,
+    "ha": 7739.059391472754,
+    "head": 7781.7893708199745,
+    "hfx": 7660.075363246287
+   },
+   "instructions:k": {
+    "m": 16536.941905225623,
+    "main": 16559.622608161073,
+    "ha": 16600.71234249609,
+    "head": 16559.888885628825,
+    "hfx": 16641.935095312278
+   },
+   "L1-dcache-load-misses": {
+    "m": 1019.4632825048035,
+    "main": 1023.1765629270175,
+    "ha": 1020.0351497389508,
+    "head": 1049.896377011979,
+    "hfx": 1060.3382074510605
+   },
+   "L1-icache-load-misses": {
+    "m": 2709.8650149879304,
+    "main": 2664.664532416405,
+    "ha": 2619.321870449079,
+    "head": 2686.236698386615,
+    "hfx": 2681.285204863986
+   },
+   "LLC-load-misses": {
+    "m": null,
+    "main": null,
+    "ha": null,
+    "head": null,
+    "hfx": null
+   },
+   "LLC-loads": {
+    "m": null,
+    "main": null,
+    "ha": null,
+    "head": null,
+    "hfx": null
+   },
+   "dTLB-load-misses": {
+    "m": 43.191285497111316,
+    "main": 41.46780401598785,
+    "ha": 40.083263054452274,
+    "head": 43.90057677272347,
+    "hfx": 45.294420459138294
+   },
+   "iTLB-load-misses": {
+    "m": 53.5709851695481,
+    "main": 52.17456709471186,
+    "ha": 50.99099538989333,
+    "head": 55.228191972937196,
+    "hfx": 54.723449003754666
+   },
+   "branch-misses": {
+    "m": 63.260721999151755,
+    "main": 64.55559348232576,
+    "ha": 61.73120597891619,
+    "head": 62.78067656172277,
+    "hfx": 63.35246272011784
+   },
+   "syscalls:sys_enter_sendto": {
+    "m": 1.0,
+    "main": 1.0,
+    "ha": 1.0,
+    "head": 1.0,
+    "hfx": 1.0
+   }
+  }
+ }
+}
