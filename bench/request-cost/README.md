@@ -1090,6 +1090,22 @@ closed any of them, or when its open files (`/proc/<pid>/fd`) did not grow by th
 when it may open fewer files than there are connections and the rest wait in its listen queue.
 The kit checks both at the final resident reading. In an allocator diagnostic it checks both
 again after the reply, so a connection lost during the sweep also refuses that run.
+It also refuses a run whose last reading ended more than five seconds after its first connection
+opened (`IDLE_READ_WITHIN` in `figures.mjs`): a connection of Corten's own HTTP/1.1 frees its two
+buffers once it has waited six seconds for a request, so a later reading would find some
+connections with them and others without ([design Choice 78](../../docs/design.md#choice-own-http1)).
+The kit's 5,000 open in well under that (at most 2.3 seconds on a hosted runner); a run of
+100,000 such as those below took longer to open and is refused now. So is a reading over the
+65,536 connections a host with 65,536-byte pages needs ([Pull requests](../../CONTRIBUTING.md#pull-requests)),
+wherever opening them takes more than about four seconds: at the rates the 5,000 opened, 65,536
+would take about 1.6 to 30 seconds (estimated, not read), so such a host's idle readings would
+mostly have no figure. No reading has been taken in such pages, and the hosted job leaves them
+not decided ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)). `--wait` (milliseconds, a second by default) takes a reading on purpose that long after
+the last answer, past that check, for a person comparing connections before and after the mark: it
+prints the sentence alone and refuses `--json`, so compare.mjs never reads one. A counted reading
+likewise refuses a case whose kept connection waited five seconds or more between its last warm
+answer and its first counted request (`keptWarm` in `figures.mjs`), since the probe's first dump
+comes between them and a connection that waited past the mark would count making its buffers again.
 A request on a connection waiting there is not answered while it waits, and such a run ends in
 one of two ways: no answer has come for 30 seconds, or the probe closed connections first,
 since Corten closes the ones it holds at its own 30 seconds and then accepts those that

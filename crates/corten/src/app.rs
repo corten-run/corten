@@ -543,6 +543,10 @@ pub(crate) struct Connections {
     pub(crate) reference: bool,
     #[cfg(test)]
     pub(crate) eager_policy: bool,
+    /// How long a connection waits for a request before it frees its buffers, where a test sets
+    /// it other than [crate::watch::FREE_AFTER] and can move it while the server runs.
+    #[cfg(test)]
+    pub(crate) free_after: Option<&'static crate::watch::TestMark>,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -630,6 +634,8 @@ impl Default for Connections {
             reference: false,
             #[cfg(test)]
             eager_policy: false,
+            #[cfg(test)]
+            free_after: None,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -677,12 +683,15 @@ impl Server {
     /// same clock. At expiry a complete head that can dispatch is answered; a complete head
     /// still waiting for readiness gets a `503` and a close. With no complete head the server
     /// closes without a reply. `None` removes this bound. It is not a body-read timeout.
+    /// With this and [`Server::send_timeout`] both `None` no idle connection frees its buffers
+    /// (see [`App::header_timeout`]).
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.header_timeout = timeout.into();
         self
     }
 
     /// Bounds the wait for write progress: 60 seconds by default. See [`App::send_timeout`].
+    /// With this and [`Server::header_timeout`] both `None` no idle connection frees its buffers.
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.0.send_timeout = timeout.into();
         self
@@ -1738,7 +1747,9 @@ impl<M: Middleware> App<M> {
     /// route's: neither this nor the deadline, which covers only the handler, bounds it, and
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
-    /// reaches.
+    /// reaches. The same clock has a connection of Corten's own HTTP/1.1 that has waited for a
+    /// request for six to seven seconds free its two buffers (`docs/design.md#choice-own-http1`):
+    /// with neither this nor [`App::send_timeout`] set there is no clock, and none frees them.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.header_timeout = timeout.into();
         self
@@ -1780,7 +1791,8 @@ impl<M: Middleware> App<M> {
     /// such bound, and the connection closes without draining unread input, which can turn the
     /// close into a reset. Built with `panic = "abort"`, such a server now exits as it starts,
     /// from that check, where it served before with [`App::deadline`] `None`: a compatibility
-    /// change.
+    /// change. With this and [`App::header_timeout`] both `None` no idle connection frees its
+    /// buffers (see [`App::header_timeout`]).
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
         self
@@ -1903,6 +1915,12 @@ impl<M: Middleware> App<M> {
     #[cfg(test)]
     pub(crate) fn test_connection(mut self, native: bool) -> Self {
         self.connections.reference = !native;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_free_after(mut self, mark: &'static crate::watch::TestMark) -> Self {
+        self.connections.free_after = Some(mark);
         self
     }
 
@@ -2827,9 +2845,20 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 }
 
 impl Connections {
+    /// The clock for the header and send timeouts, which also wakes a connection that has waited
+    /// for a request past [`crate::watch::FREE_AFTER`] to free its buffers.
+    fn clock(&self) -> Option<Arc<crate::watch::Clock>> {
+        let clock = crate::watch::Clock::start(self.header_timeout, self.send_timeout);
+        #[cfg(test)]
+        if let (Some(clock), Some(mark)) = (&clock, self.free_after) {
+            clock.test_mark(mark);
+        }
+        clock
+    }
+
     fn limits(self, has_clock: impl FnOnce() -> bool) -> Held {
         Held {
-            clock: crate::watch::Clock::start(self.header_timeout, self.send_timeout),
+            clock: self.clock(),
             open: self.max.map(|max| Arc::new(tokio::sync::Semaphore::new(max))),
             bounds: self.drain.each,
             tunnels: self.tunnels,

@@ -5868,6 +5868,342 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     own.stop().await;
 }
 
+/// Connections on one thread that have waited for requests past the mark (`crate::watch::FREE_AFTER`,
+/// shortened here) free their buffers (`crate::h1::FREED` counts them), make them again for their
+/// next request, and answer as they did: a request that keeps its head's bytes past its answer
+/// keeps them as they came after its connection frees the buffer they were read into; a pipeline,
+/// a head that comes in two parts with a wait past the mark between them, and a switch after a
+/// wait, all read into buffers made again, are answered whole, as are a body that comes in two
+/// parts and a streamed answer, which free nothing while they wait past the mark: their
+/// connections are busy with a request. The partial head's own buffers are followed one connection
+/// at a time in `a_connection_with_part_of_a_head_frees_only_its_buffer_of_answers`.
+#[tokio::test]
+async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
+    use crate::h1::FREED;
+    // Longer than the mark and two of the clock's ticks.
+    const PAST: Duration = Duration::from_millis(150);
+    // A tick of 20 ms (a tenth of the send timeout) and a mark of 60, so freed 60 to 80 ms idle.
+    let mark = crate::watch::TestMark::new(Some(Duration::from_millis(60)));
+    let kept = Arc::new(std::sync::Mutex::new(Vec::<(String, ::http::HeaderValue)>::new()));
+    let app = {
+        let kept = kept.clone();
+        let keep = crate::router::any(move |req: Request<Body>| {
+            let kept = kept.clone();
+            async move {
+                kept.lock().unwrap().push((req.uri().to_string(), req.headers()["x-keep"].clone()));
+                "kept"
+            }
+        });
+        let upgrade = get(|upgrade: crate::upgrade::Upgrade| async move {
+            upgrade.switch(http::HeaderMap::new(), |mut io, _| async move {
+                let mut buf = [0; 64];
+                while let Ok(n @ 1..) = io.read(&mut buf).await {
+                    if io.write_all(&buf[..n]).await.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
+        // Its first piece, then a wait past the mark, then the rest.
+        let stream = || async {
+            let pieces: [&'static [u8]; 3] = [b"first", &X, b"last"];
+            Body::from_stream(futures_util::StreamExt::then(futures_util::stream::iter(pieces), |piece| async move {
+                if piece.len() == X.len() {
+                    tokio::time::sleep(2 * PAST).await;
+                }
+                Ok::<_, std::io::Error>(Bytes::from_static(piece))
+            }))
+        };
+        let table = Table::new()
+            .route("/", get(|| async { "hi" }))
+            .route("/keep", keep)
+            .route("/upgrade", upgrade)
+            .route("/stream", get(stream))
+            .route("/read", crate::router::post(|body: Bytes| async move { format!("read {}", body.len()) }));
+        App::new(Routes::from(table)).send_timeout(Duration::from_millis(200)).test_free_after(mark)
+    };
+    let own = Served::start(app, true).await;
+    FREED.set((0, 0));
+    // Past the mark: waiting connections have freed at least `read` read buffers and `out` buffers
+    // of answers since `since`. A test that went on without them would cover less. Returns the
+    // count to wait from next.
+    let past_the_mark = |since: (usize, usize), read: usize, out: usize| async move {
+        tokio::time::timeout(SOON, async {
+            while FREED.get().0 < since.0 + read || FREED.get().1 < since.1 + out {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("freed {:?} since {since:?}, not at least {:?} more", FREED.get(), (read, out)));
+        FREED.get()
+    };
+    // Once no connection has freed more over five of the clock's ticks, with the tasks those ticks
+    // woke run, every wait so far has freed what it will: a connection waiting at the first of
+    // them is idle by the clock's count for at least the mark and a tick by the fifth (each tick
+    // comes at least 20 ms after the one before), a connection frees once a wait, and none is sent
+    // anything meanwhile. Counted in ticks, not time, so a stall of the test's thread or of the
+    // clock's only makes it take longer.
+    let quiet = || async move {
+        tokio::time::timeout(SOON, async {
+            loop {
+                let seen = FREED.get();
+                let from = mark.ticks();
+                while mark.ticks() < from + 5 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                // The tasks the ticks woke run before this one runs again.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                if FREED.get() == seen {
+                    return seen;
+                }
+            }
+        })
+        .await
+        .expect("the connections stop freeing")
+    };
+    let mut since = FREED.get();
+    let mut clients = Vec::new();
+    for _ in 0..8 {
+        clients.push(TcpStream::connect(own.addr).await.unwrap());
+    }
+    let value = |round: usize, at: usize| {
+        format!("{}-{round}-{at}", char::from(b'a' + (round * 8 + at) as u8 % 26).to_string().repeat(300))
+    };
+    // Each round, each connection's request keeps its head; the others read in between, once they
+    // have freed their buffers.
+    for round in 0..3 {
+        for at in 0..8 {
+            let keep = format!("GET /keep?{round}-{at} HTTP/1.1\r\n{HOST}x-keep: {}\r\n\r\n", value(round, at));
+            clients[at].write_all(keep.as_bytes()).await.unwrap();
+            assert!(one(&mut clients[at]).await.ends_with("kept"));
+            // The waiting connections free their buffers, at least one of each since the last
+            // look. (How many more depends on timing.)
+            since = past_the_mark(since, 1, 1).await;
+            for (other, client) in clients.iter_mut().enumerate().filter(|(other, _)| *other != at) {
+                client.write_all(GET.as_bytes()).await.unwrap();
+                assert_eq!(statuses(&one(client).await), [200], "round {round}, {at}, {other}");
+            }
+        }
+    }
+    // A pipeline in one write. Its answers, written together, can grow that connection's buffer
+    // of answers past what it began with, which it keeps (up to `OUT_KEPT`) while it waits.
+    clients[7].write_all(GET.repeat(5).as_bytes()).await.unwrap();
+    assert_eq!(statuses(&several(&mut clients[7], 5).await), [200; 5]);
+    // A head in two parts, with requests on the other connections while it waits for the rest.
+    clients[1].write_all(b"GET / HT").await.unwrap();
+    // The one with part of a head keeps its read buffer; the others free theirs.
+    past_the_mark(since, 1, 1).await;
+    for client in &mut clients[2..] {
+        client.write_all(GET.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(client).await), [200]);
+    }
+    clients[1].write_all(format!("TP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    assert!(one(&mut clients[1]).await.ends_with("\r\n\r\nhi"));
+    // A body in two parts, and a streamed answer, on connections that have made their buffers
+    // again, each waiting past the mark in the middle: neither waits for a head while its request
+    // runs, so neither frees anything then, nor does any other connection, all of whose waits
+    // have freed what they will.
+    let still = quiet().await;
+    clients[2]
+        .write_all(format!("POST /read HTTP/1.1\r\n{HOST}transfer-encoding: chunked\r\n\r\n5\r\nhello\r\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(2 * PAST).await;
+    assert_eq!(FREED.get(), still, "nothing freed while a body waits for its rest");
+    clients[2].write_all(b"6\r\n world\r\n0\r\n\r\n").await.unwrap();
+    assert!(one(&mut clients[2]).await.ends_with("read 11"));
+    let still = quiet().await;
+    clients[3].write_all(format!("GET /stream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    let first = until(&mut clients[3], "first\r\n").await;
+    tokio::time::sleep(PAST).await;
+    assert_eq!(FREED.get(), still, "nothing freed while an answer waits for its next piece");
+    let streamed = first + &until(&mut clients[3], "0\r\n\r\n").await;
+    assert_eq!(statuses(&streamed), [200]);
+    let body = String::from_utf8(X.to_vec()).unwrap();
+    assert!(streamed.contains("first") && streamed.contains(&body) && streamed.ends_with("last\r\n0\r\n\r\n"), "{streamed:.300}");
+    // A switch after a wait, with bytes of the new protocol behind its head.
+    clients[4]
+        .write_all(format!("GET /upgrade HTTP/1.1\r\n{HOST}connection: upgrade\r\nupgrade: echo\r\n\r\nbehind").as_bytes())
+        .await
+        .unwrap();
+    let switched = until(&mut clients[4], "behind").await;
+    assert_eq!(statuses(&switched), [101], "{switched}");
+    clients[4].write_all(b"and more").await.unwrap();
+    assert_eq!(until(&mut clients[4], "and more").await, "and more");
+    // What the requests kept is what came.
+    let mut seen = kept.lock().unwrap().drain(..).collect::<Vec<_>>();
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sent = (0..3).flat_map(|round| (0..8).map(move |at| (round, at))).collect::<Vec<_>>();
+    sent.sort_by_key(|(round, at)| format!("/keep?{round}-{at}"));
+    assert_eq!(seen.len(), sent.len());
+    for ((uri, header), (round, at)) in seen.iter().zip(&sent) {
+        assert_eq!(uri, &format!("/keep?{round}-{at}"));
+        assert_eq!(header.as_bytes(), value(*round, *at).as_bytes(), "{uri}");
+    }
+    drop(seen);
+    // With nothing held, each connection that waits for a request (all but the switched one)
+    // frees both buffers after its last request, counted from when every earlier wait had freed
+    // what it would: seven buffers of answers, and no more, and at least seven read buffers (a
+    // wake that comes after the freeing, such as the clock's when it marked the connection
+    // between the answer's flush and the read that found the mark, makes a read buffer for the
+    // read it wakes and frees it again; a buffer of answers is made only for an answer).
+    let since = quiet().await;
+    for (at, client) in clients.iter_mut().enumerate().filter(|(at, _)| *at != 4) {
+        client.write_all(GET.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(client).await), [200], "{at}");
+    }
+    past_the_mark(since, 7, 7).await;
+    let freed = quiet().await;
+    assert!(freed.0 >= since.0 + 7 && freed.1 == since.1 + 7, "freed {freed:?} since {since:?}");
+    own.stop().await;
+}
+
+/// A connection frees its buffers only once its clock has marked it, and once a wait: with no
+/// mark it keeps them however long it waits, and once a mark is set it frees both, once, and
+/// makes them again for the next request, which is answered as before. The clock's own mark
+/// (`crate::watch::FREE_AFTER` and a tick) is tested on a clock a test ticks
+/// (`crate::watch::tests`), so nothing here depends on how long anything takes.
+#[tokio::test]
+async fn a_connection_frees_its_buffers_once_a_wait_and_only_once_marked() {
+    use crate::h1::FREED;
+    let mark = crate::watch::TestMark::new(None);
+    // A tick of 10 ms (a tenth of the send timeout).
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .send_timeout(Duration::from_millis(100))
+        .test_free_after(mark);
+    let own = Served::start(app, true).await;
+    FREED.set((0, 0));
+    // Waits on the buffers of answers, each made only for an answer, and freed once a wait: a
+    // read buffer can be freed twice in a wait, where the clock marks the connection between the
+    // answer's flush and the read that finds the mark, as its wake then makes one for the read it
+    // wakes. At least as many read buffers are freed.
+    let freed = |want: usize| async move {
+        tokio::time::timeout(SOON, async {
+            while FREED.get().1 != want {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("freed {:?}, not {want} buffers of answers", FREED.get()));
+        assert!(FREED.get().0 >= want, "freed {:?}", FREED.get());
+    };
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    // With no mark, thirty ticks of waiting free nothing.
+    client.write_all(GET.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(FREED.get(), (0, 0));
+    // A mark of nothing: freed at the next ticks, both buffers, once.
+    mark.set(Some(Duration::ZERO));
+    freed(1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(FREED.get().1, 1, "once a wait: {:?}", FREED.get());
+    // It comes back: answered, with both made again, and both freed again as it waits.
+    client.write_all(GET.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    freed(2).await;
+    own.stop().await;
+}
+
+/// A server without a clock (neither the header timeout nor the send timeout set) never frees a
+/// waiting connection's buffers, whatever the mark.
+#[tokio::test]
+async fn a_server_without_a_clock_never_frees_buffers() {
+    use crate::h1::FREED;
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .header_timeout(None)
+        .send_timeout(None)
+        .test_free_after(crate::watch::TestMark::new(Some(Duration::ZERO)));
+    let own = Served::start(app, true).await;
+    FREED.set((0, 0));
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    for _ in 0..2 {
+        client.write_all(GET.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(FREED.get(), (0, 0));
+    }
+    own.stop().await;
+}
+
+/// A connection that has freed its buffers still waits for a request no longer than the header
+/// timeout: the clock's wake to free them leaves its watch idle from the same time, and its next
+/// read registers for the clock's wake again, which closes it at the timeout. The mark is set at
+/// nothing, so the freeing comes a tick or two after the answer, and the timeout is long enough
+/// that a stall of a second, of the test's thread or of the clock's, neither closes the connection
+/// before it frees nor makes the close look early: times are counted from before the request, and
+/// a clock thread that ran late before the answer's flush can bring the close sooner only by as
+/// much as it was late.
+#[tokio::test]
+async fn a_connection_that_has_freed_its_buffers_closes_at_the_header_timeout() {
+    use crate::h1::FREED;
+    // A tick of 300 ms (a tenth of the header timeout): freed 300 to 600 ms after the answer,
+    // closed 2.7 to 3.3 seconds after it.
+    const HEADER: Duration = Duration::from_secs(3);
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .header_timeout(HEADER)
+        .test_free_after(crate::watch::TestMark::new(Some(Duration::ZERO)));
+    let own = Served::start(app, true).await;
+    FREED.set((0, 0));
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let sent = std::time::Instant::now();
+    client.write_all(GET.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // On its buffer of answers, freed once a wait (a read buffer can be freed twice, as in
+    // `a_connection_frees_its_buffers_once_a_wait_and_only_once_marked`).
+    tokio::time::timeout(SOON, async {
+        while FREED.get().1 != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("freed by the waiting connection: {:?}", FREED.get()));
+    assert!(FREED.get().0 >= 1, "freed {:?}", FREED.get());
+    let freed = sent.elapsed();
+    // Then the server closes it, at the timeout and not at the wake that freed its buffers.
+    let mut buf = [0; 64];
+    let read = tokio::time::timeout(2 * SOON, client.read(&mut buf)).await.expect("closed at the header timeout");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    let closed = sent.elapsed();
+    assert!(closed >= HEADER / 2 && closed > freed, "freed {freed:?}, closed {closed:?} after the request");
+    own.stop().await;
+}
+
+/// A connection that waits past the mark with part of a head frees its buffer of answers and keeps
+/// its read buffer, which holds that part; the rest of the head is read behind it, and the answer
+/// makes a buffer of answers again. The part comes with the request before it, so the connection
+/// holds it from the start of its wait.
+#[tokio::test]
+async fn a_connection_with_part_of_a_head_frees_only_its_buffer_of_answers() {
+    use crate::h1::FREED;
+    // A tick of 20 ms (a tenth of the send timeout) and a mark of nothing, so freed 20 to 40 ms idle.
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .send_timeout(Duration::from_millis(200))
+        .test_free_after(crate::watch::TestMark::new(Some(Duration::ZERO)));
+    let own = Served::start(app, true).await;
+    FREED.set((0, 0));
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    client.write_all(format!("{GET}GET / HT").as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // On its buffer of answers; its read buffer, which holds the part, is never freed.
+    tokio::time::timeout(SOON, async {
+        while FREED.get().1 != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("freed by the connection with part of a head: {:?}", FREED.get()));
+    assert_eq!(FREED.get(), (0, 1));
+    // Thirty ticks on, it still keeps the part, and its read buffer with it.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(FREED.get(), (0, 1));
+    client.write_all(format!("TP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    assert!(one(&mut client).await.ends_with("\r\n\r\nhi"));
+    own.stop().await;
+}
+
 /// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
 /// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
 /// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three

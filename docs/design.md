@@ -12653,6 +12653,15 @@ rules something out.
     on 2026-11-28 gave six readings per case: live bytes spanned 0 after one request, 0 after
     three browser requests, and 2,048 before any byte, all within 16,384. Keep that floor
     initially to tolerate variation in the live reading, not to round it to whole pages.
+    That premise, one binary's runs within a few pages of each other, holds only while nothing
+    the probe does on a timer frees memory during the reading. The freeing of idle buffers in
+    [Choice 78](#choice-own-http1) first came 1 to 2 seconds after an answer, inside the reading,
+    and one of head's 18 local runs of it read about 16 MB of 5,000 connections' live bytes
+    below the others. It now comes past 6 seconds, and on 2026-12-18 nine local runs of each of
+    the six idle readings on each of base `f357a37284` and `8a3da400ab` (a version that lent the
+    buffers to lists on the thread, with the mark and clock of the version kept) spanned 0 in
+    five readings on each side and 8,192 bytes in the sixth, the same reading on both (before any
+    byte, without `own_http1`), so the premise still holds.
     The same run supplies the resident reading for context; it cannot stand in for missing live bytes.
     A [separate matched diagnostic](../bench/request-cost/README.md#allocator-diagnostics)
     prints each of its runs' growth in jemalloc live bytes (allocated less thread-cache bytes),
@@ -12939,7 +12948,12 @@ rules something out.
     as more. It stays one rule for both page sizes, four pages of the size the runs
     print: in 65,536-byte pages that is 262,144 bytes over at least 65,536 connections, the
     same four bytes a connection at most, with no reading in such pages behind it, and the
-    hosted job still leaves such a runner's readings not decided. The fewest connections stay
+    hosted job still leaves such a runner's readings not decided. The kit also refuses an idle
+    reading that ends more than 5 seconds after its first connection opened (`timely` in
+    `figures.mjs`, [Choice 78](#choice-own-http1)), so a reading over 65,536 connections whose
+    opening takes more than about four seconds has no figure, and the rule cannot be met in such
+    pages until the kit opens them faster
+    ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)). The fewest connections stay
     the page's bytes, since a floor kept to a byte a connection would take 16,384 of them in
     4,096-byte pages and refuse the 5,000 the ruling names. Both are this change's reading of
     the ruling, which spoke of 16,384 bytes over 5,000 connections, four 4,096-byte pages:
@@ -13141,7 +13155,9 @@ rules something out.
     undecided); measured (one hosted
     self-comparison on 2026-11-28: across six readings per case on one runner, live growth
     spanned 0, 0 and 2,048 bytes, all within 16,384 bytes; this does not bound variation on
-    other runners; the kit's
+    other runners; nine local runs of each of the six idle readings on each of two binaries on
+    2026-12-18, base `f357a37284` and `8a3da400ab`, which gives idle buffers up past 6 seconds,
+    whose live growth spanned 0 in five readings and 8,192 bytes in the sixth on each; the kit's
     repeats as its page records them, 30 counts of one
     binary in each of 13 rows on one 16-CPU host, for which the page names no commit, five
     builds of `c9666dc96` in five directories, and, by a review of the kit's pull request, 24
@@ -13250,6 +13266,8 @@ rules something out.
     build against that tag and the counts cannot be taken;
     further hosted same-binary readings across runner and allocator versions establish a
     tighter floor for live bytes; do not use the historical resident-span model to set it;
+    a change frees memory on a timer that can fire during the kit's idle reading, as the freeing
+    of idle buffers once did, so one binary's runs differ by what it frees;
     a change shown to hold memory a connection keeps passes the idle rule under the four
     pages, so the floor hides a real cost; a comparison of two binaries fails on live
     bytes alone with no retained memory accounted for: check what the counter and workload
@@ -13315,6 +13333,8 @@ rules something out.
     Last checked: 2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
     count of room left, which keeps its one compare-and-swap loop and one release. No new run;
+    2026-12-18, the spans of one binary's idle readings with the freeing of idle buffers at
+    `8a3da400ab` and on its base `f357a37284`, as above;
     2026-12-16, the workspace lock and `crates/corten/Cargo.toml` at
     `bc8818d14f` against the held Tokio, http and jiff releases in
     [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554),
@@ -13968,7 +13988,10 @@ rules something out.
        `main` at `e2d0c464e` (under the tag `evidence/deadline-timer-4`). A timer taken out
        after one or eight polls of its connection that did not use it, or after one or eight
        requests of its that did not wait, does nothing for another connection beside an idle
-       one whose timer is set, since an idle connection is not polled: that request stayed 168
+       one whose timer is set, since an idle connection is not polled (an idle connection of
+       Corten's own HTTP/1.1 is now polled once more, at the mark 6 to 7 seconds into its wait
+       when it frees its buffers, [Choice 78](#choice-own-http1); that one poll, long after
+       these readings' waits, does not reopen this Choice): that request stayed 168
        to 225 over `main`. On the connection's own request after three waits they read 36 to
        91 over `main` where B reads 188 to 223, and they pay for it where requests that wait
        and requests that do not alternate (up to 329 over `main`, B 27 to 50), and most lose
@@ -14906,6 +14929,168 @@ rules something out.
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
 
+    A connection that has waited for a request past `FREE_AFTER`, 6 seconds, frees its two buffers: its
+    read buffer, where nothing is unread, and its buffer of answers, where nothing is unsent, go
+    back to the allocator, and its next read and its next answer make them again as a new
+    connection's first do (`Conn::give_back` in `h1.rs`). It kept both before, 3,584 of the 5,560
+    bytes DHAT read on the heap for a held connection at `f357a37284`, where a minimal Tokio
+    server, which reads into a buffer of the moment and owns none, keeps 512. Little runs for it
+    while requests follow each other, though not nothing: the clock thread that expires
+    connections idle past the header timeout (`watch.rs`) also marks one idle past the mark, in a
+    bit of the word that holds when it went idle, and wakes it once with the waker its waiting
+    read has registered already; a head's arrival clears the bit as it marks the connection busy,
+    and the connection loads that word each time a read for a head waits. A version that gave its
+    buffers up at every such wait counted 87 to 263 instructions a request more in the kept cases
+    (`6cbb751c2e`, at most 3.3%), four turns at a thread's lists a request; a timer of the
+    connection's own would cost more again, as hyper's header timer did (`watch.rs`).
+    A connection's idle time runs from the clock's last tick before its answer flushed, up to a
+    tick before the flush, so the clock marks it once it has counted `FREE_AFTER` and a tick: 6 to 7
+    seconds after the flush with the clock's coarsest tick of a second. A clock thread that runs
+    late moves that either way: a tick late after the flush marks it later, and one that was late
+    before it left the time the connection went idle further back, so the clock marks it sooner,
+    by as much as the tick was late (as the header timeout comes sooner then too). That keeps the
+    freeing out of Request Cost's idle reading, which an earlier version reached (2 seconds by the
+    clock alone, so 1 to 2 seconds after the flush: one of head's 18 runs read 18,551,584 bytes
+    live where base's read 34,698,400, as connections gave their buffers up before the allocator
+    was read, and a base run that did so would have widened the span the idle rule allows,
+    [Choice 76](#choice-counted-or-measured)). The kit reads its 5,000 connections a second after
+    the last was answered, and opening them took 0.21 to 2.29 seconds in the 180 idle readings of
+    six hosted runs (the three after three requests took 0.77 to 2.29, one request 0.41 to 1.05,
+    none 0.21 to 0.52) and 0.12 to 0.50 seconds in this change's 108 local readings: the first
+    connection opened has waited at most about 3.3 seconds when the allocator is read, and 6
+    seconds leaves room for an opening twice the slowest seen. The kit refuses an idle reading
+    that ends more than 5 seconds after its first connection opened (`IDLE_READ_WITHIN` in
+    `bench/request-cost/figures.mjs`), so one that came near the mark would fail rather than read
+    freed buffers. Counting from the opening, so does a reading over the 65,536 connections that
+    a host with 65,536-byte pages needs ([Choice 76](#choice-counted-or-measured)) wherever opening
+    them takes more than about four seconds, which at the rates above it would mostly take (1.6
+    to 30 seconds, estimated from the 5,000): such a host's idle readings would then have no
+    figure. None has been taken in such pages, and the hosted job leaves them not decided
+    ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)).
+    Request Cost at `bb6151f79b` against `main` at `67df237c33` (three windows a case, one build
+    directory) counted +1 to +36 instructions a request in the 99 kept readings, +8 to +10 in 87
+    of them (`unstaged` 9,913 to 9,921, `get` 13,040 to 13,049, `page` 27,319 to 27,328; at most
+    0.12%, +36 in the head that comes in two parts, `unstaged-any-long-split`, not traced), +1 or
+    +2 in the 5 sent 16 at a time, the same allocations in all 94 kept allocation readings, and -32
+    to +46 in the 30 turnover readings, a connection for each request, 18 of them at or below
+    base's, and each within the spread of one side's windows (up to 313 instructions in a case),
+    with the same allocations: a new connection makes its buffers and uses the thread's one spare
+    as at base.
+    No kit case waits past the mark, so these count the look at the mark and not the freeing:
+    the clock's wake, the give-back and the buffers made again are run by the tests
+    (`tests/h1.rs`) and by no kit case or placement class, and counted apart below. No structure
+    a request touches changed size or layout: `Inbox` keeps base's flag, the thread keeps base's
+    one spare buffer of answers in a `Cell`, which a closing connection fills and a new one
+    empties as before, and the clock's production layout is unchanged (its mark is a constant
+    there). The connection's `async` body changed, and its future did not: release builds with 32
+    codegen units on x86-64 Linux print 680 bytes for it
+    (`the_future_a_connection_is_served_in_is_small`) and 1,992 and 664 for the stage's and the
+    handler's futures (`staged_page_future_sizes`), on `bb6151f79b` and on `main` alike.
+    The look at the mark, a load of a word the clock thread writes, and the clock's compare of
+    every watch at each tick were read across placements (a plan 2, class `ordinary-shuffled`,
+    declared under the tag `evidence/idle-buffers-plans` and run under `evidence/idle-buffers-run`,
+    `3c803650a6` against `f357a37284` on one 8-CPU host): on two per-core workers, -0.22% user and
+    kernel cycles a request (bound +0.47%), and on one, -0.34% (bound +0.14%), with both A/As
+    resolved, within the +2% margin. `3c803650a6` kept the thread's lists (Not chosen, below);
+    what the plan read is the same code here. From it to this version, `watch.rs` changes names
+    (`LEND`, `LENT` and `Watch::lent` became `FREE_AFTER`, `TO_FREE` and `Watch::to_free`),
+    comments and test-only code, makes the clock's closure that turns a timeout into
+    milliseconds a function, and splits the tick into `tick`, which reads the time, and
+    `tick_at`, inlined always, which a test also calls with times of its own; and the look in
+    `serve_with_readiness` is the same call in the same place, with the new name.
+    The idle readings, taken a second after the last answer as the kit takes them, are base's:
+    three runs of each of the six on each side read 30,698,400 bytes live for 5,000 connections
+    after one request, 34,698,400 after three of a browser's and 21,347,168 before any byte, every
+    run alike but three of head's before any byte, 4,096 lower, within the four pages the rule
+    allows.
+    Past the mark, the same readings taken by `idle.mjs --wait` (which skips the 5-second refusal
+    for a reading taken past it on purpose, and prints no JSON for the plan to read) 10 seconds
+    after the last answer, two runs a side, and 25 seconds after it, one run, hold 12,538,432
+    bytes live for the 5,000 after one request, 3,632 less a connection; 16,538,432 after three
+    of a browser's, as much less; and 8,547,200 to 8,555,392 before any byte, 2,558 to 2,560 less
+    a connection, the read buffer alone. The allocator's active bytes fall with them (30,134,272
+    to 12,263,424 after one request), but the resident growth stays at base's, 6,221 to 6,239
+    bytes a connection after one request at 10 and at 25 seconds on both sides: resident memory
+    did not fall in these readings, and why is not established.
+    The memory is reused: with 5,000 connections waiting 10 seconds after one request and then
+    5,000 more opened with one request each, read at once by `mixed.mjs` (the kit's case
+    `pipeline-own` on one worker with jemalloc, locally, published with the placement plan under
+    the tag `evidence/idle-buffers-plans`), the peak resident memory grew 44,097,536 and
+    44,101,632 bytes over the server's before the first connection at `bb6151f79b` in two runs,
+    and 62,312,448 and 62,570,496 at `main` (`67df237c33`), 3,642 to 3,695 bytes less for each
+    connection that came after the mark: the new connections' buffers were made from the memory
+    the waiting ones gave back. The growth when the first 5,000 had waited was base's on both
+    sides (31,133,696 to 31,395,840 bytes).
+    A connection that comes back after the mark makes what it freed again, which one that kept
+    its buffers does not: three allocations, its read buffer, the shared count `BytesMut` makes
+    for it once a head is split off it, and its buffer of answers. Counted on the serving thread
+    by `returning.mjs` (the kit's probe under callgrind, case `pipeline-own`, connections that
+    each had one answer and waited 9 seconds, then one request on each; the script and its
+    readings are under the tag `evidence/idle-buffers-returning`), a request on such a
+    connection took 9,202 instructions where `main` took 8,673 with 30 of them, and 9,602 where
+    it took 8,642 with 100 (two runs alike), 7 allocations where `main` made 4; after a wait of a
+    second, before the mark, 8,651 where `main` took 8,642, with the same allocations. The more
+    come back at once, the more of the allocations miss the allocator's cache of the thread.
+    The mark is set against what clients do, too. Chromium 160 (Playwright 1.66.0) sent its
+    requests on one connection while the watchlist example, built from `83cb5c0896`, loads,
+    reloads and follows six links at most 16 ms after the answer before them ended, 6 ms at the
+    median (three runs, 35 requests on 8 to 10 connections, locally, so a network adds a round
+    trip or so to each). A browser keeps an idle connection open far longer than Corten does
+    (Chromium 300 seconds for one it has used, Firefox 115), so the bet is that one that waits
+    past the mark mostly waits on until the header timeout, 30 seconds unless set, closes it,
+    and holds no buffers for 23 of those 30 seconds. Behind a proxy that keeps a pool of
+    connections to the app, where an app may set `header_timeout(None)` so that they stay open,
+    the bet is that one waits on for as long as the proxy keeps it, and holds no buffers for all
+    but the first 6 to 7 seconds of that while the send timeout keeps the clock. No reading of
+    real clients' or proxies' idle times backs either. A connection with no clock (neither a header timeout nor a send timeout) never
+    frees them, and holds both as it waits as before. A connection that waits out the header
+    timeout is woken twice, at the mark and at expiry, where it was woken once before; both wakes
+    come from the clock's tick, under its lock on its list of watches.
+    What a request still holds of the read buffer (a handler that kept a header value past its
+    answer) stays that request's: the connection drops its own handle on the allocation, which
+    is freed when the request drops the last part of it. A connection that freed its buffers and
+    then ends (its client closes, or the header timeout closes it) makes a read buffer for the
+    read that finds the end and frees it as it closes, as a new connection that closes at once
+    does. Any other wake of such a connection that leaves it waiting for a request with nothing
+    unread makes its read buffer again too, since `Inbox::poll_fill` makes room before the read
+    it offers it to is polled, and frees it again as that read waits: an allocation and a free
+    of 2,560 bytes each time. The client can cause such wakes: empty lines before a head, which
+    the connection reads past, or a TLS record that carries no plaintext, each wake a marked
+    connection with nothing unread. The cost is bounded by what the client sends, one
+    allocation and free for each read that brings such bytes, as the read of those bytes costs
+    the server anyway. That trade is this Choice's to keep: memory held by connections that wait
+    for their client, which the app guide budgets, for the work of a connection that comes back
+    after the mark. Every other buffer is kept as before: a grown read buffer or one started larger after a
+    long head is given up when the connection waits, part of a head stays where it is, and a
+    buffer of answers larger than `OUT_FIRST` and no larger than `OUT_KEPT` (a pipeline's answers
+    written together) stays with its connection until the mark, when it is freed. A wrapped
+    stream (TLS) is read through the same buffer and frees it the same way; a switched connection
+    takes what is unread with it, as before. No test takes a TLS connection past the mark.
+    Not chosen: lending the two buffers to lists on the thread (32 of each), from which the next
+    read or answer of any of its connections would borrow, so that one that comes back after the
+    mark allocates nothing while the list has a spare. That version, `598f3109b1`, was built and
+    read beside this one against the same base: -21 to +43 instructions a request in the kept
+    readings (+10 in 57 of 99, about one more than this version's +9), and +20 to +96 in the 30
+    turnover readings (at most +0.42%, `empty-leading-lines`, median +55), all 30 above base,
+    where this version reads -32 to +46 (median -3): every new connection looked in the lists at
+    its first read and first answer and gave its buffer of answers to one as it closed, through a
+    `RefCell` of a `Vec` where base has a `Cell` of one. Across placements, on `GET /unstaged` with
+    `Connection: close` on one worker, it read +0.53% user and kernel cycles a request (bound
+    +0.64%, lower bound +0.07%, the A/A resolved; a plan 2 declared under
+    `evidence/idle-buffers-addendum-plans` and run under `evidence/idle-buffers-addendum-run`,
+    `39d967d4cf` against `main` at `5c80bf6485`). What it saved was the allocations of a
+    connection that came back after the mark to a list with a spare: by `returning.mjs`, 8,882
+    instructions a request for 30 such connections, which the lists held, against this version's
+    9,202, and 9,347 on average for 100, of which the 32 the lists held found a spare, against
+    9,602; and it held the same memory past the mark (the idle-and-active reading's peak grew
+    43,503,616 and 43,839,488 bytes at `598f3109b1`, two runs, against 44,097,536 and 44,101,632
+    here). By these readings the lists save 320 to about 750 instructions a return (the second
+    estimated from the 100-connection reading, as 32 found a spare) and cost a median of 55 a new
+    connection (the turnover readings), so they come out ahead only where connections come back
+    after the mark more than about once for every 6 to 14 new connections (55 over 320, and 55
+    over 750), which no app is known to see; they were not kept. They also kept up to 31,744 bytes
+    more a thread of buffers of answers on a server without a clock, and needed a cap.
+
     [The full prior account at fc9f13cc68](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L11740-L15765)
     retains the historical measurements, exact gate classes and seed traces, framing and
     half-close analysis, the history of CONNECT admission and the former placement requirement. It is
@@ -14939,6 +15124,29 @@ rules something out.
     counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
     `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
     against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
+    measured (request-cost's kept and turnover counts, allocations and idle readings of
+    `bb6151f79b`, which frees the buffers of connections idle past `FREE_AFTER`, against `main` at
+    `67df237c33`, three runs each, and of the thread lists' version `598f3109b1` against the same
+    base, as reported above); measured (the idle readings past the mark of `bb6151f79b` against
+    `67df237c33`, and the instructions and allocations of a request on a connection that comes
+    back after the mark, as reported above); measured (the time the kit took to open its idle
+    connections in six hosted runs and locally, as reported above); measured (Chromium 160's gaps between an answer
+    and the next request on one connection, on the watchlist example at `83cb5c0896`, as reported
+    above); platform (Chromium keeps a used idle connection 300 seconds,
+    `g_used_idle_socket_timeout_s` in `net/socket/client_socket_pool.cc`, and Firefox 115,
+    `network.http.keep-alive.timeout`); bet (a connection that waits past the mark mostly waits on
+    until the header timeout closes it, or, behind a proxy that pools connections to an app with
+    `header_timeout(None)`, for as long as the proxy keeps it, which no reading of real clients'
+    or proxies' idle times shows);
+    measured (DHAT 3.24 of `f357a37284` on one worker, without jemalloc so that it sees every
+    allocation: the heap at its peak with 1,500 connections held less with 500, per connection,
+    5,560 bytes in 10 blocks, 3,584 of them the two buffers, one run of each count); measured (the
+    placement reading of the look at the mark on two per-core workers and on one at `3c803650a6`,
+    whose look and clock are this version's, as reported above); measured (the peak resident
+    memory of 5,000 connections past the mark and 5,000 active after them, `bb6151f79b`,
+    `598f3109b1` and `67df237c33`, two runs each, as reported above); measured, for the version
+    not chosen (the placement reading of the thread's lists on a connection for each request,
+    `39d967d4cf` against `5c80bf6485`, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -14954,7 +15162,11 @@ rules something out.
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
-    `socket2` use already in Tokio's dependency tree).
+    `socket2` use already in Tokio's dependency tree); value (memory held by connections that
+    wait for their client, which the app guide budgets, set against the work of a connection
+    that comes back after the mark, and the few instructions a kept request pays to look at it;
+    and work that every new connection pays, set against work that only a connection back after
+    six idle seconds saves, which decided against the thread's lists).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
     different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
@@ -15010,6 +15222,17 @@ rules something out.
     Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
     copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
     found started and stopped often enough that asking for a clock once a server is not once;
+    an app is found whose connections come back after the mark more than about once for every 6
+    to 14 new connections (where the thread's lists, which save 320 to about 750 instructions a
+    return and cost a median 55 a new connection, come out ahead), or an allocator for
+    which a buffer freed and made again costs more than jemalloc's, either of which reopens the
+    freeing of idle buffers and the lists Not chosen; browsers, or
+    a client that apps serve, are found sending requests on one connection more than half of
+    `FREE_AFTER` (3 seconds) apart while a page is in use, the header timeout's default comes near the
+    mark, or Request Cost's idle reading comes to need more than 5 seconds after the first of its
+    connections opened (`IDLE_READ_WITHIN` in its `figures.mjs`, which refuses a later one), as a
+    reading in 65,536-byte pages would, any of which reopens `FREE_AFTER`; a Request Cost reading of a
+    kept case counts the look at the clock's mark as more than 0.5%;
     hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
     which takes the ninth class off its list; a current native-only request-cost or placement
     run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
@@ -15154,6 +15377,22 @@ rules something out.
     redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
     rewrite while the ordinary browser POST still got its runtime redirect. The full prior
     account distinguishes those controls from the in-process tests and gives the exact cases.
+    2026-12-18, the freeing of idle buffers past `FREE_AFTER`: Request Cost's kept and turnover readings
+    (instructions, allocations and the allocator's idle reading, three runs each) of `bb6151f79b`
+    and of the thread lists' version `598f3109b1` against `main` at `67df237c33`, the idle
+    readings past the mark, the peak resident memory of idle and active connections and the
+    counted request on a connection back after the mark on the same three, with the numbers above,
+    the placement reading of the look at the mark at `3c803650a6` against `f357a37284` and the
+    lists' on the turnover path at `39d967d4cf` against `5c80bf6485` (Not chosen), the nine idle
+    runs a reading of [Choice 76](#choice-counted-or-measured) at `8a3da400ab`, whose mark and
+    clock are this version's, DHAT's heap for a held connection at `f357a37284`, the kit's
+    opening times in hosted Request Cost runs
+    50185967368, 50185952327, 50184431942, 50182120956, 50174394758 and 50174374992, Chromium
+    160's gaps on the watchlist example at `83cb5c0896`, Chromium's idle connection timeout at
+    [chromium/chromium@afcdef3714](https://github.com/chromium/chromium/blob/afcdef371473807cc77710e9694603a9d2133640/net/socket/client_socket_pool.cc)
+    (the last change to that file in its GitHub mirror) and Firefox's at
+    [mozilla-firefox/firefox@67ab821954](https://github.com/mozilla-firefox/firefox/blob/67ab82195465fd5573f65164595f8f641ee8f2a1/modules/libpref/init/all.js)
+    (the last change to that file).
 
 79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
     the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
