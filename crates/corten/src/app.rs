@@ -2821,7 +2821,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
-    use futures_util::future::{join, join_all};
+    use futures_util::future::join_all;
     // When shutdown begins: when it began, and how long connections may go on from then.
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
@@ -2840,7 +2840,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
     };
-    let ((), counts) = join(stopping, join_all(servers)).await;
+    let counts = beside(stopping, join_all(servers)).await;
     report_drain(drain, counts.into_iter().sum());
 }
 
@@ -3705,6 +3705,63 @@ impl std::task::Wake for Heard {
     }
 }
 
+impl Heard {
+    /// A waker of its own for a wait in the task that `task` wakes, noted as woken so that the
+    /// wait is polled at first.
+    fn new(task: std::task::Waker) -> (Arc<Heard>, std::task::Waker) {
+        let heard = Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task });
+        let waker = std::task::Waker::from(heard.clone());
+        (heard, waker)
+    }
+
+    /// `wait` polled with `waker`, this one's, where it has fired since the last poll (or at
+    /// first); otherwise pending, as the wait was when it was last polled.
+    fn poll<F: Future + ?Sized>(&self, waker: &std::task::Waker, wait: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+        use std::sync::atomic::Ordering;
+        if !self.woken.load(Ordering::Acquire) {
+            return std::task::Poll::Pending;
+        }
+        // Cleared before the poll, so a wake during it or after it is kept.
+        self.woken.store(false, Ordering::Release);
+        wait.poll(&mut std::task::Context::from_waker(waker))
+    }
+}
+
+/// The waker of the task that awaits this, taken once: the caller is polled with the same waker
+/// for as long as it runs.
+async fn task_waker() -> std::task::Waker {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(cx.waker().clone())).await
+}
+
+/// `serving` until it ends, beside `stopping` until it ends, as `join` runs them, but with
+/// `stopping` polled at first and then only when a waker of its own ([`Heard`]) has fired. Where
+/// the listeners are served on the caller's task, every accept wakes that task, and polling the
+/// app's wait for shutdown each time (a signal handler's, for [`crate::shutdown_signal`]) cost
+/// each connection about 700 instructions.
+async fn beside<A: Future<Output = ()>, B: Future>(stopping: A, serving: B) -> B::Output {
+    let (heard, waker) = Heard::new(task_waker().await);
+    let (mut stopping, mut serving) = (std::pin::pin!(stopping), std::pin::pin!(serving));
+    let (mut stopped, mut served) = (false, None);
+    std::future::poll_fn(|cx| {
+        if !stopped && heard.poll(&waker, stopping.as_mut()).is_ready() {
+            stopped = true;
+        }
+        if served.is_none() {
+            if let std::task::Poll::Ready(out) = serving.as_mut().poll(cx) {
+                served = Some(out);
+            }
+        }
+        match served.take() {
+            Some(out) if stopped => std::task::Poll::Ready(out),
+            out => {
+                served = out;
+                std::task::Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
 /// How many connections a worker accepts in a row from a socket others accept from too, before
 /// its connection tasks run.
 const ACCEPTS_PER_TURN: usize = 8;
@@ -3728,7 +3785,7 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     wrap: Arc<W>,
     service: S,
     held: Held,
-    mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    stop: tokio::sync::watch::Receiver<Option<Closing>>,
     turn: usize,
     tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
@@ -3745,6 +3802,22 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    // One wait for shutdown for the whole loop, on a receiver of its own (`stop` is lent to each
+    // connection), polled only at first and when its own waker has fired ([`Heard`]): a new
+    // wait for each connection, as the loop made, registered with the channel and left it again
+    // each time, and a poll of it at each accept wake took the channel's lock. It ends when
+    // shutdown begins or the server is gone, and is not polled after it has ended: the loop stops
+    // there.
+    let (heard, waker) = Heard::new(task_waker().await);
+    let mut shutdown = stop.clone();
+    let mut stopping = std::pin::pin!(async move {
+        let _ = shutdown.wait_for(Option::is_some).await;
+    });
+    macro_rules! stopped {
+        () => {
+            std::future::poll_fn(|_| heard.poll(&waker, stopping.as_mut()))
+        };
+    }
     // Only a worker needs a future around both selects to observe every wait. Expand
     // the same admission rules directly in the caller's loop, without that extra poll.
     macro_rules! admit {
@@ -3754,13 +3827,13 @@ where
                     None => None,
                     Some(open) => tokio::select! {
                         permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
-                        _ = stop.wait_for(Option::is_some) => break 'admit None,
+                        () = stopped!() => break 'admit None,
                     },
                 };
                 tokio::select! {
                     // `serve` can stop the listening socket as soon as it sends this notification.
                     biased;
-                    _ = stop.wait_for(Option::is_some) => None,
+                    () = stopped!() => None,
                     accepted = listener.accept() => Some((permit, accepted)),
                 }
             }

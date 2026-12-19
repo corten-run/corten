@@ -54,6 +54,51 @@ async fn public_server_serves_a_plain_service() {
     tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
 }
 
+/// The wait for shutdown a server is given is polled when it wakes, not at each connection the
+/// listener accepts on the same task, and the server still stops as soon as it ends, with an
+/// idle connection open.
+#[tokio::test]
+async fn the_wait_for_shutdown_is_polled_when_it_wakes_not_at_each_accept() {
+    use crate::http::{Request, Response};
+    use std::{
+        convert::Infallible,
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = polls.clone();
+    let wait = std::future::poll_fn(move |cx| {
+        counted.fetch_add(1, Relaxed);
+        std::pin::Pin::new(&mut stopped).poll(cx).map(drop)
+    });
+    let service = tower::service_fn(|_: Request| async { Ok::<_, Infallible>(Response::new("ok".into())) });
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, wait));
+    let limit = Duration::from_secs(5);
+    for _ in 0..20 {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut wire = String::new();
+        tokio::time::timeout(limit, client.read_to_string(&mut wire)).await.unwrap().unwrap();
+        assert!(wire.starts_with("HTTP/1.1 200 "), "{wire}");
+    }
+    let before = polls.load(Relaxed);
+    assert!((1..=2).contains(&before), "{before} polls of the wait for 20 connections");
+    // A connection kept open after its answer, idle when shutdown begins.
+    let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+    idle.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+    let (head, body) = tokio::time::timeout(limit, read_answer(&mut idle)).await.unwrap();
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert_eq!(body, "ok");
+    stop.send(()).unwrap();
+    tokio::time::timeout(limit, server).await.unwrap().unwrap().unwrap();
+    assert!(polls.load(Relaxed) > before);
+    assert_eq!(tokio::time::timeout(limit, idle.read(&mut [0])).await.unwrap().unwrap(), 0);
+}
+
 #[tokio::test]
 async fn public_server_refuses_connect_without_dispatch() {
     use crate::http::{Request, Response};
