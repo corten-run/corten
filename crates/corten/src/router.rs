@@ -1386,9 +1386,9 @@ impl Router {
         }
     }
 
-    /// The methods some route has a plan for, outside every layer (`crate::h1::head::READS_PLANNED`,
-    /// `WRITES_PLANNED`): such a router fills a request's header map where its plan does not
-    /// answer it ([`Dispatch::answer`]).
+    /// The methods some route has a plan for, outside every layer
+    /// (`crate::h1::head::READS_PLANNED`, `WRITES_PLANNED`): such a router fills a request's
+    /// header map where its plan does not answer it ([`Dispatch::answer`]).
     pub(crate) fn plans(&self) -> u8 {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.plans,

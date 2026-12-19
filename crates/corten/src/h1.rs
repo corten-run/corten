@@ -644,18 +644,17 @@ std::thread_local! {
     /// with last ([`planned`]), set by the router, and [`FILLED`] where that request's head had its
     /// lines held and they went in its map, set as the call ends ([`release`]); read and cleared
     /// by the connection after its call, where its service plans (`Conn::defers`), so both are
-    /// the connection's own. A connection that does not read it can leave [`ANSWERED`] set: a
-    /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), or one of a
-    /// service that defers nothing (a layered router's). No other connection is answered by a
-    /// plan: a plan binds only on a router built for Corten's own connection (`direct`), and
-    /// both plans require HTTP/1.1. A planned call that unwinds after [`planned`] can leave it
-    /// set too: its connection does not read it after an unwind. The next connection here that reads it then holds its
-    /// next head's lines outside its map where it need not. Where no plan answers that head, it
-    /// costs the fill ([`fill`]), and that connection, having filled a head it held, holds no
-    /// head for the rest of its life ([`MIXES`]), so a connection whose requests a plan answers
-    /// loses the saving on each head after it. Where a plan answers it, it saves the map.
-    /// Whatever reads the request reads the same map either way. Not cleared before each call,
-    /// which would cost every planned connection a store for what is a cost-only miss.
+    /// the connection's own. A plan binds only on a router built for Corten's own connection
+    /// (`direct`), and both plans require HTTP/1.1, so no other connection is answered by one.
+    /// In production only a planned call that unwinds after [`planned`] leaves [`ANSWERED`] set,
+    /// as its connection does not read it after an unwind. The next connection here that reads
+    /// it then holds its next head's lines outside its map where it need not. Where no plan
+    /// answers that head, it costs the fill ([`fill`]), and that connection, having filled a head
+    /// it held, holds no head for the rest of its life ([`MIXES`]), so a connection whose
+    /// requests a plan answers loses the saving on each head after it. Where a plan answers it,
+    /// it saves the map. Whatever reads the request reads the same map either way. Not cleared
+    /// before each call, which would cost every planned connection a store for what is a
+    /// cost-only miss.
     static PLANNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -2788,9 +2787,9 @@ pub(crate) trait Readiness<S> {
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
     /// The methods for which the service is given a head a plan may answer with its field lines
-    /// outside its header map ([`FIELDS`], [`head::READS_PLANNED`], [`head::WRITES_PLANNED`]): those
-    /// it answers some requests of with a plan, putting the lines in the map ([`fill`]) before
-    /// anything but a plan's own checks reads the request.
+    /// outside its header map ([`FIELDS`], [`head::READS_PLANNED`], [`head::WRITES_PLANNED`]):
+    /// those it answers some requests of with a plan, putting the lines in the map ([`fill`])
+    /// before anything but a plan's own checks reads the request.
     fn defers(_: &S) -> u8 {
         0
     }
@@ -3432,7 +3431,8 @@ mod tests {
             }
 
             fn call(&mut self, req: http::Request<Body>) -> Self::Future {
-                // These assertions' panics unwind as the service's does; their payloads tell them apart.
+                // These assertions' panics unwind as the service's does; their payloads tell them
+                // apart.
                 assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
                 assert!(req.headers().is_empty() && deferred(), "the head's lines are held outside its map");
                 assert_eq!(FIELDS.with_borrow(head::Fields::len), 2, "the head's lines are held outside its map");
