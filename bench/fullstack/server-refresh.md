@@ -5,6 +5,25 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Eligible server dependency refresh, 2026-12-19
+
+This refresh takes only candidates that had cleared the repository's 72-hour
+waiting period at edit time. Both Phoenix apps lock
+[Phoenix LiveView 1.2.18](https://hex.pm/packages/phoenix_live_view/1.2.18),
+published at 15:26:47 UTC on December 15, up from 1.2.17. The FastAPI app moves
+from 0.168.0 to [0.168.1](https://pypi.org/project/fastapi/0.168.1/), uploaded
+at 18:08:46 UTC on December 14. Fullstack and Live Rails move their `debug`
+locks from 1.11.2 and 1.11.1 to [1.12.0](https://rubygems.org/gems/debug/versions/1.12.0),
+published at 21:30:40 UTC on December 16. Their images, commands, workload
+definitions and saved results stay unchanged; this changes future build inputs
+and makes no performance claim.
+
+OpenTelemetry 1.46.2 and python-multipart 0.0.36 were not moved: their PyPI
+uploads on December 17 had not reached 72 hours at the edit time. Laravel
+13.48.0 was also deferred because its 15:02:34 UTC December 16 publication
+reached 72 hours after this edit began. Those candidates remain for a later
+refresh rather than being represented by a hand-edited lock.
+
 ## Composer security release, 2026-12-19
 
 Both Laravel Dockerfiles (Fullstack and Live) copy Composer from the
