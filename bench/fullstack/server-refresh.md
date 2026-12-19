@@ -55,8 +55,9 @@ published after that cutoff. The lockfiles retain exact direct versions and reco
 eligible transitive resolutions required by those releases. Earlier results keep their
 measured inputs; this changes future build inputs only.
 
-The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
-at 17:29--17:32 UTC and had not reached the waiting period. The SvelteKit app's
+This refresh left the React Router family at 8.5.4 because 8.5.5 was published on
+December 16 at 17:29--17:32 UTC and had not reached the waiting period; the
+React Router 8.5.5 section above takes it. The SvelteKit app's
 Svelte stays at 5.61.0 in this refresh: 5.61.1 (December 15) is past the wait, but
 5.62.0, published December 19 at 14:05 UTC, is newer and is not, so a later refresh
 takes whichever is newest and eligible then. No Fullstack Browser asset pin covers these
