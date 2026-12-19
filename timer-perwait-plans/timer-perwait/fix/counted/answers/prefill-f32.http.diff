@@ -1,0 +1,10 @@
+4c4
+< corten-shell: 0d9f5f84eaaa1a47
+---
+> corten-shell: 34f2c0554156347b
+15c15
+< <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><meta name="corten-shell" content="0d9f5f84eaaa1a47"><script type="module" src="/corten/882bfc6bcab4/corten.js"></script></head><body><main><label>Amount<input type="number" name="gauge" value="335545.10" min="0" max="1000000" step="0.05"></label></main></body></html>
+\ No newline at end of file
+---
+> <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><meta name="corten-shell" content="34f2c0554156347b"><script type="module" src="/corten/882bfc6bcab4/corten.js"></script></head><body><main><label>Amount<input type="number" name="gauge" value="335545.10" min="0" max="1000000" step="0.05"></label></main></body></html>
+\ No newline at end of file

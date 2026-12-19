@@ -1,0 +1,2 @@
+-            let past = now / STEP_NS;
++            let past = (now / STEP_NS).saturating_sub(1);

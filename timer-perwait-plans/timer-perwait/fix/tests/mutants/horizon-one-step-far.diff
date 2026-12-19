@@ -1,0 +1,2 @@
+-            if step - self.cursor >= NEAR as u64 {
++            if step - self.cursor > NEAR as u64 {

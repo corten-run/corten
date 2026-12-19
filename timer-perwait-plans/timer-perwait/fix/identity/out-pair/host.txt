@@ -1,0 +1,4 @@
+Debian GNU/Linux 13 (trixie)
+7.0.0-48-generic
+rustc 1.100.1 (20ddd0171 2026-11-25)
+v20.19.2

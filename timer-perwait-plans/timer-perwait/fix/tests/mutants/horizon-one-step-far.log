@@ -1,0 +1,85 @@
+   Compiling corten-run v0.5.0 (/scratch/wt-m/crates/corten)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.10s
+     Running unittests src/lib.rs (/target/debug/build/corten-run/19ee6be040f627a4/out/corten-19ee6be040f627a4)
+
+running 48 tests
+test tests::time::a_deadline_rounds_up_to_the_next_step_without_overflow ... ok
+test tests::time::a_late_look_ends_the_steps_it_passed_in_order_and_each_steps_waits_as_filed ... ok
+test tests::time::a_wait_under_another_runtime_on_a_workers_thread_is_tokios_and_starts_no_queue ... ok
+test tests::time::off_a_worker_an_interval_ticks_as_tokios_does_however_it_follows_a_late_tick ... ok
+test tests::time::off_a_worker_waits_are_tokios_and_follow_its_paused_clock ... ok
+test tests::time::a_busy_worker_ends_its_due_waits_as_a_later_wait_is_queued ... ok
+test tests::time::a_busy_worker_ends_a_wait_whose_timer_went_off_before_another_was_queued ... ok
+test tests::time::a_wait_a_task_on_a_worker_waits_on_reset_sooner_on_another_thread_ends_at_its_new_deadline ... ok
+test tests::time::a_dropped_wait_leaves_the_queue_and_the_timer_is_set_later_before_the_worker_parks ... ok
+test tests::time::off_a_worker_a_wait_moved_later_or_earlier_ends_at_its_new_deadline ... ok
+test tests::time::off_a_worker_an_interval_not_ticked_again_wakes_no_task_as_tokios_does ... ok
+test tests::time::off_a_worker_a_timeout_hands_out_its_future_and_takes_one_to_make_as_tokios_does ... ok
+test tests::time::on_a_worker_a_timeout_ends_a_future_that_spends_the_tasks_whole_budget_at_each_poll ... ok
+test tests::time::on_a_worker_a_wait_not_polled_has_not_ended_past_its_deadline_as_tokios ... ok
+test tests::time::on_a_worker_a_wait_of_duration_max_is_queued_far_off_and_sooner_waits_still_end ... ok
+test tests::time::a_wait_in_spawn_blocking_on_a_worker_is_tokios ... ok
+test tests::time::a_look_ends_the_waits_due_by_its_time_and_no_other_at_each_end_of_a_step ... ok
+test tests::time::a_wait_taken_out_of_the_heap_leaves_the_others_to_end_soonest_first ... ok
+test tests::time::a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round ... FAILED
+test tests::time::the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due ... FAILED
+test tests::time::a_wait_taken_out_of_its_step_leaves_the_others_to_end_as_filed ... ok
+test tests::time::off_a_worker_an_interval_started_again_ticks_as_tokios_does ... ok
+test tests::time::a_sooner_wait_moves_the_workers_timer_earlier ... ok
+test tests::time::many_waits_on_a_worker_end_after_their_deadlines_and_dropped_ones_leave_the_queue ... ok
+test tests::time::waits_due_within_one_step_set_the_workers_timer_once ... ok
+test tests::time::a_queued_wait_moved_far_off_or_near_is_kept_where_its_new_deadline_puts_it ... ok
+test tests::time::a_wait_already_due_behind_a_timer_that_has_gone_off_ends_at_the_look_it_brings ... ok
+test tests::time::a_worker_whose_timer_cannot_be_set_gives_its_waits_to_tokios_timer ... ok
+test tests::time::on_a_worker_waits_are_queued_there_and_end_after_their_deadlines ... ok
+test tests::time::a_queued_wait_reset_on_another_thread_ends_there_at_its_new_deadline_and_its_worker_lets_it_go ... ok
+test tests::time::a_wait_reset_sooner_on_another_thread_while_its_worker_is_parked_ends_at_its_new_deadline ... ok
+test tests::time::waits_due_by_one_step_end_in_the_order_queued_whichever_of_them_are_dropped ... ok
+test tests::time::a_per_core_worker_starts_its_queue_at_its_first_wait ... ok
+test tests::time::on_a_worker_a_queued_wait_moved_later_or_earlier_ends_at_its_new_deadline ... ok
+test tests::time::on_a_worker_an_interval_ticks_after_each_due_time_on_the_workers_queue ... ok
+test tests::time::a_due_wait_ends_at_the_workers_next_park_without_its_timer ... ok
+test tests::time::an_interval_a_task_on_a_worker_ticks_on_reset_on_another_thread_ticks_at_its_new_time ... ok
+test tests::time::a_handler_on_a_served_per_core_worker_waits_in_the_workers_queue ... ok
+test tests::time::a_wait_moved_to_another_thread_ends_there_on_tokios_timer_and_its_worker_lets_it_go ... ok
+test tests::time::a_wait_moved_between_two_workers_ends_at_its_deadline_and_only_its_first_worker_lets_it_go ... ok
+test tests::time::a_worker_runtime_that_ends_wakes_its_waits_and_they_finish_on_tokios_timer ... ok
+test tests::time::a_due_wait_ends_when_the_worker_wakes_without_its_timer ... ok
+test tests::time::the_waker_of_the_last_poll_is_the_one_woken ... ok
+test tests::time::a_wait_behind_the_timers_step_is_queued_and_found_ended_without_reading_the_clock ... ok
+test tests::time::a_wait_queued_after_a_long_quiet_is_filed_by_its_step ... ok
+test tests::time::a_wait_far_off_waits_in_the_heap_until_it_is_near_and_ends_after_its_deadline ... ok
+test tests::time::on_a_worker_a_paused_clock_moved_ahead_ends_no_wait_early_and_holds_none_back ... ok
+test tests::time::waits_end_after_their_deadlines_as_the_steps_come_round ... ok
+
+failures:
+
+---- tests::time::a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round stdout ----
+
+thread '<unnamed>' (227765) panicked at crates/corten/src/tests/time.rs:1358:9:
+assertion `left == right` failed: 4,096 steps off, to the nanosecond: in the heap
+  left: (3, 0)
+ right: (1, 2)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'tests::time::a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round' (227741) panicked at crates/corten/src/tests/time.rs:250:37:
+the worker's body returned: Any { .. }
+
+---- tests::time::the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due stdout ----
+
+thread '<unnamed>' (227802) panicked at crates/corten/src/tests/time.rs:1396:9:
+assertion `left == right` failed
+  left: ((7, 0), Some(10001))
+ right: ((6, 1), Some(10001))
+
+thread 'tests::time::the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due' (227799) panicked at crates/corten/src/tests/time.rs:250:37:
+the worker's body returned: Any { .. }
+
+
+failures:
+    tests::time::a_wait_is_filed_by_its_step_within_4096_steps_of_the_cursor_and_the_slots_come_round
+    tests::time::the_step_under_way_holds_waits_due_before_it_and_within_it_and_a_look_ends_only_the_due
+
+test result: FAILED. 46 passed; 2 failed; 0 ignored; 0 measured; 2115 filtered out; finished in 0.57s
+
+error: test failed, to rerun pass `-p corten-run --lib`

@@ -1,0 +1,2 @@
+-            while let Some(step) = self.next_near().filter(|&step| step <= past) {
++            while let Some(step) = self.next_near().filter(|&step| step < past) {
