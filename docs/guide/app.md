@@ -1091,8 +1091,8 @@ does not own a database connection or a schema.
 
 A read follows the request path: the handler takes the state it needs, asks the app's store or
 driver for committed data, builds the view data, and renders with `req.page`. The auction example
-keeps its `Store` in `Auction`, reads a lot's standing from it, and builds the page in
-`lot_page`; the listings example reads a feed backed by Postgres, builds `Line` values, and passes
+keeps its `Store` in `Auction`, whose `refresh` reads a lot from it into the in-memory room after a change,
+and `lot_page` renders a lot's standing from that room; the listings example reads a feed backed by Postgres, builds `Line` values, and passes
 them to `page::page`.
 
 ```rust,ignore
