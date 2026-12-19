@@ -283,6 +283,13 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     let target = place(target.as_bytes())?;
     let http11 = version == 1;
     indices.clear();
+    // A connection's list with no room yet is the thread's spare one, where one is kept, before
+    // its first line is pushed (`super::LinePlaces`). Here, not when the connection is made or
+    // its head first looked through: a head refused before its lines are noted would take the
+    // spare and give it back for nothing, about 45 instructions under the counted kit.
+    if indices.capacity() == 0 && !req.headers.is_empty() {
+        super::borrow_lines(indices);
+    }
     for header in req.headers.iter() {
         // As hyper, where it notes each line's place (`record_header_indices`): a name `http`
         // has no `HeaderName` for is a head too long, whatever the app's limit.
@@ -1302,18 +1309,20 @@ impl Output<'_> {
         if !self.asked.keep_alive {
             out.extend_from_slice(b"connection: close\r\n");
         }
-        if !self.asked.head {
-            out.extend_from_slice(b"content-length: ");
-            number(out, length);
-            out.extend_from_slice(b"\r\n");
-        }
         // The map is the request's, which `ReadOutput::prepare` emptied, holding at most the two
         // fields read above. Emptied again only where it holds one: clearing an empty map
         // rewrites every slot of its table, and changes nothing.
         if !headers.is_empty() {
             headers.clear();
         }
-        out.extend_from_slice(b"date: ");
+        // The length's line ends in the copy that begins the date's.
+        if self.asked.head {
+            out.extend_from_slice(b"date: ");
+        } else {
+            out.extend_from_slice(b"content-length: ");
+            number(out, length);
+            out.extend_from_slice(b"\r\ndate: ");
+        }
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
         Ok((Coding::Length(if self.asked.head { 0 } else { length }), !self.asked.keep_alive))
@@ -1666,20 +1675,32 @@ fn digits(value: &[u8]) -> Option<u64> {
     })
 }
 
-/// `number` in decimal.
+/// `number` in decimal. One of up to three digits is written as that many bytes, a length known
+/// when this is compiled: a longer one is copied from its place in `text`, a length known only as
+/// it runs, which is a call to `memcpy` that costs a short number more than its digits do. The
+/// longer one is told apart first, with one compare, so it pays no more than that for the cut.
 #[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
-    let mut text = [0u8; 20];
-    let mut at = text.len();
-    loop {
-        at -= 1;
-        text[at] = b'0' + (number % 10) as u8;
-        number /= 10;
-        if number == 0 {
-            break;
+    let digit = |number: u64| b'0' + (number % 10) as u8;
+    if number >= 1000 {
+        let mut text = [0u8; 20];
+        let mut at = text.len();
+        loop {
+            at -= 1;
+            text[at] = digit(number);
+            number /= 10;
+            if number == 0 {
+                break;
+            }
         }
+        out.extend_from_slice(&text[at..]);
+    } else if number < 10 {
+        out.push(digit(number));
+    } else if number < 100 {
+        out.extend_from_slice(&[digit(number / 10), digit(number)]);
+    } else {
+        out.extend_from_slice(&[digit(number / 100), digit(number / 10), digit(number)]);
     }
-    out.extend_from_slice(&text[at..]);
 }
 
 /// An answer with no body that ends the connection, with `headers`: a parser refusal, which uses
@@ -1976,6 +1997,20 @@ mod tests {
         assert_eq!(size(1), "1\r\n");
         assert_eq!(size(255), "FF\r\n");
         assert_eq!(size(65536), "10000\r\n");
+    }
+
+    /// A length is written in decimal whatever its number of digits, the short ones written apart
+    /// from the rest included.
+    #[test]
+    fn a_length_is_written_in_decimal() {
+        let written = |length| {
+            let mut out = b"content-length: ".to_vec();
+            number(&mut out, length);
+            String::from_utf8(out).unwrap()
+        };
+        for length in (0..=1_100).chain([9_999, 10_000, 123_456_789, u64::MAX - 1, u64::MAX]) {
+            assert_eq!(written(length), format!("content-length: {length}"));
+        }
     }
 
     #[test]
