@@ -9180,6 +9180,32 @@ async fn a_plain_connection_looks_before_each_handler_without_a_waker_and_still_
     }
 }
 
+/// Before it yields after 16 answers in a row, Corten's own connection on a plain TCP socket makes
+/// the look that leaves its waker with the socket (`crate::h1::WAKER_LOOKS`), where the look
+/// before the last handler was the plain one, which leaves none (`crate::h1::TRIED_LOOKS`):
+/// without it, 64 connections writing 16 requests at a time made about half again as many
+/// `epoll_wait` calls. Of 16 requests written together, the first 15 have the next unread behind
+/// them and make no look; the last makes the plain one, and the yield after its answer the one
+/// that leaves the waker; twice.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_plain_connection_leaves_its_waker_with_the_socket_before_it_yields() {
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .deadline(None)
+        .send_timeout(Duration::from_secs(30));
+    let served = Served::start(app, true).await;
+    let mut client = TcpStream::connect(served.addr).await.unwrap();
+    crate::h1::TRIED_LOOKS.set(0);
+    crate::h1::WAKER_LOOKS.set(0);
+    for round in 1..=2 {
+        client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").repeat(16).as_bytes()).await.unwrap();
+        assert_eq!(statuses(&several(&mut client, 16).await), [200; 16], "round {round}");
+        let looks = (crate::h1::TRIED_LOOKS.get(), crate::h1::WAKER_LOOKS.get());
+        assert_eq!(looks, (round, round), "round {round}: (plain looks, looks that leave the waker)");
+    }
+    served.stop().await;
+}
+
 /// A client that closes only its sending side still reads its answer, behind the probe on
 /// HTTP/1.1 and with none on HTTP/1.0, to which no `1xx` may go (RFC 9110, section 15.2). Its
 /// handler waits through the connection's looks for a reset and is not dropped.

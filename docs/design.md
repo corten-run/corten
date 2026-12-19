@@ -14632,11 +14632,15 @@ rules something out.
     connection would otherwise give way with none, it makes the look that leaves the waker
     first: before it returns `Pending` while a handler waits, and before it yields after 16
     answers in a row (without it there, 64 connections writing 16 requests at a time made
-    about half again as many `epoll_wait` calls). TLS and other transports keep the look that
-    leaves it, and so do other platforms: Tokio clears readiness after a short read on kqueue as
-    on epoll (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only Linux was
-    read and measured, so the plain look is Linux's alone by this Choice. With bytes unread, a body being read or the
-    client's end seen, no look is made and no waker is left, before this change or after it.
+    about half again as many `epoll_wait` calls). The look before the yield runs on every
+    transport and platform: where the look before the last handler already left the waker
+    (TLS, other transports, other platforms), it is one more poll each 16 answers, not
+    measured. TLS and other transports keep the look that leaves the waker before a handler,
+    and so do other platforms: Tokio clears readiness after a short read on kqueue as on epoll
+    (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only Linux was read and
+    measured, so the plain look is Linux's alone by this Choice. With bytes unread, a body
+    being read or the client's end seen, no look is made and no waker is left, before this
+    change or after it.
     The look calls Tokio's `TcpStream::try_read_buf`, itself a `try_io`, inside `try_io`'s
     closure, and returns `WouldBlock` after a short read that succeeded, which `try_io`'s
     documentation does not provide for: it is sound in the Tokio versions read (Last checked)
@@ -15376,7 +15380,8 @@ rules something out.
     `unstaged` and `pipelined`, at `0f1e80de64` against `5ff590ad49`; its Request Cost counts at
     `7242a556db` and `0f1e80de64`; and the `epoll_wait` counts of 64 connections writing 16
     requests at a time with and without the look before the yield, in
-    [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462));
+    [#3462 Look before a handler on a plain socket without leaving the
+    waker](https://github.com/corten-run/corten/pull/3462));
     value (proven user performance, correctness and deliberate dependencies, with the direct
     `socket2` use already in Tokio's dependency tree); value (memory held by connections that
     wait for their client, which the app guide budgets, set against the work of a connection
@@ -15472,10 +15477,10 @@ rules something out.
     Last checked: 2026-12-19, Tokio 1.54.2, 1.53.1 and 1.53.0 (`runtime/io/registration.rs`,
     `scheduled_io.rs` and `driver.rs`, `io/poll_evented.rs`, `net/tcp/stream.rs`) for the look
     before a handler without a waker: what it rests on is the same in all three (the 1.53 files
-    are identical to each other), and 1.54 also marks an accepted socket ready before its first event,
-    which the look does not rest on, and carries the event's tick as a `u16` where 1.53's clear
-    compared it truncated to 8 bits (the readiness word packs it in 15 bits in both), which changes
-    only how many driver ticks a stale clear would need to take an edge;
+    are identical to each other), and 1.54 also marks an accepted socket ready before its first
+    event, which the look does not rest on, and carries the event's tick as a `u16` where 1.53's
+    clear compared it truncated to 8 bits (the readiness word packs it in 15 bits in both), which
+    changes only how many driver ticks a stale clear would need to take an edge;
     2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification (and at `bac5f499d8` the write plan's classes beside it and
     the mark of an `Accept-Encoding` value other than `identity`), and the order of `close` and `keep-alive` on

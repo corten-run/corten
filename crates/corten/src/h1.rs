@@ -277,8 +277,18 @@ std::thread_local! {
     /// How many looks before a handler a connection of this thread made on a plain TCP socket
     /// without leaving its waker ([`Conn::look_left`]).
     pub(crate) static TRIED_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many looks a connection of this thread made that leave the waker with the socket
+    /// ([`Conn::poll_look_left`]), for the test of the look before the yield.
+    pub(crate) static WAKER_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread found the runtime it was on to have no clock.
     pub(crate) static CLOCKLESS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+std::thread_local! {
+    /// Set while a connection of this thread makes its look before the yield after [`TURN`]
+    /// answers, which follows a flush, so its watch may be idle ([`Conn::poll_look_left`]).
+    static AFTER_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What the client has sent and the connection has not read yet. A read appends to it
@@ -1527,15 +1537,21 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
                 }
                 // The idle watch runs from acceptance or the last reply's flush through
-                // standalone admission. This look runs while answering or before a
-                // flush starts that clock. A final admission 503 stops the clock too.
+                // standalone admission. This look runs while answering or before a flush starts
+                // that clock, except the look before the yield after [`TURN`] answers, which
+                // follows a flush: there the watch is idle, and a header timeout shorter than
+                // the time since that flush could have expired it; that error is latched as any
+                // other and ends the connection. A final admission 503 stops the clock too.
                 // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
                 Err(error) => {
-                    debug_assert!(!crate::watch::header_timed_out(&error));
+                    #[cfg(debug_assertions)]
+                    debug_assert!(AFTER_FLUSH.get() || !crate::watch::header_timed_out(&error));
                     return Err(self.fail_read(error));
                 }
             }
         }
+        #[cfg(test)]
+        WAKER_LOOKS.set(WAKER_LOOKS.get() + 1);
         Ok(())
     }
 
@@ -3320,8 +3336,21 @@ where
                     // ([`Conn::look_left`]); a task that yielded without it here made its runtime
                     // poll the I/O driver more often (counted: about half again as many
                     // `epoll_wait` calls, 64 connections writing 16 requests at a time). A failed
-                    // read is latched here as at every look, and ends the connection below.
-                    let _ = poll_fn(|cx| Poll::Ready(conn.poll_left(cx))).await;
+                    // read is latched here as at every look, and ends the connection below. The
+                    // look runs on every transport and platform; where the look before the last
+                    // handler already left the waker (TLS, other transports, other platforms), it
+                    // is one more poll each [`TURN`] answers, not measured. It follows the flush
+                    // above, so the watch is idle, and `Watched::poll_read`, where the read is
+                    // pending, registers the task's waker with the watch as well.
+                    let _ = poll_fn(|cx| {
+                        #[cfg(debug_assertions)]
+                        AFTER_FLUSH.set(true);
+                        let looked = conn.poll_left(cx);
+                        #[cfg(debug_assertions)]
+                        AFTER_FLUSH.set(false);
+                        Poll::Ready(looked)
+                    })
+                    .await;
                     last |= conn.ends;
                     tokio::task::yield_now().await;
                     conn.waits(true);
