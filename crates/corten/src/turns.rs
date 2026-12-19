@@ -127,24 +127,59 @@ impl Turns {
 
     /// Whether a turn just taken is a lent one, which its taker keeps.
     fn keeps(&self) -> bool {
-        self.lent.fetch_update(Relaxed, Relaxed, |lent| lent.checked_sub(1)).is_ok()
+        let mut lent = self.lent.load(Relaxed);
+        while lent > 0 {
+            match self.lent.compare_exchange_weak(lent, lent - 1, Relaxed, Relaxed) {
+                Ok(_) => return true,
+                Err(now) => lent = now,
+            }
+        }
+        false
+    }
+
+    /// What the steps are owed once `next` has changed it.
+    fn owed(&self, next: impl Fn(u64) -> u64) -> u64 {
+        let mut owed = self.owed.load(Relaxed);
+        loop {
+            let then = next(owed);
+            match self.owed.compare_exchange_weak(owed, then, Relaxed, Relaxed) {
+                Ok(_) => return then,
+                Err(now) => owed = now,
+            }
+        }
     }
 
     /// Owes the steps `others` more nanoseconds, the time a worker gave other tasks while a step
     /// waited, and lends the steps in line a turn for each poll of the mean length that is owed
     /// beyond the poll about to begin and the turns already lent.
     fn owe(&self, others: u64) {
-        let more = |owed: u64| owed.saturating_add(others).min(self.owes_at_most);
-        let owed = more(self.owed.fetch_update(Relaxed, Relaxed, |owed| Some(more(owed))).unwrap_or_default());
+        let owed = self.owed(|owed| owed.saturating_add(others).min(self.owes_at_most));
         let cost = self.cost.load(Relaxed);
         if cost == 0 {
             return;
         }
         let fit = usize::try_from(owed / cost).unwrap_or(usize::MAX).min(LENDS_AT_MOST);
-        let lend = fit.saturating_sub(self.lent.load(Relaxed) + 1).min(self.waiting.load(Relaxed));
+        // A step that was lent a turn is in line until it is polled, so those are not waiting
+        // for another.
+        let lent = self.lent.load(Relaxed);
+        let lend = fit.saturating_sub(lent + 1).min(self.waiting.load(Relaxed).saturating_sub(lent));
         if lend > 0 {
             self.lent.fetch_add(lend, Relaxed);
             self.free.add_permits(lend);
+        }
+    }
+
+    /// Takes back the turns lent that no step was in line to take (one handed a turn of the
+    /// listener's own is in line until it is polled, and was counted as waiting for one).
+    fn take_back(&self) {
+        let lent = self.lent.load(Relaxed);
+        if lent > 0 {
+            for _ in 0..self.free.forget_permits(lent) {
+                // One taken meanwhile was the lent one, so this was the listener's own.
+                if !self.keeps() {
+                    self.free.add_permits(1);
+                }
+            }
         }
     }
 
@@ -218,7 +253,8 @@ impl Turns {
         self.ended.store(self.at(ended), Relaxed);
         self.took.store(took, Relaxed);
         self.cost.store(if cost == 0 { took } else { cost - cost / 8 + took / 8 }, Relaxed);
-        let _ = self.owed.fetch_update(Relaxed, Relaxed, |owed| Some(owed.saturating_sub(took)));
+        self.owed(|owed| owed.saturating_sub(took));
+        self.take_back();
         polled
     }
 }
@@ -382,22 +418,21 @@ mod tests {
         assert_eq!(at_rest(&turns), (5, 4, 8, 0));
         turns.owe(0);
         assert_eq!(at_rest(&turns), (5, 4, 8, 0), "the turns for what is owed are lent already");
-        // Not alone in its step, so each takes a turn.
+        // Not alone in its step, so each takes a turn. A step that panics in a lent turn has
+        // taken it all the same.
         turns.waiting.store(0, Relaxed);
         turns.stepping.fetch_add(1, Relaxed);
-        for _ in 0..3 {
-            turns.stepped(std::pin::pin!(std::future::ready(()))).await;
-        }
-        assert_eq!(at_rest(&turns), (2, 1, 0, 1));
-        // A step that panics in a lent turn has taken it all the same.
         let panics = turns.clone();
         let step = async move { panics.stepped(std::pin::pin!(async { panic!("the step's own") })).await };
         assert!(tokio::spawn(step).await.unwrap_err().is_panic());
+        assert_eq!(at_rest(&turns), (4, 3, 0, 1));
+        // The next takes a lent turn too, and after its poll the turns lent that no step is in
+        // line to take are taken back.
+        turns.stepped(std::pin::pin!(std::future::ready(()))).await;
         assert_eq!(at_rest(&turns), (1, 0, 0, 1));
         // One of the listener's own is given back.
         turns.stepped(std::pin::pin!(std::future::ready(()))).await;
-        assert_eq!(at_rest(&turns), (1, 0, 0, 1));
-        turns.cost.store(1_000_000, Relaxed);
+        assert_eq!(at_rest(&turns), (1, 0, 0, 1));        turns.cost.store(1_000_000, Relaxed);
         turns.waiting.store(3, Relaxed);
         turns.owe(u64::MAX);
         assert_eq!((turns.lent.load(Relaxed), turns.owed.load(Relaxed)), (3, OWED_AT_MOST));
