@@ -4119,7 +4119,7 @@ rules something out.
     to read a field the head's lines do not hold for it, or something between the head's read and
     `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to be
     answered by a plan (today a plan binds only on a router built `direct`, for Corten's own
-    connection with no app layer or access log and not under `corten dev`, which `App::router()`
+    connection with no app layer or access log and not in dev mode, which `App::router()`
     and the hyper connection the differential tests compare against build without, and both
     plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's
     lines fewer than about 1,000 instructions, or costs a request it does not hold more than
