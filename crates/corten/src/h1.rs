@@ -3288,7 +3288,10 @@ mod tests {
         };
         // A head refused before its lines are noted, and one with no lines, leave the spare.
         let mut next = connection();
-        assert!(matches!(head::scan(b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n", next.limit, &mut next.indices), Err(Refusal::Bad)));
+        assert!(matches!(
+            head::scan(b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n", next.limit, &mut next.indices),
+            Err(Refusal::Bad)
+        ));
         head::scan(b"GET / HTTP/1.1\r\n\r\n", next.limit, &mut next.indices).unwrap().expect("a whole head");
         assert_eq!(next.indices.capacity(), 0);
         assert_eq!(kept().1, allocation);
