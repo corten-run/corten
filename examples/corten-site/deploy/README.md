@@ -103,8 +103,13 @@ They are held below the site, on a machine of one vCPU and 1 GB (`s-1vcpu-1gb-in
    example holds about 12 MiB, 2 MiB for 128 connections (128 × 0.014) and 24 MiB for 91 gzip
    coders (91 × 270 KiB), 38 MiB of its 128 MiB, and the watchlist 16 MB of pictures more (54
    MiB); and the six about 70 + 512 × 0.014 + 6 × 24 + 16 = 237 MiB of their 384 MiB
-   (estimated from those parts, not measured whole). That leaves 640 MiB for the site, nginx
-   and the system, where the site, under a budget of its own, holds about 118 MiB with 3,000
+   (estimated from those parts, not measured whole). Measured at `362bad75a` on a Linux build
+   host (not the droplet), the watchlist's release build held to `MemoryMax=128M` with no swap,
+   600 of its `/live/trades` streams asked for as gzip with a script like `hold.mjs` for 150
+   seconds: 91 were compressed, it held 29 to 38 MiB (`memory.current` every 30 seconds) and
+   at most 39 MiB (`memory.peak`), and no limit was reached. Built from `aa5dfcbc4`, before
+   the budget, every stream was compressed: it reached 128 MiB within 30 seconds and the kernel
+   ended it a minute in. That leaves 640 MiB for the site, nginx and the system, where the site, under a budget of its own, holds about 118 MiB with 3,000
    streams open as gzip and 72 MiB as zstd ([What it holds](#what-it-holds)). An example over
    its own limit or the slice's is ended there and started again; where the machine runs out,
    the kernel ends an example before the site (`OOMScoreAdjust=500`).
@@ -544,7 +549,11 @@ one that takes no zstd gets gzip, so the gzip rows are what such readers would c
 therefore sets its budget to 96 MiB (`STREAM_CODERS` in `src/lib.rs`): 273 gzip streams, about
 72 MiB resident, about what the default's zstd streams held, or 204 zstd ones, about 26 MiB. With
 3,000 streams open that is about 118 MiB as gzip and 72 MiB as zstd (estimated from the rows above,
-not measured), and nginx sends every stream on as the browser asked. Streams past the budget are
+not measured), and nginx sends every stream on as the browser asked. Measured at `362bad75a`
+with `hold.mjs` against the site's release build on a Linux build host, held to 512 MiB with no
+swap, one run of 1,000 streams asked for as gzip: 273 compressed, 93.0 MiB held with them open and
+101.3 MiB after the page loads, by the server's reading, and at most 112.9 MiB by its group's
+`memory.peak`, where the default budget's 728 held 210 MiB in the table. Streams past the budget are
 sent as they are, and cost bytes rather than memory: a reading is 1,513 bytes as it is, and 16 bytes
 in a zstd stream once it is under way (41 in a gzip one), by reading one stream of each kind for
 eight seconds and taking the mean size of the pieces after the first two (a script that is not in
