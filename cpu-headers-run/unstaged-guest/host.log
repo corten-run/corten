@@ -1,0 +1,10 @@
+22:21:36 START setup
+22:22:22 PRE cpu-headers-2 unstaged
+22:25:27 PRE-VERIFIED unstaged
+22:25:27 READY
+22:26:47 GO 2f97cd20bc6f417b6483b6714fb597864c458ef4
+22:26:49 PLAN unstaged
+22:26:49 BUILD unstaged
+22:31:03 RUN unstaged
+23:58:41 RUN-ENDED complete: every comparison complete; results/report.md unstaged
+23:58:41 END complete
