@@ -3040,8 +3040,9 @@ where
             here.arrive(&mut req, O::PAGE, self.shared);
         }
         // A `Public` answer is the same for everyone: written as for a visitor whose zone is not
-        // known, its live part's fragments too.
-        #[cfg(feature = "zones")]
+        // known, its live part's fragments too. A debug build marks it without `zones` as well,
+        // to say so when it reads a value provided for the request (`Req::provided`).
+        #[cfg(any(feature = "zones", debug_assertions))]
         if self.shared {
             if let Some(signal) = req.extensions().get::<crate::Signal>() {
                 signal.mark_for_everyone();
