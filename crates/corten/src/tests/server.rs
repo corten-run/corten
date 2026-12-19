@@ -2019,6 +2019,22 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
     assert!(!own_sockets(None, 64, true), "a connection limit");
 }
 
+/// A listener asks for 1,024 queued connections for each worker that would take from it: every
+/// worker below 32, one from 32 on Linux, where `per_core` gives each worker a socket of its own
+/// with 1,024. The default runtime and a connection limit share that one socket from 32 too
+/// (`docs/design.md#choice-listen-backlog`).
+#[test]
+fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
+    use crate::app::backlog;
+    assert_eq!(backlog(0), 1_024, "at least one worker");
+    assert_eq!(backlog(1), 1_024);
+    assert_eq!(backlog(4), 4_096);
+    assert_eq!(backlog(31), 31_744);
+    let own = if cfg!(target_os = "linux") { 1_024 } else { 32 * 1_024 };
+    assert_eq!(backlog(32), own, "from 32, on Linux, each per-core worker's socket is its own");
+    assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
+}
+
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
 /// get a socket of their own, and both serve. The workers are one runtime given 31 or 32 times,
 /// so the test does not start 63 threads beside the others.
@@ -2626,13 +2642,27 @@ fn has_ipv6_loopback() -> bool {
 
 /// A burst finishes connecting before the server accepts one, on a listener bound to an
 /// explicit host and on each of the loopback pair. Linux queues one more than the effective
-/// backlog, so this checks the largest burst the requested depth and the OS cap allow.
+/// backlog, so this checks the largest burst the requested depth (1,024 for each CPU below 32),
+/// the OS cap and the client ports allow: each connection holds one, left in `TIME_WAIT` after
+/// the test drops it, and a machine with many CPUs and a raised `somaxconn` could queue more
+/// than the range has, so the bursts to all the listeners together leave a quarter of it for the
+/// rest of the machine.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    let burst = somaxconn.min(1_024) + 1;
-    for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+    let ports = match range.split_whitespace().map(|n| n.parse::<usize>().unwrap()).collect::<Vec<_>>()[..] {
+        [low, high] => high + 1 - low,
+        _ => panic!("ip_local_port_range: {range}"),
+    };
+    let sets = [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()];
+    let count = sets.iter().map(Vec::len).sum::<usize>();
+    let depth = crate::app::backlog(crate::app::cores()) as usize;
+    let burst = (somaxconn.min(depth) + 1).min(ports * 3 / 4 / count);
+    // Shown with `--nocapture`, so a run says which burst it checked.
+    println!("{burst} connections to each of {count} listeners (depth {depth}, somaxconn {somaxconn}, {ports} ports)");
+    for listeners in sets {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
             let wait = Duration::from_millis(900);
@@ -6511,7 +6541,8 @@ async fn how_late_a_deadlines_answer_is() {
 /// A request's extension map that its extractors give back is kept for the next request read on
 /// the thread, empty: the values it held are dropped as it is given back. One that holds seven
 /// entries is kept and one that holds eight is not; neither is one whose value panics as it is
-/// dropped, nor an empty one, which leaves the spare kept before it in place.
+/// dropped, nor an empty one where a spare was kept before it, which stays in place; an empty
+/// one is kept where none is.
 #[test]
 fn a_given_back_extension_map_comes_back_empty() {
     use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
@@ -6581,6 +6612,11 @@ fn a_given_back_extension_map_comes_back_empty() {
     assert_eq!(kept(), before + 3, "not kept");
     let next = spare_extensions();
     assert!(next.is_empty() && next.get::<Mark>().is_none());
+    // Where the thread keeps none, an empty map is kept: a planned answer's map comes back so.
+    give_back_extensions(next);
+    assert_eq!(kept(), before + 4, "kept where none was");
+    give_back_extensions(http::Extensions::new());
+    assert_eq!(kept(), before + 4, "the empty one kept stays");
 }
 
 /// A route's extractor that takes the router's value out of the request's extension map and puts

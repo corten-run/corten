@@ -328,7 +328,7 @@ async fn committed_seq(State(pool): State<PgPool>, Params(at): Params<api::Seq<'
 }
 
 async fn seq_of(pool: &PgPool, seller: &str) -> JsonResult<u64> {
-    let read = tokio::time::timeout(std::time::Duration::from_secs(5), corten_cluster::seq(pool, seller)).await;
+    let read = corten::time::timeout(std::time::Duration::from_secs(5), corten_cluster::seq(pool, seller)).await;
     let read = read.map_err(|_| Error::new("Postgres did not answer in time").with_status(StatusCode::SERVICE_UNAVAILABLE))?;
     let seq = read.map_err(unavailable)?;
     Ok(Json(seq.ok_or_else(|| Error::new(format!("no seller {seller}")).with_status(StatusCode::NOT_FOUND))?))

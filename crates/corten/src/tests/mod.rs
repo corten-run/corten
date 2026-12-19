@@ -661,6 +661,7 @@ mod pages;
 mod patches;
 mod security;
 mod server;
+mod time;
 mod unstaged;
 mod url;
 mod views;

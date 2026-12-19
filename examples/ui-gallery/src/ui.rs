@@ -321,7 +321,7 @@ pub(crate) mod tests {
                     if got == Some(coding) && tag.starts_with('"') && tag.ends_with(suffix) {
                         return res.bytes().len();
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    corten::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
                 panic!("the stored {coding} form was never sent");
             }

@@ -416,8 +416,8 @@ async fn statement(req: Req, State(desk): State<Desk>) -> HtmlResult {
 /// Sells and restocks a few items every 250 ms, so the grid's live levels have something to show,
 /// until the app shuts down.
 async fn simulate_sales(desk: Desk, signal: Signal) {
-    let mut tick = tokio::time::interval(Duration::from_millis(250));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = corten::time::interval(Duration::from_millis(250));
+    tick.set_missed_tick_behavior(corten::time::MissedTickBehavior::Skip);
     // What each row is restocked to when it sells out: the most a seller keeps at the price it
     // was listed at.
     let restock: Vec<u32> =
