@@ -1,0 +1,37 @@
+{
+  "plan": 2,
+  "name": "timer-perwait",
+  "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+  "head": "7e85717354578c942f68f416f7317fb7f303529a",
+  "probe": {
+    "dir": "probe",
+    "tree": ["Cargo.toml", "Cargo.lock", "README.md", "crates", "docs"],
+    "toolchain": "1.100.1",
+    "env": { "ZSTD_SYS_USE_PKG_CONFIG": "1" },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": { "server": 2, "load": [4, 5], "driver": 7 }
+  },
+  "load": { "threads": 2, "connections": 64, "seconds": 3 },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "delaytwo",
+      "secondCpu": 3,
+      "declared": "GET /delay, the arena's async request: a 10 ms wait, then a two-byte answer, on two per-core workers of one App::per_core(). Both sides wait with corten::time::sleep in the worker's own queue. Head files a worker's waits by timer step in a ring in place of the heap, reads the clock once a wait in place of five times, and has a worker that has not looked at its queue for 1 ms look as a wait is queued: when a task is woken and when the timer is set change (kind 2), and the change is made for cycles and requests a second (kind 7). It is read as kind 1 asks, on two workers with its own same-run A/A, though head adds no lock and no shared atomic and reads the queue's shared flag and the workers' shared lock where base does. No case of the counted kit waits or runs a per-core worker (kind 5). At the class's 64 connections a worker parks between requests, so the turns reach the ring and the clock reads and seldom the busy worker's look. Delay class: the request waits on purpose.",
+      "request": { "path": "/delay", "headers": [] },
+      "status": 200,
+      "mask": [],
+      "K": "delay-shuffled",
+      "seed": 2026121901,
+      "reads": ["margin"],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+08:29:13 START setup
+08:30:25 GO 9cd81cc305bd6012a5d88d0ae211e433c157a9b7
+08:30:25 PLAN delaytwo
+08:30:25 BUILD delaytwo
+08:35:40 RUN delaytwo
+11:02:21 RUN-ENDED complete: every comparison complete; results/report.md delaytwo
+11:02:22 END complete

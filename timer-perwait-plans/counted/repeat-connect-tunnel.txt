@@ -1,0 +1,11 @@
+09:21:09 1 base connect-tunnel       20510     20504     20519      1.9    130291 in 1  20519 20504 20510 (serving + others pe
+09:21:19 1 head connect-tunnel       20505     20502     20514      2.0    130301 in 1  20514 20505 20502 (serving + others pe
+09:21:30 2 base connect-tunnel       20502     20494     20504      1.9    130291 in 1  20502 20494 20504 (serving + others pe
+09:21:41 2 head connect-tunnel       20505     20504     20509      2.0    130301 in 1  20509 20504 20505 (serving + others pe
+09:21:52 3 base connect-tunnel       20507     20498     20516      2.0    130301 in 1  20516 20507 20498 (serving + others pe
+09:22:03 3 head connect-tunnel       20501     20498     20513      1.9    130301 in 1  20513 20501 20498 (serving + others pe
+09:22:13 4 base connect-tunnel       20507     20495     20515      1.9    130301 in 1  20515 20507 20495 (serving + others pe
+09:22:24 4 head connect-tunnel       20509     20501     20509      1.8    130292 in 1  20509 20501 20509 (serving + others pe
+09:22:35 5 base connect-tunnel       20504     20502     20524      1.9    130291 in 1  20524 20504 20502 (serving + others pe
+09:22:46 5 head connect-tunnel       20511     20501     20513      2.0    130301 in 1  20511 20501 20513 (serving + others pe
+REPEATDONE
