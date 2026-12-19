@@ -3410,7 +3410,8 @@ mod tests {
         PLANNED.set(0);
         conn.planned = ANSWERED;
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut FillsThenPanics).map(drop)));
+        let unwound =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut FillsThenPanics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
         assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics after the fill"));
         assert_eq!(PLANNED.get(), 0, "no fill is noted for another connection");

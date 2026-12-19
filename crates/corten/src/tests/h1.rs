@@ -1063,6 +1063,43 @@ async fn a_connection_that_fills_a_held_head_holds_none_after_it() {
     eager.stop().await;
 }
 
+/// A planned `Json<T>` write behind a planned answer comes with its head's lines held outside its
+/// map, and its reader still reads the request's `Content-Type`: the plan puts that line in the
+/// map as it is called (`crate::h1::fill_type`), while the lines are the connection's, not as the
+/// write's future runs, after the call that held them has returned and let them go.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_held_json_write_reads_its_content_type() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::h1::{DEFERRED_HEADS, FILLED_HEADS};
+    #[derive(crate::Route)]
+    #[route("/api/sum/{id}")]
+    struct Sum {
+        id: u32,
+    }
+    let app = App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+        api.route::<Sum>(crate::route::post(|crate::Params(at): crate::Params<Sum>, crate::Json(n): crate::Json<i64>| async move {
+            crate::Json(i64::from(at.id) + n)
+        }))
+    });
+    let served = Served::start(app, true).await;
+    let write = |id: u32, body: &str, close: &str| {
+        format!(
+            "POST /api/sum/{id} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{close}\r\n{body}",
+            body.len()
+        )
+    };
+    let (deferred, filled, writes) = (DEFERRED_HEADS.get(), FILLED_HEADS.get(), PLANNED_WRITES.get());
+    let request = write(1, "20", "") + &write(7, "35", "Connection: close\r\n");
+    let reply = served.closed(&request).await;
+    assert_eq!(statuses(&reply), [200, 200], "{reply}");
+    assert!(reply.ends_with("\r\n\r\n42"), "{reply}");
+    let counted = (DEFERRED_HEADS.get() - deferred, FILLED_HEADS.get() - filled);
+    assert_eq!(counted, (1, 0), "the second head is held, and the plan answers it");
+    assert_eq!(PLANNED_WRITES.get() - writes, 2);
+    served.stop().await;
+}
+
 /// A JSON write's reply and side effects through native connections on both sides, the planned
 /// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
 /// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
