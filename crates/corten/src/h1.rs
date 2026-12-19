@@ -622,8 +622,8 @@ const FILLED: u8 = 2;
 /// ([`head::declines`]). Not 0, so the connection still reads and clears [`PLANNED`] after each
 /// call and a planned answer never leaves it set for another. A client that alternates a planned
 /// read with a page pays one fill, not one on every other request, and then has each head put in
-/// its map as it is read. Set only behind a held head, so a request behind an unplanned one runs
-/// what it ran before.
+/// its map as it is read. Set only behind a held head, so a request behind an unplanned one does
+/// the work it did before.
 const MIXES: u8 = 0x80;
 
 /// Notes that a plan answers the request this thread's connection is calling its service with

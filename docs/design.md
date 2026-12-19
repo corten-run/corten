@@ -2904,8 +2904,8 @@ rules something out.
     that has filled a head it held holds no head again: the guard notes the fill as the call
     ends (`h1::release`), beside the note that a plan answered, and the connection keeps it as
     a bit in place of the methods it holds heads for (`h1::MIXES`), set only behind a held
-    head, so a request behind an unplanned one runs what it ran before and the connection is no
-    larger. A client that alternates a planned read with a page pays one fill, then has every
+    head, so a request behind an unplanned one does the work it did before and the connection is
+    no larger. A client that alternates a planned read with a page pays one fill, then has every
     head put in its map as it is read, as on a service that plans nothing, while one whose
     requests a plan answers keeps holding each head behind the first. The guard that clears the
     note clears the lines with it. At `aaa1d76b1a` against `5c80bf6485` the kit's count
