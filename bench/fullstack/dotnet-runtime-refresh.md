@@ -225,3 +225,26 @@ test project takes MVC Testing 11.0.1 and Test SDK 18.13.0.
 
 This changes build and runtime inputs for future results. It does not change
 the workload, replace recorded inputs, or measure a performance effect.
+
+## .NET 11.0.1 image rebuild (2026-12-19)
+
+For [#3438 The ASP.NET benchmark images pin .NET 11.0.1 digests from 2026-12-08, missing Microsoft's 2026-12-15 rebuild with the Ubuntu OpenSSL (USN-9466-1), util-linux and shadow security updates](https://github.com/corten-run/corten/issues/3438).
+Microsoft rebuilt the same three tags on 2026-12-15T20:29Z with no change to .NET 11.0.1 or
+SDK 11.0.101. The pins move to the rebuilt digests, resolved again on 2026-12-19 with
+`docker buildx imagetools inspect`:
+
+| Image | Before (2026-12-08) | After (2026-12-15) |
+|---|---|---|
+| `mcr.microsoft.com/dotnet/sdk:11.0.101` | `sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d` | `sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01` |
+| `mcr.microsoft.com/dotnet/aspnet:11.0.1` | `sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30` | `sha256:5cc5fe85eb117efd296c76547c44d24ff2aea1e90000a881f0a1c15748efda60` |
+| `mcr.microsoft.com/dotnet/runtime-deps:11.0.1` | `sha256:e774335391e7f308817411c09dc2066faf8de8250b1a2ee9cd6611024e366e71` | `sha256:68290ec568683f4ad342146591b11bf24204367e47b06cd3dfc5b0f046323613` |
+
+`dpkg-query -W` in each new image gives `libssl3t64` 3.5.5-1ubuntu3.8
+([USN-9466-1](https://ubuntu.com/security/notices/USN-9466-1)), `util-linux` 2.41.3-3ubuntu2.4
+([USN-9444-1](https://ubuntu.com/security/notices/USN-9444-1)), `passwd` 1:4.17.4-2ubuntu3.1
+([USN-9684-1](https://ubuntu.com/security/notices/USN-9684-1)) and `libc6` 2.43-2ubuntu2.8.
+The issue lists the 25 package changes in the shared base layer. The rebuild was past the
+three-day wait when it was taken.
+
+Like the 11.0.1 move, this changes build and runtime inputs for future results only. Earlier
+results keep the images they recorded, and nothing here measures a performance effect.
