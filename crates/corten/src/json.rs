@@ -1544,7 +1544,7 @@ pub mod __private {
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
-    const PLANNED_BODY: crate::handler::PlannedBody = crate::handler::PlannedBody(true);
+    const PLANNED_BODY: crate::handler::PlannedBody = crate::handler::PlannedBody(true, true);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;

@@ -3903,12 +3903,6 @@ where
         let path = <R::Path as __private::ReadPath>::read(parts).await?;
         R::__read(path, parts.uri.query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
     }
-
-    /// The same reading, as the planned write's own instance.
-    async fn __from_planned_url(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
-        let path = <R::Path as __private::ReadPath>::read(parts).await?;
-        R::__read(path, parts.uri.query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
-    }
 }
 
 /// Why [`Params`] refused a request: a path or query parameter that does not fit its field, a

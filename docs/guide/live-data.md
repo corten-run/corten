@@ -88,7 +88,7 @@ async fn batch_live(Params(at): Params<url::BatchLive>, State(jobs): State<Jobs>
         async move {
             let mut wait = wait?;
             loop {
-                tokio::time::sleep(wait).await;
+                corten::time::sleep(wait).await;
                 wait = Duration::from_secs(1);
                 match jobs.batch(id).await {
                     Ok(batch) => {

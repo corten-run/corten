@@ -66,11 +66,11 @@ where
     let mut stop = std::pin::pin!(stop);
     // When the client last sent a frame (a pong included); it is closed `IDLE` after that, a
     // deadline counted from `heard` rather than restarted on each pass of the loop.
-    let mut heard = tokio::time::Instant::now();
-    let mut beat = tokio::time::interval_at(heard + PING, PING);
+    let mut heard = corten::time::Instant::now();
+    let mut beat = corten::time::interval_at(heard + PING, PING);
     loop {
         let sent = tokio::select! {
-            message = socket.next() => match message.inspect(|_| heard = tokio::time::Instant::now()) {
+            message = socket.next() => match message.inspect(|_| heard = corten::time::Instant::now()) {
                 Some(Ok(Message::Text(text))) => {
                     let asked = text.as_str().trim().to_ascii_uppercase();
                     match Market::ticker(&asked) {
@@ -88,7 +88,7 @@ where
                 // The client says goodbye: the library queued the answer, and a flush sends it
                 // (a close of our own would be refused now).
                 Some(Ok(Message::Close(_))) => {
-                    let _ = tokio::time::timeout(SLOW, socket.flush()).await;
+                    let _ = corten::time::timeout(SLOW, socket.flush()).await;
                     break;
                 }
                 Some(Err(Error::Capacity(_))) => {
@@ -102,12 +102,12 @@ where
                 Some(Ok(_)) => Ok(()),
             },
             _ = beat.tick() => {
-                match tokio::time::timeout(SLOW, socket.send(Message::Ping(Default::default()))).await {
+                match corten::time::timeout(SLOW, socket.send(Message::Ping(Default::default()))).await {
                     Ok(Ok(())) => Ok(()),
                     _ => Err(()),
                 }
             }
-            () = tokio::time::sleep_until(heard + IDLE) => {
+            () = corten::time::sleep_until(heard + IDLE) => {
                 let idle = CloseFrame { code: CloseCode::Away, reason: "no answer to pings".into() };
                 goodbye(&mut socket, Some(idle)).await;
                 break;
@@ -151,7 +151,7 @@ where
 
 /// Sends `text`, unless the client does not read it in time.
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, text: String) -> Result<(), ()> {
-    match tokio::time::timeout(SLOW, socket.send(Message::text(text))).await {
+    match corten::time::timeout(SLOW, socket.send(Message::text(text))).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),
     }
@@ -159,7 +159,7 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>
 
 /// Closes the socket with `frame`.
 async fn goodbye<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, frame: Option<CloseFrame>) {
-    let _ = tokio::time::timeout(SLOW, socket.close(frame)).await;
+    let _ = corten::time::timeout(SLOW, socket.close(frame)).await;
 }
 
 #[cfg(test)]
@@ -240,7 +240,7 @@ mod tests {
         quiet.send(Message::text("ACME")).await.unwrap();
         next(&mut quiet).await;
         // The clock is paused, so the server heard the quiet client at `start`.
-        let start = tokio::time::Instant::now();
+        let start = corten::time::Instant::now();
         let (mut listening, listening_server) = connect(&market, std::future::pending()).await;
         listening.send(Message::text("ACME")).await.unwrap();
         next(&mut listening).await;
@@ -253,9 +253,9 @@ mod tests {
                 }
             }
         });
-        tokio::time::sleep_until(start + IDLE - Duration::from_millis(1)).await;
+        corten::time::sleep_until(start + IDLE - Duration::from_millis(1)).await;
         assert!(!quiet_server.is_finished(), "the quiet client is not closed before IDLE");
-        tokio::time::sleep_until(start + IDLE + Duration::from_millis(1)).await;
+        corten::time::sleep_until(start + IDLE + Duration::from_millis(1)).await;
         assert!(quiet_server.is_finished(), "the quiet client is closed at IDLE");
         // What the quiet client was sent, read as bytes: reading it with tungstenite would answer
         // the pings, and the pong would fail on the closed connection. The server's frames are
@@ -273,7 +273,7 @@ mod tests {
         let reason = b"no answer to pings";
         let close = [&[0x88, 2 + reason.len() as u8, 0x03, 0xE9][..], reason].concat();
         assert_eq!(rest, close, "then closed as going away: {sent:x?}");
-        tokio::time::sleep_until(start + IDLE * 3).await;
+        corten::time::sleep_until(start + IDLE * 3).await;
         assert!(!listening.is_finished() && !listening_server.is_finished(), "a client that answers pings stays open");
     }
 

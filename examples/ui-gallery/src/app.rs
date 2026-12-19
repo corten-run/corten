@@ -130,6 +130,9 @@ pub fn app() -> App {
         .components(corten_ui::COMPONENTS)
         .zoned_dates()
         .error_page(error_page, ())
+        // Its compressed streams' coders may hold 32 MiB, 91 gzip or 68 zstd streams: well inside
+        // the 128 MiB it is given where the site serves it (../corten-site/deploy/README.md).
+        .compressed_streams(32 << 20)
 }
 
 /// No toast: what a page that is not an action's answer gives its layout.

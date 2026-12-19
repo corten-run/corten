@@ -2985,6 +2985,7 @@ where
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
     const READ: sealed::Read = if H::URL_ONLY { O::READ } else { sealed::Read::Ordinary };
     const WRITE: sealed::Read = if H::PLANNED_BODY { O::READ } else { sealed::Read::Ordinary };
+    const PLANNED_TYPE: bool = H::PLANNED_TYPE;
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
     const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
@@ -3009,19 +3010,26 @@ where
     }
 
     #[inline]
-    fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
-        Made::<_, O>::new(self.handler.read(req, state, fields))
+    fn read(
+        self,
+        req: Request,
+        matched: crate::router::MatchedPath,
+        state: S,
+        fields: crate::app::ReadOutput,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, matched, state, fields))
     }
 
     #[inline]
     fn write(
         self,
         req: Request,
+        matched: crate::router::MatchedPath,
         state: S,
         fields: crate::app::ReadFields,
         limit: usize,
     ) -> impl Future<Output = Response> + Send + 'static {
-        Made::<_, O>::new(self.handler.write(req, state, fields, limit))
+        Made::<_, O>::new(self.handler.write(req, matched, state, fields, limit))
     }
 
     #[inline]

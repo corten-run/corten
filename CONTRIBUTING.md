@@ -184,13 +184,12 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
-The `corten-run` library needs Tokio 1.47. CI checks that floor in the starter app it
+The `corten-run` library needs Tokio 1.53. CI checks that floor in the starter app it
 generates outside the workspace: after the `compress-rust` check it runs
-`cargo update -p tokio --precise 1.47.0` and `cargo check --locked -p corten-run --lib`
-there. Only the starter's lock changes. The crate's own tests need Tokio 1.50 for
-`TcpStream::set_zero_linger` and normally run with the workspace lock. To try their floor
-in a disposable checkout, run `cargo update -p tokio-util --precise 0.7.19` first
-(0.7.20 needs Tokio 1.51), then `cargo update -p tokio --precise 1.50.0`.
+`cargo update -p tokio --precise 1.53.0` and `cargo check --locked -p corten-run --lib`
+there. Only the starter's lock changes. The crate's own tests need no later Tokio than the
+library and normally run with the workspace lock. To try their floor in a disposable
+checkout, run `cargo update -p tokio --precise 1.53.0`.
 
 A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
 `npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
@@ -980,8 +979,12 @@ establish a general ranking.
       connections, case, requests and page size (each run prints them) and the same `--addresses`
       (which it does not print, so the description names it), over at least as many connections as
       the page has bytes (the default 5,000 with 4,096-byte pages; 65,536 or more with 65,536-byte
-      pages, over `--addresses 3`), so four pages are at most four bytes a connection, since a reading over
-      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
+      pages, over `--addresses 16`), so four pages are at most four bytes a connection, since a reading over
+      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it); a reading
+      that ends more than five seconds after its first connection opened has no figure
+      ([`timely`](bench/request-cost/figures.mjs) refuses it, as a connection of Corten's own HTTP/1.1
+      frees its buffers past six, and the kit opens the connections 64 at a time to finish
+      first); and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
       pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare

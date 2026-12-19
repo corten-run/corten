@@ -43,12 +43,14 @@ is "  and with both, all six examples among them" reads 'www.site.test' \
     'watchlist.site.test card-market.site.test seller-desk.site.test deck-builder.site.test ui-gallery.site.test auction-room.site.test'
 
 # What nginx sends an example, served: a stand-in on the watchlist's port answers with the
-# Accept-Encoding it was sent. A stream is sent none, so the example answers it uncompressed and
-# holds no coder for it; anything else is sent on as the browser asked.
+# Accept-Encoding it was sent and whether nginx takes the request for a stream, which counts it
+# against the reader's streams, read from the same headers and path nginx sent on. Every request
+# is sent on as the browser asked, a stream too: the example compresses its streams up to a
+# budget of its own.
 cat > /etc/nginx/conf.d/corten-site-test.conf <<'EOF'
 server {
     listen 127.0.0.1:3101;
-    location / { return 200 "[$http_accept_encoding]"; }
+    location / { return 200 "[$http_accept_encoding|$corten_example_stream]"; }
 }
 EOF
 # sent <what the stand-in should say> <curl's arguments>...
@@ -74,17 +76,18 @@ keys() { [ "$(curl -s --max-time 5 --resolve "keys.test:8099:$1" http://keys.tes
 is "nginx reads the configuration with the watchlist alone" reads '' 'watchlist.site.test'
 is "  the examples' counts are kept by name, for all six and for each" sh -c "grep -qF 'limit_conn_zone \$corten_example_server zone=corten_examples:' /etc/nginx/sites-available/corten-site &&
     grep -qF 'limit_conn_zone \$corten_example_host zone=corten_example_hosts:' /etc/nginx/sites-available/corten-site"
+is "  each example's streams are capped at 32 in both of its locations" sh -c "test \$(grep -cF 'limit_conn corten_example_streams 32;' /etc/nginx/sites-available/corten-site) -eq 2"
 is "  and serves it" nginx
-is "  a page is sent on as the browser asked" sent '[gzip, zstd]' https://watchlist.site.test/
-is "  a path with live in a word is too" sent '[gzip, zstd]' https://watchlist.site.test/delivery
-is "  an event stream is sent with none" sent '[]' -H 'accept: text/event-stream' https://watchlist.site.test/me/notices
-is "  a path with live as a part of it with none, whatever the browser asked" sent '[]' https://watchlist.site.test/feed/stocks/live
-is "    one that starts with it" sent '[]' https://watchlist.site.test/live/trades
-is "    and one that ends -live" sent '[]' https://watchlist.site.test/dialog-draw-live
-is "  a WebSocket's handshake with none" sent '[]' --http1.1 -H 'upgrade: websocket' -H 'connection: upgrade' https://watchlist.site.test/quotes
+is "  a page is sent on as the browser asked, and is no stream" sent '[gzip, zstd|]' https://watchlist.site.test/
+is "  a path with live in a word is too" sent '[gzip, zstd|]' https://watchlist.site.test/delivery
+is "  an event stream is a stream, sent on as the browser asked" sent '[gzip, zstd|1]' -H 'accept: text/event-stream' https://watchlist.site.test/me/notices
+is "  a path with live as a part of it is one too" sent '[gzip, zstd|1]' https://watchlist.site.test/feed/stocks/live
+is "    one that starts with it" sent '[gzip, zstd|1]' https://watchlist.site.test/live/trades
+is "    and one that ends -live" sent '[gzip, zstd|1]' https://watchlist.site.test/dialog-draw-live
+is "  a WebSocket's handshake is one too" sent '[gzip, zstd|1]' --http1.1 -H 'upgrade: websocket' -H 'connection: upgrade' https://watchlist.site.test/quotes
 is "  a request from the machine itself has no key in the examples' counts, so is not counted" keys 127.0.0.1 '[|]'
 is "  the container has an address other than loopback to ask from" sh -c "[ -n '$outside' ] && [ '${outside%%.*}' != 127 ]"
 is "  a request from that address is counted, by name" keys "$outside" '[keys.test|keys.test]'
 nginx -s stop > /dev/null 2>&1 || true
 [ "$failed" = 0 ] || { cat /tmp/said; exit 1; }
-echo "nginx reads the configuration provision.sh writes, with and without examples and names that redirect, and sends an example's streams uncompressed"
+echo "nginx reads the configuration provision.sh writes, with and without examples and names that redirect, and sends an example's streams on as the browser asked"

@@ -127,7 +127,13 @@
 //! and one of more than [`OUT_KEPT`] is freed when the connection waits with nothing unsent.
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
-//! the room that answer's headers made it take.
+//! the room that answer's headers made it take. Once it has waited past
+//! [`FREE_AFTER`](crate::watch::FREE_AFTER) by the connection's clock, it holds neither buffer where they hold
+//! nothing ([`Conn::give_back`]): both are freed, and the next read and answer make them again as
+//! a new connection's first do. (A request that still holds a part of the read buffer, a handler that
+//! kept a header value past its answer, keeps that part as it was.) Requests that come one after
+//! another keep their buffers as they did: the connection only looks at its clock's mark when a
+//! read waits. Without a clock (no header timeout and no send timeout), it keeps them.
 //!
 //! **What it does not do**: send an answer's trailers (they are dropped, and `Trailer` with
 //! them), or send a custom reason phrase (`hyper::ext::ReasonPhrase`).
@@ -146,7 +152,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{header, HeaderMap, Method, StatusCode, Version};
+use http::{header, HeaderMap, HeaderValue, Method, StatusCode, Version};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use body::{Asks, Broken, Feed, Step};
@@ -192,7 +198,7 @@ pub(crate) const OUT_KEPT: usize = FLUSH_AT;
 pub(crate) const LINES_KEPT: usize = 64;
 /// The largest body piece copied into the buffer of answers; a larger one is written from where
 /// it is, with the buffer in one vectored write where the IO has one.
-const COPIED: usize = 8 * 1024;
+pub(crate) const COPIED: usize = 8 * 1024;
 /// How many answers can be finished without a complete send. A batch of sixteen small answers
 /// still fits in one write when the IO is ready.
 pub(crate) const AHEAD: u8 = 16;
@@ -247,6 +253,9 @@ std::thread_local! {
     /// How many times a read buffer of this thread was moved to a new allocation with bytes in
     /// it, and how many bytes were copied in all, for a test of the bound.
     pub(crate) static MOVED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// How many read buffers and buffers of answers connections of this thread freed once they had
+    /// waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) ([`Conn::give_back`]), for the tests of that.
+    pub(crate) static FREED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// The most bytes the buffer of answers of a connection of this thread has held as a send
     /// began, and the most room it had, for a test of the bound.
     pub(crate) static OUT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
@@ -255,6 +264,9 @@ std::thread_local! {
     /// How many of those bodies were given to the app through a feed, not as one frame that had
     /// already arrived with the head ([`Conn::request`]).
     pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many planned answers the connections of this thread have copied behind their heads
+    /// ([`Conn::planned_content`]).
+    pub(crate) static PLANNED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many bodies their app dropped unfinished the connections of this thread have read
     /// past or given up ([`Conn::pass`]), and how many times a piece that a read of the
     /// connection's had cut was taken for one with what followed.
@@ -284,7 +296,10 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes.
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes,
+/// and none once it has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER) with nothing unread: it frees
+/// them ([`Inbox::give_back`]), and its next read makes a buffer as a new connection's first
+/// does (a request that still holds its head keeps that part).
 /// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
 /// [`KEPT_READ`] or one started larger than [`FIRST`] after a long head. On that reset the next
 /// read starts at the power of two that holds the last head, from [`READ`] to [`READ_MOST`], if
@@ -337,6 +352,21 @@ impl Inbox {
             let raised = head_room != 0;
             *self = Inbox { room: if raised { head_room as usize } else { FIRST }, head_room, raised, ..Inbox::new() };
         }
+    }
+
+    /// The connection has waited past [`FREE_AFTER`](crate::watch::FREE_AFTER): with nothing unread, the
+    /// buffer is freed (what a request still holds of it stays the request's), and the next read
+    /// makes one of the room it would have been offered.
+    fn give_back(&mut self) {
+        if !self.buf.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if self.buf.capacity() != 0 {
+            FREED.set((FREED.get().0 + 1, FREED.get().1));
+        }
+        self.buf = BytesMut::new();
+        self.grown = false;
     }
 
     /// How much room the buffer has, counted from what has been taken of it.
@@ -443,6 +473,7 @@ impl Inbox {
             // and not past it.
             let most = limit.saturating_sub(self.buf.len()).max(1);
             let more = self.room.saturating_sub(self.buf.len()).max(self.room / 2 + self.buf.len() / 2).min(most);
+            // (A buffer freed at the mark holds no allocation, which takes back nothing.)
             if roomy || !self.buf.try_reclaim(more) {
                 let mut fresh = BytesMut::with_capacity(self.buf.len() + more);
                 fresh.extend_from_slice(&self.buf);
@@ -547,14 +578,31 @@ pub(crate) fn names() -> u8 {
 /// The note of a head's names ([`NAMES`]) for its service's call with the request: made only
 /// from the names [`head::build`] gives with the request it made (`Head::names`), so a refused
 /// head notes nothing, and cleared when it is dropped, once the call has returned or unwound. A
-/// note left behind would admit another request's names.
-struct Forget;
+/// note left behind would admit another request's names. With `true`, the head's field lines are
+/// the thread's ([`FIELDS`], [`OUTSIDE`]) for the call, made so only for a head [`head::build`]
+/// left them outside its map for (`Head::held`), and go with the note, with the head's bytes,
+/// where they have not gone in the map.
+struct Forget {
+    held: bool,
+    /// The call has returned ([`Forget::returned`]): unset where it unwinds.
+    returned: bool,
+}
 
 impl Forget {
     #[inline(always)]
-    fn note(names: u8) -> Forget {
+    fn note(names: u8, held: bool) -> Forget {
         NAMES.set(names);
-        Forget
+        if held {
+            OUTSIDE.set(true);
+        }
+        Forget { held, returned: false }
+    }
+
+    /// The service's call with the request has returned, so a fill of its held lines is the
+    /// connection's to note ([`release`]).
+    #[inline(always)]
+    fn returned(&mut self) {
+        self.returned = true;
     }
 }
 
@@ -562,6 +610,147 @@ impl Drop for Forget {
     #[inline(always)]
     fn drop(&mut self) {
         NAMES.set(0);
+        if self.held {
+            release(self.returned);
+        }
+    }
+}
+
+/// Lets the lines of a head [`FIELDS`] holds go, where they have not gone in its map ([`fill`]).
+/// Where they have and the call `returned`, notes it for the connection ([`FILLED`]), which then
+/// holds no head again. Runs behind every head the connection held. Not noted where the call
+/// unwinds: the connection does not read [`PLANNED`] after it, and the next connection on this
+/// thread would hold no head.
+#[inline(never)]
+fn release(returned: bool) {
+    if OUTSIDE.replace(false) {
+        FIELDS.with_borrow_mut(head::Fields::clear);
+    } else if returned {
+        PLANNED.set(FILLED);
+    }
+}
+
+std::thread_local! {
+    /// While its connection calls its service with a request a plan may answer: the field lines
+    /// of its head, which are not in its header map yet ([`head::Fields`]). Filled by
+    /// [`head::build`], and emptied as the call ends ([`Forget`]) or as the lines go in the map
+    /// ([`fill`]). The room for the lines is the thread's, kept from one request to the next.
+    static FIELDS: std::cell::RefCell<head::Fields> = const { std::cell::RefCell::new(head::Fields::new()) };
+    /// [`FIELDS`] holds the lines of the request its connection is calling its service with: a
+    /// flag of its own, which every request reads where it may be read, so that a request with
+    /// its lines in its map reads one byte.
+    static OUTSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`ANSWERED`] where a plan answered the request this thread's connection called its service
+    /// with last ([`planned`]), set by the router, and [`FILLED`] where that request's head had its
+    /// lines held and they went in its map, set as the call ends ([`release`]); read and cleared
+    /// by the connection after its call, where its service plans (`Conn::defers`), so both are
+    /// the connection's own. A connection that does not read it can leave [`ANSWERED`] set: a
+    /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), or one of a
+    /// service that defers nothing (a layered router's). No other connection is answered by a
+    /// plan: a plan binds only on a router built for Corten's own connection (`direct`), and
+    /// both plans require HTTP/1.1. A planned call that unwinds after [`planned`] can leave it
+    /// set too: its connection does not read it after an unwind. The next connection here that reads it then holds its
+    /// next head's lines outside its map where it need not. Where no plan answers that head, it
+    /// costs the fill ([`fill`]), and that connection, having filled a head it held, holds no
+    /// head for the rest of its life ([`MIXES`]), so a connection whose requests a plan answers
+    /// loses the saving on each head after it. Where a plan answers it, it saves the map.
+    /// Whatever reads the request reads the same map either way. Not cleared before each call,
+    /// which would cost every planned connection a store for what is a cost-only miss.
+    static PLANNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// [`PLANNED`]: a plan answered the request.
+const ANSWERED: u8 = 1;
+/// [`PLANNED`]: the request's head had its lines held outside its map, and they went in it.
+const FILLED: u8 = 2;
+
+/// `Conn::defers` of a connection that filled a head it held ([`FILLED`]): it mixes planned
+/// requests with others, and holds no head again, as this plans no method
+/// ([`head::declines`]). Not 0, so the connection still reads and clears [`PLANNED`] after each
+/// call and a planned answer never leaves it set for another. A client that alternates a planned
+/// read with a page pays one fill, not one on every other request, and then has each head put in
+/// its map as it is read. Set only behind a held head, so a request behind an unplanned one does
+/// the work it did before.
+const MIXES: u8 = 0x80;
+
+/// Notes that a plan answers the request this thread's connection is calling its service with
+/// ([`PLANNED`]), so the connection holds the lines of its next head outside its map.
+#[inline(always)]
+pub(crate) fn planned() {
+    PLANNED.set(ANSWERED);
+}
+
+/// Whether the request this thread's connection is calling its service with has field lines
+/// that are not in its header map ([`FIELDS`]).
+#[inline(always)]
+pub(crate) fn deferred() -> bool {
+    OUTSIDE.get()
+}
+
+/// `read` of the field lines the request has outside its header map ([`FIELDS`]), or `None`
+/// where it has none there: every line is in its map.
+#[inline]
+pub(crate) fn fields<R>(read: impl FnOnce(&head::Fields) -> R) -> Option<R> {
+    if deferred() {
+        Some(FIELDS.with_borrow(read))
+    } else {
+        None
+    }
+}
+
+/// Puts the field lines the request has outside `headers`, its header map, in it, in the head's
+/// order, as the connection would have put them as it read the head: what the router does before
+/// anything but a plan's own checks reads the request.
+#[inline(always)]
+pub(crate) fn fill(headers: &mut HeaderMap) {
+    if deferred() {
+        fill_held(headers);
+    }
+}
+
+#[inline(never)]
+fn fill_held(headers: &mut HeaderMap) {
+    #[cfg(test)]
+    FILLED_HEADS.set(FILLED_HEADS.get() + 1);
+    OUTSIDE.set(false);
+    FIELDS.with_borrow_mut(|fields| fields.filled(headers));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Heads this thread's connections gave their service with their lines outside the map.
+    pub(crate) static DEFERRED_HEADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Of those, the heads whose lines went in the map.
+    pub(crate) static FILLED_HEADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Puts the request's `Content-Type` lines alone in `headers`, its empty header map, where its
+/// field lines are outside it: the one field a planned write's reader reads (`Json<T>`), handed
+/// the map with nothing else in it, which goes to the answer emptied
+/// (`crate::app::ReadOutput::prepare`) once the body is read.
+#[inline]
+pub(crate) fn fill_type(headers: &mut HeaderMap) {
+    if deferred() {
+        FIELDS.with_borrow(|fields| fields.fill_type(headers));
+    }
+}
+
+/// `read` of the request's field lines in a header map: its own, or one made of the lines it has
+/// outside it. For the plans' debug checks, which compare the note with the lines.
+pub(crate) fn whole<R>(headers: &HeaderMap, read: impl FnOnce(&HeaderMap) -> R) -> R {
+    match fields(|fields| {
+        let mut whole = HeaderMap::new();
+        for name in fields.names() {
+            if !whole.contains_key(name) {
+                for value in fields.values(name) {
+                    whole.append(name.clone(), HeaderValue::from_bytes(value).expect("the parser let it through"));
+                }
+            }
+        }
+        whole
+    }) {
+        Some(whole) => read(&whole),
+        None => read(headers),
     }
 }
 
@@ -596,6 +785,54 @@ impl Drop for Out {
     }
 }
 
+std::thread_local! {
+    /// The emptied list of where a closed connection's last head's lines were, with room for no
+    /// more than [`LINES_KEPT`], for the next connection on this thread with no list of its own: a
+    /// new one, or one that freed a larger list while it waited ([`Conn::rest`]).
+    static SPARE_LINES: std::cell::Cell<Vec<head::Indices>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Where the lines of the head being read are ([`head::scan`]). A connection with no list when
+/// [`head::scan`] notes a head's first line takes the thread's spare one, where one is kept
+/// ([`borrow_lines`]), and gives its own back when it closes, so a connection that closes after
+/// one request does not allocate one of its own (a list is made by the first line pushed into
+/// it). A connection whose head has no lines to note, or is refused before they are noted, does
+/// not touch the spare. Only one that has room for no more than [`LINES_KEPT`] lines is kept, as a
+/// waiting connection frees a larger one ([`Conn::rest`]), and a list given back over a spare
+/// already kept takes its place.
+struct LinePlaces(Vec<head::Indices>);
+
+/// Makes `lines`, a list with no room, the thread's spare one ([`LinePlaces`]), where one is kept.
+#[inline(never)]
+pub(crate) fn borrow_lines(lines: &mut Vec<head::Indices>) {
+    if let Ok(spare) = SPARE_LINES.try_with(std::cell::Cell::take) {
+        *lines = spare;
+    }
+}
+
+impl std::ops::Deref for LinePlaces {
+    type Target = Vec<head::Indices>;
+
+    fn deref(&self) -> &Vec<head::Indices> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for LinePlaces {
+    fn deref_mut(&mut self) -> &mut Vec<head::Indices> {
+        &mut self.0
+    }
+}
+
+impl Drop for LinePlaces {
+    fn drop(&mut self) {
+        if self.capacity() != 0 && self.capacity() <= LINES_KEPT {
+            self.clear();
+            let _ = SPARE_LINES.try_with(|spare| spare.set(std::mem::take(&mut self.0)));
+        }
+    }
+}
+
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -609,7 +846,16 @@ struct Conn<I> {
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
     tunnels: bool,
-    indices: Vec<head::Indices>,
+    /// The methods its service answers some requests of with a plan, filling a request's header
+    /// map where anything else reads it: a head a plan may answer is given with its lines outside
+    /// its map ([`FIELDS`], `Readiness::defers`), or [`MIXES`] once the connection holds none.
+    defers: u8,
+    /// What became of the last request ([`PLANNED`]): a connection holds a head's lines outside
+    /// its map only behind one a plan answered ([`ANSWERED`]), and only until it mixes
+    /// ([`MIXES`]), so a client whose requests no plan answers, or whose heads a plan declines,
+    /// has its lines put in the map as they are read.
+    planned: u8,
+    indices: LinePlaces,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
     /// [`crate::App::max_request_head`], less the empty lines dropped before the head being read
@@ -817,7 +1063,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             together: false,
             http11: true,
             tunnels: false,
-            indices: Vec::new(),
+            defers: 0,
+            planned: 0,
+            indices: LinePlaces(Vec::new()),
             cached: None,
             limit,
             out: Out::default(),
@@ -950,15 +1198,37 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take_head(length);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body)
-            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // A service that answers some requests with a plan is given a head a plan may answer
+        // with its field lines outside its map, which it fills where anything else reads it
+        // ([`FIELDS`]).
+        let declines = match self.planned {
+            0 => 0,
+            // None once the connection mixes: [`MIXES`] plans no method.
+            ANSWERED => head::declines(&scanned, self.indices.len(), self.defers),
+            // The last head's lines were held and went in its map ([`FILLED`]).
+            _ => {
+                self.defers = MIXES;
+                0
+            }
+        };
+        let built = if declines != 0 {
+            FIELDS.with_borrow_mut(|fields| {
+                head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
+            })
+        } else {
+            head::build_mapped(bytes, scanned, &self.indices, &mut self.cached, &mut body)
+        };
+        let mut head = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        #[cfg(test)]
+        DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(head.held));
         // The thread's spare map, which a request before this one gave back. One the head already
         // put a value in (an HTTP/1.0 request's) keeps its own.
         if head.parts.extensions.is_empty() {
             head.parts.extensions = head::spare_extensions();
         }
-        // Noted for the service's call with the request alone, until it returns or unwinds.
-        let _forget = Forget::note(head.names);
+        // Noted for the service's call with the request alone, until it returns or unwinds, and
+        // the field lines with it.
+        let mut forget = Forget::note(head.names, head.held);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -972,6 +1242,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
+        forget.returned();
         Ok(Some((asked, answering)))
     }
 
@@ -1155,7 +1426,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn rest(&mut self) {
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
-            self.indices = Vec::new();
+            self.indices.0 = Vec::new();
         }
         let sent = self.out.is_empty() && self.large.is_none();
         if sent && self.out.capacity() > OUT_KEPT {
@@ -1165,6 +1436,23 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         if self.inbox.is_empty() && sent {
             let (waits, most, lines) = IDLE.get();
             IDLE.set((waits + 1, most.max(self.inbox.room() + self.out.capacity()), lines.max(self.indices.capacity())));
+        }
+    }
+
+    /// The connection has waited for a request past [`FREE_AFTER`](crate::watch::FREE_AFTER), and its clock
+    /// has woken it ([`crate::watch::Watch::to_free`]): its read buffer, where nothing is unread
+    /// ([`Inbox::give_back`]), and its buffer of answers, where nothing is unsent, are freed to the
+    /// allocator. Its next read and its next answer make them again as a new connection's first
+    /// do ([`Conn::lend`]). Never while requests come one after another: the mark it looks at is
+    /// cleared as each head arrives.
+    #[cold]
+    fn give_back(&mut self) {
+        self.inbox.give_back();
+        if self.out.is_empty() && self.large.is_none() && self.out.capacity() != 0 {
+            // Freed, not given to the thread's spare as a closing connection's is (`Out`'s drop).
+            drop(std::mem::take(&mut self.out.0));
+            #[cfg(test)]
+            FREED.set((FREED.get().0, FREED.get().1 + 1));
         }
     }
 
@@ -1963,7 +2251,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {
-                read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+                let written = read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing });
+                self.planned_content(read.content(), written)
             }
             crate::body::Framing::RelayedHead => {
                 head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
@@ -2062,9 +2351,45 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         Ok(())
     }
 
+    /// A planned answer's bytes behind its head, where [`Conn::poll_body`] would copy them as its
+    /// one piece without a wait or a write before them: the head says their length, nothing is
+    /// left of the request's body to read, and the buffer has room for them as [`Conn::put`]
+    /// copies. The answer is then written whole (`Coding::Length(0)`), and its body is not asked
+    /// for a frame: its bytes are read where they are, not made `Bytes` (`body::Content`). Any
+    /// other is written by [`Conn::poll_body`] as before.
+    #[inline(always)]
+    fn planned_content(&mut self, content: &[u8], written: head::Written) -> head::Written {
+        match written {
+            Ok((Coding::Length(length), last))
+                if length != 0
+                    && length == content.len() as u64
+                    && self.feed.is_none()
+                    && self.large.is_none()
+                    && self.out.len() - self.sent < FLUSH_AT
+                    && content.len() <= self.copied() =>
+            {
+                #[cfg(test)]
+                PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
+                self.out.extend_from_slice(content);
+                Ok((Coding::Length(0), last))
+            }
+            written => written,
+        }
+    }
+
+    /// The largest piece [`Conn::put`] copies into the buffer of answers.
+    #[inline(always)]
+    fn copied(&self) -> usize {
+        if self.vectored {
+            COPIED
+        } else {
+            FLUSH_AT
+        }
+    }
+
     /// A piece of an answer's body, with what follows it on the wire.
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
-        let copied = if self.vectored { COPIED } else { FLUSH_AT };
+        let copied = self.copied();
         if piece.len() <= copied {
             self.out.extend_from_slice(&piece);
             self.out.extend_from_slice(after);
@@ -2349,7 +2674,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn start_drain(&mut self, initial: usize) -> DrainLeft {
         let Some(bound) = self.quiet.bound() else { return DrainLeft::NONE };
         self.inbox = Inbox::new();
-        self.indices = Vec::new();
+        // The list of lines goes back to the thread's spare, as the buffer of answers does below.
+        self.indices = LinePlaces(Vec::new());
         self.cached = None;
         self.out = Out::default();
         self.large = None;
@@ -2461,6 +2787,13 @@ pub(crate) trait Readiness<S> {
     fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
+    /// The methods for which the service is given a head a plan may answer with its field lines
+    /// outside its header map ([`FIELDS`], [`head::READS_PLANNED`], [`head::WRITES_PLANNED`]): those
+    /// it answers some requests of with a plan, putting the lines in the map ([`fill`]) before
+    /// anything but a plan's own checks reads the request.
+    fn defers(_: &S) -> u8 {
+        0
+    }
 }
 
 /// Reuse the App's parser unchanged. This service only returns the parsed request; the actual
@@ -2678,6 +3011,7 @@ where
 {
     let mut conn = Conn::new(io, http.head, send_timeout, http.clock);
     conn.tunnels = tunnels;
+    conn.defers = R::defers(&service);
     // Each answer says it is the last, and the connection closes after it ([OwnHttp1::closes]).
     conn.unkept = http.closes;
     let serve = async move {
@@ -2703,7 +3037,15 @@ where
                         }
                     } else {
                         match conn.parse::<_, true>(&mut service) {
-                            Ok(Some(started)) => break started,
+                            Ok(Some(started)) => {
+                                // Whether a plan answered the request just called for, or its held
+                                // lines went in its map: read here, not in `parse`, whose answer
+                                // the read would have it copy.
+                                if conn.defers != 0 {
+                                    conn.planned = PLANNED.replace(0);
+                                }
+                                break started;
+                            }
                             Ok(None) => {}
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
@@ -2714,7 +3056,13 @@ where
                                 .map(|admitted| admitted.map(|admitted| !admitted));
                         }
                         let read = conn.poll_head(cx, closing, first);
-                        conn.waited |= read.is_pending();
+                        if read.is_pending() {
+                            conn.waited = true;
+                            // Waited past the clock's mark: the buffers are freed.
+                            if R::watch(&service).is_some_and(crate::watch::Watch::to_free) {
+                                conn.give_back();
+                            }
+                        }
                         read.map(|read| match read {
                             Ok(count) => Some(count == 0),
                             Err(error) if crate::watch::header_timed_out(&error) => Some(true),
@@ -3068,7 +3416,9 @@ mod tests {
 
     /// The note of a head's names lasts while the service is called with its request, and goes
     /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
-    /// admit the names of a request the thread serves next.
+    /// admit the names of a request the thread serves next, nor the field lines of a held head
+    /// ([`FIELDS`]) for that request to be given. The head here is held, as one behind a request
+    /// a plan answered is.
     #[tokio::test]
     async fn a_service_that_panics_leaves_no_note_of_the_names() {
         struct Panics;
@@ -3081,19 +3431,56 @@ mod tests {
                 Poll::Ready(Ok(()))
             }
 
-            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
-                // This assertion's panic unwinds as the service's does; their payloads tell them apart.
+            fn call(&mut self, req: http::Request<Body>) -> Self::Future {
+                // These assertions' panics unwind as the service's does; their payloads tell them apart.
                 assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
+                assert!(req.headers().is_empty() && deferred(), "the head's lines are held outside its map");
+                assert_eq!(FIELDS.with_borrow(head::Fields::len), 2, "the head's lines are held outside its map");
                 panic!("the service panics");
             }
         }
         let (io, _client) = tokio::io::duplex(64);
         let mut conn = Conn::new(io, 64 * 1024, None, true);
-        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        // Behind a request a plan answered, on a connection whose service plans reads: the head's
+        // lines are held in `FIELDS` for the call.
+        conn.defers = head::READS_PLANNED;
+        conn.planned = ANSWERED;
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
-        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted for the call");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted and held for the call");
         assert_eq!(NAMES.get(), 0);
+        assert!(!deferred(), "no lines are left for the next request to be given");
+        assert_eq!(FIELDS.with_borrow(head::Fields::len), 0, "the held lines went with the call");
+
+        // A call that puts the held lines in the map and then unwinds leaves no note that they
+        // went there ([`FILLED`]): the connection does not read it, and the next connection on
+        // this thread would hold no head for it.
+        struct FillsThenPanics;
+        impl tower_service::Service<http::Request<Body>> for FillsThenPanics {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, mut req: http::Request<Body>) -> Self::Future {
+                fill(req.headers_mut());
+                assert_eq!(req.headers().len(), 2, "the held lines went in the map");
+                panic!("the service panics after the fill");
+            }
+        }
+        PLANNED.set(0);
+        conn.planned = ANSWERED;
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
+        let unwound =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut FillsThenPanics).map(drop)));
+        let unwound = unwound.expect_err("the service's call unwound through the parse");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics after the fill"));
+        assert_eq!(PLANNED.get(), 0, "no fill is noted for another connection");
+        assert!(!deferred());
     }
 
     #[test]
@@ -3119,6 +3506,141 @@ mod tests {
         assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
     }
 
+    /// A closed connection's list of lines, emptied, is the next connection's on its thread once
+    /// a head's first line is noted, so a connection that closes after one request does not allocate
+    /// one; a list with room for more than [`LINES_KEPT`] lines is freed, and so is the spare a
+    /// list is given back over. A connection that noted no lines leaves the spare, and one that
+    /// drains before it closes gives its list back as the drain begins.
+    #[test]
+    fn connections_reuse_the_list_of_lines() {
+        drop(SPARE_LINES.take());
+        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+        let head = b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n";
+        let mut first = connection();
+        head::scan(head, first.limit, &mut first.indices).unwrap().expect("a whole head");
+        assert_eq!(first.indices.len(), 2);
+        let allocation = first.indices.as_ptr();
+        drop(first);
+        let spare = SPARE_LINES.take();
+        assert_eq!(spare.as_ptr(), allocation);
+        assert!(spare.is_empty());
+        SPARE_LINES.set(spare);
+
+        // Where the thread's spare is, without taking it.
+        let kept = || {
+            SPARE_LINES.with(|spare| {
+                let kept = spare.take();
+                let at = (kept.capacity(), kept.as_ptr());
+                spare.set(kept);
+                at
+            })
+        };
+        // A connection that noted no lines leaves the spare when it closes.
+        drop(connection());
+        assert_eq!(kept().1, allocation);
+        // A head refused before its lines are noted, and one with no lines, leave the spare.
+        let mut next = connection();
+        assert!(matches!(
+            head::scan(b"GET / HTTP/1.1\r\nHost localhost\r\n\r\n", next.limit, &mut next.indices),
+            Err(Refusal::Bad)
+        ));
+        head::scan(b"GET / HTTP/1.1\r\n\r\n", next.limit, &mut next.indices).unwrap().expect("a whole head");
+        assert_eq!(next.indices.capacity(), 0);
+        assert_eq!(kept().1, allocation);
+        head::scan(head, next.limit, &mut next.indices).unwrap().expect("a whole head");
+        assert_eq!(next.indices.as_ptr(), allocation, "the spare is lent");
+        assert_eq!(kept().0, 0);
+        // One made while the spare is lent is kept when its connection closes, and the lent one
+        // then takes its place.
+        let mut other = connection();
+        head::scan(head, other.limit, &mut other.indices).unwrap().expect("a whole head");
+        let made = other.indices.as_ptr();
+        drop(other);
+        assert_eq!(kept().1, made);
+        drop(std::mem::replace(&mut next.indices, LinePlaces(Vec::with_capacity(LINES_KEPT + 1))));
+        assert_eq!(kept().1, allocation);
+        drop(next);
+        assert_eq!(kept().1, allocation, "a list with more room is freed");
+        drop(SPARE_LINES.take());
+
+        // A connection that drains before it closes gives its list back as the drain begins.
+        let mut draining = connection();
+        head::scan(head, draining.limit, &mut draining.indices).unwrap().expect("a whole head");
+        let list = draining.indices.as_ptr();
+        let _ = draining.start_drain(0);
+        assert_eq!(kept().1, list, "the drain gives the list back");
+        drop(draining);
+        assert_eq!(kept().1, list);
+        drop(SPARE_LINES.take());
+    }
+
+    /// A connection that waits keeps its buffers; once it has waited past the clock's mark
+    /// ([`Conn::give_back`]) with nothing unread and nothing unsent, it frees its read buffer and
+    /// its buffer of answers, and makes them again for its next request. A request that still holds
+    /// a part of the read buffer keeps that part as it came, and a buffer with part of a head in it
+    /// stays.
+    #[tokio::test]
+    async fn a_connection_idle_past_the_mark_frees_its_buffers() {
+        FREED.set((0, 0));
+        drop(SPARE_OUT.take());
+        let (io, mut client) = tokio::io::duplex(64 * 1024);
+        let mut conn = Conn::new(io, 64 * 1024, None, true);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let closing = AtomicBool::new(false);
+        // A wait for a head, and with `marked`, the clock's mark found as it waits (as
+        // `serve_with_readiness` finds it).
+        let mut wait = |conn: &mut Conn<tokio::io::DuplexStream>, marked: bool| {
+            let read = conn.poll_head(&mut cx, &closing, false);
+            if read.is_pending() && marked {
+                conn.give_back();
+            }
+            read
+        };
+        // Nothing has come: a wait keeps the buffer made for the first read, and past the mark it
+        // is freed.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!(conn.inbox.room(), FIRST);
+        assert_eq!(FREED.get(), (0, 0));
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!(conn.inbox.room(), 0);
+        assert_eq!(FREED.get(), (1, 0));
+        // A head comes: it is read into a buffer made for it, and its request holds it while it is
+        // answered.
+        let head = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
+        assert!(matches!(wait(&mut conn, true), Poll::Ready(Ok(read)) if read == head.len()));
+        assert_eq!(conn.inbox.data(), head);
+        let request = conn.inbox.take_head(head.len());
+        conn.lend();
+        conn.out.extend_from_slice(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+        // The answer goes out and the connection waits: both buffers stay.
+        assert!(wait(&mut conn, false).is_pending());
+        assert_eq!((conn.inbox.room(), conn.out.capacity()), (FIRST - head.len(), OUT_FIRST));
+        // Past the mark, while the request still holds its head, both are freed, and what the
+        // request holds is as it came. The buffer of answers is not kept as the thread's spare.
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!((conn.inbox.room(), conn.out.capacity()), (0, 0));
+        assert_eq!(FREED.get(), (2, 1));
+        assert_eq!(&request[..], head);
+        assert_eq!(SPARE_OUT.take().capacity(), 0);
+        // The next head and answer make them again.
+        tokio::io::AsyncWriteExt::write_all(&mut client, head).await.unwrap();
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(read)) if read == head.len()));
+        let next = conn.inbox.take_head(head.len());
+        assert_eq!((&request[..], &next[..]), (&head[..], &head[..]));
+        drop((request, next));
+        conn.lend();
+        assert_eq!(conn.out.capacity(), OUT_FIRST);
+        conn.out.clear();
+        // Part of a head stays where it is while the connection waits for the rest, past the mark
+        // too; the empty buffer of answers is freed.
+        tokio::io::AsyncWriteExt::write_all(&mut client, b"GET / HT").await.unwrap();
+        assert!(matches!(wait(&mut conn, false), Poll::Ready(Ok(8))));
+        assert!(wait(&mut conn, true).is_pending());
+        assert_eq!(conn.inbox.data(), b"GET / HT");
+        assert_eq!(FREED.get(), (2, 2));
+    }
+
     /// Whether [`Conn::request`] gave the body of `sent`, a whole head and what came with it,
     /// through a feed, and the first frame the app is given of it.
     async fn fed(sent: &str) -> (bool, Bytes) {
@@ -3128,7 +3650,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let mut made = head::build(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
+        let mut made = head::build_mapped(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
         made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());

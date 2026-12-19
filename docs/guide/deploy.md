@@ -270,10 +270,10 @@ and `Cache-Control`.
 [`examples/corten-site/deploy`](../../examples/corten-site/deploy/README.md) is a whole deploy
 written out: this configuration with a certificate, limits on what one address may ask for
 and hold, with what each was measured to do, a limit on the live streams one reader and all
-readers may hold and, for a machine with 512 MB, the streams asked for as zstd or not
-compressed at all, the app as a systemd service on one small machine, a workflow that
-ships each change and puts the release before back when the new one does not answer, and a
-machine that is replaced by one that serves before the address moves to it.
+readers may hold and the memory their compression may take (`App::compressed_streams`), the
+app as a systemd service on one small machine, a workflow that ships each change and puts the
+release before back when the new one does not answer, and a machine that is replaced by one that
+serves before the address moves to it.
 
 ## Caching
 

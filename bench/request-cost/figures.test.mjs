@@ -1,7 +1,8 @@
 // node --test bench/request-cost/figures.test.mjs
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { COUNTED, TICK, WARM, alone, each, held, idleRise, median, resident, sent, ticks } from "./figures.mjs";
+import { COUNTED, IDLE_READ_WITHIN, TICK, WARM, alone, each, held, idleRise, keptWarm, median, resident, sent, ticks, timely } from "./figures.mjs";
 
 test("a connection answers 240 requests before the 1,000 that are counted", () => {
   assert.deepEqual([WARM, COUNTED], [240, 1000]);
@@ -67,6 +68,31 @@ test("an idle reading is the growth over the connections, and only of a run that
   assert.throws(() => held({ ...run, accepted: 5001 }), /held 5001 more open files/);
 });
 
+test("an idle reading is refused when it ends more than five seconds after its first connection opened", () => {
+  assert.equal(IDLE_READ_WITHIN, 5);
+  // The hosted kit's slowest opening seen, 2.3 s, a second's wait and the allocator's reading.
+  assert.equal(timely(3.4), 3.4);
+  assert.equal(timely(5), 5);
+  assert.throws(() => timely(5.01), /not a measurement: the reading ended 5\.0 s after the first connection opened, past the 5 s/);
+  assert.throws(() => timely(12), /ended 12\.0 s after/);
+  assert.throws(() => timely(Number.NaN), /not a measurement/);
+});
+
+test("the idle window ends at least a tick before Corten's own HTTP/1.1 frees a waiting connection's buffers", () => {
+  // The clock marks a connection once `FREE_AFTER` and a tick (up to a second) have passed from the
+  // tick before its last answer's flush, so a reading inside the window finds no buffer freed.
+  const watch = readFileSync(new URL("../../crates/corten/src/watch.rs", import.meta.url), "utf8");
+  const [, seconds] = watch.match(/pub\(crate\) const FREE_AFTER: Duration = Duration::from_secs\((\d+)\);/) ?? [];
+  assert.ok(seconds, "watch.rs states FREE_AFTER in whole seconds");
+  assert.ok(IDLE_READ_WITHIN + 1 <= Number(seconds), `a window of ${IDLE_READ_WITHIN} s and a second's tick fit before ${seconds} s`);
+});
+
+test("a counted reading is refused when its kept connection waited the idle window between warm and counted requests", () => {
+  assert.equal(keptWarm(0.4), 0.4);
+  assert.equal(keptWarm(4.99), 4.99);
+  assert.throws(() => keptWarm(5), /not a measurement: the kept connection waited 5\.0 s between its warm and counted requests/);
+  assert.throws(() => keptWarm(Number.NaN), /not a measurement/);
+});
 test("head's idle memory rises past base's by its growths in bytes, beyond base's span and four pages", () => {
   const page = 4096, connections = 5000;
   const grew = (/** @type {number} */ pages) => pages * page;

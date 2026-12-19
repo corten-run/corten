@@ -27,7 +27,7 @@ not remove that requirement.
 | Static files | component scripts and the components' stylesheets (one file, plus one per area that lists components and one per set of areas that list the same components) at content-hashed, immutable URLs; each script loaded by the pages whose handlers use it | `.assets(Static)`: `static/`, compiled into the program by `corten::assets::embed!` (a constant per file, `req.asset(Static::STYLE_CSS)`) and served the same way ([below](#static-files)); `/favicon.ico` answers the directory's `favicon.ico`, else its `favicon.svg`, cached a day, unless a route of the app's matches the path; `.components(&[..])`, `Area::components(&[..])` ([styles](styles.md#areas)) |
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
-| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
+| Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with `corten::time`'s intervals ([below](#on-a-schedule)) |
 | Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
@@ -123,7 +123,16 @@ The head limit bounds the request line and headers, not all memory held by a con
 On Corten's HTTP/1 connection, budget for a read buffer of 256 KiB or
 the configured head limit, whichever is larger, per waiting connection, plus other memory
 such as TLS buffers and allocator overhead. The buffer can keep room grown for a previous
-body while waiting for the rest of the next head. The next header timeout runs after the
+body while waiting for the rest of the next head. A connection that has waited for a request
+for 6 to 7 seconds after short requests (sooner or later when the server's clock thread runs
+late) holds no read buffer and no buffer of answers: it frees them to the allocator, and its next
+request makes them again, three allocations and about 500 to 1,000 instructions more for that
+request. The allocator's live bytes fall by about 3.6 KB for each such connection, and connections
+that come later reuse that memory, but the server's resident memory did not fall in readings taken
+10 and 25 seconds after the last answer; why is not established, so do not count on resident
+memory falling. Requests that follow each other sooner keep both buffers, and a server with
+neither a header timeout nor a send timeout never frees them
+([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
 preceding answer flushes. The buffer can already be retained while that answer is waiting
 for room to send, so the header timeout alone does not bound the full retention time.
 
@@ -159,8 +168,8 @@ library's read and write buffers, which these floods did not measure), so it siz
 from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
-connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket, subject
-to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
+connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
+CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
 the app accepts it, up to the queued socket's receive buffer. The
 [measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
 bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the image's last
@@ -323,7 +332,10 @@ there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an 
 `501`, not a tunnel.
 
 When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
-connection that needs to write. A buffer that grew beyond that size is not kept.
+connection that needs to write. A buffer that grew beyond that size is not kept. It also keeps
+at most one emptied list of where a head's lines were, with the room it had, up to 64 lines
+(2 KiB), for the next connection that reads a head: after a head of 33 to 64 lines, the thread
+keeps the whole 2 KiB.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
@@ -777,7 +789,7 @@ process, a periodic flush) is a task of the app's, an async function of a `Signa
 
 ```rust,ignore
 async fn refresh(quotas: Quotas, signal: Signal) {
-    let mut every = tokio::time::interval(Duration::from_secs(120));
+    let mut every = corten::time::interval(Duration::from_secs(120));
     every.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -801,7 +813,7 @@ its slow awaits against `signal.aborted()` and returns at the first, where its w
 Corten does not race the whole step for it: a step dropped mid-write leaves half a write, and only
 the step knows where it can stop. A task still running at the end of the grace is ended anyway.
 With `MissedTickBehavior::Skip` a run that took longer than the interval is followed by one late
-run, and then the interval's marks again: tokio's default, `Burst`, runs once for each mark
+run, and then the interval's marks again: the default, `Burst` (Tokio's too), runs once for each mark
 missed, back to back.
 
 `serve` starts the tasks once it listens; `app.test()` and `app.router()` start none, so a test of the app does
@@ -1042,13 +1054,13 @@ Limits, which are the app's to handle:
 1. The interval keeps time on the monotonic clock, which a change of the wall clock does not move
    and some systems stop while asleep (a laptop): after such a jump its marks are off the clock's
    until the interval is made again from `next_mark` (when a tick comes a period late, say).
-2. The next run's time, for a status page, is worked out the same way; tokio's interval does not
+2. The next run's time, for a status page, is worked out the same way; the interval does not
    say.
 3. UTC marks are the same local marks only in zones a whole number of hours from UTC. A wall time in
    a zone with daylight saving time (daily at 03:30 where the server is) takes a time-zone library
    (jiff, chrono-tz).
 
-Corten has no scheduler of its own: a task and tokio's intervals are the one way.
+Corten has no scheduler of its own: a task and `corten::time`'s intervals are the one way.
 
 ## Health
 
@@ -1279,10 +1291,24 @@ that implements `corten::Listener`, with `serve`'s shutdown across all of them
 (tasks told, live streams ended, every listener closed and drained, tasks waited for). A Unix
 socket, or a socket a supervisor hands over, is a listener of the app's own.
 Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
-TCP handshake but have not been accepted, rather than the standard library's 128
-([design Choice 34](../design.md#choice-listen-backlog)). A burst that fits can wait in the queue
-rather than about a second for a TCP retry. Linux caps the requested depth at
-`net.core.somaxconn` (4,096 by default since 5.4). macOS caps it at `kern.ipc.somaxconn`, 128
+TCP handshake but have not been accepted for each CPU the process may use, rather than the
+standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
+so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
+runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
+sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
+`listeners` takes only a port, not the app, so from 32 the default runtime,
+`App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
+worker. `serve` holds the app and could size that socket by its workers; that is deferred to a
+later change measured on such a host. Until then, an app on such a host that sees bursts
+overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
+at any count. A burst that fits can wait in the queue rather than about a second for a TCP
+retry. The cost falls on clients already
+connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
+retried are let in at once, and the established clients' slowest requests during the burst wait
+longer (1.55 to 3.01 times the p99 in the measured bursts of 2,048 and 4,096 on 4 CPUs,
+across the default runtime and `per_core`). Linux caps the requested depth at
+`net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
+deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
 Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
 depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
@@ -1472,6 +1498,66 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
+### Waiting on a worker
+
+An app waits with `corten::time`: `sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval` and
+`interval_at`, on Tokio's `Instant`, with Tokio's signatures, but for the error a timeout gives:
+`corten::time::Elapsed` is Corten's own, since Tokio's cannot be made outside Tokio. Use it for the waits a handler or task
+makes: a delay, a timeout around a call, a ping on a schedule. Off these workers, and off Linux,
+they are Tokio's, so the same code runs under the default runtime and in tests. On a worker they are
+the worker's own. The timers Corten keeps for each connection (its deadline, its send and
+body-read timeouts, an event stream's keep-alive) stay on Tokio's timer: they need no finer time.
+
+Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one, and an idle
+worker sleeps whole milliseconds counted from the one it went idle in, so a wait ends about a
+millisecond late, and on a busy worker the waits due in the same millisecond all end at once and
+then run one after another. A worker ends its due waits each time it is about to wait for I/O and
+each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait for I/O at the
+earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
+waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
+after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
+never ends early. A busy worker seldom runs out of tasks, so its due waits end when its timer
+wakes a task of the worker's own, which runs after the tasks already queued; there a wait can
+end later, by as long as those tasks take.
+
+The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
+On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
+14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
+Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
+connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
++1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens), since a wait
+due on a saturated worker ends after the tasks queued ahead of it. At 16,000 connections one
+screen saw p99 rise 8% with answers a second and mean unchanged, and another saw p99 rise 31%,
+8.3% fewer answers a second and a mean 10.7% longer. If a saturated worker's tail or throughput
+matters more to an app than the gain where workers have CPU to spare, wait with `tokio::time`
+there. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
+less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
+cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
+margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
+[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake. A worker
+that has never waited has no queue, timer or task of its own: its hooks find nothing to look at.
+On two workers that never waited, serving a short answer, the hooks' cost was within the same
++2% margin (+0.18% cycles a request, a placement reading).
+
+More costs come with a worker's waits. A worker that has waited keeps one `timerfd` and one task
+for as long as it runs. A wait dropped, polled or reset on another thread than its worker's takes
+a lock all the workers share there, and its worker takes that lock once to let go of it; no other
+worker does. A wait made on a worker and polled, before it has ended,
+on a thread with no Tokio runtime panics, where a Tokio wait made on a runtime can be polled
+anywhere: poll such a wait on a Tokio runtime, or make it there. A wait a task on a worker waits
+on, reset from another thread (one shared behind a lock), wakes that task once when the worker
+lets go of it and again at its new deadline, where Tokio's wakes it only at the deadline. And a
+wait made again on each message, such as an idle deadline restarted whenever a message arrives,
+leaves the worker's queue each time; when it was the soonest wait there, the worker sets its timer
+again at its next park, one more system call (`timerfd_settime`) for that message.
+
+`tokio::time` still works on a worker, at Tokio's precision, and a dependency's waits are Tokio's.
+It is still the one for what `corten::time` does not have: pausing and advancing a test's clock
+(`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
+tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
+the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
+`DelayQueue` in `tokio-util`).
+
 ### A listening socket for each worker
 
 When every worker waits on one listening socket, each new connection wakes them all and they
@@ -1487,8 +1573,10 @@ On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten re
 64-CPU machine), sockets of their own served 5-9% more requests than one socket with 32
 workers, at a shorter p99 latency (5.5-6.3 ms against 6.8-7.0), and three to five times as many
 with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Below 32 one socket
-did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests, and with 8
-their p99 latency was 50-55 ms against one socket's 20. A worker takes up to 64 connections in a
+did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests. One socket's
+lower p99 there at 4,096 connections left out the clients its full queue turned away, so it does
+not count until it is measured again
+([design Choice 79](../design.md#choice-per-core)). A worker takes up to 64 connections in a
 row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
 their own cost:
 
@@ -1510,7 +1598,9 @@ their own cost:
 The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
 is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
 backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
-`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. With `App::max_connections`, every worker accepts from the
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened keeps the depth it
+asked for by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way
+`per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
 one socket, because a worker takes its permit before it accepts. Where Linux refuses the
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
@@ -1758,8 +1848,13 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers, and any negotiated coding, without allocating a response header map. The handler still
-runs under its deadline, its failures use the API's error response, and the wire answer is
+headers, and any negotiated coding, without allocating a response header map. On a connection
+whose last request a plan answered, the server does not build the request's header map for a head
+the plan may answer either: the plan's checks read the head's lines where they are, and a request
+the plan does not answer gets the same map, in the same order, before anything else reads it. Once
+a connection sends such a request behind a planned one, it gets every later map built as it is
+read, so a client that mixes API reads with pages pays for one map built late. The
+handler still runs under its deadline, its failures use the API's error response, and the wire answer is
 unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
 body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
 access logging, and other requests or answer types keep the ordinary stages. The public `Router`
@@ -3515,25 +3610,25 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // added to this `select!` does not restart. A ping or the idle close that waits past SLOW
         // (10 s, say) for the client to take it ends the socket; the other sends here wait up to
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
-        let mut heard = tokio::time::Instant::now();
-        let mut ping = tokio::time::interval_at(heard + PING, PING);
+        let mut heard = corten::time::Instant::now();
+        let mut ping = corten::time::interval_at(heard + PING, PING);
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
-                    heard = tokio::time::Instant::now();
+                    heard = corten::time::Instant::now();
                     message
                 }
                 _ = ping.tick() => {
-                    let sent = tokio::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
+                    let sent = corten::time::timeout(SLOW, socket.send(Message::Ping(Default::default())));
                     if !matches!(sent.await, Ok(Ok(()))) {
                         break;
                     }
                     continue;
                 }
-                () = tokio::time::sleep_until(heard + IDLE) => {
+                () = corten::time::sleep_until(heard + IDLE) => {
                     // Idle: say goodbye as going away (1001), with the reason.
                     let idle = CloseFrame { code: CloseCode::Away, reason: "no answer to pings".into() };
-                    let _ = tokio::time::timeout(SLOW, socket.close(Some(idle))).await;
+                    let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
                 _ = signal.aborted() => {
@@ -3680,9 +3775,9 @@ This proxy serves one configured peer. `authorized` is the app's credential veri
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*};
+use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
 use std::{net::SocketAddr, time::Duration};
-use tokio::{io::copy_bidirectional, net::TcpStream, time::timeout};
+use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
     App::new(Routes::new()).connect(move |mut req: Request| async move {
@@ -3956,7 +4051,7 @@ async fn hello(listener: std::net::TcpListener, signal: Signal) {
                 // Out of file descriptors, say: logged, and tried again after a pause.
                 Err(error) => {
                     tracing::warn!("hello: accept failed: {error}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    corten::time::sleep(Duration::from_millis(100)).await;
                 }
             },
         }
