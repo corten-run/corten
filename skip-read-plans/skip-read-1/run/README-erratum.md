@@ -1,0 +1,3 @@
+# Erratum to README.md
+
+`README.md` in this directory, under the tag `evidence/skip-read-run` (commit `b857c8fd71`), names the hosts' CPU as an Intel Xeon Platinum 8168. That is wrong: both hosts, `unstaged` and `pipelined`, were an Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz, as each host's own record says (`unstaged/guest/lscpu.txt`, `pipelined/guest/lscpu.txt`, and the CPU line of each `results/report.md`). The readings are unchanged.
