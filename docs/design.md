@@ -17319,10 +17319,10 @@ rules something out.
     for a worker's deadlines, tested with a worker's clock paused and moved ahead, a test that
     panics without it, and with the queue driven by made-up times through both ends of a step,
     a late look, the 4,095 and 4,096 step horizon, the step under way, and a wait taken out of
-    a step and out of the heap, six tests that four one-line changes to the look each fail; its
-    probe built beside the placed head's, the same machine code in a file that differs; and the
-    counted kit's local run on it against main `e3904a6579`, which passes (kept under
-    `evidence/timer-perwait-fix`);
+    a step and out of the heap, six tests that four one-line changes to the look each fail,
+    with its probe built beside the placed head's, the same machine code in a file that
+    differs, and the counted kit's local run on it against main `e3904a6579`, which passes
+    (kept under `evidence/timer-perwait-fix`);
     2026-12-18,
     [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
     [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
