@@ -19,9 +19,10 @@ eligible transitive resolutions required by those releases. Earlier results keep
 measured inputs; this changes future build inputs only.
 
 The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
-at 17:29--17:32 UTC and had not reached the waiting period. Svelte remains at 5.61.0:
-the newest stable is 5.62.0, published December 19 at 14:05 UTC, so the proposed
-5.61.1 is neither current nor eligible. No Fullstack Browser asset pin covers these
+at 17:29--17:32 UTC and had not reached the waiting period. The SvelteKit app's
+Svelte stays at 5.61.0 in this refresh: 5.61.1 (December 15) is past the wait, but
+5.62.0, published December 19 at 14:05 UTC, is newer and is not, so a later refresh
+takes whichever is newest and eligible then. No Fullstack Browser asset pin covers these
 apps, so its verifier needs no regeneration for this refresh.
 
 ## Composer security release, 2026-12-19
