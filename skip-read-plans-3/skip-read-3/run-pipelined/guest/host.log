@@ -1,0 +1,8 @@
+19:53:21 START setup
+19:54:09 READY
+19:54:49 GO 3bb26a2e8d96299f017170e24aa62e0de2ad996c
+19:54:52 PLAN pipelined
+19:54:52 BUILD pipelined
+19:59:19 RUN pipelined
+21:41:34 RUN-ENDED complete: every comparison complete; results/report.md pipelined
+21:41:35 END complete

@@ -1,0 +1,6 @@
+model Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz
+microcode 0x1
+kernel 6.12.121+deb13-amd64
+os Debian GNU/Linux 13 (trixie)
+machine-id 7ff107acd8e64b62a066a24bacf5e053930fb4b9c1f9d701024084b9b48c4b91
+boot-id 00824d47-396f-4ecd-a126-5d018a0d6be5

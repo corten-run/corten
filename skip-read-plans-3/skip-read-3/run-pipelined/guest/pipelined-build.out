@@ -1,0 +1,18 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 5ff590ad4963da5c784d5b8e584094ef7058e6cd, 19:54:53
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 10s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base 986cd59410e3c63716d804604060c41e3aef5a8dcae4e5a85af71830a16d370b 5545344 bytes
+base built in 71 s
+== head: 0f1e80de64c580ffed8569d08d63bee1f3470472, 19:56:04
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 09s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head 570ae7daffb3716c54302375cef320572c251867d471c001949d8bd2743503b5 5547352 bytes
+head built in 71 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)
+188 binaries, no two of one side with the same sha256; placements linked and checked in 124 s
+BUILD-DONE
