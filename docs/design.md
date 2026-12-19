@@ -16624,11 +16624,10 @@ rules something out.
     in Tokio's cooperative budget as Tokio's do. Off a worker and off Linux, `corten::time` is
     Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees its waits follow
     that clock. On a worker the queue reads the system's clock, which Tokio's auto-advance and
-    `advance` do not move, and a wait made there for a duration reads the system's clock for its
-    deadline (from `796e294f61`; Tokio's until then, the same clock unless it is paused), so under a
-    paused clock a wait there can end before the paused clock reaches its deadline or long after;
-    no test pauses the clock of a worker's runtime, so that is not checked. The timers Corten
-    keeps for a connection (its deadline, its
+    `advance` do not move, and takes each reading of Tokio's clock a wait made for its deadline
+    as no later than the system's, so under a paused clock a wait there can end before the paused
+    clock reaches its deadline or long after; no test pauses the clock of a worker's runtime, so
+    that is not checked. The timers Corten keeps for a connection (its deadline, its
     send and body-read timeouts, an event stream's keep-alive) are Tokio's everywhere, as before
     this Choice ([Choice 77](#choice-deadline-timer)). The guide and the examples wait only with
     `corten::time`; `tokio::time` still works anywhere, at Tokio's precision, and a dependency's

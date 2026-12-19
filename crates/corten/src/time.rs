@@ -35,10 +35,10 @@
 //! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
 //! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
 //! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, and
-//! a wait made there for a duration counts it on that clock, so a wait there can end before the
-//! paused clock reaches its deadline, and also long after it: Tokio's auto-advance and `advance`
-//! do not see the queue, so moving the paused clock past a deadline does not end the wait, which
-//! ends when the system's clock reaches it. No test covers that. A
+//! takes each reading of the paused clock a wait made for its deadline as no later than the
+//! system's, so a wait there can end before the paused clock reaches its deadline, and also long
+//! after it: Tokio's auto-advance and `advance` do not see the queue, so moving the paused clock
+//! past a deadline does not by itself end the wait. No test covers that. A
 //! wait polled away from the worker it was made on is
 //! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
 //! runtime, it panics, as a Tokio wait made there would.
@@ -239,19 +239,12 @@ fn after(duration: Duration) -> Instant {
     now.checked_add(duration).unwrap_or_else(|| now + FAR)
 }
 
-/// The clock, read for a deadline. On a worker it is the system's clock, as the worker's queue
-/// reads it, and the queue is told the reading: the time is no earlier when the wait is queued,
-/// which lets the queue know what is due without reading the clock again. Tokio's clock is the
-/// same one unless a test has paused it, and a paused clock moved on ahead of the system's would
-/// have the queue take a time that has not come. Off a worker it is Tokio's, paused or not.
+/// The clock, read for a deadline. A worker's queue is told the reading: the time is no earlier
+/// when the wait is queued, which lets the queue know what is due without reading the clock again.
 fn now() -> Instant {
-    if worker::here() {
-        let now = std::time::Instant::now();
-        worker::read_for_a_deadline(now);
-        Instant::from_std(now)
-    } else {
-        Instant::now()
-    }
+    let now = Instant::now();
+    worker::read_for_a_deadline(now.into_std());
+    now
 }
 
 pin_project_lite::pin_project! {
@@ -731,8 +724,8 @@ mod worker {
         ON_WORKER.get()
     }
 
-    /// Keeps a reading of the system's clock this thread took for a deadline: a lower bound of
-    /// the time from then on, which the queue takes as a wait is queued (`Queue::insert`).
+    /// Keeps a reading of the clock this thread took for a deadline: a lower bound of the time
+    /// from then on, which the queue takes as a wait is queued (`Queue::insert`).
     pub(super) fn read_for_a_deadline(now: Instant) {
         LATEST.set(Some(now));
     }
