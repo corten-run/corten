@@ -17198,6 +17198,102 @@ rules something out.
 
     Last checked: 2026-12-19, at `320b6cf86e0b09c788339ee952f9bb8e177a6549`.
 
+90. <a id="choice-handshake-turns"></a>**Connections take turns at a listener's step before HTTP,
+    so a burst of TLS handshakes does not hold up the requests of connections already
+    established.** A step before HTTP (`serve_wrapped`, `serve_wrapped_with` and the `Server`
+    methods of those names: a TLS handshake) runs in its connection's task, and Tokio runs the
+    tasks that are ready in the order they became ready. A TLS 1.3 handshake costs the server one
+    poll of about a millisecond (the key exchange and the signature) and a request on an
+    established connection tens of microseconds, so when a burst of connections arrives, every
+    request that becomes ready waits behind every handshake that was ready before it
+    ([Choice 34](#choice-listen-backlog) measured that wait as the established clients' p99 and
+    accepted it as the cost of its deeper queue). So each poll of a step takes a turn
+    (`crates/corten/src/turns.rs`), by four rules that read only what the server already knows
+    (how many connections are in their step, when the last step poll ended, how long it took and
+    how long a step then waited for its own):
+
+    1. A connection that is alone in its step is polled as before: no turn is taken and no clock
+       read, so one new connection at a time costs what it did.
+    2. Otherwise a poll of the step first takes a turn. A listener has one turn for each worker
+       thread of the runtime its connections run on (on `per_core`, each worker has one for each
+       listener), and a step waits for one in line, first come, first polled, without being
+       runnable meanwhile.
+    3. A step polled sooner after the last step poll than that poll took gives way to the
+       runtime once, holding its turn (`tokio::task::yield_now`): Tokio polls its I/O driver,
+       which makes the tasks whose sockets are ready runnable, before it comes back to the step.
+       So while steps follow one another, a worker runs the connections that have a request
+       ready between two step polls. With nothing else ready the yield returns at once.
+    4. A worker that always has requests ready takes longer to come back to a step than a step
+       poll takes: Tokio polls the driver again only after 61 tasks, and a runtime of one thread
+       queues a step that was handed its turn behind every task already waiting. The steps are
+       owed the time a step's poll waited for its thread once it was asked for (by what the step
+       waited on, by the turn it was handed in line, or by its yield; the step's waker notes
+       when), each stretch between two step polls on a thread once and 10 ms at most, and each
+       poll in a turn takes its length off what is owed. While a poll of the recent mean length
+       is owed, a step takes its turn without the yield, and the steps in line are lent as many
+       more turns as such polls are owed (at most 64, and no more than there are steps in line);
+       a lent turn is taken once, without the yield. So on a worker kept busy the steps get
+       about as much of its time as the tasks that kept them waiting, in runs of about what is
+       owed, where the first three rules alone give them one poll for each 61 tasks; a thread with
+       nothing else to run owes them nothing. What is owed lapses when no step has been polled
+       in a turn for 10 ms, and a turn lent that no step took is taken back.
+    A turn is held for one poll and the yield before it, never while the step waits for its
+    client, so a client that stalls its handshake holds no turn; a step dropped in line or in its
+    yield gives its turn back, and one that panics in a lent turn has used it. A listener with no
+    step (`serve`, `serve_on`) takes no turns, and its connections' tasks are what they were: the
+    listener chooses once, by the step's type. There is no setting: the rules have no figure an
+    app knows better than the server's own clock, and the two bounds (10 ms, 64 turns) only limit
+    how long one run of step polls holds a worker that was busy that long with other tasks.
+
+    Limit. On the default runtime a step waits on the worker Tokio queued it on, and Tokio
+    moves a queued task to another worker only when that one has nothing to run. On a server
+    whose workers are all busy, the workers with no step in their queue owe the steps nothing, so
+    there the steps get less than the other tasks do and a burst's newcomers finish later than
+    they did before the turns; on `per_core` every worker has its own listener, turns and steps.
+
+    Considered and not taken. Leaving the wait as [Choice 34](#choice-listen-backlog) accepted
+    it: the cause is the order Corten's own tasks run in, and the rules above remove it for
+    the cost measured. Running the
+    step on a runtime or thread pool of its own: threads beyond the app's workers on the same
+    CPUs hand the same contention to the kernel's scheduler, and a `per_core` worker's
+    connections would begin on another thread than the one that serves them; not built. A limit
+    on the handshakes in progress alone (rule 2 without rule 3): Tokio runs a task woken by the
+    one it just ran next, so the steps would still follow one another without the connections
+    that have a request ready running between them. The first three rules alone: on a worker
+    that always has requests ready the steps get one poll for each 61 tasks, so a burst's
+    newcomers wait for the server's requests instead of sharing its workers with them.
+
+    Stands on: platform (Tokio 1.54.2 runs ready tasks in the order they were woken, runs a
+    task woken by the one it just ran next, three in a row at most, wakes a task that called
+    `yield_now` after its next poll of the I/O driver, polls the driver every 61 tasks while it
+    has tasks to run, and moves a queued task to another worker only when that one has nothing
+    to run); measured (not yet taken: the burst reading this Choice's pull request declared
+    under the tag `evidence/handshake-turns-plans`, on an idle and on a busy server, both
+    runtimes); reasoned (a step alone in its step takes no turn, so one connection at a time
+    pays nothing; a turn is never held while a step waits for its client, so no client can
+    hold one; what is owed is bounded, lapses and is only what a step's poll waited while its
+    thread ran something else, so an idle server never owes); bet (an app's step before HTTP is
+    a TLS handshake or costs like one: a long poll or two and short ones; an app prefers its
+    connected clients' requests answered on time to a burst's newcomers a little sooner, since
+    the newcomers are waiting on their handshakes either way); value (the request path stays
+    fast for the clients a server already has, and the framework owns a wait that its own order
+    of tasks creates).
+
+    Revisit when: Tokio orders ready tasks by something other than the time they became ready, or
+    gives a task a way to run after the tasks whose I/O is ready without the wait for its next
+    driver poll (then rule 3, or all four, may be the runtime's to do); Tokio's default of 61
+    tasks between two driver polls changes, or Corten sets it (rule 4's reason on the default
+    runtime); a like burst measures the established clients' p99 during it, or its
+    newcomers' time to a finished handshake, outside the bounds the reading's plan gated; a step
+    other than a TLS handshake (one whose polls are all short, or one that blocks its thread) is shown to be
+    served worse in turns; a deploy shows a run of step polls holding its requests longer than
+    the 10 ms bound allows for; or the step is given a place of its own to run (then the turns
+    are that place's).
+
+    Last checked: 2026-12-19, Tokio 1.54.2 (`Cargo.lock`) read for the order of ready tasks, the
+    task run next, `yield_now`, the 61 tasks between two driver polls and when a worker takes
+    another's task.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
