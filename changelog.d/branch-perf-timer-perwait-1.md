@@ -1,5 +1,3 @@
-- On a per-core worker, `corten::time` costs less a wait: a wait made for a duration reads the
-  clock once where it read it five times, and queueing or ending it no longer depends on how many
-  are waiting. A busy worker now ends its due waits within about a millisecond, not after every
-  task already queued.
-  [Waiting on a worker](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#waiting-on-a-worker)
+- On a per-core worker a `corten::time` wait made for a duration reads the clock once, not five
+  times, and one due within 204.8 ms costs the same to queue and end however many wait. While waits
+  keep being made there, a busy worker ends its due ones within about a millisecond. [#3460 File a per-core worker's waits by timer step](https://github.com/corten-run/corten/pull/3460)

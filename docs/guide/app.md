@@ -1518,7 +1518,8 @@ way: once it has not for a millisecond, the next wait made there has it end the 
 while none is made its timer wakes a task of the worker's own, which runs after the tasks already
 queued. So there a wait ends up to about a millisecond late, or by as long as those tasks take,
 and its task then waits its turn. A wait made for a duration reads the clock once, and a wait
-already past its deadline when it is first polled ends at that poll or within one 0.05 ms step.
+already past its deadline when it is first polled ends at that poll or at the worker's next look:
+within one 0.05 ms step on an idle worker, and on a busy one as late as any other wait there.
 
 The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
@@ -1528,11 +1529,14 @@ were saturated, a later screen of the worker's queue as it is now read, against 
 at 4,000 connections no change in answers a second, p99 or CPU a request; at 8,000, 0.96 of
 Tokio's answers a second at a p99 1.12 of Tokio's, each interval spanning no change, since a
 round's p99 there was either about 39 ms or about 53 ms and the higher came in 6 rounds of 10
-against 3 with Tokio's timer; at 16,000, 3.7% more answers a second at a p99 1.4% higher. So at
-8,000 it is not shown to match Tokio's timer. A wait due on a saturated worker ends at the
-worker's next look, up to a millisecond on, and its task then runs after those queued ahead of
-it. If a saturated worker's tail matters more to an app than the gain where workers have CPU to
-spare, wait with `tokio::time` there. Routes that do not wait (the arena's baseline,
+against 3 with Tokio's timer, and 10% more CPU a request (1.10 of Tokio's, 1.01 to 1.20), a
+rise the interval shows; at 16,000, 3.7% more answers a second at a p99 1.4% higher (1.014,
+1.006 to 1.023), with no change shown in CPU a request. So at 8,000 it costs more CPU than
+Tokio's timer and is not shown to match its answers a second or its tail. A wait due on a
+saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
+made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
+or CPU matters more to an app than the gain where workers have CPU to spare, wait with
+`tokio::time` there. Routes that do not wait (the arena's baseline,
 limited-conn and json profiles) moved 1% or less, within the measurement's spread (measured on
 Linux, ten rounds). Counted in the server's own
 cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
