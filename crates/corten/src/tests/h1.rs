@@ -7114,13 +7114,59 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     }
 }
 
-/// A connection's task is boxed before it is spawned, so the runtime is handed a pointer to it.
-/// Handed the task itself, tokio moves it whole into the task's cell and, as the task ends,
-/// writes a stage as large over it three times: a connection opened for one request paid for
-/// those copies, over a thousand bytes each. The task's own size is unchanged by the box, which
-/// the test above reads through it.
+/// A connection's task is boxed before it is spawned where the box takes less room, so the
+/// runtime is handed a pointer to it. Handed the task itself, tokio moves it whole into the
+/// task's cell and, as the task ends, writes a stage as large over it three times: a connection
+/// opened for one request paid for those copies, over a thousand bytes each. A box is a second
+/// block beside the runtime's cell, though, and the two take less room than the cell with the
+/// task in it only for a task just under one of the allocator's size classes
+/// (`less_room_boxed`). The sizes below lie each side of those edges, and three were measured
+/// with jemalloc over 5,000 held connections: a task of 1,144 bytes held 128 more a connection
+/// boxed, one of 992 holds 128 fewer, and the task of a tokio-rustls connection (about 2,200)
+/// held 128 more. A task is handed over as a pointer or whole by its size alone, and so is a
+/// served connection's, with a step that gives the TCP stream and with one that gives a wider
+/// stream.
 #[tokio::test]
-async fn a_connection_task_is_spawned_as_a_pointer() {
+async fn a_connection_task_is_boxed_where_the_box_takes_less_room() {
+    use std::task::{Context, Poll};
+    if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+        return;
+    }
+    for (task, boxed) in [
+        (896, false),
+        (920, false),
+        (921, true),
+        (992, true),
+        (1_024, true),
+        (1_025, false),
+        (1_144, false),
+        (1_176, false),
+        (1_177, true),
+        (2_048, true),
+        (2_049, false),
+        (2_200, false),
+        (2_456, false),
+        (2_457, true),
+    ] {
+        assert_eq!(crate::app::less_room_boxed(task), boxed, "a task of {task} bytes");
+    }
+    /// A task of `N` bytes that ends at once.
+    struct Of<const N: usize>([u8; N]);
+    impl<const N: usize> std::future::Future for Of<N> {
+        type Output = ();
+        fn poll(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            let _ = self.0;
+            Poll::Ready(())
+        }
+    }
+    let pointer = std::mem::size_of::<usize>();
+    crate::h1::SPAWNED.set(0);
+    crate::app::spawn_task(Of([0; 992]));
+    assert_eq!(crate::h1::SPAWNED.get(), pointer, "a task of 992 bytes is handed over as a pointer");
+    crate::h1::SPAWNED.set(0);
+    crate::app::spawn_task(Of([0; 2_200]));
+    assert_eq!(crate::h1::SPAWNED.get(), 2_200, "a task of 2,200 bytes is handed over whole");
+
     let task = task_size(|listener, service, stopped| {
         crate::Server::default().serve_wrapped(
             vec![listener],
@@ -7133,19 +7179,31 @@ async fn a_connection_task_is_spawned_as_a_pointer() {
     })
     .await;
     let spawned = crate::h1::SPAWNED.get();
-    eprintln!("connection task: {task} bytes, spawned as {spawned}");
-    assert_eq!(spawned, std::mem::size_of::<usize>(), "the runtime was handed {spawned} bytes for a task of {task}");
-    assert!(task > spawned, "{task} bytes");
+    let wide = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(vec![listener], widen, service, async {
+            let _ = stopped.await;
+        })
+    })
+    .await;
+    let spawned_wide = crate::h1::SPAWNED.get();
+    eprintln!("connection task: {task} bytes, spawned as {spawned}; over a wider stream {wide}, spawned as {spawned_wide}");
+    for (task, spawned) in [(task, spawned), (wide, spawned_wide)] {
+        let handed = if crate::app::less_room_boxed(task) { pointer } else { task };
+        assert_eq!(spawned, handed, "the runtime was handed {spawned} bytes for a task of {task}");
+    }
 }
 
 /// The task of a connection served with no step (`serve`, `serve_on`) is at most 1,024 bytes
-/// where it is optimized, on x86-64 Linux. Boxed, it is the connection's second block, beside the
-/// 128-byte cell the runtime keeps for it, and an allocator with size classes gives a task a byte
-/// over 1,024 a block of the next class (jemalloc's is 1,280): cell and task then take 1,408
-/// bytes for a held connection, where the cell with the task in it took 1,280, and at 1,024 or
-/// under they take 1,152. This build's task is the larger one: it read 1,024 bytes optimized
-/// where the same task in an app (`bench/request-cost`'s probe, `-Zprint-type-sizes`) read 992,
-/// so the bound is met here with nothing to spare and fails before an app's task passes it.
+/// where it is optimized, on x86-64 Linux, and is boxed there. 1,024 is a size class of the
+/// allocator (jemalloc's next is 1,280), and the cell the runtime keeps for a boxed task is 128
+/// bytes whatever the task's size: at 1,024 bytes or under, the two blocks take 1,152 for a held
+/// connection where the cell with the task in it took 1,280. A byte over, they would take 1,408,
+/// 128 more a held connection, so `spawn_task` would hand the task over whole again and every
+/// connection would pay for the copies of its task as it ends. The bound is met with nothing
+/// to spare: this build has Tokio's multi-thread runtime compiled in, as an app that asks for
+/// that feature has, and each handle to the runtime that a socket and a timer keep is then 16
+/// bytes, not 8. The task read 1,024 bytes here and in such an app, and 992 in one with the
+/// current-thread runtime alone (`bench/request-cost`'s probe), both with `-Zprint-type-sizes`.
 /// Where it is not optimized the bound is that build's own, so that a local held across a wait
 /// by mistake shows there too.
 #[tokio::test]
@@ -7157,14 +7215,32 @@ async fn a_connection_task_fits_a_block_of_1024_bytes() {
         })
     })
     .await;
-    eprintln!("connection task with no step: {task} bytes");
+    let spawned = crate::h1::SPAWNED.get();
+    eprintln!("connection task with no step: {task} bytes, spawned as {spawned}");
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
     // Unoptimized, 16 bytes above the 1,040-byte layout measured on Linux x86-64.
     let limit = if cfg!(debug_assertions) { 1_056 } else { 1_024 };
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert!((1..=limit).contains(&task), "{task} bytes");
+    assert!(
+        (1..=limit).contains(&task),
+        "the task of a connection with no step is {task} bytes, over {limit}. Optimized, the limit is 1,024 because that is \
+         a size class of the allocator (jemalloc's next is 1,280) and the runtime's cell for a boxed task is 128 bytes: at \
+         1,024 or under, cell and box take 1,152 bytes for a held connection where the cell with the task in it took 1,280. \
+         Over it they would take 1,408, 128 bytes more for every held connection, so the task is handed over whole again \
+         and every connection pays for the copies of its task as it ends. Find what the task now keeps across a wait \
+         (design Choice 60)."
+    );
+    if !cfg!(debug_assertions) {
+        assert!(
+            crate::app::less_room_boxed(task) && spawned == std::mem::size_of::<usize>(),
+            "the task of a connection with no step, {task} bytes, was handed over as {spawned}: not boxed. Under 921 bytes \
+             its cell alone fits the allocator's 1,024 class, and the box takes no less room. That holds no more memory, \
+             but each connection pays for the copies of its task again: decide that on purpose (design Choice 60) and \
+             change this test."
+        );
     }
 }
-
 /// A service for a test that drives a connection itself: each request is answered by a function.
 struct Does<F>(F);
 

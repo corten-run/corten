@@ -3939,6 +3939,57 @@ where
 #[cfg(test)]
 pub(crate) use oracle::HYPER_CONNECTIONS;
 
+/// Spawns a connection's task, in a box where the box takes less room.
+///
+/// The runtime moves what it is handed into the task's cell and, as a task nobody joins ends,
+/// writes a stage as large over it three times: handed the task, a connection pays for those
+/// copies at its task's whole size. Handed a pointer, the cell holds the pointer and a box the
+/// task, an allocation more a connection. Which takes less room is the task's size, known when
+/// this is compiled for it ([`less_room_boxed`]): a task for which it is the box is boxed, and
+/// any other is spawned as it is, so no connection holds more than its task alone took (design
+/// Choice 60).
+#[inline(always)] // The task is made where it is moved from, not copied across a call boundary.
+pub(crate) fn spawn_task<T: Future<Output = ()> + Send + 'static>(task: T) {
+    #[cfg(test)]
+    crate::h1::TASK.set(crate::h1::TASK.get().max(size_of::<T>()));
+    if const { less_room_boxed(size_of::<T>()) } {
+        let task = Box::pin(task);
+        #[cfg(test)]
+        crate::h1::SPAWNED.set(crate::h1::SPAWNED.get().max(size_of_val(&task)));
+        tokio::spawn(task);
+    } else {
+        #[cfg(test)]
+        crate::h1::SPAWNED.set(crate::h1::SPAWNED.get().max(size_of::<T>()));
+        tokio::spawn(task);
+    }
+}
+
+/// Whether a task of `task` bytes takes less room in a box than in the runtime's cell.
+///
+/// Tokio's cell is aligned to 128 bytes and holds 104 around the future (the header, scheduler,
+/// id, stage's tag and trailer of Tokio 1.54 on x86-64 and aarch64, the only targets this says
+/// yes for). Boxed, a task has a cell of 128 bytes and a block of its own; not boxed, one cell of
+/// its size and those 104, rounded up to 128. An allocator with size classes gives each block
+/// its class, so the box saves room only for a task just under a class's edge: one of 992 bytes
+/// takes 128 and 1,024 boxed where its cell took 1,280, and one of 2,200 (a TLS stream's) would
+/// take 128 and 2,560 where its cell takes 2,560. An allocator that rounds less differs by less
+/// either way.
+pub(crate) const fn less_room_boxed(task: usize) -> bool {
+    const CELL: usize = 128;
+    const AROUND: usize = 104;
+    cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        && CELL + class(task) < class((task + AROUND).next_multiple_of(CELL))
+}
+
+/// The block that jemalloc, which the idle readings are taken with, gives a request of `bytes`:
+/// a multiple of 16 up to 128 bytes, and from there four classes to each doubling.
+const fn class(bytes: usize) -> usize {
+    if bytes <= 128 {
+        return bytes.next_multiple_of(16);
+    }
+    bytes.next_multiple_of(1 << ((bytes - 1).ilog2() - 2))
+}
+
 /// The accepted connection's limits and shutdown state.
 struct OwnConnection {
     http: OwnHttp1,
@@ -3972,19 +4023,7 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        // Boxed here, so the runtime is handed a pointer: it moves what it is handed into the
-        // task's cell, and writes a stage as large over it each time the task's stage changes as
-        // it ends, which for the task itself was its whole size each time. The cell then holds
-        // the pointer and the box the task, an allocation more a connection, and the task is kept
-        // at 1,024 bytes or under so that the two take no more room than the cell with the task
-        // in it did (design Choice 60).
-        let task = Box::pin(crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer)));
-        #[cfg(test)]
-        {
-            crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&*task)));
-            crate::h1::SPAWNED.set(crate::h1::SPAWNED.get().max(std::mem::size_of_val(&task)));
-        }
-        tokio::spawn(task);
+        spawn_task(crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer)));
     }
 
     /// One connection, from its step (made by `step`: the IO it gives, or `None` when it fails)
