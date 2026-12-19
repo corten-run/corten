@@ -1,0 +1,24 @@
+== round 1 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case              median     least      most  seconds  other threads  counts
+reset-own          22138     22119     22142      3.0    154792 in 1  22138 22142 22119 (serving + others per window; warm/count watch frees: 21984643 + 153480; 240/1000, 21987310 + 154792; 240/1000, 21964734 + 154717; 240/1000)
+exit 0
+== round 1 head 80e2f66c9716611547576e075a675b56da8a676c
+case              median     least      most  seconds  other threads  counts
+reset-own          22138     22084     22141      3.1    154734 in 1  22138 22141 22084 (serving + others per window; warm/count watch frees: 21984738 + 153479; 240/1000, 21986391 + 154734; 240/1000, 21930165 + 153355; 240/1000)
+exit 0
+== round 2 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case              median     least      most  seconds  other threads  counts
+reset-own          22142     22090     22143      3.0    154717 in 1  22142 22143 22090 (serving + others per window; warm/count watch frees: 21988341 + 153272; 240/1000, 21989504 + 153338; 240/1000, 21935557 + 154717; 240/1000)
+exit 0
+== round 2 head 80e2f66c9716611547576e075a675b56da8a676c
+case              median     least      most  seconds  other threads  counts
+reset-own          22132     22057     22132      2.9    154792 in 1  22132 22132 22057 (serving + others per window; warm/count watch frees: 21978855 + 153479; 240/1000, 21978259 + 153374; 240/1000, 21902429 + 154792; 240/1000)
+exit 0
+== round 3 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case              median     least      most  seconds  other threads  counts
+reset-own          22135     22092     22143      3.0    154717 in 1  22143 22135 22092 (serving + others per window; warm/count watch frees: 21989150 + 153479; 240/1000, 21980556 + 154717; 240/1000, 21938449 + 153374; 240/1000)
+exit 0
+== round 3 head 80e2f66c9716611547576e075a675b56da8a676c
+case              median     least      most  seconds  other threads  counts
+reset-own          22137     22088     22140      3.0    154717 in 1  22140 22137 22088 (serving + others per window; warm/count watch frees: 21986275 + 153272; 240/1000, 21982233 + 154717; 240/1000, 21934945 + 153374; 240/1000)
+exit 0

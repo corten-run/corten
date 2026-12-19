@@ -1,0 +1,24 @@
+== round 1 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24599     24532     24622      2.1    131289 in 1  24622 24599 24532 (serving + others per window; warm/count watch frees: 24490303 + 131279; 240/1000, 24467576 + 131289; 240/1000, 24401039 + 131289; 240/1000)
+exit 0
+== round 1 head 6abf04736cbde21b40e341c92015c2d9cb1b6eba
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24605     24539     24608      2.0    131279 in 1  24605 24608 24539 (serving + others per window; warm/count watch frees: 24473418 + 131279; 240/1000, 24476310 + 131279; 240/1000, 24407577 + 131279; 240/1000)
+exit 0
+== round 2 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24572     24415     24691      2.1    131289 in 1  24691 24572 24415 (serving + others per window; warm/count watch frees: 24559591 + 131289; 240/1000, 24440966 + 131279; 240/1000, 24283649 + 131279; 240/1000)
+exit 0
+== round 2 head 6abf04736cbde21b40e341c92015c2d9cb1b6eba
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24632     24602     24665      2.1    131289 in 1  24665 24602 24632 (serving + others per window; warm/count watch frees: 24533736 + 131289; 240/1000, 24470434 + 131289; 240/1000, 24501189 + 131279; 240/1000)
+exit 0
+== round 3 base 320b6cf86e0b09c788339ee952f9bb8e177a6549
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24633     24568     24653      2.1    131289 in 1  24633 24653 24568 (serving + others per window; warm/count watch frees: 24502193 + 131289; 240/1000, 24521643 + 131279; 240/1000, 24437198 + 131279; 240/1000)
+exit 0
+== round 3 head 6abf04736cbde21b40e341c92015c2d9cb1b6eba
+case                   median     least      most  seconds  other threads  counts
+closing-drain-own       24516     24511     24727      2.1    131289 in 1  24727 24516 24511 (serving + others per window; warm/count watch frees: 24595781 + 131279; 240/1000, 24384279 + 131289; 240/1000, 24379357 + 131279; 240/1000)
+exit 0
