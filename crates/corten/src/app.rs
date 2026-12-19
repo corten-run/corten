@@ -2759,7 +2759,7 @@ pub(crate) fn cores() -> usize {
 /// A process that holds more connections grows its table past this as it would without it
 /// (`docs/design.md#choice-descriptor-table`).
 #[cfg(any(target_os = "linux", test))]
-pub(crate) const DESCRIPTOR_TABLE: u64 = 65_536;
+pub(crate) const DESCRIPTOR_TABLE: u64 = 8_192;
 
 /// How many descriptor slots to grow the table to for a process whose soft `RLIMIT_NOFILE` is
 /// `soft` (`None` for no limit): as many as it may open, up to [`DESCRIPTOR_TABLE`].
