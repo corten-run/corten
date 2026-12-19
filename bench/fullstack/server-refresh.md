@@ -5,6 +5,17 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## React Router 8.5.5, 2026-12-19
+
+The React Router app moves `@react-router/dev`, `@react-router/express`,
+`@react-router/node` and `react-router` from 8.5.4 to 8.5.5. They were published on
+December 16 at 17:32:19, 17:30:41, 17:29:12 and 17:30:58 UTC, respectively. The lock
+was resolved with npm's `--before=2026-12-16T17:36:09.669Z` cutoff. A registry audit of
+the five new name@version entries, transitives included, found no failures: the four
+direct packages and the required `@remix-run/node-fetch-server` 1.1.0 are all past the
+wait. The transitive moved only as required by React Router 8.5.5. Earlier results keep
+their measured inputs; this changes future build inputs only.
+
 ## Eligible server dependency refresh, 2026-12-19
 
 This refresh takes only candidates that had cleared the repository's 72-hour
@@ -44,8 +55,9 @@ published after that cutoff. The lockfiles retain exact direct versions and reco
 eligible transitive resolutions required by those releases. Earlier results keep their
 measured inputs; this changes future build inputs only.
 
-The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
-at 17:29--17:32 UTC and had not reached the waiting period. The SvelteKit app's
+This refresh left the React Router family at 8.5.4 because 8.5.5 was published on
+December 16 at 17:29--17:32 UTC and had not reached the waiting period; the
+React Router 8.5.5 section above takes it. The SvelteKit app's
 Svelte stays at 5.61.0 in this refresh: 5.61.1 (December 15) is past the wait, but
 5.62.0, published December 19 at 14:05 UTC, is newer and is not, so a later refresh
 takes whichever is newest and eligible then. No Fullstack Browser asset pin covers these
