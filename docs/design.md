@@ -5001,12 +5001,15 @@ rules something out.
     at `25acd6a7`.
 
 34. <a id="choice-listen-backlog"></a>**A listener asks the system to queue 1,024 completed
-    TCP connections for each worker that takes from it.** `corten::listeners`, and so `serve`,
-    asks for that depth for connections whose handshake is done and that the server has not yet
-    accepted, times the CPUs the process may use below 32, where every connection comes through
-    that one socket (the default runtime, `App::per_core`'s workers, one per CPU, and
-    `App::max_connections`); from 32 on Linux it asks for 1,024, sized for `per_core`, where each
-    worker has a socket of its own ([Choice 79](#choice-per-core)) that asks for 1,024. Off
+    TCP connections for each worker that takes from it.** `corten::listeners` asks for that depth
+    before it knows the app's worker mode; `serve` raises its framework-owned shared listener to
+    that depth per worker when the app makes the sharing decision. It asks for connections whose
+    handshake is done and that the server has not yet accepted, times the CPUs the process may use
+    below 32, where every connection comes through that one socket (the default runtime,
+    `App::per_core`'s workers, one per CPU, and `App::max_connections`); from 32 on Linux it asks
+    for 1,024 initially, then `serve` raises the shared socket to 1,024 per worker for the default
+    runtime, `App::max_connections` and `per_core_sockets(false)`. `per_core_sockets(true)` keeps
+    1,024 on each socket of its own ([Choice 79](#choice-per-core)). Off
     Linux, where no worker has a socket of its own, it is 1,024 per CPU at any count.
     `TcpListener::bind` asks for 128 (mio's and the standard library's number).
     Investigating round r17's page timeouts and dropped load iterations
@@ -5216,13 +5219,11 @@ rules something out.
     The depth is chosen when `listeners` binds, which takes only a port, by the CPU count
     the per-core pool also uses (`std::thread::available_parallelism`), which is also how many
     threads Tokio's default runtime starts unless told otherwise. So from 32 CPUs on Linux the
-    listener asks for 1,024 for `per_core`'s sockets of their own, and the default runtime,
-    `App::max_connections` and `per_core_sockets(false)`, which share it among every worker
-    there, get 1,024 in all, as before this rule. That gap is deferred, not forced: `serve`
-    holds the app when it calls `listeners`, so it knows whether the socket will be shared and
-    could size it by its workers there. Doing so would extend the trade above to those hosts,
-    so it is left to a separate change with a measurement on such a host
-    ([#3455 From 32 CPUs on Linux, size the shared listening socket by the workers that drain it](https://github.com/corten-run/corten/issues/3455)).
+    listener asks for 1,024 for `per_core`'s sockets of their own, and `serve` raises the shared
+    socket for the default runtime, `App::max_connections` and `per_core_sockets(false)` to
+    1,024 per worker. `per_core_sockets(true)` keeps 1,024 on each socket of its own. The
+    measurement above found the shared queue prevents the main arm's overflows and retries, but
+    moves work onto established clients; the maintainer decision on that cost is pending.
     With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
     `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
@@ -5230,6 +5231,32 @@ rules something out.
     socket's backlog); more than 1,024 per worker (4x and 8x still overflowed at 4,096, a
     default kernel caps there anyway, and no deeper full-queue memory was measured); a setting
     on `App` (as above).
+
+    Revisited 2026-12-19: the shared-socket change was measured on one c-48 (48 vCPUs) in
+    `sfo2`, Ubuntu Linux `7.0.0-48-generic`, with 32 server CPUs and the remaining CPUs for
+    clients. The main arm was `671c6c722b`; the head was `ba7ff5fca3074fefd7a4f6959cdd1fbbbb29a147`.
+    Eight interleaved rounds used a fresh server per trial, 192 established HTTP clients, and
+    synchronized newcomer bursts of 1,024, 4,096 and 16,384. `net.core.somaxconn` was 65,535;
+    `ss` read back 1,024 for main and 32,768 for the head. All 96 trials finished, and every
+    newcomer issue window was at most 37.8 ms. The table is median [min-max] over eight rounds;
+    ratios are head/main geometric means of per-round ratios with 95% intervals. `p99/1s` is
+    established-client p99 during the burst's first second; `ready` is newcomer time to ready.
+
+    | Mode, newcomers | ListenOverflows main/head | ListenDrops main/head | SYN retries main/head | p99/1s ratio | Ready ratio | Peak memory ratio |
+    |---|---:|---:|---:|---:|---:|---:|
+    | default, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.102 [0.837-1.451] | 0.990 [0.923-1.063] | 0.994 [0.970-1.019] |
+    | default, 4,096 | 4,240 [4,235-4,465] / 0 [0-0] | 4,240 [4,235-4,465] / 0 [0-0] | 3,246 [3,069-3,733] / 2 [0-4] | 1.081 [0.912-1.281] | 0.038 [0.035-0.040] | 1.222 [1.155-1.292] |
+    | default, 16,384 | 28,032 [26,651-35,961] / 0 [0-0] | 28,032 [26,651-35,961] / 0 [0-0] | 16,038 [15,217-28,593] / 16 [3-22] | 4.849 [2.928-8.031] | 0.097 [0.081-0.117] | 3.016 [2.359-3.855] |
+    | `App::max_connections`, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.113 [0.915-1.353] | 0.985 [0.901-1.076] | 1.001 [0.965-1.038] |
+    | `App::max_connections`, 4,096 | 4,240 [4,238-4,240] / 0 [0-0] | 4,240 [4,238-4,240] / 0 [0-0] | 3,264 [3,016-4,122] / 2 [0-16] | 1.076 [0.910-1.274] | 0.039 [0.036-0.042] | 1.183 [1.055-1.326] |
+    | `App::max_connections`, 16,384 | 28,556 [23,551-35,989] / 0 [0-0] | 28,556 [23,551-35,989] / 0 [0-0] | 16,070 [15,317-28,137] / 10 [6-31] | 4.741 [3.339-6.732] | 0.092 [0.077-0.110] | 2.749 [2.056-3.676] |
+
+    In the 4,096 and 16,384 bursts the main queue overflowed and dropped connections, while
+    the deeper queue did not; the small head SYN-retry counts remained. The deeper queue moved
+    that wait to established clients: its first-second p99 rose about 1.08 to 1.11 times at
+    4,096 and 4.74 to 4.85 times at 16,384. This was plain HTTP rather than TLS, so TLS-specific
+    handshake cost was not measured. **Maintainer decision: pending.** The change stays pending
+    until the maintainer accepts or rejects that established-client cost at 32 workers.
 
     Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
@@ -15838,6 +15865,12 @@ rules something out.
     16 of 16 waiters for one connection, as plain registration does, where 16 threads each
     blocked in their own epoll woke one (Linux 7.0): the flag takes effect only for a thread
     waiting in that epoll itself.
+
+    Revisited 2026-12-19 ([Choice 34](#choice-listen-backlog)): the shared-socket backlog
+    measurement changed no Choice 79 premise: it used the default shared runtime and
+    `App::max_connections`, not `per_core_sockets(true)`, and tested queue admission rather than
+    the per-worker socket throughput crossover. Choice 79 still governs giving each worker its
+    own socket from 32 workers.
 
     Revisited 2026-12-18 ([Choice 34](#choice-listen-backlog)): the sweep above measured one
     socket asking for a queue of 1,024 at every worker count, and the listener now asks for

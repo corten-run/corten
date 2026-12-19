@@ -1388,7 +1388,9 @@ for 1,024. `serve` owns its framework listeners and raises the shared socket to 
 after it knows the app's mode; `serve_on` and `serve_wrapped` leave an app-supplied listener at
 its own depth. Thus the default runtime, `App::max_connections` and
 `per_core_sockets(false)` share a deeper queue from 32, while `per_core_sockets(true)` keeps one
-queue of 1,024 per worker. Off Linux it is 1,024 for each CPU at any count. A burst that fits can wait in the queue rather than about a second for a TCP
+queue of 1,024 per worker. `serve` raises only its framework-owned shared listener after it knows
+the app mode; `serve_on` and `serve_wrapped` leave an app-supplied listener at its own depth. Off
+Linux it is 1,024 for each CPU at any count. A burst that fits can wait in the queue rather than about a second for a TCP
 retry. The cost falls on clients already
 connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
 retried are let in at once, and the established clients' slowest requests during the burst wait
@@ -1685,9 +1687,12 @@ their own cost:
 The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
 is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
 backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
-`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened keeps the depth it
-asked for by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way
-`per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened asks for the depth
+determined by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), but `serve`
+raises its framework-owned shared listener from 32 on Linux to 1,024 per worker.
+`per_core_sockets(true)` keeps a 1,024 queue on each worker's socket, while
+`App::max_connections` and `per_core_sockets(false)` share the deeper queue. With
+`App::max_connections`, every worker accepts from the
 one socket, because a worker takes its permit before it accepts. Where Linux refuses the
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
