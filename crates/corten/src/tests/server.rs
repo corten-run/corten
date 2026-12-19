@@ -2049,9 +2049,9 @@ fn the_descriptor_table_is_sized_by_the_soft_limit_up_to_its_cap() {
     assert_eq!(descriptor_slots(Some(0)), 0);
 }
 
-/// On Linux the table is that size after the first server starts (`FDSize` in
-/// `/proc/self/status`), and the descriptor that grew it is closed again. Another test may have
-/// grown it first; the size is a lower bound either way.
+/// On Linux growing it leaves the table that size (`FDSize` in `/proc/self/status`) and the
+/// descriptor that grew it closed again. Another test's server may have grown it first, so the
+/// size is a lower bound; that serving grows it is checked in a process of its own below.
 #[cfg(target_os = "linux")]
 #[test]
 fn growing_the_descriptor_table_leaves_it_grown_and_nothing_open() {
@@ -2067,6 +2067,68 @@ fn growing_the_descriptor_table_leaves_it_grown_and_nothing_open() {
     }
     let last = want.saturating_sub(1);
     assert!(!std::path::Path::new(&format!("/proc/self/fd/{last}")).exists(), "descriptor {last} was closed");
+}
+
+/// Serving grows the table before its first answer. The check runs in a child process, which
+/// starts with a table sized by the descriptors it inherits, so no other test's server can have
+/// grown it first. The child raises its soft `RLIMIT_NOFILE` to 65,536 where the hard limit
+/// allows, so the table serving should reach is larger than the one it starts with.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serving_grows_the_descriptor_table_before_its_first_answer() {
+    use crate::app::{descriptor_slots, DESCRIPTOR_TABLE};
+    use crate::http::{Request, Response};
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    use std::convert::Infallible;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const CHILD: &str = "CORTEN_TEST_DESCRIPTOR_TABLE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::serving_grows_the_descriptor_table_before_its_first_answer");
+        let (_, test) = test.split_once("::").unwrap();
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(30), output).await.unwrap().unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && out.contains("1 passed"), "{out}{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+
+    let limit = getrlimit(Resource::Nofile);
+    let soft = limit.maximum.map_or(DESCRIPTOR_TABLE, |hard| hard.min(DESCRIPTOR_TABLE));
+    setrlimit(Resource::Nofile, Rlimit { current: Some(soft), maximum: limit.maximum }).unwrap();
+    let want = descriptor_slots(Some(soft));
+    let size = || -> u64 {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        status.lines().find_map(|line| line.strip_prefix("FDSize:")).unwrap().trim().parse().unwrap()
+    };
+    let before = size();
+    assert!(before < want, "the child started with {before} slots, not fewer than the {want} serving grows it to");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    async fn answer(_: Request) -> Result<Response, Infallible> {
+        Ok(Response::new("grown".into()))
+    }
+    let service = tower::service_fn(answer);
+    let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n").await.unwrap();
+    let mut wire = String::new();
+    tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut wire)).await.unwrap().unwrap();
+    assert!(wire.starts_with("HTTP/1.1 200 ") && wire.ends_with("grown"), "{wire}");
+    let after = size();
+    assert!(after >= want, "FDSize {after} after the first answer, from {before}; serving grows it to {want}");
+    let last = want - 1;
+    assert!(!std::path::Path::new(&format!("/proc/self/fd/{last}")).exists(), "descriptor {last} was closed");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each

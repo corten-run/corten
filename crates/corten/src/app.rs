@@ -921,7 +921,7 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
-    grow_descriptor_table();
+    grow_descriptor_table_aside().await;
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core(listeners, wrap, service, connections, stop, |_| workers(), prepare)).await;
@@ -2768,20 +2768,33 @@ pub(crate) fn descriptor_slots(soft: Option<u64>) -> u64 {
     soft.map_or(DESCRIPTOR_TABLE, |soft| soft.min(DESCRIPTOR_TABLE))
 }
 
+#[cfg(target_os = "linux")]
+static GROWN: std::sync::Once = std::sync::Once::new();
+
+/// [`grow_descriptor_table`] on a blocking thread, awaited before the first accept, so its wait
+/// does not hold a runtime worker away from the tasks the app has already started.
+async fn grow_descriptor_table_aside() {
+    #[cfg(target_os = "linux")]
+    if !GROWN.is_completed() {
+        // If the thread cannot run it, the table grows as it would have.
+        let _ = tokio::task::spawn_blocking(grow_descriptor_table).await;
+    }
+}
+
 /// Grows this process's file descriptor table once, before the first server accepts, to as
 /// many slots as its soft `RLIMIT_NOFILE` allows, up to [`DESCRIPTOR_TABLE`]. Linux doubles the
 /// table when a descriptor does not fit, and while it does, in a process with more than one
-/// thread, it waits for every CPU to pass a quiescent state (RCU), with every other thread
-/// that opens a descriptor waiting on it: under a burst every worker stalled in `accept4`
+/// thread, it waits for every CPU to pass a quiescent state (RCU), and a thread that needs a
+/// slot past the old table waits on it: under a burst every worker stalled in `accept4`
 /// together, for 5 to 22 ms a doubling, and the listen queue filled behind them. Duplicating a
 /// descriptor onto the table's last slot and closing it makes the table that size at once, with
-/// one such wait (17 to 28 ms measured) here, before any connection is accepted. The system never
-/// shrinks the table, and a child process starts with a small one. Elsewhere this does nothing,
-/// and so does a failure here: the table then grows as it would have.
+/// one such wait here, before any connection is accepted. The system never shrinks the table,
+/// and a child process starts with one sized by the descriptors it inherits. Elsewhere this does
+/// nothing, and so does a failure to make the pipe or the copy: the table then grows as it
+/// would have.
 pub(crate) fn grow_descriptor_table() {
     #[cfg(target_os = "linux")]
     {
-        static GROWN: std::sync::Once = std::sync::Once::new();
         GROWN.call_once(|| {
             let soft = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
             let Ok(last) = i32::try_from(descriptor_slots(soft).saturating_sub(1)) else { return };
