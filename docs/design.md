@@ -16948,23 +16948,26 @@ rules something out.
     That cost against Tokio's timer comes from replacing Tokio's timer on a worker with
     `corten::time`
     ([#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)),
-    and this form does not add to it. Stated as read, against the commit before this Choice:
+    and this form is not shown by any interval to add to it. Stated as read, against the commit
+    before this Choice:
     at 8,000 connections a tenth more CPU a request (1.101, 1.013..1.196) with requests a
     second and p99 not shown to match; at 16,000 a mean response 4.3% longer (1.043,
     1.015..1.073), a p90 1.8% higher (1.018, 1.004..1.033) and a p99 1.4% higher (1.014,
     1.006..1.023), for 3.7% more requests a second. Main runs the form this one replaces, every
     wait in the heap, and in the same rounds read 1.167 of that commit's CPU a request at 8,000
     with 0.906 of its requests a second and a p99 of 1.285, and at 16,000 a mean response of
-    1.080 and a p99 of 1.152. Against main, no figure the screen read rises with an interval
-    that excludes no change. These fall, by their intervals: at 500 mean response and p99, each
+    1.080 and a p99 of 1.152. Against main, no cost figure the screen read rises with an
+    interval that excludes no change (requests a second do rise). These fall, by their intervals: at 500 mean response and p99, each
     by under 1%; at 4,000 CPU a request (0.969, 0.946..0.993) and mean response (0.964,
     0.935..0.994), with 3.8% more requests a second; at 8,000 p99 (0.868, 0.773..0.974) and p90
     (0.865, 0.755..0.990); at 16,000 p99 (0.880, 0.867..0.894), p90 (0.920, 0.911..0.929), mean
     response (0.966, 0.951..0.981) and CPU a request (0.965, 0.951..0.980), with 3.6% more
     requests a second. CPU a request at 8,000 read 0.943 of main's (0.878..1.013) and requests
     a second there 1.061 (0.986..1.142): neither is shown to move, since each interval reaches
-    no change. One reading goes the other way and has no interval: the cycle counters' two
-    passes at 4,000 (above). No form screened removes what is left against Tokio's timer
+    no change. One reading goes the other way and has no interval: in the hardware counters'
+    two passes an arm at 4,000 (above) this form is the worst of the five arms, at 41,116 cycles
+    a request against main's 39,978, 18.61 µs of CPU a request against 17.98 and 215,417
+    requests a second against 222,910. No form screened removes what is left against Tokio's timer
     without a cost elsewhere that its intervals show: the ring alone keeps the heap's tail at
     16,000, FX misses at 8,000, and PD and PDC lose requests a second at 4,000 (Not chosen
     below). It is paid on a saturated worker's waits; where workers have CPU to spare, the
@@ -16973,7 +16976,7 @@ rules something out.
     tail at 8,000 and 16,000 as the heap read it. The screens they rest on did not show CPU a
     request at 8,000 to differ (+2.2%, -2.3..+6.9); this screen does, for the heap (1.167) and
     for this form (1.101). That figure is this Choice's cost, read more closely here: merging
-    this form does not add to it and is not a decision about it.
+    this form is not shown by any interval to add to it and is not a decision about it.
 
     Its placement plan (`delaytwo` on two per-core workers, the class `delay-shuffled` with 82
     placements, `7e85717354` against main `2f2f139a92`, on one fresh 8-vCPU cloud VM, Xeon
@@ -17364,7 +17367,10 @@ rules something out.
     `708ce280dd` against main `6afa3f7b54`, every row within budget, and `9984619089`, which
     has an interval's start, a reset to now and `is_elapsed` read the worker's clock, tested
     with a worker's clock paused and moved an hour ahead, with its probe again the placed
-    head's machine code (kept under `evidence/timer-perwait-fix-2`);
+    head's machine code (kept under `evidence/timer-perwait-fix-2`), the hosted counted run on
+    `2567b68281` against main `6249a56f60`, declared measured and every row within budget (the
+    largest rise `reset-own`, +102 of 22,114, the budget 110), and the counter passes at 4,000
+    read again from the kept screen, this form the worst of the five arms in both;
     2026-12-18,
     [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
     [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
