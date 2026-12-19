@@ -1050,7 +1050,7 @@ the row has `no figure` and the check fails and names the row for two distinct b
 not to replace a decided miss. A change that really allocates unevenly takes the measured way.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
-client then opens the connections one after another, sends what the case says on each and reads
+client then opens the connections 64 at a time (below), sends what the case says on each and reads
 the answers, and waits a second. The growth of the process's `VmRSS` over those connections,
 divided by their number, is the figure. The kernel's socket buffers are not the process's and
 are not in it. Resident memory moves a page at a time (`getconf PAGESIZE`, 4,096 bytes on
@@ -1094,13 +1094,21 @@ It also refuses a run whose last reading ended more than five seconds after its 
 opened (`IDLE_READ_WITHIN` in `figures.mjs`): a connection of Corten's own HTTP/1.1 frees its two
 buffers once it has waited six seconds for a request, so a later reading would find some
 connections with them and others without ([design Choice 78](../../docs/design.md#choice-own-http1)).
-The kit's 5,000 open in well under that (at most 2.3 seconds on a hosted runner); a run of
-100,000 such as those below took longer to open and is refused now. So is a reading over the
-65,536 connections a host with 65,536-byte pages needs ([Pull requests](../../CONTRIBUTING.md#pull-requests)),
-wherever opening them takes more than about four seconds: at the rates the 5,000 opened, 65,536
-would take about 1.6 to 30 seconds (estimated, not read), so such a host's idle readings would
-mostly have no figure. No reading has been taken in such pages, and the hosted job leaves them
-not decided ([#3457 Request Cost: idle readings over 65,536 connections cannot finish inside the 5 s idle-read window](https://github.com/corten-run/corten/issues/3457)). `--wait` (milliseconds, a second by default) takes a reading on purpose that long after
+So the kit opens the connections 64 at a time, each sending its requests and reading the answers
+before taking the next. With `--addresses` above 1 it binds at most 4,096 to each client address
+(it refuses more; the default single address is not bound): as a bound address's ports fill, opening slows. The 65,536 connections a host with
+65,536-byte pages needs ([Pull requests](../../CONTRIBUTING.md#pull-requests)) take
+`--connections 65536 --addresses 16`. On a 32-CPU x86-64 host (Linux, the default port range,
+`--allocator`, the pipeline case with one request, at `ebd845844`), 65,536 opened in 1.9 to 2.2
+seconds 64 at a time over 16 or 64 addresses (2.0 at 256 at a time), against 2.6 and 2.9 one
+after another. Those layouts are what the bound comes from: read 64 at a time before it existed,
+over 8 addresses (8,192 each) they took 12.3 seconds to the reading and were refused, and over 4
+they had not all opened when the probe closed the first at its 30 seconds; both are refused now
+before anything starts.
+Every reading that finished gave the same live growth, 402,121,760 bytes, one after another or
+64 at a time, and 5,000 gave 30,698,400 either way. Those were read in 4,096-byte pages; no
+reading has been taken on a host with 65,536-byte pages, whose opening rate is its own. The kit's
+5,000 open in well under five seconds (at most 2.3 seconds on a hosted runner). `--wait` (milliseconds, a second by default) takes a reading on purpose that long after
 the last answer, past that check, for a person comparing connections before and after the mark: it
 prints the sentence alone and refuses `--json`, so compare.mjs never reads one. A counted reading
 likewise refuses a case whose kept connection waited five seconds or more between its last warm
@@ -1114,7 +1122,7 @@ exits 1 and prints no figure. Corten waits 30 seconds for a connection's next re
 the app says otherwise, so a run reads only as many connections as open in that time. How long
 that takes is the machine's: on the 16-CPU host these were read on, 5,000 opened in 0.4 to 1.9
 seconds and
-100,000 over 16 addresses in 6 to 19, reading 2,641 to 2,645 bytes a connection before any byte
+100,000 over 16 addresses (6,250 each, a layout the 4,096 bound now refuses) in 6 to 19, reading 2,641 to 2,645 bytes a connection before any byte
 and 8,421 after one request (on `c9666dc96`). A run of 100,000 started in the minute after
 another one, in the same network namespace, took 58 to 71 seconds to open and was refused (three
 runs). The earlier run's connections were then still in `TIME_WAIT` (100,027 sockets, counted

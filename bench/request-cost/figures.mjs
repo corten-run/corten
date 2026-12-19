@@ -90,8 +90,8 @@ export function held({ connections, before, after, closed, accepted }) {
  * reading taken later can find some connections with them and others without, and one binary's runs
  * would differ by what they freed (docs/design.md#choice-own-http1).
  * Counting from the opening, which comes before the answer, five seconds leaves a second for the
- * clock's tick. A reading over 65,536 connections, which a host with 65,536-byte pages needs, is
- * refused where opening them takes more than about four seconds.
+ * clock's tick. idle.mjs opens its connections 64 at a time and at most 4,096 on a bound address,
+ * so 65,536 (which a host with 65,536-byte pages needs) open in about two seconds (README.md).
  */
 export const IDLE_READ_WITHIN = 5;
 
