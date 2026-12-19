@@ -2124,3 +2124,32 @@ async fn the_error_page_reads_the_value_the_app_s_middleware_provided() {
         assert!(headers[http::header::CACHE_CONTROL].to_str().unwrap().starts_with("private"), "{method} {uri}: {headers:?}");
     }
 }
+
+/// Two threads providing a value for a fresh request at once (a middleware, and an extractor on
+/// another worker) each finish, and the request keeps one of the two values. Each round starts
+/// both on a new signal behind a barrier, so they race to add its value's place.
+#[test]
+fn two_threads_providing_a_value_for_a_request_at_once_both_finish() {
+    const ROUNDS: usize = 20_000;
+    let signals: std::sync::Arc<Vec<crate::Signal>> = std::sync::Arc::new((0..ROUNDS).map(|_| crate::Signal::untied()).collect());
+    let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let racer = |value: u32| {
+        let (signals, start) = (signals.clone(), start.clone());
+        std::thread::spawn(move || {
+            let mut panics = 0usize;
+            for signal in signals.iter() {
+                start.wait();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| signal.provide(value))).is_err() {
+                    panics += 1;
+                }
+            }
+            panics
+        })
+    };
+    let (one, two) = (racer(1), racer(2));
+    let panics = one.join().unwrap() + two.join().unwrap();
+    assert_eq!(panics, 0, "provide panicked {panics} times in {ROUNDS} rounds");
+    for signal in signals.iter() {
+        assert!(matches!(signal.provided::<u32>(), Some(1 | 2)));
+    }
+}

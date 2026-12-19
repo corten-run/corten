@@ -123,8 +123,8 @@ impl Default for Signal {
 pub(crate) struct Detached(pub(crate) Signal);
 
 /// A value of the app's own provided for the request ([`Signal::provide`]), kept among the
-/// request's lookups ([`Inner::found`]) under a type of Corten's own, so it is never taken for
-/// one of them.
+/// request's lookups ([`Inner::found`]) as itself, not in a lookup's cell, and under a type of
+/// Corten's own, so it is never taken for one of them.
 struct Provided<T>(std::sync::Mutex<Option<T>>);
 
 /// [`Inner::locale`]: the handler chose it.
@@ -842,28 +842,34 @@ impl Signal {
     /// # let _ = app.router();
     /// ```
     pub fn provide<T: Clone + Send + Sync + 'static>(&self, value: T) {
-        let cell = self.found::<Provided<T>>();
-        let provided = match cell.get() {
-            Some(provided) => provided,
-            None => {
-                // Two at once: one cell is set, and both write their value into it.
-                let _ = cell.set(Provided(std::sync::Mutex::new(None)));
-                cell.get().expect("set above")
+        // The value's place is found or added under the list's lock, so two threads providing at
+        // once share one place; the value itself is written under the place's own lock, after.
+        let provided = {
+            let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match found.iter().find(|kept| kept.is::<Provided<T>>()) {
+                Some(kept) => kept.clone(),
+                None => {
+                    let place: Arc<dyn std::any::Any + Send + Sync> = Arc::new(Provided::<T>(std::sync::Mutex::new(None)));
+                    found.push(place.clone());
+                    place
+                }
             }
         };
-        *provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+        let provided = provided.downcast::<Provided<T>>().expect("checked above");
+        // The value it replaces is dropped after the lock is let go.
+        let replaced = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(value);
+        drop(replaced);
     }
 
     /// The value of type `T` provided for the request ([`Signal::provide`]), if any. Looked up
-    /// without adding a cell, so a request whose middleware provided nothing allocates nothing.
+    /// without adding its place, so a request whose middleware provided nothing allocates nothing.
     pub(crate) fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
-        let cell = {
+        let provided = {
             let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<Provided<T>>>())?.clone()
+            found.iter().find(|kept| kept.is::<Provided<T>>())?.clone()
         };
-        let cell = cell.downcast::<tokio::sync::OnceCell<Provided<T>>>().expect("checked above");
-        let Provided(value) = cell.get()?;
-        let value = value.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let provided = provided.downcast::<Provided<T>>().expect("checked above");
+        let value = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         value
     }
 

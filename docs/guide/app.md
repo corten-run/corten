@@ -2442,9 +2442,10 @@ An app that serves no one signed in, or whose every answer is the same for every
 no default: with `Policy::new().without_default_cache_control()` an answer that says nothing of
 caching goes out with no `Cache-Control` and caches apply their own rules. One Corten knows is a
 visitor's (it sets a cookie, carries the nonce, drew a form's submit key, or something read a
-`Caller` or a value provided for the request, `req.provided`) is still `private, no-cache`, and so are the answers Corten makes itself and never
-shares: a host check's refusal, a CORS preflight's answer, a write the same-origin check turns
-away and Corten's own failures (an API's `404`, for example). The setting is the whole app's;
+`Caller` or a value provided for the request, `req.provided`) is still `private, no-cache`, and
+so are the answers Corten makes itself and never shares: a host check's refusal, a CORS
+preflight's answer, a write the same-origin check turns away and Corten's own failures (an
+API's `404`, for example). The setting is the whole app's;
 no area or route can choose otherwise. The request's credentials no longer decide it: an
 answer to a request with a cookie, for which nothing read a `Caller`, goes out with no line, and a shared cache
 may keep it (one to a request with `Authorization` it keeps only when a line allows it).

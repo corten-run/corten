@@ -17216,7 +17216,16 @@ rules something out.
     does (`req.zone()`): `private, no-cache`, without the caching headers a CDN
     reads first, never kept by `App::kept_answers`, and not part of the page's key, so a
     navigation keeps the `<html>` drawn with the value it had and a write that changes it
-    redirects to a page that loads in full. A `Public` answer that reads it goes out private,
+    redirects to a page that loads in full (when the layout writes the attribute for every value:
+    the runtime keeps one the new page stops writing). A read with no value is private too,
+    because a middleware may provide the value from a header a shared cache does not vary on, so
+    no value is no proof the page is everyone's. That has a cost: a layout that draws the value on
+    every page makes every page private, an anonymous visitor's with no cookie too, which until
+    then went out as its route asked (a full document with `Vary: Cookie`) and which a shared
+    cache or a CDN could keep; those pages lose that caching, and an app that wants them shared
+    draws them without the value. A read while a live part's fragments are drawn, as its stream is
+    read, comes after the answer's head was sent and cannot make it private; the value belongs in
+    the page. A `Public` answer that reads it goes out private,
     and a debug build logs that a page meant for everyone should draw the default instead. The
     zone is hidden from a `Public` answer rather than making it private, but that needs the
     request to know its answer is `Public`, which only the `zones` feature records in a release
@@ -17236,18 +17245,21 @@ rules something out.
     where `private` keeps none, and which a kept answer cannot key on; a trait the layout calls
     to read the value from the request's head while it renders, which the error page's request,
     rebuilt with only `Cookie`, `Authorization` and `Accept-Language`, would answer for some
-    headers and not others; and a value typed into each layout's props, which every handler and
-    the error page would pass again, as the issue describes. A compile-time refusal in a `Public`
+    headers and not others; a `LayoutRead`, which draws its value later, into a place the layout
+    leaves in the `<body>` around `<main>`, and cannot set an attribute on `<html>`; and a value
+    typed into each layout's props, which every handler and the error page would pass again, as
+    the issue describes. A compile-time refusal in a `Public`
     answer, as Values 4 asks of a handler that reads who is asking, would need `Req` to carry the
     answer's kind in its type, which a layout shared by both kinds of page does not have.
 
     Stands on: reasoned (the error page's `Req` is built from the request's parts taken before
     the middleware ran, with the request's signal inserted, in `page::Asked::parts`; a personal
     mark makes an answer private, strips CDN caching headers in `cache::settle` and refuses to
-    keep it in `kept`; the `Public` mark exists in a release build only with `zones`); bet (an
-    app's value from the request is drawn by its layout on most pages, so private pages cost it
-    nothing it does not already pay for a signed-in visitor, and a page an app means to share
-    draws a default); value (a `Public` or kept answer is never one visitor's, Values order 1,
+    keep it in `kept`; the `Public` mark exists in a release build only with `zones`; the stages
+    read the personal mark once, before the answer's head goes out, in `App`'s request path); bet
+    (an app that draws such a value draws it in its layout and accepts private pages for it, as it
+    does for a signed-in visitor, giving up shared and CDN caching of its anonymous pages, or draws
+    a default on the pages it means to share); value (a `Public` or kept answer is never one visitor's, Values order 1,
     before the cost of recording `Public` on every request, Values 1; one typed mechanism for any
     such value, not a color-mode feature, Values 5 and 6).
 
@@ -17257,8 +17269,8 @@ rules something out.
     error page's request comes to carry the extensions a middleware set, so a value there would
     reach it without the signal.
 
-    Last checked: 2026-12-19, `Signal`, `Req`, `page::Asked::parts`, `cache::settle` and
-    `kept`'s refusal of a personal answer read at `320b6cf86e`.
+    Last checked: 2026-12-19, `Signal`, `Req`, `page::Asked::parts`, `cache::settle`, `kept`'s
+    refusal of a personal answer and where `App` reads the personal mark read at `076bcf5b5a`.
 
 ## Rules
 
