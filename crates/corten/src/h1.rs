@@ -617,6 +617,15 @@ const ANSWERED: u8 = 1;
 /// [`PLANNED`]: the request's head had its lines held outside its map, and they went in it.
 const FILLED: u8 = 2;
 
+/// `Conn::defers` of a connection that filled a head it held ([`FILLED`]): it mixes planned
+/// requests with others, and holds no head again, as this plans no method
+/// ([`head::declines`]). Not 0, so the connection still reads and clears [`PLANNED`] after each
+/// call and a planned answer never leaves it set for another. A client that alternates a planned
+/// read with a page pays one fill, not one on every other request, and then has each head put in
+/// its map as it is read. Set only behind a held head, so a request behind an unplanned one runs
+/// what it ran before.
+const MIXES: u8 = 0x80;
+
 /// Notes that a plan answers the request this thread's connection is calling its service with
 /// ([`PLANNED`]), so the connection holds the lines of its next head outside its map.
 #[inline(always)]
@@ -744,19 +753,13 @@ struct Conn<I> {
     tunnels: bool,
     /// The methods its service answers some requests of with a plan, filling a request's header
     /// map where anything else reads it: a head a plan may answer is given with its lines outside
-    /// its map ([`FIELDS`], `Readiness::defers`).
+    /// its map ([`FIELDS`], `Readiness::defers`), or [`MIXES`] once the connection holds none.
     defers: u8,
     /// What became of the last request ([`PLANNED`]): a connection holds a head's lines outside
     /// its map only behind one a plan answered ([`ANSWERED`]), and only until it mixes
-    /// ([`Conn::mixes`]), so a client whose requests no plan answers, or whose heads a plan
-    /// declines, has its lines put in the map as they are read.
+    /// ([`MIXES`]), so a client whose requests no plan answers, or whose heads a plan declines,
+    /// has its lines put in the map as they are read.
     planned: u8,
-    /// A head whose lines it held went in its map ([`FILLED`]): the connection mixes planned
-    /// requests with others, and holds no head again. A client that alternates a planned read with
-    /// a page pays one fill, not one on every other request, and then has each head put in its map
-    /// as it is read. Set and read only behind a head held or a planned answer, so a connection
-    /// whose requests no plan answers does no more than before.
-    mixes: bool,
     indices: Vec<head::Indices>,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
@@ -967,7 +970,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             tunnels: false,
             defers: 0,
             planned: 0,
-            mixes: false,
             indices: Vec::new(),
             cached: None,
             limit,
@@ -1106,10 +1108,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // ([`FIELDS`]).
         let declines = match self.planned {
             0 => 0,
-            ANSWERED if !self.mixes => head::declines(&scanned, self.indices.len(), self.defers),
-            // The last head's lines were held and went in its map ([`FILLED`]), or were before.
+            // None once the connection mixes: [`MIXES`] plans no method.
+            ANSWERED => head::declines(&scanned, self.indices.len(), self.defers),
+            // The last head's lines were held and went in its map ([`FILLED`]).
             _ => {
-                self.mixes = true;
+                self.defers = MIXES;
                 0
             }
         };
