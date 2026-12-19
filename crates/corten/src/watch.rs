@@ -67,21 +67,30 @@ fn millis(timeout: Option<Duration>) -> u64 {
 }
 
 /// A test's mark for freeing ([`Clock::test_mark`]), in milliseconds, which it can move while its
-/// server runs. Leaked, so that a server's `Connections` can hold it and stay `Copy`.
+/// server runs, and a count of the ticks of the clock that reads it. Leaked, so that a server's
+/// `Connections` can hold it and stay `Copy`.
 #[cfg(test)]
 #[derive(Debug)]
-pub(crate) struct TestMark(AtomicU64);
+pub(crate) struct TestMark {
+    after: AtomicU64,
+    ticks: AtomicU64,
+}
 
 #[cfg(test)]
 impl TestMark {
     /// Free after `after` and a tick, or never with `None`.
     pub(crate) fn new(after: Option<Duration>) -> &'static TestMark {
-        Box::leak(Box::new(TestMark(AtomicU64::new(millis(after)))))
+        Box::leak(Box::new(TestMark { after: AtomicU64::new(millis(after)), ticks: AtomicU64::new(0) }))
     }
 
     /// From the clock's next tick, free after `after` and a tick, or never with `None`.
     pub(crate) fn set(&self, after: Option<Duration>) {
-        self.0.store(millis(after), Relaxed);
+        self.after.store(millis(after), Relaxed);
+    }
+
+    /// How many ticks the clock that reads this mark has finished, with the wakes each made.
+    pub(crate) fn ticks(&self) -> u64 {
+        self.ticks.load(SeqCst)
     }
 }
 
@@ -174,7 +183,7 @@ impl Clock {
     fn tick_at(&self, now: u64, millis_a_tick: u64) {
         self.now.store(now, Relaxed);
         #[cfg(test)]
-        let after = self.mark.get().map_or(FREE_AFTER.as_millis() as u64, |mark| mark.0.load(Relaxed));
+        let after = self.mark.get().map_or(FREE_AFTER.as_millis() as u64, |mark| mark.after.load(Relaxed));
         #[cfg(not(test))]
         let after = FREE_AFTER.as_millis() as u64;
         let after = after.saturating_add(millis_a_tick);
@@ -206,6 +215,10 @@ impl Clock {
             }
             true
         });
+        #[cfg(test)]
+        if let Some(mark) = self.mark.get() {
+            mark.ticks.fetch_add(1, SeqCst);
+        }
     }
 }
 

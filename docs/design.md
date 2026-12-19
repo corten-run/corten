@@ -13988,7 +13988,10 @@ rules something out.
        `main` at `e2d0c464e` (under the tag `evidence/deadline-timer-4`). A timer taken out
        after one or eight polls of its connection that did not use it, or after one or eight
        requests of its that did not wait, does nothing for another connection beside an idle
-       one whose timer is set, since an idle connection is not polled: that request stayed 168
+       one whose timer is set, since an idle connection is not polled (an idle connection of
+       Corten's own HTTP/1.1 is now polled once more, at the mark 6 to 7 seconds into its wait
+       when it frees its buffers, [Choice 78](#choice-own-http1); that one poll, long after
+       these readings' waits, does not reopen this Choice): that request stayed 168
        to 225 over `main`. On the connection's own request after three waits they read 36 to
        91 over `main` where B reads 188 to 223, and they pay for it where requests that wait
        and requests that do not alternate (up to 329 over `main`, B 27 to 50), and most lose
@@ -15048,12 +15051,16 @@ rules something out.
     is freed when the request drops the last part of it. A connection that freed its buffers and
     then ends (its client closes, or the header timeout closes it) makes a read buffer for the
     read that finds the end and frees it as it closes, as a new connection that closes at once
-    does. Any other wake of such a connection while it still waits for a request (none is known
-    but the clock's at expiry) makes its read buffer again too, since `Inbox::poll_fill` makes
-    room before the read it offers it to is polled, and frees it again as that read waits: an
-    allocation and a free of 2,560 bytes each time. That trade is this Choice's to keep: memory held by connections that wait for their
-    client, which the app guide budgets, for the work of a connection that comes back after the
-    mark. Every other buffer is kept as before: a grown read buffer or one started larger after a
+    does. Any other wake of such a connection that leaves it waiting for a request with nothing
+    unread makes its read buffer again too, since `Inbox::poll_fill` makes room before the read
+    it offers it to is polled, and frees it again as that read waits: an allocation and a free
+    of 2,560 bytes each time. The client can cause such wakes: empty lines before a head, which
+    the connection reads past, or a TLS record that carries no plaintext, each wake a marked
+    connection with nothing unread. The cost is bounded by what the client sends, one
+    allocation and free for each read that brings such bytes, as the read of those bytes costs
+    the server anyway. That trade is this Choice's to keep: memory held by connections that wait
+    for their client, which the app guide budgets, for the work of a connection that comes back
+    after the mark. Every other buffer is kept as before: a grown read buffer or one started larger after a
     long head is given up when the connection waits, part of a head stays where it is, and a
     buffer of answers larger than `OUT_FIRST` and no larger than `OUT_KEPT` (a pipeline's answers
     written together) stays with its connection until the mark, when it is freed. A wrapped
@@ -15077,8 +15084,11 @@ rules something out.
     9,202, and 9,347 on average for 100, of which the 32 the lists held found a spare, against
     9,602; and it held the same memory past the mark (the idle-and-active reading's peak grew
     43,503,616 and 43,839,488 bytes at `598f3109b1`, two runs, against 44,097,536 and 44,101,632
-    here). A connection comes back past the mark at most once in 6 seconds, while every new
-    connection would pay for the lists, so they were not kept. They also kept up to 31,744 bytes
+    here). By these readings the lists save 320 to about 750 instructions a return (the second
+    estimated from the 100-connection reading, as 32 found a spare) and cost a median of 55 a new
+    connection (the turnover readings), so they come out ahead only where connections come back
+    after the mark more than about once for every 6 to 14 new connections (55 over 320, and 55
+    over 750), which no app is known to see; they were not kept. They also kept up to 31,744 bytes
     more a thread of buffers of answers on a server without a clock, and needed a cap.
 
     [The full prior account at fc9f13cc68](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L11740-L15765)
@@ -15212,9 +15222,9 @@ rules something out.
     Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
     copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
     found started and stopped often enough that asking for a clock once a server is not once;
-    an app is found whose connections come back after the mark on a large share of its requests
-    (so that the buffers made again, about 960 instructions and three allocations a return,
-    outweigh what every new connection would pay for the thread's lists), or an allocator for
+    an app is found whose connections come back after the mark more than about once for every 6
+    to 14 new connections (where the thread's lists, which save 320 to about 750 instructions a
+    return and cost a median 55 a new connection, come out ahead), or an allocator for
     which a buffer freed and made again costs more than jemalloc's, either of which reopens the
     freeing of idle buffers and the lists Not chosen; browsers, or
     a client that apps serve, are found sending requests on one connection more than half of

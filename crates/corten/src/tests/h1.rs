@@ -5882,6 +5882,8 @@ async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
     use crate::h1::FREED;
     // Longer than the mark and two of the clock's ticks.
     const PAST: Duration = Duration::from_millis(150);
+    // A tick of 20 ms (a tenth of the send timeout) and a mark of 60, so freed 60 to 80 ms idle.
+    let mark = crate::watch::TestMark::new(Some(Duration::from_millis(60)));
     let kept = Arc::new(std::sync::Mutex::new(Vec::<(String, ::http::HeaderValue)>::new()));
     let app = {
         let kept = kept.clone();
@@ -5918,10 +5920,7 @@ async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
             .route("/upgrade", upgrade)
             .route("/stream", get(stream))
             .route("/read", crate::router::post(|body: Bytes| async move { format!("read {}", body.len()) }));
-        // A tick of 20 ms (a tenth of the send timeout) and a mark of 60, so freed 60 to 80 ms idle.
-        App::new(Routes::from(table))
-            .send_timeout(Duration::from_millis(200))
-            .test_free_after(crate::watch::TestMark::new(Some(Duration::from_millis(60))))
+        App::new(Routes::from(table)).send_timeout(Duration::from_millis(200)).test_free_after(mark)
     };
     let own = Served::start(app, true).await;
     FREED.set((0, 0));
@@ -5938,21 +5937,28 @@ async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
         .unwrap_or_else(|_| panic!("freed {:?} since {since:?}, not at least {:?} more", FREED.get(), (read, out)));
         FREED.get()
     };
-    // Once no connection has freed more over two spans in a row, each longer than the mark and two
-    // ticks, every wait so far has freed what it will: a connection frees once a wait, and none is
-    // sent anything meanwhile. Two, so that a stall of the process through one span, in which the
-    // clock could not tick either, is followed by a span in which it can.
-    let quiet = || async {
+    // Once no connection has freed more over five of the clock's ticks, with the tasks those ticks
+    // woke run, every wait so far has freed what it will: a connection waiting at the first of
+    // them is idle by the clock's count for at least the mark and a tick by the fifth (each tick
+    // comes at least 20 ms after the one before), a connection frees once a wait, and none is sent
+    // anything meanwhile. Counted in ticks, not time, so a stall of the test's thread or of the
+    // clock's only makes it take longer.
+    let quiet = || async move {
         tokio::time::timeout(SOON, async {
-            let mut seen = FREED.get();
-            let mut still = 0;
-            while still < 2 {
-                tokio::time::sleep(PAST).await;
-                let now = FREED.get();
-                still = if now == seen { still + 1 } else { 0 };
-                seen = now;
+            loop {
+                let seen = FREED.get();
+                let from = mark.ticks();
+                while mark.ticks() < from + 5 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                // The tasks the ticks woke run before this one runs again.
+                for _ in 0..8 {
+                    tokio::task::yield_now().await;
+                }
+                if FREED.get() == seen {
+                    return seen;
+                }
             }
-            seen
         })
         .await
         .expect("the connections stop freeing")
@@ -6038,15 +6044,19 @@ async fn connections_that_free_their_buffers_past_the_mark_answer_as_before() {
     }
     drop(seen);
     // With nothing held, each connection that waits for a request (all but the switched one)
-    // frees both buffers once after its last request, counted from when every earlier wait had
-    // freed what it would: seven of each, and no more.
+    // frees both buffers after its last request, counted from when every earlier wait had freed
+    // what it would: seven buffers of answers, and no more, and at least seven read buffers (a
+    // wake that comes after the freeing, such as the clock's when it marked the connection
+    // between the answer's flush and the read that found the mark, makes a read buffer for the
+    // read it wakes and frees it again; a buffer of answers is made only for an answer).
     let since = quiet().await;
     for (at, client) in clients.iter_mut().enumerate().filter(|(at, _)| *at != 4) {
         client.write_all(GET.as_bytes()).await.unwrap();
         assert_eq!(statuses(&one(client).await), [200], "{at}");
     }
     past_the_mark(since, 7, 7).await;
-    assert_eq!(quiet().await, (since.0 + 7, since.1 + 7));
+    let freed = quiet().await;
+    assert!(freed.0 >= since.0 + 7 && freed.1 == since.1 + 7, "freed {freed:?} since {since:?}");
     own.stop().await;
 }
 
@@ -6065,14 +6075,19 @@ async fn a_connection_frees_its_buffers_once_a_wait_and_only_once_marked() {
         .test_free_after(mark);
     let own = Served::start(app, true).await;
     FREED.set((0, 0));
-    let freed = |want: (usize, usize)| async move {
+    // Waits on the buffers of answers, each made only for an answer, and freed once a wait: a
+    // read buffer can be freed twice in a wait, where the clock marks the connection between the
+    // answer's flush and the read that finds the mark, as its wake then makes one for the read it
+    // wakes. At least as many read buffers are freed.
+    let freed = |want: usize| async move {
         tokio::time::timeout(SOON, async {
-            while FREED.get() != want {
+            while FREED.get().1 != want {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("freed {:?}, not {want:?}", FREED.get()));
+        .unwrap_or_else(|_| panic!("freed {:?}, not {want} buffers of answers", FREED.get()));
+        assert!(FREED.get().0 >= want, "freed {:?}", FREED.get());
     };
     let mut client = TcpStream::connect(own.addr).await.unwrap();
     // With no mark, thirty ticks of waiting free nothing.
@@ -6082,13 +6097,13 @@ async fn a_connection_frees_its_buffers_once_a_wait_and_only_once_marked() {
     assert_eq!(FREED.get(), (0, 0));
     // A mark of nothing: freed at the next ticks, both buffers, once.
     mark.set(Some(Duration::ZERO));
-    freed((1, 1)).await;
+    freed(1).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(FREED.get(), (1, 1), "once a wait");
+    assert_eq!(FREED.get().1, 1, "once a wait: {:?}", FREED.get());
     // It comes back: answered, with both made again, and both freed again as it waits.
     client.write_all(GET.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
-    freed((2, 2)).await;
+    freed(2).await;
     own.stop().await;
 }
 
@@ -6136,13 +6151,16 @@ async fn a_connection_that_has_freed_its_buffers_closes_at_the_header_timeout() 
     let sent = std::time::Instant::now();
     client.write_all(GET.as_bytes()).await.unwrap();
     assert_eq!(statuses(&one(&mut client).await), [200]);
+    // On its buffer of answers, freed once a wait (a read buffer can be freed twice, as in
+    // `a_connection_frees_its_buffers_once_a_wait_and_only_once_marked`).
     tokio::time::timeout(SOON, async {
-        while FREED.get() != (1, 1) {
+        while FREED.get().1 != 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .unwrap_or_else(|_| panic!("freed by the waiting connection: {:?}", FREED.get()));
+    assert!(FREED.get().0 >= 1, "freed {:?}", FREED.get());
     let freed = sent.elapsed();
     // Then the server closes it, at the timeout and not at the wake that freed its buffers.
     let mut buf = [0; 64];
