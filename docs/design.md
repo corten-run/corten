@@ -2936,11 +2936,13 @@ rules something out.
     that connection paid the fill on every other request and kept none of the saving. With the
     rule above, placement plan 3 at `aaa1d76b1a` read the same workload at +0.46% (bound +0.73%)
     and a request no plan answers on a router that plans at +0.33% (bound +0.91%), each against
-    +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). Those readings
-    stand for the code merged with `main`: the merge moved the same calls around the planned
-    arm's early return in `Dispatch::answer`, and the merged count gives every planned row and
-    `unstaged` within 2 instructions of its difference at `aaa1d76b1a` (`json-read-wide` 12 more
-    saved). Not
+    +2% (tags `evidence/cpu-headers-plans-3` and `evidence/cpu-headers-run-3`). That those
+    readings stand for the code merged with `main` is reasoned, not placed: the merge moved the
+    same calls around the planned arm's early return in `Dispatch::answer`, and the merged count
+    gives every planned row and `unstaged` within 2 instructions of its difference at
+    `aaa1d76b1a` (`json-read-wide` 12 more saved). The merged code was not placed again, plan
+    3's hosts ran the base `5c80bf6485`, and code changed after the merge: a fill is noted only
+    where the service's call returned, and `h1::release` is not marked cold. Not
     chosen: that version, which the miss stands against; and holding again after some number of
     planned answers in a row, a counter where a bit does, which a connection that alternates
     never reaches and which no counted case would show anything for, since each sends one
@@ -4109,9 +4111,10 @@ rules something out.
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
     (14 at `495e81b986`). Put every head's lines in its map as it is read again when a plan comes
     to read a field the head's lines do not hold for it, or something between the head's read and
-    `Dispatch::fill` comes to read the map; when a connection other than Corten's (hyper's, an
-    HTTP/2 one, which a plan already answers from a request with every line in its map and no
-    note) comes to hold a head's lines outside its map; or when holding the lines saves the planned reads with a browser's lines
+    `Dispatch::fill` comes to read the map; when a connection other than Corten's comes to be
+    answered by a plan (today a plan binds only on a router built for Corten's own connection,
+    `direct`, which `App::router()` and the hyper connection the differential tests compare
+    against build without, and both plans require HTTP/1.1); or when holding the lines saves the planned reads with a browser's lines
     fewer than about 1,000 instructions, or costs a request it does not hold more than about 50.
     The write plan's same-origin answer stands on the note as well: a head
     without the `PlannedRead::SITED` mark is admitted without `Origin::permits` reading it, so a

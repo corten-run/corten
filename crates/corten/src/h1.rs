@@ -582,7 +582,11 @@ pub(crate) fn names() -> u8 {
 /// the thread's ([`FIELDS`], [`OUTSIDE`]) for the call, made so only for a head [`head::build`]
 /// left them outside its map for (`Head::held`), and go with the note, with the head's bytes,
 /// where they have not gone in the map.
-struct Forget(bool);
+struct Forget {
+    held: bool,
+    /// The call has returned ([`Forget::returned`]): unset where it unwinds.
+    returned: bool,
+}
 
 impl Forget {
     #[inline(always)]
@@ -591,7 +595,14 @@ impl Forget {
         if held {
             OUTSIDE.set(true);
         }
-        Forget(held)
+        Forget { held, returned: false }
+    }
+
+    /// The service's call with the request has returned, so a fill of its held lines is the
+    /// connection's to note ([`release`]).
+    #[inline(always)]
+    fn returned(&mut self) {
+        self.returned = true;
     }
 }
 
@@ -599,21 +610,22 @@ impl Drop for Forget {
     #[inline(always)]
     fn drop(&mut self) {
         NAMES.set(0);
-        if self.0 {
-            release();
+        if self.held {
+            release(self.returned);
         }
     }
 }
 
 /// Lets the lines of a head [`FIELDS`] holds go, where they have not gone in its map ([`fill`]).
-/// Where they have, notes it for the connection ([`FILLED`]), which then holds no head again.
-/// Runs behind every head the connection held. Not noted where the call unwinds: the connection
-/// does not read [`PLANNED`] after it, and the next connection on this thread would hold no head.
+/// Where they have and the call `returned`, notes it for the connection ([`FILLED`]), which then
+/// holds no head again. Runs behind every head the connection held. Not noted where the call
+/// unwinds: the connection does not read [`PLANNED`] after it, and the next connection on this
+/// thread would hold no head.
 #[inline(never)]
-fn release() {
+fn release(returned: bool) {
     if OUTSIDE.replace(false) {
         FIELDS.with_borrow_mut(head::Fields::clear);
-    } else if !std::thread::panicking() {
+    } else if returned {
         PLANNED.set(FILLED);
     }
 }
@@ -633,14 +645,17 @@ std::thread_local! {
     /// lines held and they went in its map, set as the call ends ([`release`]); read and cleared
     /// by the connection after its call, where its service plans (`Conn::defers`), so both are
     /// the connection's own. A connection that does not read it can leave [`ANSWERED`] set: a
-    /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), one of a service
-    /// that defers nothing (a layered router's), hyper's, or an HTTP/2 one. The next connection
-    /// here that reads it then holds its next head's lines outside its map where it need not, at
-    /// most one head for each such answer. That head costs the fill ([`fill`]) where no plan
-    /// answers it, which a connection that served a request no plan answered would pay anyway,
-    /// and saves the map where one does; whatever reads the request reads the same map either way.
-    /// Not cleared before each call, which would cost every planned connection a store for what is
-    /// a cost-only miss.
+    /// standalone service's, which waits for readiness (`Readiness::MAY_WAIT`), or one of a
+    /// service that defers nothing (a layered router's). No other connection is answered by a
+    /// plan: a plan binds only on a router built for Corten's own connection (`direct`), and
+    /// both plans require HTTP/1.1. A planned call that unwinds after [`planned`] can leave it
+    /// set too: its connection does not read it after an unwind. The next connection here that reads it then holds its
+    /// next head's lines outside its map where it need not. Where no plan answers that head, it
+    /// costs the fill ([`fill`]), and that connection, having filled a head it held, holds no
+    /// head for the rest of its life ([`MIXES`]), so a connection whose requests a plan answers
+    /// loses the saving on each head after it. Where a plan answers it, it saves the map.
+    /// Whatever reads the request reads the same map either way. Not cleared before each call,
+    /// which would cost every planned connection a store for what is a cost-only miss.
     static PLANNED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -1165,7 +1180,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // Noted for the service's call with the request alone, until it returns or unwinds, and
         // the field lines with it.
-        let _forget = Forget::note(head.names, head.held);
+        let mut forget = Forget::note(head.names, head.held);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -1179,6 +1194,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
+        forget.returned();
         Ok(Some((asked, answering)))
     }
 
