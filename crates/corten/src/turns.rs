@@ -24,13 +24,14 @@
 //!    longer to come back to a step than a step poll takes: the yield lasts as long as the tasks
 //!    the worker runs before it polls the I/O driver again, and a runtime with one thread queues
 //!    a step that was handed its turn behind every task already waiting. The steps are owed the
-//!    time a step waited so while its thread ran other tasks (each stretch between two step
-//!    polls once), at most [`OWED_AT_MOST`], and each poll in a turn takes its length off what
-//!    is owed. While a poll of the recent mean length is owed, a step takes its turn
-//!    without the yield, and the steps in line are lent as many more turns as such polls are
-//!    owed, so a worker polls several steps in one pass over its tasks; a lent turn is taken
-//!    once, without the yield. So the steps get about as long as the others took, in runs of
-//!    about what is owed.
+//!    time a step's poll waited for its thread once it was asked for (by what the step waited
+//!    on, by the turn it was handed, or by its yield), each stretch between two step polls on a
+//!    thread once, at most [`OWED_AT_MOST`]; each poll in a turn takes its length off what is
+//!    owed. While a poll of the recent mean length is owed, a step takes its turn without the
+//!    yield, and the steps in line are lent as many more turns as such polls are owed, so a
+//!    worker polls several steps in one pass over its tasks; a lent turn is taken once, without
+//!    the yield. So the steps get about as long as the others took, in runs of about what is
+//!    owed, and a thread with nothing else to run owes them nothing.
 //!
 //! A turn is held for one poll and the yield before it, never while the step waits on its
 //! client, so a client that stalls its handshake holds no turn.
@@ -38,7 +39,8 @@ use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::task::Poll;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 
 /// The most time the steps are owed at once, in nanoseconds: about how long a run of step polls
@@ -53,9 +55,9 @@ pub(crate) const OWED_AT_MOST: u64 = 10_000_000;
 pub(crate) const LENDS_AT_MOST: usize = 64;
 
 thread_local! {
-    /// When this thread's last poll in a turn ended. What the others had of the thread while a
-    /// step waited is counted from here, so each stretch between two step polls is counted
-    /// once, by the step polled at its end, and no step's poll is counted as the others' time.
+    /// When this thread's last poll in a turn ended. What the thread ran while a step's poll
+    /// waited is counted from here, so each stretch between two step polls is counted once, by
+    /// the step polled at its end, and no step's poll is counted as the others' time.
     static ENDED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -188,6 +190,7 @@ impl Turns {
     /// `step` polled to its end, each poll in a turn unless the connection is alone in its step.
     pub(crate) async fn stepped<F: Future>(&self, mut step: Pin<&mut F>) -> F::Output {
         let _stepping = Counted::new(&self.stepping);
+        let mut asked: Option<Arc<Asked>> = None;
         loop {
             // In a scope of its own: the step's output (its error need not be `Send`) is not
             // kept across the wait below.
@@ -195,25 +198,37 @@ impl Turns {
                 let polled = if self.stepping.load(Relaxed) == 1 {
                     std::future::poll_fn(|cx| Poll::Ready(step.as_mut().poll(cx))).await
                 } else {
-                    self.turn(step.as_mut()).await
+                    let task = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+                    let asked = match &asked {
+                        Some(asked) if asked.task.will_wake(&task) => asked,
+                        _ => asked.insert(Arc::new(Asked { task, since: self.since, at: AtomicU64::new(0) })),
+                    };
+                    self.turn(step.as_mut(), asked).await
                 };
                 if let Poll::Ready(done) = polled {
                     return done;
                 }
             }
-            // The step left the task's waker where it waits: back to the runtime until it fires.
+            // The step left a waker where it waits: back to the runtime until it fires.
             let mut woken = false;
             std::future::poll_fn(|_| if std::mem::replace(&mut woken, true) { Poll::Ready(()) } else { Poll::Pending }).await;
         }
     }
 
-    /// One poll of `step` in a turn.
-    async fn turn<F: Future>(&self, mut step: Pin<&mut F>) -> Poll<F::Output> {
-        let (turn, in_line) = match self.free.try_acquire() {
-            Ok(turn) => (turn, false),
+    /// One poll of `step` in a turn, with `asked` as its waker.
+    async fn turn<F: Future>(&self, mut step: Pin<&mut F>, asked: &Arc<Asked>) -> Poll<F::Output> {
+        let waker = Waker::from(asked.clone());
+        // Since when this poll has been asked for: by what the step waited on, or by the turn
+        // it was handed in line.
+        let mut ready = asked.at.swap(0, Relaxed);
+        let turn = match self.free.try_acquire() {
+            Ok(turn) => turn,
             Err(_) => {
                 let _waiting = Counted::new(&self.waiting);
-                (self.free.acquire().await.expect("the turns are never closed"), true)
+                let mut turn = std::pin::pin!(self.free.acquire());
+                let turn = std::future::poll_fn(|_| turn.as_mut().poll(&mut Context::from_waker(&waker))).await;
+                ready = asked.at.swap(0, Relaxed);
+                turn.expect("the turns are never closed")
             }
         };
         // A lent turn is taken for good, here and not after the poll, so a step that panics in
@@ -231,24 +246,24 @@ impl Turns {
         if now.saturating_sub(last) > self.owes_at_most {
             self.owed.store(0, Relaxed);
         }
-        // Since when this step waited while its thread ran other tasks.
-        let here = || ENDED.get().map(|ended| self.at(ended));
-        let from = if own && self.owed.load(Relaxed) < self.cost.load(Relaxed) && now.saturating_sub(last) < self.took.load(Relaxed) {
+        if own && self.owed.load(Relaxed) < self.cost.load(Relaxed) && now.saturating_sub(last) < self.took.load(Relaxed) {
             // The last step poll took longer than the others have had since, and the steps are
             // not owed a poll: the others go first.
+            if ready == 0 {
+                ready = now.max(1);
+            }
             tokio::task::yield_now().await;
             began = Instant::now();
-            Some(here().map_or(now, |here| here.max(now)))
-        } else if in_line {
-            // In the runtime's queue since it was handed its turn, behind what the thread has
-            // run since its last step poll. A thread whose last was long before the listener's
-            // had no step to poll meanwhile, and was not kept from one.
-            here().filter(|here| last.saturating_sub(*here) <= self.owes_at_most)
+        }
+        // What the thread ran while this poll was asked for and waited, but for what came before
+        // the thread's last step poll: the step polled then counted that.
+        if ready != 0 {
+            let here = ENDED.get().map_or(0, |ended| self.at(ended));
+            self.owe(self.at(began).saturating_sub(ready.max(here)));
         } else {
-            None
-        };
-        self.owe(from.map_or(0, |from| self.at(began).saturating_sub(from)));
-        let polled = std::future::poll_fn(|cx| Poll::Ready(step.as_mut().poll(cx))).await;
+            self.owe(0);
+        }
+        let polled = std::future::poll_fn(|_| Poll::Ready(step.as_mut().poll(&mut Context::from_waker(&waker)))).await;
         let ended = Instant::now();
         let took = u64::try_from(ended.saturating_duration_since(began).as_nanos()).unwrap_or(u64::MAX);
         let cost = self.cost.load(Relaxed);
@@ -262,6 +277,28 @@ impl Turns {
     }
 }
 
+/// The waker of a step polled in turns: it notes when the step's next poll was first asked for,
+/// then asks the connection's task for it. How long that poll then waits for its thread is the
+/// time the steps are owed, and a thread with nothing else to run never keeps it waiting.
+struct Asked {
+    task: Waker,
+    /// What `at` counts nanoseconds from: the turns' own start.
+    since: Instant,
+    /// When the next poll was first asked for, or 0 when it has not been since the last.
+    at: AtomicU64,
+}
+
+impl std::task::Wake for Asked {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let at = u64::try_from(self.since.elapsed().as_nanos()).unwrap_or(u64::MAX).max(1);
+        let _ = self.at.compare_exchange(0, at, Relaxed, Relaxed);
+        self.task.wake_by_ref();
+    }
+}
 /// Whether connections whose step is `F` on a listener's `Raw` IO take turns: every step but
 /// [`crate::app::plain`], which is ready at once and has nothing to wait for.
 pub(crate) fn taken<Raw: 'static, F: 'static>() -> bool {
@@ -273,7 +310,6 @@ pub(crate) fn taken<Raw: 'static, F: 'static>() -> bool {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
     use std::time::Duration;
 
     type Order = Arc<std::sync::Mutex<Vec<usize>>>;
@@ -524,6 +560,17 @@ mod tests {
         assert!(owed[2] < 5_000_000, "{owed:?}: 2 ms, or 8 ms with the 6 ms owed again");
         assert_eq!(at_rest(&turns), (1, 0, 0, 1));
     }
+    /// A step whose thread had nothing to run while the step waited is owed nothing for it.
+    #[tokio::test]
+    async fn a_step_is_owed_nothing_for_the_time_its_thread_was_idle() {
+        let turns = Turns { owes_at_most: 100_000_000, ..Turns::with(1) };
+        turns.stepping.fetch_add(1, Relaxed);
+        turns.stepped(std::pin::pin!(std::future::ready(()))).await;
+        turns.stepped(std::pin::pin!(tokio::time::sleep(Duration::from_millis(20)))).await;
+        let owed = turns.owed.load(Relaxed);
+        assert!(owed < 10_000_000, "{owed} ns are owed after a step waited 20 ms for a timer");
+    }
+
     /// A step dropped while it waits in line, or in the yield it holds its turn through, gives
     /// its place and its turn back.
     #[tokio::test]
