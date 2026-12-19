@@ -7014,6 +7014,7 @@ where
     F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
 {
     crate::h1::TASK.set(0);
+    crate::h1::SPAWNED.set(0);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -7111,6 +7112,30 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     ] {
         assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
     }
+}
+
+/// A connection's task is boxed before it is spawned, so the runtime is handed a pointer to it.
+/// Handed the task itself, tokio moves it whole into the task's cell and, as the task ends,
+/// writes a stage as large over it three times: a connection opened for one request paid for
+/// those copies, over a thousand bytes each. The task's own size is unchanged by the box, which
+/// the test above reads through it.
+#[tokio::test]
+async fn a_connection_task_is_spawned_as_a_pointer() {
+    let task = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            service,
+            async {
+                let _ = stopped.await;
+            },
+        )
+    })
+    .await;
+    let spawned = crate::h1::SPAWNED.get();
+    eprintln!("connection task: {task} bytes, spawned as {spawned}");
+    assert_eq!(spawned, std::mem::size_of::<usize>(), "the runtime was handed {spawned} bytes for a task of {task}");
+    assert!(task > spawned, "{task} bytes");
 }
 
 /// A service for a test that drives a connection itself: each request is answered by a function.

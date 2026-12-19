@@ -3964,9 +3964,16 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
+        // Boxed here, so the runtime is handed a pointer: it moves what it is handed into the
+        // task's cell, and writes a stage as large over it each time the task's stage changes as
+        // it ends, which for the task itself was its whole size each time. The cell then holds
+        // the pointer and the box the task, an allocation more a connection (design Choice 60).
+        let task = Box::pin(crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer)));
         #[cfg(test)]
-        crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
+        {
+            crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&*task)));
+            crate::h1::SPAWNED.set(crate::h1::SPAWNED.get().max(std::mem::size_of_val(&task)));
+        }
         tokio::spawn(task);
     }
 
