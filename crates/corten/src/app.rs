@@ -1905,9 +1905,11 @@ impl<M: Middleware> App<M> {
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
     /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
-    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set:
-    /// [`listeners`] takes only a port, and sizing the socket [`serve`] binds by the app's
-    /// runtime is left to a later change.
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32) when passed to [`serve_on`] or
+    /// [`serve_wrapped`].
+    /// [`listeners`] takes only a port. [`serve`] owns the sockets it opens and raises a shared
+    /// socket from 32 workers to 1,024 per worker on Linux; sockets of their own stay at 1,024
+    /// each.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -2472,6 +2474,8 @@ impl<M: Middleware> From<App<M>> for Router {
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
 pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     let listeners = listeners(3000).await?;
+    #[cfg(target_os = "linux")]
+    raise_shared_backlog(&listeners, serve_backlog(&app.connections, cores()))?;
     let shown = match std::env::var("HOST").ok().as_deref() {
         None | Some("0.0.0.0" | "::") => "localhost".to_string(),
         Some(host) => host.to_string(),
@@ -2499,7 +2503,8 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
 /// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
 /// `per_core_sockets(false)` share that one queue of 1,024 among every worker, since this takes
-/// only a port and not the app (sizing [`serve`]'s socket by its app is deferred). Off Linux it is
+/// only a port and not the app. `serve` then raises the shared socket on Linux after it has the
+/// app, while a socket with one queue per worker stays at 1,024 per worker. Off Linux it is
 /// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
 /// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
 /// Windows 11 held 200 in an earlier loopback test that asked for 511.
@@ -2773,6 +2778,32 @@ pub(crate) fn backlog(workers: usize) -> u32 {
         return BACKLOG;
     }
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
+}
+
+/// The depth [`serve`] needs after it knows whether its app will share the listener. `listeners`
+/// cannot make this choice because it takes only a port; Linux can raise an already-listening
+/// socket with another `listen(2)` call without disturbing its address or accepted connections.
+pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
+    if cfg!(target_os = "linux")
+        && workers >= OWN_SOCKETS_FROM
+        && (!connections.per_core || !own_sockets(connections.sockets, workers, connections.max.is_some()))
+    {
+        BACKLOG.saturating_mul(u32::try_from(workers).unwrap_or(u32::MAX))
+    } else {
+        backlog(workers)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn raise_shared_backlog(listeners: &[tokio::net::TcpListener], depth: u32) -> std::io::Result<()> {
+    if depth <= BACKLOG {
+        return Ok(());
+    }
+    let depth = i32::try_from(depth).unwrap_or(i32::MAX);
+    for listener in listeners {
+        socket2::SockRef::from(listener).listen(depth)?;
+    }
+    Ok(())
 }
 
 /// The CPUs this process may use: how many per-core workers it starts ([`workers`]), and how

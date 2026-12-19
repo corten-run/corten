@@ -1382,14 +1382,13 @@ Each of `listeners`' sockets asks the system to queue 1,024 connections that fin
 TCP handshake but have not been accepted for each CPU the process may use, rather than the
 standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
 so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
-runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
-sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
-`listeners` takes only a port, not the app, so from 32 the default runtime,
-`App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
-worker. `serve` holds the app and could size that socket by its workers; that is deferred to a
-later change measured on such a host. Until then, an app on such a host that sees bursts
-overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
-at any count. A burst that fits can wait in the queue rather than about a second for a TCP
+runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux `listeners` asks
+for 1,024, sized for `per_core`, which gives each worker a socket of its own there, each asking
+for 1,024. `serve` owns its framework listeners and raises the shared socket to 1,024 per worker
+after it knows the app's mode; `serve_on` and `serve_wrapped` leave an app-supplied listener at
+its own depth. Thus the default runtime, `App::max_connections` and
+`per_core_sockets(false)` share a deeper queue from 32, while `per_core_sockets(true)` keeps one
+queue of 1,024 per worker. Off Linux it is 1,024 for each CPU at any count. A burst that fits can wait in the queue rather than about a second for a TCP
 retry. The cost falls on clients already
 connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
 retried are let in at once, and the established clients' slowest requests during the burst wait

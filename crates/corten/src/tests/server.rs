@@ -2093,13 +2093,11 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
     assert!(!own_sockets(None, 64, true), "a connection limit");
 }
 
-/// A listener asks for 1,024 queued connections for each worker that would take from it: every
-/// worker below 32, one from 32 on Linux, where `per_core` gives each worker a socket of its own
-/// with 1,024. The default runtime and a connection limit share that one socket from 32 too
-/// (`docs/design.md#choice-listen-backlog`).
+/// `serve` raises a framework-owned shared socket for 32 or more Linux workers, while sockets of
+/// their own keep one 1,024-depth queue each (`docs/design.md#choice-listen-backlog`).
 #[test]
 fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
-    use crate::app::backlog;
+    use crate::app::{backlog, serve_backlog, Connections};
     assert_eq!(backlog(0), 1_024, "at least one worker");
     assert_eq!(backlog(1), 1_024);
     assert_eq!(backlog(4), 4_096);
@@ -2107,6 +2105,14 @@ fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
     let own = if cfg!(target_os = "linux") { 1_024 } else { 32 * 1_024 };
     assert_eq!(backlog(32), own, "from 32, on Linux, each per-core worker's socket is its own");
     assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
+    let expected_shared = 32 * 1_024;
+    assert_eq!(serve_backlog(&Connections::default(), 32), expected_shared);
+    assert_eq!(serve_backlog(&Connections { max: Some(1), ..Connections::default() }, 32), expected_shared);
+    assert_eq!(
+        serve_backlog(&Connections { per_core: true, sockets: Some(false), ..Connections::default() }, 32),
+        expected_shared
+    );
+    assert_eq!(serve_backlog(&Connections { per_core: true, sockets: Some(true), ..Connections::default() }, 32), own);
 }
 
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
