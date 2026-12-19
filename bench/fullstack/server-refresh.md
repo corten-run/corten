@@ -34,8 +34,8 @@ and Live moves from 1.11.1. RubyGems records `created_at` as
 2026-12-16T21:30:40.307Z. Bundler resolved the locks in the pinned Ruby
 4.0.10-slim image with Bundler 4.0.20 for Fullstack and 4.0.24 for Live. The
 existing `irb` and `reline` runtime dependencies remain unchanged, so no other
-gem moved. Earlier results keep their measured inputs; this changes future Rails
-build inputs only.
+gem moved. This takes the `debug` candidate the refresh below deferred. Earlier
+results keep their measured inputs; this changes future Rails build inputs only.
 
 ## Eligible server dependency refresh, 2026-12-19
 
@@ -58,8 +58,10 @@ expires.
 OpenTelemetry 1.46.2 and python-multipart 0.0.36 were not moved: their PyPI
 uploads on December 17 had not reached 72 hours at the edit time. Laravel
 13.48.0 was also deferred because its 15:02:34 UTC December 16 publication
-reached 72 hours after this edit began. That candidate remains for a later
-refresh rather than being represented by a hand-edited lock.
+reached 72 hours after this edit began. Rails `debug` 1.12.0 was not moved
+because its 21:30:40 UTC December 16 publication reached 72 hours after this
+edit began. Those candidates remain for a later refresh rather than being
+represented by a hand-edited lock.
 
 ## JavaScript Fullstack dependencies, 2026-12-19
 
