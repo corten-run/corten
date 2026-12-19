@@ -7138,6 +7138,33 @@ async fn a_connection_task_is_spawned_as_a_pointer() {
     assert!(task > spawned, "{task} bytes");
 }
 
+/// The task of a connection served with no step (`serve`, `serve_on`) is at most 1,024 bytes
+/// where it is optimized, on x86-64 Linux. Boxed, it is the connection's second block, beside the
+/// 128-byte cell the runtime keeps for it, and an allocator with size classes gives a task a byte
+/// over 1,024 a block of the next class (jemalloc's is 1,280): cell and task then take 1,408
+/// bytes for a held connection, where the cell with the task in it took 1,280, and at 1,024 or
+/// under they take 1,152. This build's task is the larger one: it read 1,024 bytes optimized
+/// where the same task in an app (`bench/request-cost`'s probe, `-Zprint-type-sizes`) read 992,
+/// so the bound is met here with nothing to spare and fails before an app's task passes it.
+/// Where it is not optimized the bound is that build's own, so that a local held across a wait
+/// by mistake shows there too.
+#[tokio::test]
+async fn a_connection_task_fits_a_block_of_1024_bytes() {
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "ok" }))));
+    let task = task_size(|listener, _, stopped| {
+        crate::app::run(vec![listener], crate::app::plain, app, async {
+            let _ = stopped.await;
+        })
+    })
+    .await;
+    eprintln!("connection task with no step: {task} bytes");
+    // Unoptimized, 16 bytes above the 1,040-byte layout measured on Linux x86-64.
+    let limit = if cfg!(debug_assertions) { 1_056 } else { 1_024 };
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!((1..=limit).contains(&task), "{task} bytes");
+    }
+}
+
 /// A service for a test that drives a connection itself: each request is answered by a function.
 struct Does<F>(F);
 

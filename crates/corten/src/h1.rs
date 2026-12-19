@@ -3038,7 +3038,10 @@ where
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     } else {
-                        match conn.parse::<_, true>(&mut service) {
+                        // What `parse` gave ends with this statement, before the refusal's wait:
+                        // matched there, it was kept across that wait, with room of its own for a
+                        // request and its handler's future in every connection's future.
+                        let refusal = match conn.parse::<_, true>(&mut service) {
                             Ok(Some(started)) => {
                                 // Whether a plan answered the request just called for, or its held
                                 // lines went in its map: read here, not in `parse`, whose answer
@@ -3048,8 +3051,11 @@ where
                                 }
                                 break started;
                             }
-                            Ok(None) => {}
-                            Err(refusal) => break 'closed conn.refuse(refusal).await,
+                            Ok(None) => None,
+                            Err(refusal) => Some(refusal),
+                        };
+                        if let Some(refusal) = refusal {
+                            break 'closed conn.refuse(refusal).await;
                         }
                     }
                     let ended = poll_fn(|cx| {
@@ -3103,10 +3109,12 @@ where
                 // waits, it would have room of its own in every connection's future.
                 let answered = {
                     let mut answering = pin!(Some(answering));
-                    let answer = poll_fn(|cx| {
-                        let service = &mut service;
-                        let answer = conn
-                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
+                    // The closure takes what it uses, so the wait keeps the pointer to the pinned
+                    // future and what the request asked once, in the closure, not also beside it.
+                    let (service, conn, turn) = (&mut service, &mut conn, &mut turn);
+                    let answer = poll_fn(move |cx| {
+                        let answer =
+                            conn.poll_answer(cx, answering.as_mut(), asked, closing, turn, |index| R::policy(service, index));
                         conn.waits(answer.is_pending());
                         answer
                     });
@@ -3139,13 +3147,18 @@ where
                     break offer;
                 }
                 if coding != Coding::Length(0) {
-                    let mut ahead = None;
-                    let wrote = poll_fn(|cx| {
-                        let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
-                        conn.waits(wrote.is_pending());
-                        wrote
-                    });
-                    match wrote.await {
+                    // `ahead` ends with this block, before the wait in the arm below: alive at two
+                    // waits, it would have room of its own in every connection's future.
+                    let wrote = {
+                        let mut ahead = None;
+                        let wrote = poll_fn(|cx| {
+                            let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
+                            conn.waits(wrote.is_pending());
+                            wrote
+                        });
+                        wrote.await
+                    };
+                    match wrote {
                         Ok(goes_on) => last |= !goes_on,
                         // The answer cannot be finished: its body failed, or its client left while it
                         // waited for the body or for the client to read. If none of it has gone, the

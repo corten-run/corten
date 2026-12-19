@@ -3720,22 +3720,22 @@ impl std::task::Wake for Heard {
 impl Heard {
     /// A waker of its own for a wait in the task that `task` wakes, noted as woken so that the
     /// wait is polled at first.
-    fn new(task: std::task::Waker) -> (Arc<Heard>, std::task::Waker) {
-        let heard = Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task });
-        let waker = std::task::Waker::from(heard.clone());
-        (heard, waker)
+    fn new(task: std::task::Waker) -> Arc<Heard> {
+        Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task })
     }
 
-    /// `wait` polled with `waker`, this one's, where it has fired since the last poll (or at
-    /// first); otherwise pending, as the wait was when it was last polled.
-    fn poll<F: Future + ?Sized>(&self, waker: &std::task::Waker, wait: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    /// `wait` polled with this one's waker, where it has fired since the last poll (or at
+    /// first); otherwise pending, as the wait was when it was last polled. The waker is made for
+    /// the poll: a wait is polled at first and when it was woken, as shutdown begins, and a waker
+    /// kept beside this between the two took two words of every connection's task.
+    fn poll<F: Future + ?Sized>(self: &Arc<Self>, wait: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
         use std::sync::atomic::Ordering;
         if !self.woken.load(Ordering::Acquire) {
             return std::task::Poll::Pending;
         }
         // Cleared before the poll, so a wake during it or after it is kept.
         self.woken.store(false, Ordering::Release);
-        wait.poll(&mut std::task::Context::from_waker(waker))
+        wait.poll(&mut std::task::Context::from_waker(&std::task::Waker::from(self.clone())))
     }
 }
 
@@ -3750,7 +3750,7 @@ std::thread_local! {
 /// the task's waker is not the one the [`Heard`] wakes, the wait is heard anew, polled with a
 /// waker that wakes the new task, so a wake left with the channel by the old one is not all it
 /// has. Made at the first poll.
-struct Hearing(Option<(Arc<Heard>, std::task::Waker)>);
+struct Hearing(Option<Arc<Heard>>);
 
 impl Hearing {
     /// `wait` polled with a [`Heard`] of the task `cx` wakes ([`Heard::poll`]).
@@ -3759,15 +3759,15 @@ impl Hearing {
         cx: &std::task::Context<'_>,
         wait: std::pin::Pin<&mut F>,
     ) -> std::task::Poll<F::Output> {
-        if self.0.as_ref().is_some_and(|(heard, _)| !cx.waker().will_wake(&heard.task)) {
+        if self.0.as_ref().is_some_and(|heard| !cx.waker().will_wake(&heard.task)) {
             self.0 = None;
         }
-        let (heard, waker) = self.0.get_or_insert_with(|| Heard::new(cx.waker().clone()));
+        let heard = self.0.get_or_insert_with(|| Heard::new(cx.waker().clone()));
         #[cfg(test)]
         if heard.woken.load(std::sync::atomic::Ordering::Acquire) {
             HEARD_POLLS.with(|polls| polls.set(polls.get() + 1));
         }
-        heard.poll(waker, wait)
+        heard.poll(wait)
     }
 }
 
@@ -3924,7 +3924,7 @@ where
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
-        let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
+        let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop, bound, alive }, tunnels: held.tunnels };
         task.spawn(wrap, io, service.clone(), peer);
     }
     drop(listener);
@@ -3944,10 +3944,18 @@ struct OwnConnection {
     http: OwnHttp1,
     tunnels: bool,
     watch: Option<Arc<crate::watch::Watch>>,
-    bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    alive: tokio::sync::mpsc::Sender<()>,
+    ends: Ends,
+}
+
+/// What ends a connection its client has not ended: the server's shutdown (`stop`), the deadline
+/// of the request it is answering, which a drain may wait for (`bound`), and where a connection
+/// cut at the drain's end is counted (`alive`). One value in the connection's task, which lends
+/// it to [`until_done`] as one pointer: lent one by one, they took a pointer each in the task.
+struct Ends {
     stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    bound: Option<Arc<Bound>>,
+    alive: tokio::sync::mpsc::Sender<()>,
 }
 
 impl OwnConnection {
@@ -3967,7 +3975,9 @@ impl OwnConnection {
         // Boxed here, so the runtime is handed a pointer: it moves what it is handed into the
         // task's cell, and writes a stage as large over it each time the task's stage changes as
         // it ends, which for the task itself was its whole size each time. The cell then holds
-        // the pointer and the box the task, an allocation more a connection (design Choice 60).
+        // the pointer and the box the task, an allocation more a connection, and the task is kept
+        // at 1,024 bytes or under so that the two take no more room than the cell with the task
+        // in it did (design Choice 60).
         let task = Box::pin(crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer)));
         #[cfg(test)]
         {
@@ -3992,13 +4002,17 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
+        let OwnConnection { http, watch, permit, mut ends, tunnels } = self;
+        // The connection is told that shutdown began by `ending`, and polled again. Made here and
+        // captured, it lies with the task's other small values (the peer, `tunnels`); a local of
+        // the task's body took eight bytes of its own.
+        let ending = std::sync::atomic::AtomicBool::new(false);
         async move {
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
-                let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+                let mut stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
@@ -4010,9 +4024,7 @@ impl OwnConnection {
                     None => return,
                 }
             };
-            // The connection is told that shutdown began by `ending`, and polled again.
-            let ending = std::sync::atomic::AtomicBool::new(false);
-            let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
+            let connection = Connection { service, peer, watch: watch.clone(), bound: ends.bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
@@ -4024,38 +4036,40 @@ impl OwnConnection {
                 &ending,
             ));
             // Awaited once, as the step is, so the two share the task's room (`until_done`).
-            if let Some((io, read, offer)) = until_done(conn, &mut stop, &ending, bound.as_deref(), &alive).await {
+            if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
                 offer.start(io, read);
             }
         }
     }
 }
 
-/// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
-/// is told by `ending` and polled again, and it has until the closing's bound to end (a request
-/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`.
+/// `conn` polled until it ends, under the server's shutdown (`ends`): once shutdown begins the
+/// connection is told by `ending` and polled again, and it has until the closing's bound to end
+/// (a request may give it longer, as in `serve_listener`); then it is cut, and counted.
 ///
 /// The connection's task awaits this once, so the connection, which it lends here, is kept at
 /// one await: a future kept across several awaits has room of its own in the task, beside the
 /// room of every await, where one kept across a single await shares its room with the step's.
 /// An `async` block, not an `async fn`, so the arguments are not moved again into room of their
-/// own; and the drain's deadline (`closing`, `until`, `by`) is in a scope that ends before the cut
-/// is counted, so it is not kept across two awaits either.
+/// own; and the drain's deadline (`closing`, `by`) is in a scope that ends before the cut is
+/// counted, so it is not kept across two awaits either. The wait for shutdown is pinned in a
+/// scope that ends when shutdown begins, so the drain's waits share its room.
 #[allow(clippy::manual_async_fn)]
 fn until_done<'a, C, T>(
     mut conn: std::pin::Pin<&'a mut C>,
-    stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
+    ends: &'a mut Ends,
     ending: &'a std::sync::atomic::AtomicBool,
-    bound: Option<&'a Bound>,
-    alive: &'a tokio::sync::mpsc::Sender<()>,
 ) -> impl Future<Output = Option<T>> + 'a
 where
     C: Future<Output = Option<T>>,
 {
     async move {
-        let closing = match until_stopped(conn.as_mut(), stop).await {
-            Ok(handed) => return handed,
-            Err(closing) => closing,
+        let closing = {
+            let stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+            match until_stopped(conn.as_mut(), stopping).await {
+                Ok(handed) => return handed,
+                Err(closing) => closing,
+            }
         };
         ending.store(true, std::sync::atomic::Ordering::Relaxed);
         {
@@ -4063,43 +4077,51 @@ where
             let Some(closing) = closing else {
                 return tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
             };
-            let until = |settled| closing.until(bound, settled);
-            let mut by = until(false);
+            let mut by = closing.until(ends.bound.as_deref(), false);
             loop {
                 match tokio::time::timeout_at(by, conn.as_mut()).await {
                     Ok(handed) => return handed,
-                    Err(_) => match until(true) {
+                    Err(_) => match closing.until(ends.bound.as_deref(), true) {
                         later if later > by => by = later,
                         _ => break,
                     },
                 }
             }
         }
-        let _ = alive.send(()).await;
+        let _ = ends.alive.send(()).await;
         None
     }
 }
 
 /// `conn` polled until it ends (`Ok`) or shutdown begins (`Err`, with the closing, or `None` when
-/// the server is gone without a shutdown). The wait has a waker of its own ([`Heard`]) and is polled only
-/// when that waker has fired, and at first, so a wake of the task for the connection asks only
-/// whether it has. The task's waker is taken once: the caller is the task's own future, polled
-/// with the same waker for as long as it runs.
-async fn until_stopped<C: Future>(
-    mut conn: std::pin::Pin<&mut C>,
-    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
-) -> Result<C::Output, Option<Closing>> {
+/// the server is gone without a shutdown), which `stopping` waits for (a receiver's
+/// `wait_for(Option::is_some)`, pinned by the caller). The wait has a waker of its own ([`Heard`])
+/// and is polled only when that waker has fired, and at first, so a wake of the task for the
+/// connection asks only whether it has. The task's waker is taken once, at the first poll: the
+/// caller is the task's own future, polled with the same waker for as long as it runs.
+///
+/// Not an `async fn`: what it is given is all it holds, the two pinned futures and the wait's
+/// waker, where an `async fn` kept each argument as it was passed and again as it used it, and
+/// its locals beside the closure that borrowed them.
+fn until_stopped<'a, C, W, R>(
+    mut conn: std::pin::Pin<&'a mut C>,
+    mut stopping: std::pin::Pin<&'a mut W>,
+) -> impl Future<Output = Result<C::Output, Option<Closing>>> + 'a
+where
+    C: Future,
+    W: Future<Output = Result<R, tokio::sync::watch::error::RecvError>>,
+    R: std::ops::Deref<Target = Option<Closing>>,
+{
     use std::task::Poll;
-    let (heard, waker) = Heard::new(std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await);
-    let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
-    std::future::poll_fn(|cx| {
+    let mut heard = None;
+    std::future::poll_fn(move |cx| {
         if let Poll::Ready(done) = conn.as_mut().poll(cx) {
             return Poll::Ready(Ok(done));
         }
+        let heard = heard.get_or_insert_with(|| Heard::new(cx.waker().clone()));
         // A channel whose sender is gone is an error here, and ends the wait.
-        heard.poll(&waker, stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
+        heard.poll(stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
     })
-    .await
 }
 
 /// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp). Not a
