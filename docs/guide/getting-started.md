@@ -189,14 +189,11 @@ responsibilities grow. This is the recommended layout:
 | Library tests and `tests/` | Unit and request tests stay with the library modules or in a library test target. Keep tests close to the route, data or component they exercise. |
 | `smoke.mjs` | A browser smoke test when the app has a browser journey. The examples name this file consistently. |
 
-[`auction-room`](../../examples/auction-room) follows this layout end to end. Its README runs the
-app with `HOUSE_KEY=<a long random key> corten dev`; its Docker commands are
-`docker build -f examples/auction-room/Dockerfile -t corten-auction-room .` and
-`docker run --rm -p 3000:8080 -e HOUSE_KEY=<a long random key> -v auction-data:/app/data
-corten-auction-room`. CI runs the browser smoke as
-`$PLAYWRIGHT node examples/auction-room/smoke.mjs http://localhost:18486 smoke-house` after
-building and starting that image. Its Rust tests are in `src/app.rs`, `src/room.rs` and
-`src/store.rs`; the workspace CI command is `cargo test --locked --release --workspace --all-features`.
+[`auction-room`](../../examples/auction-room) follows this split of modules (`app.rs`, `views.rs`
+and `views/`, `store.rs`, `room.rs`, `text.rs`, `locales/`, `smoke.mjs`). It is a single binary, so
+it declares its modules in `main.rs`; an app with a test target or an example that uses its code
+keeps them in `src/lib.rs`, as the template does. Its README says how to run it and its browser
+smoke, and its Rust tests sit in `src/app.rs`, `src/room.rs` and `src/store.rs`.
 
 For a page route, the `GET` handler reads and builds the page data, then renders it. A write goes
 in the `POST` handler of that same route when the page owns both operations. Refusals and field
