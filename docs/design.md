@@ -4963,8 +4963,10 @@ rules something out.
     the one above: a client whose SYN the full queue dropped had waited a second or more to
     connect, which gcannon's request latency leaves out (it times a request from its send), and
     now connects at once and waits behind the others. At 2x the p99.9 rose 2.60 times
-    [2.33-2.90] while the p99 held (1.006 [0.962-1.052]): by the counters (reasoned), because
-    the first requests of all 4,000 connections arrived in the same instant. At 4x the p99 rose
+    [2.33-2.90] while the p99 held (1.006 [0.962-1.052]). It was read from the counters as the
+    first requests of all 4,000 connections arriving in the same instant; the 2026-12-19 revisit
+    below finds that it holds only in part: spreading the connects removed the tail, but the
+    first requests arriving together do not account for it alone. At 4x the p99 rose
     1.145 times [1.029-1.273] and the p99.9 fell to 0.249 [0.121-0.511]. The container's peak memory held
     at 1x to 4x and rose 7.9% [4.0-12.0%] at 8x (195.4 to 212.9 MiB), serving 1,418 more
     connections; by Linux's source (reasoned), a queued socket is charged to the container's
@@ -4972,6 +4974,49 @@ rules something out.
     segments per response on `main` (`nstat`'s `TcpOutSegs` over gcannon's responses, medians
     over the rounds) were 2.12 at 1x (mean latency 12.5 ms), 2.09 at 2x (16.8 ms), 2.31 at 4x
     (36.7 ms) and 3.34 at 8x (90.0 ms), the figures [Performance](performance.md) cites.
+
+    Revisited 2026-12-19, on that p99.9 at 2x `async` (measured; tag
+    `evidence/fd-pregrow-run-3`). On a c-8 with a Xeon Platinum 8168 (Skylake), Linux 7.0.0, the
+    server on 4 CPUs and builds without PGO, twelve interleaved rounds of `main` `7d599f84ca`
+    (one queue of 4,096, as `ss` showed) on `per_core` gave a p99.9 of 88.3 ms [70.2-97.7] against
+    a p99 of 26.6 ms [26.0-28.6], median [min-max] over the rounds. With the same 4,000
+    connections spread instead (gcannon `--ramp 4 --ramp-up 2s`: 4 opened before the window and
+    the other 3,996 evenly over its first 2 s), the p99.9 was 28.9 ms [26.6-32.2]: the tail
+    comes with the connections opening together. The first requests arriving together do not
+    account for it alone: with the process's descriptor table grown to 65,536 before the first
+    accept, whether by #3458's head `24c2e6581f`
+    ([#3458 Grow the descriptor table before serving, so a connect burst does not stall every worker in accept4](https://github.com/corten-run/corten/pull/3458))
+    or by starting `main`'s own binary with the table already grown, the connections still opened
+    at once and the p99.9 was 0.390 [0.337-0.451] and 0.408 [0.371-0.449] of `main`'s (geometric
+    mean of per-round ratios, 95% interval). Neither part explains it all: with the table grown
+    and the connects still together, the p99 rose 1.215 [1.085-1.361] times, so a slower group of
+    requests remains when the connections open at once. `main`'s table starts at 64 slots and
+    grows as connections arrive, and by the kernel's source (reasoned) a thread that needs a slot
+    past the table waits while a table its threads share grows, so accepts during the burst
+    would wait on it. The run tried to measure that wait and did not confirm it: in two
+    diagnostic trials of each, `main` accepted 99% of the connections within 280 and 380 ms and
+    #3458's head within 320 and 150 ms, and the worst 10 ms bin's p99 in the first trial was
+    274.4 ms for `main` and 286.9 ms for the head. The accept bins did not separate the builds, so
+    the wait stays reasoned. With the connects spread, growing the table first changed the p99.9
+    by 1.035 [0.971-1.103] and the p99 by 0.989 [0.965-1.015]. The depth is not what this revisit
+    measured: every run here had the same queue, and none overflowed.
+
+    Not chosen: growing the descriptor table before serving (#3458 above, closed), which removed
+    that tail only when every connection opened at once. On the 8168 it cost the `per_core`
+    `baseline` rate 0.954 [0.922-0.986] and the `async` 1x rate 0.942 [0.910-0.975] of `main`'s,
+    and `main`'s binary with only the table grown cost 0.970 [0.960-0.979] and 0.944
+    [0.905-0.985], so the cost is the grown table's, not the change's code. The head capped at
+    8,192 (`0de93185c5`, `24c2e6581f` with that one constant changed; tag
+    `evidence/fd-pregrow-arms`) held the `baseline` rate (0.989 [0.976-1.002]) but cost the
+    `async` 1x rate 0.953 [0.926-0.982]. Growing first raised the `async` 2x `per_core` p99 1.215
+    [1.085-1.361] times. On the default runtime the head's rate was 0.987 [0.963-1.012] at
+    `baseline`, 0.983 [0.960-1.007] at `async` 1x and 0.965 [0.943-0.989] at `async` 2x, where its
+    p99.9 was 0.777 [0.721-0.838]. An earlier run on a Xeon Platinum 8358 (Ice Lake) measured no
+    `per_core` `baseline` drop for `main`'s binary with the table grown (1.009 [0.982-1.036]) and
+    repeated the tail result at `async` 2x: rate 0.980 [0.967-0.993], p99 1.174 [1.079-1.278],
+    p99.9 0.448 [0.391-0.513]. That is one host of each CPU, so whether the CPU decides the
+    `baseline` drop is not established. With the connects spread over 2 s, growing first changed
+    neither the p99 nor the p99.9 (above).
 
     The synchronized burst above was then run on the default runtime, which the arena does not
     use: on a c-8 with the server on 4 CPUs (so `main` asked for 1,024 and this rule for 4,096; `ss`
@@ -5070,12 +5115,16 @@ rules something out.
     the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
     rounds of each `async` and `baseline` load above and twelve of the synchronized burst on the
     default runtime and `per_core`, each on one c-8 with 4 server CPUs, `nstat` and `ss` per
-    run); platform (Linux admits backlog plus one in these tests; the caps above;
+    run; for the p99.9 at 2x `async` and growing the descriptor table first, twelve interleaved
+    rounds of four builds on one c-8 with a Xeon Platinum 8168 with the connects together, two of
+    them (`main` and #3458's head) also with the connects spread over 2 s, two 10 ms time-series
+    trials of those two, and an earlier twelve rounds on a Xeon Platinum 8358, tags
+    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
     2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
     default runtime start one worker per CPU, and every connection comes through the one socket
-    below 32; why the p99.9 rose at 2x `async`; that a queued socket is charged to the
+    below 32; that accepts wait while a shared descriptor table grows; that a queued socket is charged to the
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
     default with no setting to find, Values 7, at the established clients' cost measured above,
@@ -5089,10 +5138,20 @@ rules something out.
     CPUs); the shared socket from 32 CPUs (the
     default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
     burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
-    `available_parallelism` stops counting the cgroup quota or affinity; or a platform's cap
-    changes or is shown to need a different default.
+    `available_parallelism` stops counting the cgroup quota or affinity; a descriptor table
+    grown before serving is shown not to cost the `per_core` rate on a host like the 8168 (the
+    drop is measured on one such host, its absence on one 8358), or the kernel grows a table
+    threads share without making them wait; or a
+    platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
+    Last checked: 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
+    65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
+    at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
+    0.16.1, receipts sha256 cae76e8a45b5b2e6799adb83b366b8a577f5b5185425e686834524abed39a279,
+    with the earlier run on a Xeon Platinum 8358 (receipts sha256
+    d547f69fce9eea7089c502c4280f4857b66432819064815b6442a17208f71a97), both summarized under the
+    tag `evidence/fd-pregrow-run-3`; 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
     `net.core.somaxconn` raised to 65,535 as HttpArena does), the arena entry with PGO at `main`
     `1609f40bcf` against `e220172d8e`, gcannon 0.16.1; 2026-12-18, the synchronized burst on
     Linux 7.0.0 (a c-8, Xeon Platinum 8358, the same host tuning, the server in the host's
