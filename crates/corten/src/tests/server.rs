@@ -2035,6 +2035,40 @@ fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
     assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
 }
 
+/// Serving grows the descriptor table to as many slots as the soft `RLIMIT_NOFILE` allows, up to
+/// 65,536, so accepting a burst does not grow it while the workers wait
+/// (`docs/design.md#choice-descriptor-table`).
+#[test]
+fn the_descriptor_table_is_sized_by_the_soft_limit_up_to_its_cap() {
+    use crate::app::{descriptor_slots, DESCRIPTOR_TABLE};
+    assert_eq!(DESCRIPTOR_TABLE, 65_536);
+    assert_eq!(descriptor_slots(Some(1_024)), 1_024);
+    assert_eq!(descriptor_slots(Some(65_536)), 65_536);
+    assert_eq!(descriptor_slots(Some(1_048_576)), 65_536);
+    assert_eq!(descriptor_slots(None), 65_536, "no limit");
+    assert_eq!(descriptor_slots(Some(0)), 0);
+}
+
+/// On Linux the table is that size after the first server starts (`FDSize` in
+/// `/proc/self/status`), and the descriptor that grew it is closed again. Another test may have
+/// grown it first; the size is a lower bound either way.
+#[cfg(target_os = "linux")]
+#[test]
+fn growing_the_descriptor_table_leaves_it_grown_and_nothing_open() {
+    use crate::app::{descriptor_slots, grow_descriptor_table};
+    let soft = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+    let want = descriptor_slots(soft);
+    grow_descriptor_table();
+    grow_descriptor_table();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let size: u64 = status.lines().find_map(|line| line.strip_prefix("FDSize:")).unwrap().trim().parse().unwrap();
+    if want > 64 {
+        assert!(size >= want, "FDSize {size} after growing to {want} slots");
+    }
+    let last = want.saturating_sub(1);
+    assert!(!std::path::Path::new(&format!("/proc/self/fd/{last}")).exists(), "descriptor {last} was closed");
+}
+
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
 /// get a socket of their own, and both serve. The workers are one runtime given 31 or 32 times,
 /// so the test does not start 63 threads beside the others.

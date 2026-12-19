@@ -921,6 +921,7 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
+    grow_descriptor_table();
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core(listeners, wrap, service, connections, stop, |_| workers(), prepare)).await;
@@ -2751,6 +2752,49 @@ pub(crate) fn backlog(workers: usize) -> u32 {
 /// many threads Tokio's default runtime starts unless told otherwise.
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get())
+}
+
+/// The most descriptor slots [`grow_descriptor_table`] has the system make room for: 65,536,
+/// 512 KiB of pointers and 16 KiB of bitmaps in the kernel. A process that holds more
+/// connections grows its table past this as it would without it
+/// (`docs/design.md#choice-descriptor-table`).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const DESCRIPTOR_TABLE: u64 = 65_536;
+
+/// How many descriptor slots to grow the table to for a process whose soft `RLIMIT_NOFILE` is
+/// `soft` (`None` for no limit): as many as it may open, up to [`DESCRIPTOR_TABLE`].
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn descriptor_slots(soft: Option<u64>) -> u64 {
+    soft.map_or(DESCRIPTOR_TABLE, |soft| soft.min(DESCRIPTOR_TABLE))
+}
+
+/// Grows this process's file descriptor table once, before the first server accepts, to as
+/// many slots as its soft `RLIMIT_NOFILE` allows, up to [`DESCRIPTOR_TABLE`]. Linux doubles the
+/// table when a descriptor does not fit, and while it does, in a process with more than one
+/// thread, it waits for every CPU to pass a quiescent state (RCU), with every other thread
+/// that opens a descriptor waiting on it: under a burst every worker stalled in `accept4`
+/// together, for 7 to 17 ms a doubling, and the listen queue filled behind them. Duplicating a
+/// descriptor onto the table's last slot and closing it makes the table that size at once, while
+/// nothing is waiting. The system never shrinks the table. Elsewhere this does nothing, and so
+/// does a failure here: the table then grows as it would have.
+pub(crate) fn grow_descriptor_table() {
+    #[cfg(target_os = "linux")]
+    {
+        static GROWN: std::sync::Once = std::sync::Once::new();
+        GROWN.call_once(|| {
+            let soft = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
+            let Ok(last) = i32::try_from(descriptor_slots(soft).saturating_sub(1)) else { return };
+            // The table holds 64 descriptors before it first grows.
+            if last < 64 {
+                return;
+            }
+            // A pipe of its own, so closing the copy cannot release a lock the app holds on a
+            // file one of its descriptors names (closing any of them would).
+            let Ok((reader, _writer)) = std::io::pipe() else { return };
+            // The lowest free descriptor from `last` on, closed when dropped.
+            drop(rustix::io::fcntl_dupfd_cloexec(&reader, last));
+        });
+    }
 }
 
 /// A listener on `addr` with [`backlog`] for this machine's [`cores`], otherwise as
