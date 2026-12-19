@@ -1,0 +1,22 @@
+..........................................................status: done
+corten-base.tar: OK
+corten-head.tar: OK
+harness.tar: OK
+fixture.tar: OK
+guest.sh: OK
+burst.py: OK
+lone.py: OK
+built handshake-turns:base in 159s: server af2fd9ef1a6adb40bbbd8bf38c317e6415c9ca85465e6785b2a63b7288a4706a
+built handshake-turns:head in 138s: server 28137d95bf67a46b60a2f8245cb7e251fa3c6f355ec66ba4d3b7729349b44c14
+built handshake-turns:alone in 137s: server 4c79dbdbe683030b1a81c79fbd337edd0bab0fa826230cb8956ddbc49125a021
+gcannon failed
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+unknown flag: --progress
+
+Usage:  docker build [OPTIONS] PATH | URL | -
+
+Run 'docker build --help' for more information
+guest exit 1 2026-12-19T21:49:58+00:00
