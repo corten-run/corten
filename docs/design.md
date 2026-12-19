@@ -2900,17 +2900,40 @@ rules something out.
     name the note declines on (for a `POST`, a coding offered too), or with no `Host`, goes in its
     map before its read ends, from the lines it was read into; a connection's first head and every
     head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
-    requests a plan declines does not pay to keep the lines and fill them later. The guard that
-    clears the note clears the lines with it. At `1dc8d812aa` against `5c80bf6485` the kit's count
-    (median of three 1,000-request windows a case, both parts) put it at 113 fewer instructions a
-    request on `json-read-host`, 763 to 3,817 on the planned reads with more lines than `Host`
-    (`json-read-curl` to `json-read-browser-cookie`, and 5,111 on `json-read-wide`), 216 to 695 on
-    the planned writes (`json-write` to `json-write-cross-site`), 613 on `post` and 842 on
-    `post-chunked`, and up to 43 more on the requests it does not hold (`text` 12, `get` and
-    `unstaged` 18, `pipeline` 19, `json-read-node-apikey` 43), at most +0.27% (`pipeline-own`, 16
-    at a time), with no case's allocations and no idle reading rising (`json-read-wide` 2 fewer
-    allocations a request). Holding every head a plan may answer, as the first version did, cost
-    a declined read 650 to 1,300 more as it filled the map later;
+    requests a plan declines does not pay to keep the lines and fill them later. A connection
+    that has filled a head it held holds no head again: the guard notes the fill as the call
+    ends (`h1::release`), beside the note that a plan answered, and the connection keeps it as
+    a bit in place of the methods it holds heads for (`h1::MIXES`), set only behind a held
+    head, so a request behind an unplanned one runs what it ran before and the connection is no
+    larger. A client that alternates a planned read with a page pays one fill, then has every
+    head put in its map as it is read, as on a service that plans nothing, while one whose
+    requests a plan answers keeps holding each head behind the first. The guard that clears the
+    note clears the lines with it. At `aaa1d76b1a` against `5c80bf6485` the kit's count
+    (median of three 1,000-request windows a case, both parts) put it at 105 fewer instructions a
+    request on `json-read-host`, 755 to 3,809 on the planned reads with more lines than `Host`
+    (`json-read-curl` to `json-read-browser-cookie`, and 5,103 on `json-read-wide`), 213 to 692 on
+    the planned writes (`json-write` to `json-write-cross-site`), 610 on `post` and 839 on
+    `post-chunked`, and up to 46 more on the requests it does not hold (`text` 15, `get` and
+    `unstaged` 21, `pipeline` 22, `json-read-node-apikey` 46), at most +0.34% (`pipeline` and
+    `pipeline-own`, 16 at a time), with no case's allocations and no idle reading rising
+    (`json-read-wide` 2 fewer allocations a request). Against the same count at `1dc8d812aa`,
+    before the connection stopped holding once it mixes, the head took about 3 more instructions
+    a request on almost every case, the planned reads about 8, where the base's own counts moved
+    by up to 1 between the two counts. Holding every head a plan may answer, as the first version did, cost
+    a declined read 650 to 1,300 more as it filled the map later. Holding behind every planned
+    answer for the connection's whole life, the version before `h1::MIXES`, missed the
+    placement margin on a connection that alternates a planned browser read with a page written
+    with it: +3.58% user and kernel cycles a request across placements, bound +4.08% against
+    +2% (user instructions +3.22% in every placement; placement plan 2, `1dc8d812aa` against
+    `5c80bf6485`, tags `evidence/cpu-headers-plans-2` and `evidence/cpu-headers-run`). Each page
+    was held and filled, and each planned read behind a page went in its map as it was read, so
+    that connection paid the fill on every other request and kept none of the saving. Not
+    chosen: that version, which the miss stands against; and holding again after some number of
+    planned answers in a row, a counter where a bit does, which a connection that alternates
+    never reaches and which no counted case would show anything for, since each sends one
+    request shape on its connections; a flag of its own on the connection, which made
+    `Conn<TcpStream>` 344 bytes from 336; and finding the mix from the note the connection reads
+    after every call, which put two more operations on every request of a service that plans;
     building the head in one function generic over holding, inlined into each connection, moved
     `http`'s inlining in the map's insert and cost every request about 20 more than the two
     functions the connection now calls (`head::build_mapped`, `head::build_held`); declining a
@@ -2920,7 +2943,10 @@ rules something out.
     every request.
     `a_head_whose_lines_wait_outside_its_map_fills_the_map_it_would_have_made` holds the filled
     map to the one the head would have made,
-    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held, and `planned_json_write_wire_matches_the_layered_service` each write
+    `a_head_a_plan_may_answer_goes_in_its_map_only_off_the_plan` which heads are held,
+    `a_connection_that_fills_a_held_head_holds_none_after_it` that an alternating connection
+    holds and fills one head and a planned one keeps holding, each byte for byte against the
+    stages, and `planned_json_write_wire_matches_the_layered_service` each write
     behind a planned one, held, against the stages, as `planned_json_wire_heads_match_the_layered_service`
     does each read, a `HEAD` and the reads the host check refuses (a wrong or second `Host`, an
     absolute target elsewhere) among them.
@@ -3973,12 +3999,16 @@ rules something out.
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
     measured (a head's field lines held outside its map behind a planned answer,
-    `bench/request-cost` both parts, `1dc8d812aa` against its merge base `5c80bf6485`, Callgrind
+    `bench/request-cost` both parts, `aaa1d76b1a` against its merge base `5c80bf6485`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
-    the lines above, every one of the 129 instruction rows between -24.19% (`json-read-wide`) and
-    +0.27% (`pipeline-own`, 16 at a time), the 124 allocation rows the same but `json-read-wide`
-    (11 to 9), the six idle readings unchanged and the native syscall totals of the three cases
-    it reports the same; the record is the tag `evidence/cpu-headers-count`); reasoned (a held
+    the lines above, every one of the 129 instruction rows between -24.15% (`json-read-wide`) and
+    +0.34% (`pipeline` and `pipeline-own`, 16 at a time), the 124 allocation rows the same but
+    `json-read-wide` (11 to 9), the six idle readings unchanged and the native syscall totals of
+    the three cases it reports the same; the record is the tag `evidence/cpu-headers-count-2`,
+    and the count at `1dc8d812aa` the tag `evidence/cpu-headers-count`); measured (holding
+    behind every planned answer missed the placement margin on a connection that alternates a
+    planned read with a page, the plan-2 reading given with the lines above, which is why a
+    connection that mixes holds no head); reasoned (a held
     line's value is made a `HeaderValue` only when the map is filled, and the map holds every
     value the parser admits: `a_field_value_is_admitted_by_the_parser_as_by_the_header_value`
     puts each of the 256 byte values in a field value, short and long enough for the parser's
@@ -4109,8 +4139,9 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-18, the field lines a connection holds outside a head's map, at
-    `1dc8d812aa` against `5c80bf6485` (the counted figures above); 2026-12-16, the write plan's
+    Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
+    `aaa1d76b1a` against `5c80bf6485` (the counted figures above), and the plan-2 placement
+    reading at `1dc8d812aa`; 2026-12-16, the write plan's
     readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the

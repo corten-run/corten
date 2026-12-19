@@ -1741,7 +1741,9 @@ str`, or buffered `Json<T>`. When the request carries `Host` and only the client
 headers, and any negotiated coding, without allocating a response header map. On a connection
 whose last request a plan answered, the server does not build the request's header map for a head
 the plan may answer either: the plan's checks read the head's lines where they are, and a request
-the plan does not answer gets the same map, in the same order, before anything else reads it. The
+the plan does not answer gets the same map, in the same order, before anything else reads it. Once
+a connection sends such a request behind a planned one, it gets every later map built as it is
+read, so a client that mixes API reads with pages pays for one map built late. The
 handler still runs under its deadline, its failures use the API's error response, and the wire answer is
 unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
 body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
