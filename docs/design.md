@@ -16559,8 +16559,22 @@ rules something out.
     makes with `corten::time` (`sleep`, `sleep_until`, `timeout`, `timeout_at`, `interval`,
     `interval_at`, on Tokio's `Instant`, with Tokio's signatures but for the error a timeout gives,
     Corten's own `Elapsed`, since Tokio's cannot be made outside Tokio) are kept in the worker's
-    own queue, a heap, which starts at the worker's first such wait, with its `timerfd` and its
-    task (below): a worker that never waits has none of them. A wait dropped or moved on the
+    own queue, which starts at the worker's first such wait, with its `timerfd` and its
+    task (below): a worker that never waits has none of them. The queue files a wait due within
+    4,096 of the timer's 0.05 ms steps (204.8 ms) by the step it is due by, in a ring of steps
+    with a bitmap of the filled ones, so queueing, dropping and ending such a wait take the same
+    few instructions however many wait, and a step's waits end together, in the order they were
+    queued; a wait further off is kept in a heap, as every wait was until `4e0e021c53`, and is
+    filed by its step once a look finds it that near. A wait made for a duration reads the clock
+    once, for its deadline. The queue reads it once each time it looks for due waits, and as a
+    wait is queued or moved only when the timer has to be set sooner for it; a wait the queue
+    ended is found ended at its next poll without the clock or the queue's lists (until
+    `4e0e021c53` a wait read the clock five times: as it was made, three times at its first poll
+    and once at the poll that found it ended). So a wait whose deadline has passed by its first
+    poll ends at that poll when the queue knows the time has passed, by its own last reading or
+    by the one its thread last took for a deadline, and otherwise at the queue's next look, which
+    the timer, set for a step no later than the one that deadline falls in, brings (until
+    `4e0e021c53` it always ended at that poll). A wait dropped or moved on the
     worker's thread leaves it at once; one dropped, polled or reset on another thread wakes that
     task, which lets go of it, as does the worker's next park, and the task that last polled the
     wait is woken then. The worker's runtime
@@ -16578,7 +16592,14 @@ rules something out.
     which joins the back of the run queue; the due waits end, and the timer is set for the next,
     only when that task runs. So on a busy worker a wait ends later by as long as the tasks queued
     ahead of the backstop task take, where a wait on Tokio's timer has its task woken in the
-    driver's turn itself (measured below, at 8,000 and 16,000 connections). A wait polled on another thread after its worker queued
+    driver's turn itself (measured below, at 8,000 and 16,000 connections). From `4e6528ff62` a
+    worker that has not looked at its queue for 1 ms also looks as a wait is queued, by the
+    reading of the clock that wait took for its deadline (the time is no earlier), and wakes the
+    tasks of the waits that are due: it reads no clock and sets no timer for that look, and a
+    timer that has gone off still brings the backstop task, which sets it for the next wait. So
+    a busy worker on which waits keep being made ends its due waits a millisecond's worth at a
+    time, as Tokio's timer does, and one on which none is made still waits for the backstop
+    task. A wait polled on another thread after its worker queued
     it (moved there, to another worker's thread or into `spawn_blocking`) is Tokio's from then on,
     and its worker lets go of it when its task is woken for it or at its next park, whichever is
     first; one first polled on another thread (made on the worker and handed to `spawn_blocking`
@@ -16603,9 +16624,11 @@ rules something out.
     in Tokio's cooperative budget as Tokio's do. Off a worker and off Linux, `corten::time` is
     Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees its waits follow
     that clock. On a worker the queue reads the system's clock, which Tokio's auto-advance and
-    `advance` do not move, so under a paused clock a wait there can end before the paused clock
-    reaches its deadline or long after; no test pauses the clock of a worker's runtime, so that is
-    not checked. The timers Corten keeps for a connection (its deadline, its
+    `advance` do not move, and a wait made there for a duration reads the system's clock for its
+    deadline (from `796e294f61`; Tokio's until then, the same clock unless it is paused), so under a
+    paused clock a wait there can end before the paused clock reaches its deadline or long after;
+    no test pauses the clock of a worker's runtime, so that is not checked. The timers Corten
+    keeps for a connection (its deadline, its
     send and body-read timeouts, an event stream's keep-alive) are Tokio's everywhere, as before
     this Choice ([Choice 77](#choice-deadline-timer)). The guide and the examples wait only with
     `corten::time`; `tokio::time` still works anywhere, at Tokio's precision, and a dependency's
@@ -16750,7 +16773,8 @@ rules something out.
     it: until `c15e60eeb6` one flag was shared, so while any queue had such a wait every worker with
     a queue took the lock and built two `Vec`s at each park. The queue's lists (its heap, its
     places and their free list) grow to the most waits it has held at once and never shrink, so a
-    worker that once held many waits keeps that memory while it runs. Read under the placement
+    worker that once held many waits keeps that memory while it runs; its ring of steps and their
+    bitmap are 16,904 bytes from the queue's start, whatever it holds. Read under the placement
     kit with no wait at all (below), the hooks cost +0.18% in cycles a request, within the margin,
     and +0.37% in user instructions. Off a
     worker Corten's own requests do not touch `corten::time`.

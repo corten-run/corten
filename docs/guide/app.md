@@ -1513,9 +1513,12 @@ each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait f
 earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
 waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
 after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
-never ends early. A busy worker seldom runs out of tasks, so its due waits end when its timer
-wakes a task of the worker's own, which runs after the tasks already queued; there a wait can
-end later, by as long as those tasks take.
+never ends early. A busy worker seldom runs out of tasks, so it seldom looks at its waits that
+way: once it has not for a millisecond, the next wait made there has it end the due ones, and
+while none is made its timer wakes a task of the worker's own, which runs after the tasks already
+queued. So there a wait ends up to about a millisecond late, or by as long as those tasks take,
+and its task then waits its turn. A wait made for a duration reads the clock once, and a wait
+already past its deadline when it is first polled ends at that poll or within one 0.05 ms step.
 
 The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
