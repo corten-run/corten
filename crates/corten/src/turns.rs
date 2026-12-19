@@ -471,7 +471,8 @@ mod tests {
         assert_eq!(at_rest(&turns), (1, 0, 0, 1));
         // One of the listener's own is given back.
         turns.stepped(std::pin::pin!(std::future::ready(()))).await;
-        assert_eq!(at_rest(&turns), (1, 0, 0, 1));        turns.cost.store(1_000_000, Relaxed);
+        assert_eq!(at_rest(&turns), (1, 0, 0, 1));
+        turns.cost.store(1_000_000, Relaxed);
         turns.waiting.store(3, Relaxed);
         turns.owe(u64::MAX);
         assert_eq!((turns.lent.load(Relaxed), turns.owed.load(Relaxed)), (3, OWED_AT_MOST));
