@@ -71,13 +71,6 @@ const privateEsbuild = Object.freeze({
   integrity: "sha512-HyNQImnsOC7X9PMNaCIeAm4ISCQXs5a5YasTXVliKv4uuBo1dKrG0A+uQS8M5eXjVMnLg3WgXaKvprHlFJQffw==",
   dependencySha256: "6ddacbd6815df6ddbaff1acb08c11e0533693e7aa81735a18b1f40a679cce1af",
 });
-// Preserve the reviewed 5.61.0 archive and dependency maps while the observed
-// Svelte release is less than three days old.
-const heldSvelte = Object.freeze({
-  version: "5.61.0", resolved: "https://registry.npmjs.org/svelte/-/svelte-5.61.0.tgz",
-  integrity: "sha512-XRrFBqxmxrG3E/XYjxjq0fplc+fjIS//mR6+3jJqybxWoClOMQ+zmByv/j1nY5oLwLfTvZCzBjbMCDLq5wdNUA==",
-  dependencySha256: "ae8b83b97149c0af9fef200a89eef3a09c6d5f17d34efd6581a0377fa76719da",
-});
 // From the prior reviewed registry responses. These locks do not follow the
 // latest observation while the Remix repeat-mount regression is open.
 const heldRemix = Object.freeze({
@@ -90,7 +83,7 @@ const heldRemixTest = Object.freeze({
   integrity: "sha512-OLJYYHmJw8MYCutVNNUyHgYaAzyjaKdmEOXrL4GfZzxSoBHwr7q5xot5hU+z/l91P6YqV/H4Yo6hDN+1WROQwA==",
   dependencySha256: "fb161d7ce9ca2d933d3a3834541300d41cc858c868f6889ad83472de51531813",
 });
-const heldPackages = new Map([["svelte", heldSvelte], ["remix", heldRemix], ["@remix-run/test", heldRemixTest]]);
+const heldPackages = new Map([["remix", heldRemix], ["@remix-run/test", heldRemixTest]]);
 export const registryObservationSchema = "benchmark-npm-registry-observation/v1";
 export const unsupportedSolidReason = "latest-stable-solid-2-needs-compatible-stable-compiler";
 
@@ -248,7 +241,7 @@ export function evaluateLatestStable(input = {}) {
         const hold = heldPackages.get(name);
         if (hold) {
           const label = hold === heldRemixTest ? "remix-test" : name;
-          const archiveError = hold === heldSvelte ? "lockfile:svelte:unreviewed-browser-archive" : `lockfile:unreviewed-${label}-archive`;
+          const archiveError = `lockfile:unreviewed-${label}-archive`;
           need(path === `node_modules/${name}` && pkg.version === hold.version && pkg.resolved === hold.resolved
             && pkg.integrity === hold.integrity, archiveError);
           const edges = Object.fromEntries(dependencyKinds.map((kind) => [kind, pkg[kind] ?? {}]));

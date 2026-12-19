@@ -31,6 +31,26 @@ because its 21:30:40 UTC December 16 publication reached 72 hours after this
 edit began. Those candidates remain for a later refresh rather than being
 represented by a hand-edited lock.
 
+## JavaScript Fullstack dependencies, 2026-12-19
+
+Future Fullstack builds use Astro 7.5.2 and `@astrojs/node` 11.2.1, both published on
+December 15 at 18:52 UTC; `isbot` 5.2.6, published December 16 at 09:51 UTC; Vite
+8.4.4, published December 15 at 11:32 UTC, in React Router, SvelteKit and TanStack
+Start; SvelteKit 3.5.3, published December 14 at 12:47 UTC; and `@types/react` 19.3.4,
+published December 14 at 16:42 UTC. The four locks were regenerated at 15:21 UTC on
+December 19 with npm's `--before=2026-12-16T15:21:25Z` cutoff. A registry audit of
+every new name@version entry in those locks, transitives included, found no version
+published after that cutoff. The lockfiles retain exact direct versions and record the
+eligible transitive resolutions required by those releases. Earlier results keep their
+measured inputs; this changes future build inputs only.
+
+The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
+at 17:29--17:32 UTC and had not reached the waiting period. The SvelteKit app's
+Svelte stays at 5.61.0 in this refresh: 5.61.1 (December 15) is past the wait, but
+5.62.0, published December 19 at 14:05 UTC, is newer and is not, so a later refresh
+takes whichever is newest and eligible then. No Fullstack Browser asset pin covers these
+apps, so its verifier needs no regeneration for this refresh.
+
 ## Composer security release, 2026-12-19
 
 Both Laravel Dockerfiles (Fullstack and Live) copy Composer from the
