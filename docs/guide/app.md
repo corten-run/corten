@@ -1355,6 +1355,14 @@ much of its time as the requests that kept them waiting. A connection alone in i
 polled as it always was, and a client that stalls its handshake holds no turn. There is nothing
 to set ([design Choice 90](../design.md#choice-handshake-turns)).
 
+The turns favor the clients a server already has. On a server whose workers are all busy, a
+burst's newcomers finish their handshakes later than they would without turns, and how much
+later depends on the runtime. With `per_core()` every worker has its own listener and its own
+steps waiting, so the steps get their share of each worker and the newcomers get the fairer
+share under load. On the default runtime a step waits on the worker Tokio queued it on, and the
+workers with no step queued give the steps nothing, so newcomers there wait longer. An app that
+expects bursts of new TLS connections while it is busy should serve with `per_core()`.
+
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
 request, never read from a header. [Client certificates](deploy.md#client-certificates)

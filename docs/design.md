@@ -17281,14 +17281,18 @@ rules something out.
 
     Revisit when: Tokio orders ready tasks by something other than the time they became ready, or
     gives a task a way to run after the tasks whose I/O is ready without the wait for its next
-    driver poll (then rule 3, or all four, may be the runtime's to do); Tokio's default of 61
-    tasks between two driver polls changes, or Corten sets it (rule 4's reason on the default
-    runtime); a like burst measures the established clients' p99 during it, or its
-    newcomers' time to a finished handshake, outside the bounds the reading's plan gated; a step
-    other than a TLS handshake (one whose polls are all short, or one that blocks its thread) is shown to be
-    served worse in turns; a deploy shows a run of step polls holding its requests longer than
-    the 10 ms bound allows for; or the step is given a place of its own to run (then the turns
-    are that place's).
+    driver poll (then rule 3, or all four, may be the runtime's to do); Tokio gives a task a
+    way to run on a worker that has nothing to run, or moves queued tasks off a busy worker
+    (then the limit above may go); Tokio's default of 61 tasks between two driver polls changes,
+    or Corten sets it (what a step that yields waits for, and what rule 4 makes up); on a busy
+    server on the default runtime the slowest newcomer of a like burst is shown to finish its
+    handshake later than 2.5 times `main`'s, or on `per_core` later than 1.75 times (the
+    reading's gates); a like burst measures the established clients' p99 during it, or its
+    newcomers' time to a finished handshake on an idle server, outside the bounds the reading's
+    plan gated; a step other than a TLS handshake (one whose polls are all short, or one that
+    blocks its thread) is shown to be served worse in turns; a deploy shows a run of step polls
+    holding its requests longer than the 10 ms bound allows for; or the step is given a place
+    of its own to run (then the turns are that place's).
 
     Last checked: 2026-12-19, Tokio 1.54.2 (`Cargo.lock`) read for the order of ready tasks, the
     task run next, `yield_now`, the 61 tasks between two driver polls and when a worker takes
