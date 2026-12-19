@@ -15354,12 +15354,7 @@ rules something out.
     fails decoding at the client and not framing, and the deploy guide keeps an app's own
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
-    value (proven user performance, correctness and deliberate dependencies, with the direct
-    `socket2` use already in Tokio's dependency tree); value (memory held by connections that
-    wait for their client, which the app guide budgets, set against the work of a connection
-    that comes back after the mark, and the few instructions a kept request pays to look at it;
-    and work that every new connection pays, set against work that only a connection back after
-    six idle seconds saves, which decided against the thread's lists); platform (the look before a
+    platform (the look before a
     handler without a waker, in Tokio 1.54.2, and in 1.53.0 and 1.53.1, the least the crate
     allows: the I/O driver sets a socket's readiness from each epoll event before it wakes any
     waker, so it records an edge no waker waits for; `Registration::try_io` returns `WouldBlock`
@@ -15368,7 +15363,13 @@ rules something out.
     `PollEvented::poll_read` clears readiness after a short read); measured (the placement
     readings of the look at `873593888b` against `2f2f139a92`, `unstaged` and `pipelined`, and its
     Request Cost counts, in
-    [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462)).
+    [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462));
+    value (proven user performance, correctness and deliberate dependencies, with the direct
+    `socket2` use already in Tokio's dependency tree); value (memory held by connections that
+    wait for their client, which the app guide budgets, set against the work of a connection
+    that comes back after the mark, and the few instructions a kept request pays to look at it;
+    and work that every new connection pays, set against work that only a connection back after
+    six idle seconds saves, which decided against the thread's lists).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
     different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
@@ -15457,7 +15458,7 @@ rules something out.
     Last checked: 2026-12-19, Tokio 1.54.2, 1.53.1 and 1.53.0 (`runtime/io/registration.rs`,
     `scheduled_io.rs` and `driver.rs`, `io/poll_evented.rs`, `net/tcp/stream.rs`) for the look
     before a handler without a waker: what it rests on is the same in all three (the 1.53 files
-    are identical to each other); 1.54 also marks an accepted socket ready before its first event
+    are identical to each other), and 1.54 also marks an accepted socket ready before its first event
     and widens the tick to 16 bits, neither of which the look rests on;
     2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification (and at `bac5f499d8` the write plan's classes beside it and
