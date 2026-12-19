@@ -4115,10 +4115,13 @@ where
     use std::task::Poll;
     let mut heard = None;
     std::future::poll_fn(move |cx| {
+        // Made at the first poll, before the connection is polled and whether or not it ends in
+        // that poll: made only for a connection that waited, a connection would allocate or not
+        // by when its client's bytes came.
+        let heard = heard.get_or_insert_with(|| Heard::new(cx.waker().clone()));
         if let Poll::Ready(done) = conn.as_mut().poll(cx) {
             return Poll::Ready(Ok(done));
         }
-        let heard = heard.get_or_insert_with(|| Heard::new(cx.waker().clone()));
         // A channel whose sender is gone is an error here, and ends the wait.
         heard.poll(stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
     })
