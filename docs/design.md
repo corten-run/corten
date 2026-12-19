@@ -16809,10 +16809,13 @@ rules something out.
     it). The queue takes that reading as a lower bound of the time, and a paused clock moved
     ahead of the system's had it take a time that had not come: a wait already queued ended
     early, with a panic at its next poll in a debug build, and a wait made after was held back
-    by the lead. So under a paused clock a wait there can end before the paused clock reaches
-    its deadline or long after: it ends when the system's clock reaches it, which a test checks
-    with a worker's clock paused and moved ahead. The timers Corten keeps for a connection (its
-    deadline, its
+    by the lead. An interval's start, an interval reset to now and `is_elapsed` read that same
+    clock there (from `9984619089`). So under a paused clock a wait there can end before the paused clock reaches
+    its deadline or long after: it ends when the system's clock reaches it, which two tests
+    check with a worker's clock paused and moved ahead. A deadline an app takes from Tokio's
+    `Instant::now()` under such a clock and hands to `sleep_until`, `timeout_at`, `interval_at`
+    or a reset is still that clock's, and ends the lead later. The timers Corten keeps for a
+    connection (its deadline, its
     send and body-read timeouts, an event stream's keep-alive) are Tokio's everywhere, as before
     this Choice ([Choice 77](#choice-deadline-timer)). The guide and the examples wait only with
     `corten::time`; `tokio::time` still works anywhere, at Tokio's precision, and a dependency's
@@ -16914,8 +16917,10 @@ rules something out.
     (0.988..1.037) and json 1.043 (0.988..1.100), no change shown. Against the commit before this
     Choice it keeps the gain at 500 and 2,000 (1.134, 1.131..1.137, and 1.156, 1.137..1.175),
     shows no change at 4,000 (1.004, 0.966..1.044, with p99 0.972, 0.925..1.021) and at 16,000
-    answers 3.7% more (1.037, 1.027..1.048) at a p99 of 1.014 (1.006..1.023), where main's p99
-    read 1.152 (1.138..1.166). At 8,000 it costs more CPU than that commit and is not shown to
+    answers 3.7% more (1.037, 1.027..1.048) and slower: a mean response of 1.043 (1.015..1.073;
+    93.5 ms against 89.7 ms), a p90 of 1.018 (1.004..1.033) and a p99 of 1.014 (1.006..1.023),
+    where main's read 1.080 (1.050..1.112), 1.107 (1.089..1.125) and 1.152 (1.138..1.166). At
+    8,000 it costs more CPU than that commit and is not shown to
     be no worse in the rest: CPU a request 1.101 of that commit's (1.013..1.196), a rise the
     interval shows, with 0.962 of its requests a second (0.887..1.043) at a p99 of 1.115
     (0.931..1.335), those two intervals wide because a round's p99 there was either about 39 ms
@@ -16926,7 +16931,8 @@ rules something out.
     1.104 (1.065..1.145). At 4,000 and 16,000 this form's CPU a request read 0.964
     (0.925..1.005) and 0.972 (0.939..1.005) of that commit's. So this form recovers most of
     what this Choice lost at 8,000 connections and not all of it: a tenth more CPU a request
-    is shown there, and a p99 1.4% higher at 16,000. The hardware counters of two more passes
+    is shown there, and at 16,000 a mean response 4.3% longer, a p90 1.8% higher and a p99 1.4%
+    higher. The hardware counters of two more passes
     an arm on that VM read 7,582 and 7,782 user instructions a request at 2,000 and 4,000
     connections, against main's 8,742 and 9,102 and the earlier commit's 7,290 and 7,367. In
     user plus kernel cycles a request they read 33,437 at 2,000 against main's 36,044 and the
@@ -16935,21 +16941,35 @@ rules something out.
     for the clock a worker's deadline is read from (`2087b2a394`), which leaves the machine
     code as it was (the placement reading, below).
 
-    That cost against Tokio's timer is known, and accepted as this form merges: at 8,000
-    connections a tenth more CPU a request with requests a second and p99 not shown to match,
-    and at 16,000 a p99 1.4% higher for 3.7% more requests a second. It is accepted because
-    merging lowers it. The form this one replaces, every wait in the heap, is what main runs,
-    and in the same rounds it read 1.167 of that commit's CPU a request at 8,000 with 0.906 of
-    its requests a second and a p99 of 1.285, and a p99 of 1.152 at 16,000; against the heap
-    this form shows no rise at any load screened. No form screened removes what is left
+    That cost against Tokio's timer comes from replacing Tokio's timer on a worker with
+    `corten::time`
+    ([#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)),
+    and this form does not add to it. Stated as read, against the commit before this Choice:
+    at 8,000 connections a tenth more CPU a request (1.101, 1.013..1.196) with requests a
+    second and p99 not shown to match; at 16,000 a mean response 4.3% longer (1.043,
+    1.015..1.073), a p90 1.8% higher (1.018, 1.004..1.033) and a p99 1.4% higher (1.014,
+    1.006..1.023), for 3.7% more requests a second. Main runs the form this one replaces, every
+    wait in the heap, and in the same rounds read 1.167 of that commit's CPU a request at 8,000
+    with 0.906 of its requests a second and a p99 of 1.285, and at 16,000 a mean response of
+    1.080 and a p99 of 1.152. Against main, no figure the screen read rises with an interval
+    that excludes no change. These fall, by their intervals: at 500 mean response and p99, each
+    by under 1%; at 4,000 CPU a request (0.969, 0.946..0.993) and mean response (0.964,
+    0.935..0.994), with 3.8% more requests a second; at 8,000 p99 (0.868, 0.773..0.974) and p90
+    (0.865, 0.755..0.990); at 16,000 p99 (0.880, 0.867..0.894), p90 (0.920, 0.911..0.929), mean
+    response (0.966, 0.951..0.981) and CPU a request (0.965, 0.951..0.980), with 3.6% more
+    requests a second. CPU a request at 8,000 read 0.943 of main's (0.878..1.013) and requests
+    a second there 1.061 (0.986..1.142): neither is shown to move, since each interval reaches
+    no change. One reading goes the other way and has no interval: the cycle counters' two
+    passes at 4,000 (above). No form screened removes what is left against Tokio's timer
     without a cost elsewhere that its intervals show: the ring alone keeps the heap's tail at
     16,000, FX misses at 8,000, and PD and PDC lose requests a second at 4,000 (Not chosen
     below). It is paid on a saturated worker's waits; where workers have CPU to spare, the
     gain this Choice was made for stands (1.134 and 1.156 of that commit's requests a second at
     500 and 2,000 connections). The maintainer's decisions of 2026-12-18 (below) accepted the
-    heap's tail at 8,000 and 16,000; they were not asked about CPU a request at 8,000, which
-    the screens they rest on did not show to differ (+2.2%, -2.3..+6.9), so this figure is
-    recorded for this merge and is not one of them.
+    tail at 8,000 and 16,000 as the heap read it. The screens they rest on did not show CPU a
+    request at 8,000 to differ (+2.2%, -2.3..+6.9); this screen does, for the heap (1.167) and
+    for this form (1.101). That figure is this Choice's cost, read more closely here: merging
+    this form does not add to it and is not a decision about it.
 
     Its placement plan (`delaytwo` on two per-core workers, the class `delay-shuffled` with 82
     placements, `7e85717354` against main `2f2f139a92`, on one fresh 8-vCPU cloud VM, Xeon
@@ -16978,7 +16998,10 @@ rules something out.
     are the same in every symbol's address, size and name), and the build-id note, a hash of
     the file. With the symbol table and the note removed the two files are the same file, and
     so are the two builds' six shuffled placements in the kit's dry run, pad for pad. So the
-    reading above is of the machine code this form runs, at the addresses it runs at.
+    reading above is of the machine code this form runs, at the addresses it runs at. The same
+    was read again after the second change to which clock is read (an interval's start, a
+    reset to now and `is_elapsed`, `9984619089`): that probe's file is a third (`2055a408...`),
+    with the same 31 sections, program headers and stripped file as the placed head's.
 
     The counted kit, run locally on the placed pair, has no case that waits on a per-core
     worker. It read one case over its budget, `connect-tunnel` at +317 instructions a request
@@ -16995,7 +17018,13 @@ rules something out.
     instruction row rises by more than 13. The largest move is a fall, `closing-drain-own` by
     209 (-0.80%), where head's windows were 26,170, 25,868 and 25,812 against base's 26,046,
     26,087 and 26,077: one case's reading unsteady again, this time downward. No allocation row
-    or idle-memory reading differs.
+    or idle-memory reading differs. The hosted job then read the pull request's head,
+    `708ce280dd` against main `6afa3f7b54`, and every row is within budget: `connect-tunnel`
+    at 19,138 against base's 19,129 (+9, the budget 95), its windows 19,150, 19,138 and 19,129
+    against base's 19,153, 19,127 and 19,129. The largest rise there is `reset-own`, +89 of
+    22,123 (the budget 110), from windows that overlap (22,219, 22,212 and 22,124 against
+    22,123, 22,214 and 22,084); no allocation row differs, and idle memory is equal in five
+    readings and 1,024 bytes up in one, where 16,384 are allowed.
 
     Earlier, on the form that also kept the connection's timers in the worker's queue (`2f4f327d33`
     against main `5d34fe2454`, 32 workers on one 64-vCPU VM, three rounds, 8 s runs), the mean
@@ -17242,7 +17271,9 @@ rules something out.
     with `2087b2a394`'s fix, compared section by section, that fix's test failing without it,
     the four changes to the look that the ring's tests each fail, and the counted kit's run on
     `2087b2a394` are kept under `evidence/timer-perwait-fix`
-    (`timer-perwait-plans/timer-perwait/fix/`); the two binaries are not kept.
+    (`timer-perwait-plans/timer-perwait/fix/`); the two binaries are not kept. The probe built
+    again with `9984619089`'s `time.rs`, compared the same way, and that commit's tests are kept
+    under `evidence/timer-perwait-fix-2` (`timer-perwait-plans/timer-perwait/fix-2/`).
 
     Stands on: measured (the placement reading and the no-wait control, the 8-vCPU screens and the
     64-vCPU screens and stock-harness A/B above, closed-loop loopback, not a deploy, and the counted
@@ -17290,17 +17321,19 @@ rules something out.
     at 8,000 connections, and at 16,000 on one host p99 +31%, 8.3% fewer requests a second and a
     mean 10.7% longer, above) matters to an app more than the gain where workers have CPU to
     spare (from `4e6528ff62` the tail at 8,000 is a p99 of 1.115 of the commit before this
-    Choice's, 0.931..1.335, in one screen, and at 16,000 1.014); a
+    Choice's, 0.931..1.335, in one screen, and at 16,000 1.014, with a mean response of 1.043
+    and a p90 of 1.018); a
     design ends a busy worker's due waits while no wait is being made there, or sooner than a
     millisecond's worth at a time, without waiting for the backstop task's turn and without PD's
     cost at 4,000 connections or FX's at 8,000 (above; the busy worker's look, from `4e6528ff62`,
     ends them only as a wait is queued); a screen shows this form worse against Tokio's timer
     than the five-arm screen read it, with an interval that excludes that reading (at 8,000
     connections CPU a request above 1.101 of the commit before this Choice's, or requests a
-    second under 0.962 or a p99 above 1.115; at 16,000 a p99 above 1.014), or shows any rise
+    second under 0.962 or a p99 above 1.115; at 16,000 a mean response above 1.043, a p90
+    above 1.018 or a p99 above 1.014), or shows any rise
     against the form it replaces, every wait in the heap, with an interval that excludes no
-    change (what that screen read against Tokio's timer is known, and was accepted as this form
-    merged, above); or Tokio gives the runtime a hook
+    change (what that screen read against Tokio's timer is this Choice's cost as it stood when
+    this form merged, above); or Tokio gives the runtime a hook
     in its driver's turn
     (then the waits end there, as a park hook ends them); or the workers' I/O driver changes
     (io_uring) so the `timerfd` is no longer read with the sockets.
@@ -17323,7 +17356,11 @@ rules something out.
     a step and out of the heap, six tests that four one-line changes to the look each fail,
     with its probe built beside the placed head's, the same machine code in a file that
     differs, and the counted kit's local run on it against main `e3904a6579`, which passes
-    (kept under `evidence/timer-perwait-fix`);
+    (kept under `evidence/timer-perwait-fix`); 2026-12-19, the hosted counted run on
+    `708ce280dd` against main `6afa3f7b54`, every row within budget, and `9984619089`, which
+    has an interval's start, a reset to now and `is_elapsed` read the worker's clock, tested
+    with a worker's clock paused and moved an hour ahead, with its probe again the placed
+    head's machine code (kept under `evidence/timer-perwait-fix-2`);
     2026-12-18,
     [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
     [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)

@@ -1533,9 +1533,12 @@ at 4,000 connections no change in answers a second, p99 or CPU a request; at 8,0
 Tokio's answers a second at a p99 1.12 of Tokio's, each interval spanning no change, since a
 round's p99 there was either about 39 ms or about 53 ms and the higher came in 6 rounds of 10
 against 3 with Tokio's timer, and 10% more CPU a request (1.10 of Tokio's, 1.01 to 1.20), a
-rise the interval shows; at 16,000, 3.7% more answers a second at a p99 1.4% higher (1.014,
-1.006 to 1.023), with no change shown in CPU a request. So at 8,000 it costs more CPU than
-Tokio's timer and is not shown to match its answers a second or its tail. A wait due on a
+rise the interval shows; at 16,000, 3.7% more answers a second, each slower: a mean response
+4.3% longer (1.043, 1.015 to 1.073; 93.5 ms against 89.7 ms), a p90 1.8% higher (1.018, 1.004 to
+1.033) and a p99 1.4% higher (1.014, 1.006 to 1.023), with no change shown in CPU a request.
+Against the worker's queue as it was before, every wait in one heap, that mean fell (0.966, 0.951
+to 0.981). So at 8,000 it costs more CPU than Tokio's timer and is not shown to match its
+answers a second or its tail, and at 16,000 its answers are a little slower. A wait due on a
 saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
 made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
 or CPU matters more to an app than the gain where workers have CPU to spare, wait with
