@@ -344,13 +344,14 @@ impl Future for Sleep {
                 },
                 Now::New { deadline } => {
                     let deadline = *deadline;
-                    if Instant::now() >= deadline {
-                        State::Done { deadline }
-                    } else {
-                        match worker::Entry::insert(deadline.into_std(), cx.waker().clone()) {
-                            Some(entry) => State::Queued { entry, deadline },
-                            None => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
+                    match worker::Entry::insert(deadline.into_std(), cx.waker()) {
+                        worker::Queued::Here(entry) => {
+                            // The queue has this poll's waker: nothing more to look at.
+                            state.as_mut().project_replace(State::Queued { entry, deadline });
+                            return Poll::Pending;
                         }
+                        worker::Queued::Due => State::Done { deadline },
+                        worker::Queued::Elsewhere => State::Tokio { sleep: tokio::time::sleep_until(deadline) },
                     }
                 }
             };
@@ -494,6 +495,19 @@ pub(crate) fn timer_sets_here() -> u64 {
     worker::timer_sets_here()
 }
 
+/// How many times this thread's queues have read the clock.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn clock_reads_here() -> u64 {
+    worker::clock_reads_here()
+}
+
+/// The waits this thread's queue holds by the step they are due by, and those it holds in its
+/// heap, further off.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn filed_here() -> (usize, usize) {
+    worker::filed_here()
+}
+
 /// Off Linux a worker has no timer of its own: every wait is Tokio's.
 #[cfg(not(target_os = "linux"))]
 mod worker {
@@ -502,9 +516,17 @@ mod worker {
 
     pub(super) enum Entry {}
 
+    // Off Linux nothing is queued, so nothing is found due either.
+    #[allow(dead_code)]
+    pub(super) enum Queued {
+        Here(Entry),
+        Due,
+        Elsewhere,
+    }
+
     impl Entry {
-        pub(super) fn insert(_: Instant, _: Waker) -> Option<Entry> {
-            None
+        pub(super) fn insert(_: Instant, _: &Waker) -> Queued {
+            Queued::Elsewhere
         }
 
         pub(super) fn poll(&mut self, _: Instant, _: &mut Context<'_>) -> Option<Poll<()>> {
@@ -553,6 +575,7 @@ mod worker {
         static QUIET: Cell<bool> = const { Cell::new(false) };
         static BACKSTOPS: Cell<usize> = const { Cell::new(0) };
         static LET_GOES: Cell<u64> = const { Cell::new(0) };
+        static READS: Cell<u64> = const { Cell::new(0) };
     }
 
     #[cfg(test)]
@@ -577,7 +600,18 @@ mod worker {
 
     #[cfg(test)]
     pub(super) fn queued_here() -> (u64, usize) {
-        (QUEUED.get(), QUEUE.with(|queue| queue.borrow().as_ref().map_or(0, |queue| queue.heap.len())))
+        (QUEUED.get(), QUEUE.with(|queue| queue.borrow().as_ref().map_or(0, |queue| queue.waiting)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn clock_reads_here() -> u64 {
+        READS.get()
+    }
+
+    /// The waits this thread's queue holds by their step, and those it holds in its heap.
+    #[cfg(test)]
+    pub(super) fn filed_here() -> (usize, usize) {
+        QUEUE.with(|queue| queue.borrow().as_ref().map_or((0, 0), |queue| (queue.waiting - queue.far.len(), queue.far.len())))
     }
 
     #[cfg(test)]
@@ -587,7 +621,9 @@ mod worker {
 
     #[cfg(test)]
     pub(super) fn armed_here() -> Option<Instant> {
-        QUEUE.with(|queue| queue.borrow().as_ref().and_then(|queue| queue.armed))
+        QUEUE.with(|queue| {
+            queue.borrow().as_ref().and_then(|queue| Some(queue.start + Duration::from_nanos(queue.armed? * STEP_NS)))
+        })
     }
 
     #[cfg(test)]
@@ -625,11 +661,31 @@ mod worker {
     /// The first step at or after `at`, the steps counted from `start`. A time more than about
     /// 584 years on (`u64::MAX` nanoseconds, less a step) is taken as that, so rounding up to the
     /// next step cannot overflow; a deadline is never more than about 30 years on (`FAR`).
+    #[cfg(test)]
     pub(super) fn step_after(start: Instant, at: Instant) -> Instant {
-        let step = STEP.as_nanos() as u64;
-        let since = u64::try_from(at.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX).min(u64::MAX - step);
-        start + Duration::from_nanos(since.div_ceil(step) * step)
+        start + Duration::from_nanos(since(start, at).div_ceil(STEP_NS) * STEP_NS)
     }
+
+    const STEP_NS: u64 = STEP.as_nanos() as u64;
+    const GRAIN_NS: u64 = GRAIN.as_nanos() as u64;
+
+    /// `at` in nanoseconds from `start`, which is how a queue keeps time: zero before `start`, and
+    /// at most a step under what a `u64` holds, so the step after it is a `u64` of nanoseconds too.
+    fn since(start: Instant, at: Instant) -> u64 {
+        u64::try_from(at.saturating_duration_since(start).as_nanos()).unwrap_or(u64::MAX).min(u64::MAX - STEP_NS)
+    }
+
+    /// The step a timer set at `now` may go off at soonest: `GRAIN` on, rounded up.
+    fn grain(now: u64) -> u64 {
+        now.saturating_add(GRAIN_NS).min(u64::MAX - STEP_NS).div_ceil(STEP_NS)
+    }
+
+    /// How many steps ahead of its cursor a queue keeps waits by their step: 204.8 ms. A wait
+    /// further off than that waits in the queue's heap until it is this close.
+    const NEAR: usize = 64 * 64;
+
+    /// No place: an empty step, and what marks a wait in the heap.
+    const NONE: u32 = u32::MAX;
 
     /// When the steps every worker's timer goes off on are counted from.
     static START: OnceLock<Instant> = OnceLock::new();
@@ -671,14 +727,28 @@ mod worker {
     /// A queued wait, which leaves the queue when dropped.
     pub(super) struct Entry(Key);
 
+    /// What became of a wait given to this thread's queue.
+    pub(super) enum Queued {
+        Here(Entry),
+        /// Its deadline has passed: it was not queued.
+        Due,
+        /// This thread has no queue for it: Tokio's timer.
+        Elsewhere,
+    }
+
     impl Entry {
-        pub(super) fn insert(deadline: Instant, waker: Waker) -> Option<Entry> {
-            insert(deadline, waker).map(Entry)
+        pub(super) fn insert(deadline: Instant, waker: &Waker) -> Queued {
+            insert(deadline, waker)
         }
 
         /// `None` when the wait is polled away from its queue's thread.
         pub(super) fn poll(&mut self, deadline: Instant, cx: &mut Context<'_>) -> Option<Poll<()>> {
-            poll(self.0, deadline, cx)
+            let polled = poll(self.0, deadline, cx);
+            if polled == Some(Poll::Ready(())) {
+                // Out of the queue: dropping the entry has nothing to take out.
+                self.0.queue = 0;
+            }
+            polled
         }
 
         /// Moves the wait to `deadline`, keeping the waker it had; `false` if this thread's queue
@@ -690,12 +760,15 @@ mod worker {
 
     impl Drop for Entry {
         fn drop(&mut self) {
-            remove(self.0);
+            if self.0.queue != 0 {
+                remove(self.0);
+            }
         }
     }
 
-    /// A queued wait: its queue, place and the place's generation when it was queued. A `u64` of
-    /// generations does not wrap: a key held across them all cannot name a later wait.
+    /// A queued wait: its queue (never zero, which marks an entry whose wait has ended), place
+    /// and the place's generation when it was queued. A `u64` of generations does not wrap: a key
+    /// held across them all cannot name a later wait.
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Key {
         queue: u64,
@@ -707,21 +780,46 @@ mod worker {
         generation: u64,
         /// `None` while the place is free.
         waker: Option<Waker>,
-        /// Where the wait is in the heap, while the place is taken.
-        slot: usize,
+        /// The wait's deadline (`since`), while the place is taken.
+        at: u64,
+        /// While the place is taken, where the wait is. Filed by its step, these are the places
+        /// before and after it in the step's ring of waits, itself when it is alone there. In
+        /// the heap, `after` is `NONE` and `before` is its slot there.
+        before: u32,
+        after: u32,
     }
 
+    /// A worker's waits. A wait dropped or moved on the worker's thread leaves at once; one
+    /// dropped, polled or reset on another thread stays until the worker lets go of it (`AWAY`).
+    ///
+    /// A wait due within `NEAR` steps of `cursor` is filed by the step it is due by, the step
+    /// its timer would go off at: queued, dropped and ended in a few instructions however many
+    /// wait, and a step's waits end together. One further off waits in a heap, as every wait
+    /// did until this was written, and is filed by its step once a look finds it that close.
     struct Queue {
         id: u64,
-        /// The waits by deadline, soonest first, each with its place. A wait dropped or moved on
-        /// the worker's thread leaves at once; one dropped, polled or reset on another thread
-        /// stays until the worker lets go of it (`AWAY`).
-        heap: Vec<(Instant, u32)>,
         places: Vec<Place>,
         free: Vec<u32>,
+        /// The waits filed by step: slot `step % NEAR` has the first place of that step's ring,
+        /// or `NONE`. Every such wait is due by a step from `cursor` to `NEAR` short of it on,
+        /// so no two steps with waits share a slot.
+        near: Box<[u32]>,
+        /// A bit for each slot of `near` that has waits, and in `words` a bit for each of these
+        /// that is not zero: the next step with waits is found in two looks.
+        filled: [u64; NEAR / 64],
+        words: u64,
+        /// The waits further off, soonest first: each one's deadline and place.
+        far: Vec<(u64, u32)>,
+        /// The first step not yet wholly past at the last look: no wait is filed under an
+        /// earlier one, and one due sooner is filed under this.
+        cursor: u64,
+        /// The clock as last read (`since`): it is no earlier than this now.
+        seen: u64,
+        /// How many waits are waiting, by step or in the heap.
+        waiting: usize,
         timer: Arc<AsyncFd<OwnedFd>>,
-        /// When the timer is set to go off, `None` when it is not set.
-        armed: Option<Instant>,
+        /// The step the timer is set to go off at, `None` when it is not set.
+        armed: Option<u64>,
         /// The steps' start, read once from `START`.
         start: Instant,
         /// The timer could not be set: the queue gives its waits to Tokio's timer and ends.
@@ -730,38 +828,56 @@ mod worker {
         away: Arc<AtomicBool>,
     }
 
-    fn insert(deadline: Instant, waker: Waker) -> Option<Key> {
+    fn insert(deadline: Instant, waker: &Waker) -> Queued {
         if !ON_WORKER.get() {
-            return None;
+            return Queued::Elsewhere;
         }
         let mut gone = Vec::new();
-        let key = QUEUE.with(|slot| {
-            let mut slot = slot.try_borrow_mut().ok()?;
-            let queue = start_in(&mut slot)?;
-            let key = queue.insert(deadline, waker);
+        let queued = QUEUE.with(|slot| {
+            let Ok(mut slot) = slot.try_borrow_mut() else { return Queued::Elsewhere };
+            if slot.is_none() && read() >= deadline {
+                // A wait that is over starts no queue.
+                return Queued::Due;
+            }
+            let Some(queue) = start_in(&mut slot) else { return Queued::Elsewhere };
+            let Some(key) = queue.insert(deadline, waker) else { return Queued::Due };
             if queue.failed {
                 end(&mut slot, &mut gone);
-                return None;
+                return Queued::Elsewhere;
             }
-            Some(key)
+            Queued::Here(Entry(key))
         });
         gone.into_iter().for_each(Waker::wake);
-        key
+        queued
+    }
+
+    /// The clock. A wait reads it once as it is made, for its deadline; after that the queue
+    /// reads it once a look, and as a wait is queued or moved only when that wait is due before
+    /// the timer is set to go off (or no timer is set), where the timer has to be set sooner.
+    fn read() -> Instant {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
+        Instant::now()
     }
 
     fn poll(key: Key, deadline: Instant, cx: &mut Context<'_>) -> Option<Poll<()>> {
         QUEUE.with(|queue| {
             let mut queue = queue.try_borrow_mut().ok()?;
             let queue = queue.as_mut().filter(|queue| queue.id == key.queue)?;
-            if Instant::now() >= deadline {
-                queue.release(key);
-                return Some(Poll::Ready(()));
-            }
             let place = &mut queue.places[key.place as usize];
             if place.generation != key.generation {
-                // Ended by a queue that is gone, yet not due: Tokio's timer from here on.
-                return None;
+                // The queue ended it, which it does only past the deadline (`fire`): nothing
+                // else takes a wait out while its entry is on this thread to be polled. No clock
+                // is read to say so again.
+                debug_assert!(Instant::now() >= deadline, "a wait its queue ended is due");
+                return Some(Poll::Ready(()));
             }
+            if place.at <= queue.seen {
+                // Due by the last reading of the clock, and no look has ended it yet.
+                queue.take(key.place);
+                return Some(Poll::Ready(()));
+            }
+            // Not known to be due: the next look ends it if it is, and wakes this waker.
             match &mut place.waker {
                 Some(waker) if waker.will_wake(cx.waker()) => {}
                 waker => *waker = Some(cx.waker().clone()),
@@ -849,14 +965,14 @@ mod worker {
                 if parking && queue.away.load(Relaxed) {
                     queue.let_go_of_away(&mut wakers);
                 }
-                if queue.heap.is_empty() && queue.armed.is_none() {
+                if queue.waiting == 0 && queue.armed.is_none() {
                     return;
                 }
-                let now = Instant::now();
+                let now = queue.now();
                 queue.fire(now, &mut wakers);
-                if parking || queue.armed.is_none_or(|armed| armed <= now) {
-                    let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
-                    queue.set_for(next, now);
+                // A timer that had gone off by `now` reads as not set since `fire`.
+                if parking || queue.armed.is_none() {
+                    queue.set_for(queue.next().map(|next| next.max(grain(now))), now);
                 }
                 if queue.failed {
                     end(&mut slot, &mut wakers);
@@ -885,9 +1001,15 @@ mod worker {
             BACKSTOPS.set(BACKSTOPS.get() + 1);
             Ok(Queue {
                 id,
-                heap: Vec::new(),
                 places: Vec::new(),
                 free: Vec::new(),
+                near: vec![NONE; NEAR].into_boxed_slice(),
+                filled: [0; NEAR / 64],
+                words: 0,
+                far: Vec::new(),
+                cursor: 0,
+                seen: 0,
+                waiting: 0,
                 timer,
                 armed: None,
                 start: *START.get_or_init(Instant::now),
@@ -896,24 +1018,58 @@ mod worker {
             })
         }
 
-        fn insert(&mut self, deadline: Instant, waker: Waker) -> Key {
+        /// Reads the clock (`since`).
+        fn now(&mut self) -> u64 {
+            // The clock does not go back; `max` keeps `seen` from doing so whatever it does.
+            self.seen = self.seen.max(since(self.start, read()));
+            self.seen
+        }
+
+        /// Queues a wait for `deadline`, unless that has passed. The clock is read only for a
+        /// wait due before the timer is set to go off, or with no timer set, since the timer is
+        /// then set for it. Any other wait is due no sooner than the timer's step, so the look
+        /// that step brings ends it: one already due is queued all the same when the timer is
+        /// set for its own step (under `STEP` off) or has gone off with its look still to come,
+        /// and ends at that look.
+        fn insert(&mut self, deadline: Instant, waker: &Waker) -> Option<Key> {
+            let at = since(self.start, deadline);
+            if at <= self.seen {
+                return None;
+            }
+            let step = at.div_ceil(STEP_NS);
+            let sooner = self.armed.is_none_or(|armed| step < armed);
+            if sooner {
+                let now = self.now();
+                if at <= now {
+                    return None;
+                }
+                if self.waiting == 0 {
+                    // Nothing is filed: the steps count from now, so a wait made after a long
+                    // quiet is filed by its step and not in the heap.
+                    self.cursor = self.cursor.max(now / STEP_NS + 1);
+                }
+            }
             let place = match self.free.pop() {
                 Some(place) => place,
                 None => {
                     // A `u32` of places is more waits than memory holds.
                     let place = self.places.len() as u32;
-                    self.places.push(Place { generation: 0, waker: None, slot: 0 });
+                    self.places.push(Place { generation: 0, waker: None, at: 0, before: NONE, after: NONE });
                     place
                 }
             };
-            let generation = self.places[place as usize].generation;
-            self.places[place as usize].waker = Some(waker);
-            self.heap.push((deadline, place));
-            self.up(self.heap.len() - 1);
+            let entry = &mut self.places[place as usize];
+            entry.waker = Some(waker.clone());
+            entry.at = at;
+            let generation = entry.generation;
+            self.file(place);
+            self.waiting += 1;
             #[cfg(test)]
             QUEUED.set(QUEUED.get() + 1);
-            self.arm_sooner(deadline, Instant::now());
-            Key { queue: self.id, place, generation }
+            if sooner {
+                self.arm_sooner(step, self.seen);
+            }
+            Some(Key { queue: self.id, place, generation })
         }
 
         /// Moves a waiting wait to `deadline`; `false` if it has ended.
@@ -922,11 +1078,15 @@ mod worker {
             if place.generation != key.generation || place.waker.is_none() {
                 return false;
             }
-            let slot = place.slot;
-            self.heap[slot].0 = deadline;
-            let slot = self.up(slot);
-            self.down(slot);
-            self.arm_sooner(deadline, Instant::now());
+            self.unfile(key.place);
+            let at = since(self.start, deadline);
+            self.places[key.place as usize].at = at;
+            self.file(key.place);
+            let step = at.div_ceil(STEP_NS);
+            if self.armed.is_none_or(|armed| step < armed) {
+                let now = self.now();
+                self.arm_sooner(step, now);
+            }
             true
         }
 
@@ -936,23 +1096,118 @@ mod worker {
             if place.generation != key.generation || place.waker.is_none() {
                 return None;
             }
-            let slot = place.slot;
-            self.take(slot)
+            self.take(key.place)
         }
 
-        /// Takes the wait at `slot` out of the heap and frees its place, giving back its waker.
-        fn take(&mut self, slot: usize) -> Option<Waker> {
-            let (_, place) = self.heap.swap_remove(slot);
-            if slot < self.heap.len() {
-                let moved = self.heap[slot].1;
-                self.places[moved as usize].slot = slot;
-                let slot = self.up(slot);
-                self.down(slot);
-            }
+        /// Takes the waiting wait at `place` out of the queue and frees the place, giving back
+        /// its waker.
+        fn take(&mut self, place: u32) -> Option<Waker> {
+            self.unfile(place);
+            self.vacate(place)
+        }
+
+        /// Frees the place of a wait that is filed nowhere any more, giving back its waker.
+        fn vacate(&mut self, place: u32) -> Option<Waker> {
             let entry = &mut self.places[place as usize];
             entry.generation = entry.generation.wrapping_add(1);
             self.free.push(place);
+            self.waiting -= 1;
             entry.waker.take()
+        }
+
+        /// The step the wait at `place` is filed under: the one it is due by, or `cursor` for
+        /// one due sooner. A wait filed under an earlier cursor's step was ended as the cursor
+        /// passed it, so this is where a waiting one was filed however long ago.
+        fn step_of(&self, place: u32) -> u64 {
+            self.places[place as usize].at.div_ceil(STEP_NS).max(self.cursor)
+        }
+
+        /// Files the wait at `place` by its deadline: last in its step's ring, so a step's waits
+        /// are woken in the order they were queued, or in the heap when it is too far off.
+        fn file(&mut self, place: u32) {
+            let step = self.step_of(place);
+            if step - self.cursor >= NEAR as u64 {
+                let slot = self.far.len();
+                self.far.push((self.places[place as usize].at, place));
+                self.places[place as usize].after = NONE;
+                self.up(slot);
+                return;
+            }
+            let slot = (step % NEAR as u64) as usize;
+            let first = self.near[slot];
+            if first == NONE {
+                self.near[slot] = place;
+                self.filled[slot / 64] |= 1 << (slot % 64);
+                self.words |= 1 << (slot / 64);
+                let entry = &mut self.places[place as usize];
+                (entry.before, entry.after) = (place, place);
+            } else {
+                let last = std::mem::replace(&mut self.places[first as usize].before, place);
+                self.places[last as usize].after = place;
+                let entry = &mut self.places[place as usize];
+                (entry.before, entry.after) = (last, first);
+            }
+        }
+
+        /// Takes the wait at `place` out of its step's ring, or out of the heap.
+        fn unfile(&mut self, place: u32) {
+            let Place { before, after, .. } = self.places[place as usize];
+            if after == NONE {
+                let slot = before as usize;
+                self.far.swap_remove(slot);
+                if slot < self.far.len() {
+                    let slot = self.up(slot);
+                    self.down(slot);
+                }
+                return;
+            }
+            let slot = (self.step_of(place) % NEAR as u64) as usize;
+            if after == place {
+                self.empty(slot);
+                return;
+            }
+            self.places[before as usize].after = after;
+            self.places[after as usize].before = before;
+            if self.near[slot] == place {
+                self.near[slot] = after;
+            }
+        }
+
+        /// Marks `slot` of `near` as having no waits.
+        fn empty(&mut self, slot: usize) {
+            self.near[slot] = NONE;
+            self.filled[slot / 64] &= !(1 << (slot % 64));
+            if self.filled[slot / 64] == 0 {
+                self.words &= !(1 << (slot / 64));
+            }
+        }
+
+        /// The first step, from `cursor` on, that has waits filed under it.
+        fn next_near(&self) -> Option<u64> {
+            let from = (self.cursor % NEAR as u64) as usize;
+            let (word, bit) = (from / 64, from % 64);
+            let rest = self.filled[word] & (!0 << bit);
+            let slot = if rest != 0 {
+                word * 64 + rest.trailing_zeros() as usize
+            } else {
+                // The words after this one, then round to those before it and to this one's
+                // slots before `from`: steps `NEAR` short of the cursor's slot on at most.
+                let after = self.words & (!0 << word << 1);
+                let round = if after != 0 { after } else { self.words };
+                if round == 0 {
+                    return None;
+                }
+                let word = round.trailing_zeros() as usize;
+                word * 64 + self.filled[word].trailing_zeros() as usize
+            };
+            Some(self.cursor + ((slot + NEAR - from) % NEAR) as u64)
+        }
+
+        /// The step the soonest wait is due by. Every wait in the heap is due after every one
+        /// filed by step: it was `NEAR` steps or more from the cursor of the last look, and a
+        /// wait is filed by step only short of that.
+        fn next(&self) -> Option<u64> {
+            self.next_near().or_else(|| self.far.first().map(|&(at, _)| at.div_ceil(STEP_NS)))
         }
 
         /// Lets go of this queue's waits that were polled, dropped or reset on another thread,
@@ -982,17 +1237,12 @@ mod worker {
             wakers.extend(mine.into_iter().filter_map(|key| self.release(key)));
         }
 
-        /// The first step at or after `at`.
-        fn step_after(&self, at: Instant) -> Instant {
-            step_after(self.start, at)
-        }
-
-        /// Sets the timer sooner for a wait queued for `next`, unless it is already set for no
+        /// Sets the timer sooner for a wait queued for `step`, unless it is already set for no
         /// later than that step, or has gone off and its waits have not been ended yet: setting
         /// it then would clear the readiness the worker has not read, and the backstop would not
         /// wake. Whatever ends those waits sets it again.
-        fn arm_sooner(&mut self, next: Instant, now: Instant) {
-            let at = self.step_after(next.max(now + GRAIN));
+        fn arm_sooner(&mut self, step: u64, now: u64) {
+            let at = step.max(grain(now));
             // `at` is after `now`, so a timer that has gone off is set no later.
             if self.armed.is_some_and(|armed| armed <= at) {
                 return;
@@ -1000,15 +1250,15 @@ mod worker {
             self.set_for(Some(at), now);
         }
 
-        /// Sets the timer for `at`, or clears it, unless it is so already. Only once the waits due
-        /// by `now` have been ended.
-        fn set_for(&mut self, at: Option<Instant>, now: Instant) {
-            if self.armed == at || (at.is_none() && self.armed.is_some_and(|armed| armed <= now)) {
+        /// Sets the timer for the step `at`, or clears it, unless it is so already. Only once the
+        /// waits due by `now` have been ended.
+        fn set_for(&mut self, at: Option<u64>, now: u64) {
+            if self.armed == at || (at.is_none() && self.armed.is_some_and(|armed| armed <= now / STEP_NS)) {
                 // A timer that has gone off is not set again to be cleared: it will not go off.
                 self.armed = at;
                 return;
             }
-            let after = at.map_or(Duration::ZERO, |at| at.saturating_duration_since(now).max(Duration::from_nanos(1)));
+            let after = at.map_or(Duration::ZERO, |at| Duration::from_nanos((at * STEP_NS).saturating_sub(now).max(1)));
             match set(self.timer.get_ref(), after) {
                 Ok(()) => {
                     self.armed = at;
@@ -1022,13 +1272,54 @@ mod worker {
             }
         }
 
-        /// Takes the wakers of the waits due by `now`.
-        fn fire(&mut self, now: Instant, wakers: &mut Vec<Waker>) {
-            if self.armed.is_some_and(|armed| armed <= now) {
+        /// Takes the wakers of the waits due by `now`, soonest step first.
+        fn fire(&mut self, now: u64, wakers: &mut Vec<Waker>) {
+            // The last step wholly past: every wait filed under it or an earlier one is due.
+            let past = now / STEP_NS;
+            if self.armed.is_some_and(|armed| armed <= past) {
                 self.armed = None;
             }
-            while self.heap.first().is_some_and(|&(deadline, _)| deadline <= now) {
-                wakers.extend(self.take(0));
+            while let Some(step) = self.next_near().filter(|&step| step <= past) {
+                let slot = (step % NEAR as u64) as usize;
+                let first = self.near[slot];
+                self.empty(slot);
+                let mut place = first;
+                loop {
+                    let after = self.places[place as usize].after;
+                    if let Some(waker) = self.vacate(place) {
+                        wakers.push(waker);
+                    }
+                    if after == first {
+                        break;
+                    }
+                    place = after;
+                }
+            }
+            self.cursor = self.cursor.max(past + 1);
+            // The heap's waits that have come within `NEAR` steps are filed by step: a step
+            // under the cursor's when due already.
+            while let Some(&(at, place)) = self.far.first() {
+                if at.div_ceil(STEP_NS).max(self.cursor) - self.cursor >= NEAR as u64 {
+                    break;
+                }
+                self.unfile(place);
+                self.file(place);
+            }
+            // The step under way, where a wait due sooner is filed too: those of its waits
+            // whose own deadline has passed. `last` is where its ring ends as the walk starts.
+            let mut place = self.near[(self.cursor % NEAR as u64) as usize];
+            if place != NONE {
+                let last = self.places[place as usize].before;
+                loop {
+                    let Place { at, after, .. } = self.places[place as usize];
+                    if at <= now {
+                        wakers.extend(self.take(place));
+                    }
+                    if place == last {
+                        break;
+                    }
+                    place = after;
+                }
             }
         }
 
@@ -1042,42 +1333,43 @@ mod worker {
             away.running.swap_remove(at).backstop
         }
 
-        /// Moves the wait at `slot` toward the top while it is due sooner than its parent; where
-        /// it ends up.
+        /// Moves the heap's wait at `slot` toward the top while it is due sooner than its parent;
+        /// where it ends up.
         fn up(&mut self, mut slot: usize) -> usize {
             while slot > 0 {
                 let parent = (slot - 1) / 2;
-                if self.heap[parent].0 <= self.heap[slot].0 {
+                if self.far[parent].0 <= self.far[slot].0 {
                     break;
                 }
                 self.swap(slot, parent);
                 slot = parent;
             }
-            self.places[self.heap[slot].1 as usize].slot = slot;
+            // A `u32` of places is more waits than memory holds, so of slots too.
+            self.places[self.far[slot].1 as usize].before = slot as u32;
             slot
         }
 
-        /// Moves the wait at `slot` toward the bottom while a child is due sooner.
+        /// Moves the heap's wait at `slot` toward the bottom while a child is due sooner.
         fn down(&mut self, mut slot: usize) {
             loop {
                 let left = 2 * slot + 1;
                 let sooner =
-                    [left, left + 1].into_iter().filter(|&child| child < self.heap.len()).min_by_key(|&child| self.heap[child].0);
+                    [left, left + 1].into_iter().filter(|&child| child < self.far.len()).min_by_key(|&child| self.far[child].0);
                 match sooner {
-                    Some(child) if self.heap[child].0 < self.heap[slot].0 => {
+                    Some(child) if self.far[child].0 < self.far[slot].0 => {
                         self.swap(slot, child);
                         slot = child;
                     }
                     _ => break,
                 }
             }
-            self.places[self.heap[slot].1 as usize].slot = slot;
+            self.places[self.far[slot].1 as usize].before = slot as u32;
         }
 
         fn swap(&mut self, a: usize, b: usize) {
-            self.heap.swap(a, b);
-            self.places[self.heap[a].1 as usize].slot = a;
-            self.places[self.heap[b].1 as usize].slot = b;
+            self.far.swap(a, b);
+            self.places[self.far[a].1 as usize].before = a as u32;
+            self.places[self.far[b].1 as usize].before = b as u32;
         }
     }
 
@@ -1141,14 +1433,13 @@ mod worker {
                         // Woken, perhaps, by a thread that dropped, polled or reset a wait.
                         queue.let_go_of_away(&mut released);
                     }
-                    let now = Instant::now();
+                    let now = queue.now();
                     queue.fire(now, &mut wakers);
                     if !wakers.is_empty() || queue.armed.is_none() {
                         // The timer went off and no park hook ended its waits (the worker is busy,
                         // and checks its I/O only between runs of tasks), or it went off with
                         // nothing due: set it for the next wait.
-                        let next = queue.heap.first().map(|&(next, _)| queue.step_after(next.max(now + GRAIN)));
-                        queue.set_for(next, now);
+                        queue.set_for(queue.next().map(|next| next.max(grain(now))), now);
                     }
                     wakers.append(&mut released);
                     if queue.failed {

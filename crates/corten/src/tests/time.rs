@@ -793,6 +793,11 @@ fn a_queued_wait_reset_on_another_thread_ends_there_at_its_new_deadline_and_its_
 fn on_a_worker_a_timeout_ends_a_future_that_spends_the_tasks_whole_budget_at_each_poll() {
     let (cut, queued) = on_a_worker(|| {
         worker_runtime().block_on(async {
+            // The worker's queue first: starting one makes its timer, which the first in a
+            // process has taken 25 ms to do, and a wait found over once the queue has started
+            // is not queued.
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(1))).await.expect("the first wait ended");
+            let before = crate::time::queued_here().0;
             let start = Instant::now();
             // Never ready, and out of budget each time it returns: the timeout looks at its
             // deadline outside the budget, or it would never end.
@@ -802,7 +807,8 @@ fn on_a_worker_a_timeout_ends_a_future_that_spends_the_tasks_whole_budget_at_eac
                 }
             };
             let cut = tokio::time::timeout(LATE, timeout(Duration::from_millis(5), spend)).await;
-            (cut.map(|cut| cut.is_err() && start.elapsed() >= Duration::from_millis(5)), crate::time::queued_here().0)
+            let queued = crate::time::queued_here().0 - before;
+            (cut.map(|cut| cut.is_err() && start.elapsed() >= Duration::from_millis(5)), queued)
         })
     });
     assert_eq!(cut, Ok(true), "the timeout ended the future at its deadline");
@@ -946,4 +952,208 @@ fn a_dropped_wait_leaves_the_queue_and_the_timer_is_set_later_before_the_worker_
     });
     assert_eq!(queued, 1, "the dropped wait left the queue");
     assert!(armed.is_some_and(|armed| armed >= far.into_std()), "the timer is set for the far wait: {armed:?}");
+}
+
+/// A wait due no sooner than the timer is set to go off is queued without reading the clock, and
+/// one the queue has ended is found ended without reading it: the clock is read as a wait is
+/// made, for its deadline, and by the looks that end waits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_behind_the_timers_step_is_queued_and_found_ended_without_reading_the_clock() {
+    let (queueing, woken, ending, ended) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            // The worker's queue first: starting one can take tens of milliseconds.
+            sleep(Duration::from_millis(1)).await;
+            // Sets the timer, for a step every wait below is due after.
+            let _sooner = tokio::spawn(sleep(Duration::from_millis(50)));
+            tokio::task::yield_now().await;
+            let (count, waker) = counted();
+            let mut waits: Vec<_> = (0..100).map(|_| Box::pin(sleep(Duration::from_millis(100)))).collect();
+            let before = crate::time::clock_reads_here();
+            assert!(waits.iter_mut().all(|wait| poll_with(wait.as_mut(), &waker).is_pending()));
+            let queueing = crate::time::clock_reads_here() - before;
+            assert_eq!(crate::time::queued_here().1, 101);
+            // Tokio's timer: the worker parks, and its own timer ends the waits.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let woken = count.0.load(SeqCst);
+            let before = crate::time::clock_reads_here();
+            let ended = waits.iter_mut().map(|wait| poll_with(wait.as_mut(), &waker)).filter(Poll::is_ready).count();
+            (queueing, woken, crate::time::clock_reads_here() - before, ended)
+        }))
+    });
+    assert_eq!(queueing, 0, "queued behind the timer's step, no wait read the clock");
+    assert_eq!((woken, ended), (100, 100), "every wait was woken and had ended");
+    assert_eq!(ending, 0, "found ended, no wait read the clock");
+}
+
+/// A wait more than 204.8 ms off (4,096 steps) waits in the queue's heap, and is filed by its
+/// step once a look finds it that close; it ends after its deadline all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_far_off_waits_in_the_heap_until_it_is_near_and_ends_after_its_deadline() {
+    let (first, both, near, waited) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let start = Instant::now();
+            let mut far = Box::pin(sleep(Duration::from_millis(400)));
+            assert!(poll_with(far.as_mut(), &Waker::noop().clone()).is_pending());
+            let first = crate::time::filed_here();
+            let mut soon = Box::pin(sleep(Duration::from_millis(250)));
+            assert!(poll_with(soon.as_mut(), &Waker::noop().clone()).is_pending());
+            let both = crate::time::filed_here();
+            // Its look comes 150 ms before the far wait is due.
+            soon.await;
+            let near = crate::time::filed_here();
+            far.await;
+            (first, both, near, start.elapsed())
+        }))
+    });
+    assert_eq!(first, (0, 1), "400 ms off, the wait is in the heap");
+    // The second is in the heap too: the steps count from the queue's last look, at its start.
+    assert_eq!(both.0 + both.1, 2, "{both:?}");
+    assert_eq!(near, (1, 0), "150 ms off, the wait is filed by its step");
+    assert!(waited >= Duration::from_millis(400) && waited < LATE, "{waited:?}");
+}
+
+/// After a quiet longer than the steps a queue files waits by, a wait is still filed by its step:
+/// with nothing waiting, the steps count from when it is queued.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_queued_after_a_long_quiet_is_filed_by_its_step() {
+    let filed = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            sleep(Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let mut wait = Box::pin(sleep(Duration::from_millis(10)));
+            assert!(poll_with(wait.as_mut(), &Waker::noop().clone()).is_pending());
+            let filed = crate::time::filed_here();
+            wait.await;
+            filed
+        }))
+    });
+    assert_eq!(filed, (1, 0));
+}
+
+/// The waits due by one step end in the order they were queued, and dropping the first, the last
+/// or one between them leaves the others to end.
+#[cfg(target_os = "linux")]
+#[test]
+fn waits_due_by_one_step_end_in_the_order_queued_whichever_of_them_are_dropped() {
+    let (order, left) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let tasks: Vec<_> = (0..7)
+                .map(|n| {
+                    let order = order.clone();
+                    tokio::spawn(async move {
+                        sleep_until(deadline).await;
+                        order.lock().unwrap().push(n);
+                    })
+                })
+                .collect();
+            tokio::task::yield_now().await;
+            assert_eq!(crate::time::filed_here(), (7, 0), "all seven are filed by the one step");
+            for dropped in [0, 3, 6] {
+                tasks[dropped].abort();
+            }
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            let left = crate::time::queued_here().1;
+            for task in tasks {
+                let _ = task.await;
+            }
+            let order = order.lock().unwrap().clone();
+            (order, left)
+        }))
+    });
+    assert_eq!(left, 4, "the dropped waits left the queue");
+    assert_eq!(order, [1, 2, 4, 5]);
+}
+
+/// A queued wait moved between a deadline near enough to be filed by its step and one far enough
+/// off for the heap is kept where its new deadline puts it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_queued_wait_moved_far_off_or_near_is_kept_where_its_new_deadline_puts_it() {
+    let (made, far, near, gone, waited) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let mut wait = Box::pin(sleep(Duration::from_millis(50)));
+            assert!(poll_with(wait.as_mut(), &Waker::noop().clone()).is_pending());
+            let made = crate::time::filed_here();
+            wait.as_mut().reset(Instant::now() + Duration::from_secs(3600));
+            let far = crate::time::filed_here();
+            let start = Instant::now();
+            wait.as_mut().reset(start + Duration::from_millis(20));
+            let near = crate::time::filed_here();
+            wait.as_mut().await;
+            let waited = start.elapsed();
+            let mut other = Box::pin(sleep(Duration::from_secs(3600)));
+            assert!(poll_with(other.as_mut(), &Waker::noop().clone()).is_pending());
+            drop(other);
+            (made, far, near, crate::time::filed_here(), waited)
+        }))
+    });
+    assert_eq!((made, far, near, gone), ((1, 0), (0, 1), (1, 0), (0, 0)));
+    assert!(waited >= Duration::from_millis(20) && waited < LATE, "{waited:?}");
+}
+
+/// A wait already due when it is first polled, behind a timer that has gone off with its look
+/// still to come, is queued without reading the clock and ends at that look.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wait_already_due_behind_a_timer_that_has_gone_off_ends_at_the_look_it_brings() {
+    let (reads, queued, ended) = on_a_worker(|| {
+        worker_runtime().block_on(async {
+            // The worker's queue first: starting one can take longer than the wait below.
+            tokio::time::timeout(LATE, sleep(Duration::from_millis(1))).await.expect("the first wait ended");
+            let due = tokio::spawn(sleep(Duration::from_millis(5)));
+            tokio::task::yield_now().await;
+            // The timer goes off while the worker cannot look.
+            std::thread::sleep(Duration::from_millis(20));
+            let before = crate::time::clock_reads_here();
+            let mut over = Box::pin(sleep_until(Instant::now() - Duration::from_millis(1)));
+            assert!(poll_with(over.as_mut(), &Waker::noop().clone()).is_pending());
+            let reads = crate::time::clock_reads_here() - before;
+            let queued = crate::time::queued_here().1;
+            let ended = tokio::time::timeout(LATE, async {
+                over.await;
+                due.await.unwrap();
+            })
+            .await
+            .is_ok();
+            (reads, queued, ended)
+        })
+    });
+    assert_eq!((reads, queued), (0, 2), "queued behind the timer without reading the clock");
+    assert!(ended, "the look the timer brought ended both");
+}
+
+/// Waits of many lengths, queued over longer than the steps a queue files waits by come round
+/// in, each end after their deadline.
+#[cfg(target_os = "linux")]
+#[test]
+fn waits_end_after_their_deadlines_as_the_steps_come_round() {
+    let (ended, left) = on_a_worker(|| {
+        worker_runtime().block_on(within_late(async {
+            let mut tasks = Vec::new();
+            for round in 0..30u64 {
+                for n in 0..20u64 {
+                    tasks.push(tokio::spawn(async move {
+                        // 0.05 to 260 ms: by step and, past 204.8 ms, by way of the heap.
+                        let wait = Duration::from_micros(50 + ((round * 20 + n) * 104_729) % 260_000);
+                        let start = Instant::now();
+                        sleep(wait).await;
+                        start.elapsed() >= wait
+                    }));
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+            let mut ended = 0;
+            for task in tasks {
+                ended += usize::from(task.await.unwrap());
+            }
+            (ended, crate::time::queued_here().1)
+        }))
+    });
+    assert_eq!((ended, left), (600, 0), "every wait ended after its deadline, and none is left");
 }
