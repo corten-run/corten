@@ -15156,11 +15156,11 @@ rules something out.
     (instructions, allocations and the allocator's idle reading, three runs each) of `bb6151f79b`
     and of the thread lists' version `598f3109b1` against `main` at `67df237c33`, the idle
     readings past the mark, the peak resident memory of idle and active connections and the
-    counted request on a connection back after the mark on the same three, with the numbers above;
-    the placement reading of the look at the mark at `3c803650a6` against `f357a37284`, and the
-    lists' on the turnover path at `39d967d4cf` against `5c80bf6485` (Not chosen); the nine idle
+    counted request on a connection back after the mark on the same three, with the numbers above,
+    the placement reading of the look at the mark at `3c803650a6` against `f357a37284` and the
+    lists' on the turnover path at `39d967d4cf` against `5c80bf6485` (Not chosen), the nine idle
     runs a reading of [Choice 76](#choice-counted-or-measured) at `8a3da400ab`, whose mark and
-    clock are this version's; DHAT's heap for a held connection at `f357a37284`, the kit's
+    clock are this version's, DHAT's heap for a held connection at `f357a37284`, the kit's
     opening times in hosted Request Cost runs
     50185967368, 50185952327, 50184431942, 50182120956, 50174394758 and 50174374992, Chromium
     160's gaps on the watchlist example at `83cb5c0896`, Chromium's idle connection timeout at
