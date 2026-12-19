@@ -1,0 +1,17 @@
+{
+  "name": "httparena-gap-handshake-turns-2",
+  "size": "c-8",
+  "requested_at": "2026-12-19T21:57:56.879925+00:00",
+  "phase": "destroyed",
+  "id": 631815110,
+  "created": "2026-12-19T21:58:02Z",
+  "created_local": "2026-12-19T21:57:59.668911+00:00",
+  "staged_after_s": 52,
+  "guest_exit": "0",
+  "archive_sha256": "8d799b27ab27db0b2450c6ef1f0d6dc4e174fd6f878da12b9e065b1ebbb9d928",
+  "verified_files": 3552,
+  "deletion_returned_at": "2026-12-19T23:16:43.040661+00:00",
+  "absent_from_droplet_list": true,
+  "droplet_hours": 1.3128224266666666,
+  "droplet_hours_by_created_at": 1.311400183611111
+}

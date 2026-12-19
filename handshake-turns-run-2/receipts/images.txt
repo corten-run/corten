@@ -1,0 +1,6 @@
+[handshake-turns:base] sha256:614104bdb1eafde580081c49653d9af6adf00f1d8bca9588eb1afb045ea8abc3
+[handshake-turns:head] sha256:41f879557a0d1b54041d78cb5a61200717d063c33517a02e785ee4a5a2e163cd
+[handshake-turns:alone] sha256:9bc2bb98a84d0f6d641afdc4ad77bde30a91d6c818f7aa69b49fe1af03665c42
+[handshake-turns:gcannon] sha256:978fac3309b284084a970a4d8eef6dcafb71d64ec7f34d94300b665dfd6c4d86
+[rust:1-trixie] sha256:a3425cc9e3be1e8aca3742fa9d3e149779c8c53f444da067f6747d5d0d6af882
+[debian:trixie-slim] sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
