@@ -15867,9 +15867,9 @@ rules something out.
     waiting in that epoll itself.
 
     Revisited 2026-12-19 ([Choice 34](#choice-listen-backlog)): the shared-socket backlog
-    measurement changed no Choice 79 premise: it used the default shared runtime and
+    measurement changed no [Choice 79](#choice-per-core) premise: it used the default shared runtime and
     `App::max_connections`, not `per_core_sockets(true)`, and tested queue admission rather than
-    the per-worker socket throughput crossover. Choice 79 still governs giving each worker its
+    the per-worker socket throughput crossover. [Choice 79](#choice-per-core) still governs giving each worker its
     own socket from 32 workers.
 
     Revisited 2026-12-18 ([Choice 34](#choice-listen-backlog)): the sweep above measured one
