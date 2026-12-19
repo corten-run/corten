@@ -8183,7 +8183,8 @@ rules something out.
     checks, where in Chromium the second read names the first answer's tag and in Firefox it is
     answered 304, and the server answers that tag with a 304 and no body; Playwright's WebKit asks
     again without the tag and is sent the whole answer, as it does the runtime's navigation fetch,
-    in an ephemeral context, which keeps no HTTP cache in Playwright's WebKit: in a profile on disk
+    in an ephemeral context, where Playwright's WebKit is taken to keep no HTTP cache (inferred from
+    those requests, which never carry a tag): in a profile on disk
     WebKit 27.2 revalidated the runtime's Back to a private page and was answered 304
     ([Choice 91](#choice-no-page-snapshot)'s table);
     `redirect: "manual"` answers a redirect as an opaque answer without following it, a
@@ -17300,17 +17301,33 @@ rules something out.
     a second way for an app to say how long a page may be shown.
 
     A write changes that for the visitor who sent it. Once a write the runtime sent (a
-    `data-patch` form) is answered, or cut off by a navigation, or fails where the page says so,
-    the runtime's next read of each page, a navigation's or a prefetch's, is a `fetch` with
+    `data-patch` form) goes out, whatever answers it (a page, a patch, a redirect, a `204` or
+    `205` with nothing to draw, a failure, or nothing, when a navigation cuts it off), the runtime's
+    next read of each page, a navigation's or a prefetch's, is a `fetch` with
     `cache: "no-cache"`: the browser asks the server with the tag it kept (a 304 when the page is
     unchanged) and keeps the answer, and a later read of that page takes the copy it refreshed.
-    The runtime keeps only which pages it has read since the last write (by URL and `corten`
-    header, at most 64, past which it asks again), not their answers. A read does not count while
-    the write's change may still be on its way (a write a navigation cut off, or whose page is not
-    drawn yet). This is that issue's fourth requirement for a write; a shell change loads the page in
-    full, a new document, and an aborted fetch leaves no answer a cache may reuse for it (RFC 9111
-    section 3.3), so those need nothing more. It costs the visitor who wrote one conditional
-    request for each page they return to, and costs nothing to a visit with no write.
+    The runtime counts a write where it already drops the pages it prefetched, as it is sent and as
+    its answer comes, since any write can change any page. It keeps only which pages it has read
+    since (by URL and `corten` header, at most 64, past which it asks again), not their answers,
+    and only a page's answer counts (one with `corten-page`, `corten-shell` or `corten-location`,
+    not a proxy's `204` to a prefetch, which leaves the kept page as it was). No read counts, and
+    none read before does either, while the write's change may still be on its way (a write a
+    navigation cut off, one that failed on its way, or one whose page is not drawn yet). This is
+    that issue's fourth requirement for a write.
+
+    The HTTP cache outlives a document, so a write whose answer loads a new document in full (a
+    page in another layout, on the write's own answer or on the page it redirects to, as a sign-in
+    that changes the header may) would leave the next document's first link to a `Public` page kept
+    before the write taking that copy. A document that has sent a write and loads a page in full
+    leaves a mark in session storage, as it already keeps a notice that page did not draw, and the
+    document that loads starts as one that wrote. Naming this path as an exception beside the plain
+    post was the other choice; the mark was taken because it is a few lines of the runtime and the
+    case it closes is a sign-in, the one most likely to change what a page shows. It is left by any
+    full load the runtime starts after a write, not only the write's own, which at worst asks the
+    server once more for each page. A write the runtime did not send leaves no mark. An aborted
+    fetch leaves no answer a cache may reuse for it (RFC 9111 section 3.3), so a read a write cuts
+    off needs nothing more. It costs the visitor who wrote one conditional request for each page
+    they return to, and costs nothing to a visit with no write.
 
     Not built, from that issue's requirements: an opt-in per route with a key, lifetime and bound of
     its own (1 and 2), since `Public` with `max_age` and `stale_while_revalidate` is that opt-in
@@ -17340,12 +17357,16 @@ rules something out.
 
     WebKit asks again for every such `fetch` while a service worker controls the page and does not
     answer it (card-market's PWA worker leaves these to the network: 2 reads of 2 at each step
-    measured, and 3 of 3 with a minimal worker that answers only navigations), and keeps nothing
-    in Playwright's ephemeral contexts, so the smoke runs each engine in a profile on disk and
-    WebKit without the worker. Chromium and Firefox reuse under the worker. The card-market smoke
-    checks the write in each engine the same way, on its own `Public` page: after a `data-patch`
-    post that redirects, Back to the page kept before it reaches the server once, and the next
-    Back does not.
+    measured, and 3 of 3 with a minimal worker that answers only navigations), and in Playwright's
+    ephemeral contexts it sent every read to the server with no tag, which is taken to mean it
+    keeps no HTTP cache there (inferred from those requests, not read from WebKit's code). So the
+    smoke runs each engine in a profile on disk and WebKit without the worker. Chromium and Firefox
+    reuse under the worker. The card-market smoke checks the write in each engine the same way, on
+    its own `Public` pages: after a `data-patch` post that redirects, and after one answered
+    `204`, Back to the page kept before it reaches the server once, and the next Back does not;
+    and after a write in a document a navigation to another layout loaded in full, a link to a
+    page kept before it, from the document a second such navigation loads, reaches the server
+    once, and the next link does not.
 
     Applications asking to seed, await or watch the runtime's prefetch ([Expose bounded
     navigation-prefetch readiness and reuse to
@@ -17375,12 +17396,17 @@ rules something out.
     document, a script's own `fetch`, another tab's or another visitor's) leaves a kept `Public`
     page shown until its `max-age` ends, as the route said it may (in WebKit a sign-in that is
     not a `data-patch` form too), as does a revalidation the browser began before a write and
-    stores after it.
+    stores after it. The runtime has a race of the same kind: a read of a page it sent before a
+    write, still on its way when the first read after the write is stored, may be stored after it,
+    and the next read of that page, which counts the page as read, then takes the older copy. Both
+    need a read of the same page on its way across a write; closing them would mean asking the
+    server on every read after a write.
 
     Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
     a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
-    and under card-market's service worker with the same reads; the write and the tap at the
-    commit below, the write once per engine by the smoke and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
+    and under card-market's service worker with the same reads; the writes and the tap at the
+    commits below, the write, the `204` write and the write before a full load once per engine by
+    the smoke, and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
     RFC 5861 in Chromium and Firefox, under a service worker too, and in WebKit with no worker,
     which does not match `Vary: cookie` for a cookie a script or the test harness set; the Fetch
     standard's `no-cache` mode sends a conditional request and stores what it gets; RFC 9111
@@ -17388,7 +17414,10 @@ rules something out.
     cache with rules of its own, keyed apart from the cookie that decides what a visitor may see;
     a kept `Public` answer holds nothing private because its handler cannot read who is asking
     through Corten's inputs; WebKit treats a cookie the server sets as it does one a script sets;
-    a tap before `load` reads twice; a swap on the same visit costs what is said above);
+    WebKit keeps no HTTP cache in Playwright's ephemeral contexts, inferred from the requests it
+    sends there; a write whose answer loads a page in full is shown by the same smoke case as any
+    other full load after a write, since both leave the same mark; a tap before `load` reads
+    twice; a swap on the same visit costs what is said above);
     value (standards first, build only what the platform lacks, and one way to say how long a page
     may be shown, Values 2 and 5, a small surface, Value 6, and correctness and privacy ahead of
     speed in the order: the visitor who wrote pays one conditional request a page rather than see
@@ -17404,8 +17433,8 @@ rules something out.
     answered; or a `Public` answer could hold something of one visitor's.
 
     Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
-    Linux), the table against card-market at `6249a56f60`, and the write and the tap at
-    `a0e252592b`.
+    Linux), the table against card-market at `6249a56f60`, the tap at `a0e252592b`, and the
+    write, the `204` write and the write before a full load at `389cfbc10d`.
 
 ## Rules
 

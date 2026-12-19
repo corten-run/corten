@@ -3092,8 +3092,8 @@ no-cache` page and asks before reusing it, so this is what lets it reuse its cop
 again by a typed URL or a link without the runtime (every browser), on a reload (Chromium and
 Firefox; WebKit was seen sending no tag on one in Playwright's ephemeral context), and on the
 runtime's navigations and prefetches (Chromium and Firefox, and WebKit in a profile on disk, which
-answered the runtime's Back to a private page with a `304`; Playwright's WebKit keeps no HTTP cache
-in an ephemeral context, so there it asks without a tag,
+answered the runtime's Back to a private page with a `304`; in an ephemeral context Playwright's
+WebKit asked without a tag, which is taken to mean it keeps no HTTP cache there,
 [design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
