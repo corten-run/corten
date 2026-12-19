@@ -1553,8 +1553,7 @@ It is still the one for what `corten::time` does not have: pausing and advancing
 (`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
 tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
-`DelayQueue` in `tokio-util`). A wait whose timing does not matter to within a millisecond can use
-either.
+`DelayQueue` in `tokio-util`).
 
 ### A listening socket for each worker
 
@@ -3773,9 +3772,9 @@ This proxy serves one configured peer. `authorized` is the app's credential veri
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*};
+use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
 use std::{net::SocketAddr, time::Duration};
-use tokio::{io::copy_bidirectional, net::TcpStream, time::timeout};
+use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
     App::new(Routes::new()).connect(move |mut req: Request| async move {
