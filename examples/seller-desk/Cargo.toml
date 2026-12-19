@@ -6,10 +6,11 @@ publish = false
 description = "A seller's inventory desk: a client-heavy screen (selection, range select, filter, sort, inline edits, a confirm dialog, live stock levels) built with Corten's handlers, to find the API's gaps."
 
 [dependencies]
-# compress: the site's deploy builds it with examples that turn it on, so it is served compressed
-# (.github/workflows/site.yml); named here so it builds alone as it is served, and sets the
-# budget its streams' coders hold.
-corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types", "compress"] }
+# compress-rust: App::compressed_streams, the budget its streams' coders hold, when it builds
+# alone (its Dockerfile, CI's smoke): gzip and brotli, which Playwright's Firefox decodes for a
+# smoke that rewrites an answer, where it hands zstd over undecoded. The site's deploy builds it
+# with examples that turn on `compress`, so it is served with zstd too (.github/workflows/site.yml).
+corten = { package = "corten-run", path = "../../crates/corten", features = ["feed", "types", "compress-rust"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 
