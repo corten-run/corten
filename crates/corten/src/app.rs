@@ -3683,12 +3683,14 @@ impl Closing {
     }
 }
 
-/// The waker a connection's wait for shutdown is polled with: it notes that the wait was woken
-/// and wakes the connection's task, which polls the wait again only then. Whatever a poll of the
-/// wait did to be polled again, it did with this waker: left it with the channel, which wakes it
-/// when shutdown begins or the server is gone, or woke it itself to be polled again soon (tokio
-/// does when the task's budget is spent, and when a task dump polls the task). So the task does
-/// not rest on which of those a poll did.
+/// The waker a wait for shutdown is polled with, in a connection's task ([`until_stopped`]) or
+/// an accept loop's ([`Hearing`]): it notes that the wait was woken and wakes the task, which
+/// polls the wait again only then. Whatever a poll of the wait did to be polled again, it did
+/// with this waker: left it with the channel, which wakes it when shutdown begins or the server
+/// is gone, or woke it itself to be polled again soon (tokio does when the task's budget is
+/// spent, and when a task dump polls the task). So the task does not rest on which of those a
+/// poll did. It wakes the task it was made for, so a future that may move to another task
+/// polls its wait through a [`Hearing`].
 struct Heard {
     woken: std::sync::atomic::AtomicBool,
     task: std::task::Waker,
@@ -3727,23 +3729,49 @@ impl Heard {
     }
 }
 
-/// The waker of the task that awaits this, taken once: the caller is polled with the same waker
-/// for as long as it runs.
-async fn task_waker() -> std::task::Waker {
-    std::future::poll_fn(|cx| std::task::Poll::Ready(cx.waker().clone())).await
+#[cfg(test)]
+std::thread_local! {
+    /// How many times a [`Hearing`] on this thread has polled its wait.
+    pub(crate) static HEARD_POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A wait for shutdown polled through a [`Heard`] of the task that polls it, for a future the
+/// caller may poll in one task and then move to another ([`Server::serve_on`] is one): where
+/// the task's waker is not the one the [`Heard`] wakes, the wait is heard anew, polled with a
+/// waker that wakes the new task, so a wake left with the channel by the old one is not all it
+/// has. Made at the first poll.
+struct Hearing(Option<(Arc<Heard>, std::task::Waker)>);
+
+impl Hearing {
+    /// `wait` polled with a [`Heard`] of the task `cx` wakes ([`Heard::poll`]).
+    fn poll<F: Future + ?Sized>(
+        &mut self,
+        cx: &std::task::Context<'_>,
+        wait: std::pin::Pin<&mut F>,
+    ) -> std::task::Poll<F::Output> {
+        if self.0.as_ref().is_some_and(|(heard, _)| !cx.waker().will_wake(&heard.task)) {
+            self.0 = None;
+        }
+        let (heard, waker) = self.0.get_or_insert_with(|| Heard::new(cx.waker().clone()));
+        #[cfg(test)]
+        if heard.woken.load(std::sync::atomic::Ordering::Acquire) {
+            HEARD_POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+        heard.poll(waker, wait)
+    }
 }
 
 /// `serving` until it ends, beside `stopping` until it ends, as `join` runs them, but with
-/// `stopping` polled at first and then only when a waker of its own ([`Heard`]) has fired. Where
-/// the listeners are served on the caller's task, every accept wakes that task, and polling the
-/// app's wait for shutdown each time (a signal handler's, for [`crate::shutdown_signal`]) cost
-/// each connection about 700 instructions.
+/// `stopping` polled at first and then only when a waker of its own has fired ([`Hearing`]).
+/// Where the listeners are served on the caller's task, every accept wakes that task, and
+/// polling the app's wait for shutdown each time (a signal handler's, for
+/// [`crate::shutdown_signal`]) cost each connection instructions the wait had no use for.
 async fn beside<A: Future<Output = ()>, B: Future>(stopping: A, serving: B) -> B::Output {
-    let (heard, waker) = Heard::new(task_waker().await);
+    let mut hearing = Hearing(None);
     let (mut stopping, mut serving) = (std::pin::pin!(stopping), std::pin::pin!(serving));
     let (mut stopped, mut served) = (false, None);
     std::future::poll_fn(|cx| {
-        if !stopped && heard.poll(&waker, stopping.as_mut()).is_ready() {
+        if !stopped && hearing.poll(cx, stopping.as_mut()).is_ready() {
             stopped = true;
         }
         if served.is_none() {
@@ -3803,19 +3831,19 @@ where
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
     // One wait for shutdown for the whole loop, on a receiver of its own (`stop` is lent to each
-    // connection), polled only at first and when its own waker has fired ([`Heard`]): a new
+    // connection), polled only at first and when its own waker has fired ([`Hearing`]): a new
     // wait for each connection, as the loop made, registered with the channel and left it again
     // each time, and a poll of it at each accept wake took the channel's lock. It ends when
     // shutdown begins or the server is gone, and is not polled after it has ended: the loop stops
     // there.
-    let (heard, waker) = Heard::new(task_waker().await);
+    let mut hearing = Hearing(None);
     let mut shutdown = stop.clone();
     let mut stopping = std::pin::pin!(async move {
         let _ = shutdown.wait_for(Option::is_some).await;
     });
     macro_rules! stopped {
         () => {
-            std::future::poll_fn(|_| heard.poll(&waker, stopping.as_mut()))
+            std::future::poll_fn(|cx| hearing.poll(cx, stopping.as_mut()))
         };
     }
     // Only a worker needs a future around both selects to observe every wait. Expand
@@ -4044,23 +4072,15 @@ async fn until_stopped<C: Future>(
     mut conn: std::pin::Pin<&mut C>,
     stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
 ) -> Result<C::Output, Option<Closing>> {
-    use std::{sync::atomic::Ordering, task::Poll};
-    let task = std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
-    let heard = Arc::new(Heard { woken: std::sync::atomic::AtomicBool::new(true), task });
-    let waker = std::task::Waker::from(heard.clone());
+    use std::task::Poll;
+    let (heard, waker) = Heard::new(std::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await);
     let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
     std::future::poll_fn(|cx| {
         if let Poll::Ready(done) = conn.as_mut().poll(cx) {
             return Poll::Ready(Ok(done));
         }
-        if !heard.woken.load(Ordering::Acquire) {
-            return Poll::Pending;
-        }
-        // Cleared before the poll, so a wake during it or after it is kept.
-        heard.woken.store(false, Ordering::Release);
-        let mut cx = std::task::Context::from_waker(&waker);
         // A channel whose sender is gone is an error here, and ends the wait.
-        stopping.as_mut().poll(&mut cx).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
+        heard.poll(&waker, stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
     })
     .await
 }

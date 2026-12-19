@@ -76,6 +76,8 @@ async fn the_wait_for_shutdown_is_polled_when_it_wakes_not_at_each_accept() {
         std::future::Future::poll(std::pin::Pin::new(&mut stopped), cx).map(drop)
     });
     let service = tower::service_fn(|_: Request| async { Ok::<_, Infallible>(Response::new("ok".into())) });
+    // The server runs on this test's thread, as its runtime has one.
+    crate::app::HEARD_POLLS.set(0);
     let server = tokio::spawn(crate::Server::default().serve_on(vec![listener], service, wait));
     let limit = Duration::from_secs(5);
     for _ in 0..20 {
@@ -87,6 +89,9 @@ async fn the_wait_for_shutdown_is_polled_when_it_wakes_not_at_each_accept() {
     }
     let before = polls.load(Relaxed);
     assert!((1..=2).contains(&before), "{before} polls of the wait for 20 connections");
+    // The accept loop's own wait for shutdown, and the one beside it that runs the app's wait,
+    // each polled once, at first.
+    assert_eq!(crate::app::HEARD_POLLS.get(), 2, "the waits for shutdown polled through a Hearing");
     // A connection kept open after its answer, idle when shutdown begins.
     let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
     idle.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
@@ -97,6 +102,27 @@ async fn the_wait_for_shutdown_is_polled_when_it_wakes_not_at_each_accept() {
     tokio::time::timeout(limit, server).await.unwrap().unwrap().unwrap();
     assert!(polls.load(Relaxed) > before);
     assert_eq!(tokio::time::timeout(limit, idle.read(&mut [0])).await.unwrap().unwrap(), 0);
+}
+
+/// A server polled in one task and then moved to another hears its stop with no connection open:
+/// its waits for shutdown left the first task's waker, and are heard anew in the second.
+#[tokio::test]
+async fn a_server_moved_to_another_task_still_hears_its_stop() {
+    use crate::http::{Request, Response};
+    use std::convert::Infallible;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tower::service_fn(|_: Request| async { Ok::<_, Infallible>(Response::new("ok".into())) });
+    let mut server = Box::pin(crate::Server::default().serve_on(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    let pending =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(server.as_mut(), cx).is_pending())).await;
+    assert!(pending, "the server serves until it is stopped");
+    let server = tokio::spawn(server);
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.expect("the moved server stopped").unwrap().unwrap();
 }
 
 #[tokio::test]
