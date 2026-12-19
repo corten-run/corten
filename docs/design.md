@@ -5258,7 +5258,9 @@ rules something out.
     handshake cost was not measured. **Maintainer decision: pending.** The change stays pending
     until the maintainer accepts or rejects that established-client cost at 32 workers.
 
-    Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
+    Stands on: measured (the 2026-12-19 c-48 shared-socket run above, 96 trials in eight rounds,
+    receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`; Linux
+    7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
     the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
@@ -5293,7 +5295,9 @@ rules something out.
     threads share without making them wait; or a
     platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Last checked: 2026-12-19, the c-48 shared-socket run above (sfo2, Linux 7.0.0-48-generic,
+    96 trials, receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`,
+    maintainer decision pending); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
     Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
     65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
     at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
