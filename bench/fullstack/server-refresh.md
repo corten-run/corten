@@ -5,6 +5,17 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## React Router 8.5.5, 2026-12-19
+
+The React Router app moves `@react-router/dev`, `@react-router/express`,
+`@react-router/node` and `react-router` from 8.5.4 to 8.5.5. They were published on
+December 16 at 17:32:19, 17:30:41, 17:29:12 and 17:30:58 UTC, respectively. The lock
+was resolved with npm's `--before=2026-12-16T17:36:09.669Z` cutoff. A registry audit of
+the five new name@version entries, transitives included, found no failures: the four
+direct packages and the required `@remix-run/node-fetch-server` 1.1.0 are all past the
+wait. The transitive moved only as required by React Router 8.5.5. Earlier results keep
+their measured inputs; this changes future build inputs only.
+
 ## JavaScript Fullstack dependencies, 2026-12-19
 
 Future Fullstack builds use Astro 7.5.2 and `@astrojs/node` 11.2.1, both published on
