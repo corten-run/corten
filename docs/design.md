@@ -16801,12 +16801,17 @@ rules something out.
 
     Its placement plan (`delaytwo` on two per-core workers, the class `delay-shuffled` with 82
     placements, `7e85717354` against main `2f2f139a92`, on one fresh 8-vCPU cloud VM, Xeon
-    Platinum 8168) ran to its end and reads nothing for it: the same-run A/A did not resolve, its
+    Platinum 8168) ran to its end and read nothing for it: the same-run A/A did not resolve, its
     bound +2.23% with the labels swapped (+0.61% as recorded) against the +2% margin. The
-    change's own figures in that run are -1.67% in user plus kernel cycles a request with the
+    change's own figures in that run were -1.67% in user plus kernel cycles a request with the
     bound at +0.72%, user cycles -4.56% (bound -0.93%), kernel cycles -0.09% (bound +0.91%) and
     user instructions -6.92% (every placement -7.61% to -5.81%). The plan's predeclared retry,
-    with 123 placements, has not been run. The counted kit, run locally on the same pair, has no
+    with 123 placements on another fresh VM of the same kind, is the reading: its A/A resolved
+    (bounds +0.92% as recorded and +1.49% with the labels swapped), and the change is -1.58% in
+    user plus kernel cycles a request with its bound at -1.11%, which meets the +2% margin. User
+    cycles read -5.33% (bound -3.86%), kernel cycles -0.19% (bound +0.40%) and user
+    instructions -6.91% (every placement -7.77% to -5.52%); the plan declares no reduction, so
+    it reads no CPU-cost win. The counted kit, run locally on the same pair, has no
     case that waits on a per-core worker. It read one case over its budget, `connect-tunnel` at
     +317 instructions a request, in a reading whose three windows were 21,224, 20,819 and 20,527
     against base's 20,502; five repeats of that case read 20,501 to 20,511 against base's 20,502
@@ -17052,8 +17057,9 @@ rules something out.
     receipts archive is given there by its SHA-256 and not kept, nor are the arms' builds. That
     plan's run and the counted kit's run on `7e85717354`, its whole output with the answers that
     differ, are kept under `evidence/timer-perwait-run` (`timer-perwait-plans/timer-perwait/run/`
-    and `timer-perwait-plans/counted/`), the run's per-turn records in an archive given there by
-    its SHA-256 and not kept.
+    and `timer-perwait-plans/counted/`), and the plan's retry under `evidence/timer-perwait-run-2`
+    (`timer-perwait-plans/timer-perwait/run-2/`), each run's per-turn records in an archive given
+    there by its SHA-256 and not kept.
 
     Stands on: measured (the placement reading and the no-wait control, the 8-vCPU screens and the
     64-vCPU screens and stock-harness A/B above, closed-loop loopback, not a deploy, and the counted
@@ -17063,8 +17069,9 @@ rules something out.
     `evidence/worker-timer-tail`, where the PA, PD and PDC builds are not kept; the queue by step
     and the busy worker's look, counted on a local machine and screened in five arms on one
     8-vCPU VM, a closed loop over loopback like the rest, kept under
-    `evidence/timer-perwait-plans`, with no placement reading of its own yet, the A/A of its
-    plan's run not having resolved, kept under `evidence/timer-perwait-run`); platform
+    `evidence/timer-perwait-plans`, and its own placement reading, the plan's predeclared retry
+    after a first run whose A/A did not resolve, kept under `evidence/timer-perwait-run` and
+    `evidence/timer-perwait-run-2`); platform
     (Tokio's millisecond timer, its park hooks and that `park` still polls its driver when
     `on_thread_park` left work, from 1.53, the crate's minimum since this Choice; `timerfd` on Linux, Tokio's
     `AsyncFd`, registered with `AsyncFd::with_interest`, which Tokio deprecated in 1.53.3 as
@@ -17117,7 +17124,9 @@ rules something out.
     already-due wait behind a timer that has gone off, waits of many lengths as their steps come
     round, and a busy worker ending its due waits as a later wait is queued; 2026-12-19, the
     placement run of `7e85717354` against main `2f2f139a92`, complete with its A/A not resolved,
-    and the counted kit's local run on the same pair (kept under `evidence/timer-perwait-run`);
+    and the counted kit's local run on the same pair (kept under `evidence/timer-perwait-run`),
+    then that plan's predeclared retry, which meets the margin (kept under
+    `evidence/timer-perwait-run-2`);
     2026-12-18,
     [tokio-rs/tokio#8921 rt: unstable option to set the timer resolution](https://github.com/tokio-rs/tokio/issues/8921),
     [tokio-rs/tokio#8922 rt: add unstable `Builder::timer_resolution`](https://github.com/tokio-rs/tokio/pull/8922)
