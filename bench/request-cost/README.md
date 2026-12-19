@@ -1050,7 +1050,7 @@ the row has `no figure` and the check fails and names the row for two distinct b
 not to replace a decided miss. A change that really allocates unevenly takes the measured way.
 
 **Idle memory.** The probe is started without callgrind and warmed with 50 connections. The
-client then opens the connections one after another, sends what the case says on each and reads
+client then opens the connections 64 at a time (below), sends what the case says on each and reads
 the answers, and waits a second. The growth of the process's `VmRSS` over those connections,
 divided by their number, is the figure. The kernel's socket buffers are not the process's and
 are not in it. Resident memory moves a page at a time (`getconf PAGESIZE`, 4,096 bytes on
@@ -1095,8 +1095,8 @@ opened (`IDLE_READ_WITHIN` in `figures.mjs`): a connection of Corten's own HTTP/
 buffers once it has waited six seconds for a request, so a later reading would find some
 connections with them and others without ([design Choice 78](../../docs/design.md#choice-own-http1)).
 So the kit opens the connections 64 at a time, each sending its requests and reading the answers
-before taking the next, and binds at most 4,096 to one client address (`--addresses` refuses
-more): as a bound address's ports fill, opening slows. The 65,536 connections a host with
+before taking the next. With `--addresses` above 1 it binds at most 4,096 to each client address
+(it refuses more; the default single address is not bound): as a bound address's ports fill, opening slows. The 65,536 connections a host with
 65,536-byte pages needs ([Pull requests](../../CONTRIBUTING.md#pull-requests)) take
 `--connections 65536 --addresses 16`. On a 32-CPU x86-64 host (Linux, the default port range,
 `--allocator`, the pipeline case with one request, at `ebd845844`), 65,536 opened in 1.9 to 2.2
