@@ -128,9 +128,9 @@
 //! Beside them, the places of the last head's lines (32 bytes a line, and room for more than
 //! [`LINES_KEPT`] lines is freed there too) and the header map of the last answer, emptied, with
 //! the room that answer's headers made it take. Once it has waited past
-//! [`LEND`](crate::watch::LEND) by the connection's clock, neither buffer, where they hold nothing
-//! ([`Conn::give_back`]): both are freed, and the next read and answer make them again as a new
-//! connection's first do. (A request that still holds a part of the read buffer, a handler that
+//! [`LEND`](crate::watch::LEND) by the connection's clock, it holds neither buffer where they hold
+//! nothing ([`Conn::give_back`]): both are freed, and the next read and answer make them again as
+//! a new connection's first do. (A request that still holds a part of the read buffer, a handler that
 //! kept a header value past its answer, keeps that part as it was.) Requests that come one after
 //! another keep their buffers as they did: the connection only looks at its clock's mark when a
 //! read waits. Without a clock (no header timeout and no send timeout), it keeps them.
@@ -254,7 +254,7 @@ std::thread_local! {
     /// it, and how many bytes were copied in all, for a test of the bound.
     pub(crate) static MOVED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// How many read buffers and buffers of answers connections of this thread freed once they had
-    /// waited past [`LEND`](crate::watch::LEND) ([`Conn::give_back`]), for the tests of lending.
+    /// waited past [`LEND`](crate::watch::LEND) ([`Conn::give_back`]), for the tests of that.
     pub(crate) static FREED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     /// The most bytes the buffer of answers of a connection of this thread has held as a send
     /// began, and the most room it had, for a test of the bound.
@@ -2761,7 +2761,7 @@ where
                         let read = conn.poll_head(cx, closing, first);
                         if read.is_pending() {
                             conn.waited = true;
-                            // Waited past the clock's mark: the buffers go to the thread.
+                            // Waited past the clock's mark: the buffers are freed.
                             if R::watch(&service).is_some_and(crate::watch::Watch::lent) {
                                 conn.give_back();
                             }

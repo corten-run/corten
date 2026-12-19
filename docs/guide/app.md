@@ -124,12 +124,14 @@ On Corten's HTTP/1 connection, budget for a read buffer of 256 KiB or
 the configured head limit, whichever is larger, per waiting connection, plus other memory
 such as TLS buffers and allocator overhead. The buffer can keep room grown for a previous
 body while waiting for the rest of the next head. A connection that has waited for a request
-for 6 to 7 seconds after short requests (sooner or later when the server's clock thread runs late) holds no read buffer and no buffer of answers: it
-lends them to its thread, which keeps at most 32 of each (about 118 KB a thread) for its other
-connections and frees the rest to the allocator, which keeps those pages for reuse rather than
-returning them, so resident memory need not fall. Requests that follow each other sooner keep
-them, and a server with neither a header timeout nor a send timeout never lends them, though its
-threads keep up to 32 buffers of answers from closed connections, where they kept one
+for 6 to 7 seconds after short requests (sooner or later when the server's clock thread runs
+late) holds no read buffer and no buffer of answers: it frees them to the allocator, and its next
+request makes them again, three allocations and about 500 to 1,000 instructions more for that
+request. The allocator's live bytes fall by about 3.6 KB for each such connection, and connections
+that come later reuse that memory, but the server's resident memory did not fall in readings taken
+10 and 25 seconds after the last answer; why is not established, so do not count on resident
+memory falling. Requests that follow each other sooner keep both buffers, and a server with
+neither a header timeout nor a send timeout never frees them
 ([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
 preceding answer flushes. The buffer can already be retained while that answer is waiting
 for room to send, so the header timeout alone does not bound the full retention time.

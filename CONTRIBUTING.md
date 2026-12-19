@@ -975,7 +975,11 @@ establish a general ranking.
       (which it does not print, so the description names it), over at least as many connections as
       the page has bytes (the default 5,000 with 4,096-byte pages; 65,536 or more with 65,536-byte
       pages, over `--addresses 3`), so four pages are at most four bytes a connection, since a reading over
-      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it), and the median of head's three growths of
+      fewer decides nothing ([`idleRise`](bench/request-cost/figures.mjs) refuses it); a reading
+      that ends more than five seconds after its first connection opened has no figure
+      ([`timely`](bench/request-cost/figures.mjs) refuses it, as a connection of Corten's own HTTP/1.1
+      frees its buffers past six), so a reading over 65,536 connections that take longer to open has
+      none and that rule cannot be met there until the kit opens them faster; and the median of head's three growths of
       allocator live bytes (`idle.mjs --allocator`) is not above base's by more
       than the larger of base's three-run span and four pages (16,384 bytes with 4,096-byte
       pages, under 3.3 bytes a connection over the default 5,000). Turnover allocation rows compare
