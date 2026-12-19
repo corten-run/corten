@@ -5,6 +5,43 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## React Router 8.5.5, 2026-12-19
+
+The React Router app moves `@react-router/dev`, `@react-router/express`,
+`@react-router/node` and `react-router` from 8.5.4 to 8.5.5. They were published on
+December 16 at 17:32:19, 17:30:41, 17:29:12 and 17:30:58 UTC, respectively. The lock
+was resolved with npm's `--before=2026-12-16T17:36:09.669Z` cutoff. A registry audit of
+the five new name@version entries, transitives included, found no failures: the four
+direct packages and the required `@remix-run/node-fetch-server` 1.1.0 are all past the
+wait. The transitive moved only as required by React Router 8.5.5. Earlier results keep
+their measured inputs; this changes future build inputs only.
+
+## Eligible server dependency refresh, 2026-12-19
+
+This refresh takes only candidates that had cleared the repository's 72-hour
+waiting period at edit time. Both Phoenix apps lock
+[Phoenix LiveView 1.2.18](https://hex.pm/packages/phoenix_live_view/1.2.18),
+published at 15:26:47 UTC on December 15, up from 1.2.17. The FastAPI app moves
+from 0.168.0 to [0.168.1](https://pypi.org/project/fastapi/0.168.1/), uploaded
+at 18:08:46 UTC on December 14. Their images, commands, workload definitions and
+saved results stay unchanged; this changes future build inputs and makes no
+performance claim.
+
+Mix also moved Phoenix 1.8.18 to 1.8.19 (published at 10:53:57 UTC on December
+14), Plug 1.20.4 to 1.20.6 (11:10:54 UTC on December 12), Telemetry 1.4.2 to
+1.4.3 (18:00:40 UTC on November 16), and Websock 0.5.3 to 0.5.4 (18:24:20 UTC
+on December 11) in both Phoenix locks. `lazy_html` 0.1.17 was published at
+10:16:51 UTC on December 18, so it remains at 0.1.16 until its 72-hour wait
+expires.
+
+OpenTelemetry 1.46.2 and python-multipart 0.0.36 were not moved: their PyPI
+uploads on December 17 had not reached 72 hours at the edit time. Laravel
+13.48.0 was also deferred because its 15:02:34 UTC December 16 publication
+reached 72 hours after this edit began. Rails `debug` 1.12.0 was not moved
+because its 21:30:40 UTC December 16 publication reached 72 hours after this
+edit began. Those candidates remain for a later refresh rather than being
+represented by a hand-edited lock.
+
 ## JavaScript Fullstack dependencies, 2026-12-19
 
 Future Fullstack builds use Astro 7.5.2 and `@astrojs/node` 11.2.1, both published on
@@ -18,8 +55,9 @@ published after that cutoff. The lockfiles retain exact direct versions and reco
 eligible transitive resolutions required by those releases. Earlier results keep their
 measured inputs; this changes future build inputs only.
 
-The React Router family remains at 8.5.4 because 8.5.5 was published on December 16
-at 17:29--17:32 UTC and had not reached the waiting period. The SvelteKit app's
+This refresh left the React Router family at 8.5.4 because 8.5.5 was published on
+December 16 at 17:29--17:32 UTC and had not reached the waiting period; the
+React Router 8.5.5 section above takes it. The SvelteKit app's
 Svelte stays at 5.61.0 in this refresh: 5.61.1 (December 15) is past the wait, but
 5.62.0, published December 19 at 14:05 UTC, is newer and is not, so a later refresh
 takes whichever is newest and eligible then. No Fullstack Browser asset pin covers these

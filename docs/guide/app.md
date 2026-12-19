@@ -332,7 +332,10 @@ there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an 
 `501`, not a tunnel.
 
 When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
-connection that needs to write. A buffer that grew beyond that size is not kept.
+connection that needs to write. A buffer that grew beyond that size is not kept. It also keeps
+at most one emptied list of where a head's lines were, with the room it had, up to 64 lines
+(2 KiB), for the next connection that reads a head: after a head of 33 to 64 lines, the thread
+keeps the whole 2 KiB.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
