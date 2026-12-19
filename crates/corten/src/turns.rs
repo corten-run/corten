@@ -23,9 +23,10 @@
 //!    longer to come back to a step than a step poll takes: the yield lasts as long as the tasks
 //!    the worker runs before it polls the IO driver again, and a runtime with one thread queues a
 //!    step that was handed its turn behind every task already waiting. A step that waited so
-//!    lends the steps in line behind it as many more turns as step polls fit in the time the
-//!    others had, less its own, and a lent turn is taken once, with no yield. So the steps get
-//!    about as long as the requests did, in runs of at most [`LENDS_AT_MOST`] polls more.
+//!    lends the steps in line behind it as many more turns as step polls of the recent mean
+//!    length fit in the time the others had, less its own, and a lent turn is taken once, with
+//!    no yield. So the steps get about as long as the others did, in runs of at most
+//!    [`LENDS_AT_MOST`] polls more.
 //!
 //! A turn is held for one poll and the yield before it, never while the step waits on its
 //! client, so a client that stalls its handshake holds no turn.
@@ -37,8 +38,9 @@ use std::task::Poll;
 use std::time::Instant;
 
 /// The most turns one step lends beyond the listener's own ([`Turns::lend`]): a bound on what a
-/// mismeasured wait (a worker thread the system left off its CPU) can let through at once.
-pub(crate) const LENDS_AT_MOST: u64 = 16;
+/// mismeasured wait (a worker thread the system left off its CPU) can let through at once, and
+/// on how long a run of step polls holds a worker whose other tasks each take long.
+pub(crate) const LENDS_AT_MOST: u64 = 64;
 
 thread_local! {
     /// The nanoseconds this thread has spent in step polls that took a turn. A yield's length
@@ -63,7 +65,7 @@ pub(crate) struct Turns {
     ended: AtomicU64,
     /// How long that poll took.
     took: AtomicU64,
-    /// How long a recent poll in a turn took: the longest, forgotten by an eighth a poll.
+    /// How long a poll in a turn takes: the mean of the recent ones, each an eighth of it.
     cost: AtomicU64,
     /// [`LENDS_AT_MOST`], or a test's own.
     lends_at_most: u64,
@@ -168,10 +170,17 @@ impl Turns {
                 (self.free.acquire().await.expect("the turns are never closed"), true)
             }
         };
-        // A lent turn is the steps' share of a busy worker's time already.
-        let kept = self.keeps();
+        // A lent turn is taken for good, here and not after the poll, so a step that panics in
+        // its poll leaves the listener no turn it did not have. It is the steps' share of a busy
+        // worker's time already, so it waits for nothing.
+        let turn = if self.keeps() {
+            turn.forget();
+            None
+        } else {
+            Some(turn)
+        };
         let mut began = self.now();
-        if !kept {
+        if turn.is_some() {
             // What the others have had since the last step poll: for a step handed its turn,
             // the time it then waited in the runtime's queue.
             let mut others = began.saturating_sub(self.ended.load(Relaxed));
@@ -192,11 +201,8 @@ impl Turns {
         let (took, cost) = (ended.saturating_sub(began), self.cost.load(Relaxed));
         self.ended.store(ended, Relaxed);
         self.took.store(took, Relaxed);
-        self.cost.store(took.max(cost - cost / 8), Relaxed);
+        self.cost.store(if cost == 0 { took } else { cost - cost / 8 + took / 8 }, Relaxed);
         STEPPED.set(STEPPED.get().wrapping_add(took));
-        if kept {
-            turn.forget();
-        }
         polled
     }
 }
@@ -345,7 +351,7 @@ mod tests {
     /// to its own.
     #[tokio::test]
     async fn steps_are_lent_turns_for_the_time_others_took() {
-        let turns = Turns::with(1);
+        let turns = Arc::new(Turns::with(1));
         turns.lend(5_000_000);
         assert_eq!(at_rest(&turns), (1, 0, 0, 0), "no step poll has been timed yet");
         turns.cost.store(1_000_000, Relaxed);
@@ -359,9 +365,14 @@ mod tests {
         // Not alone in its step, so each takes a turn.
         turns.waiting.store(0, Relaxed);
         turns.stepping.fetch_add(1, Relaxed);
-        for _ in 0..4 {
+        for _ in 0..3 {
             turns.stepped(std::pin::pin!(std::future::ready(()))).await;
         }
+        assert_eq!(at_rest(&turns), (2, 1, 0, 1));
+        // A step that panics in a lent turn has taken it all the same.
+        let panics = turns.clone();
+        let step = async move { panics.stepped(std::pin::pin!(async { panic!("the step's own") })).await };
+        assert!(tokio::spawn(step).await.unwrap_err().is_panic());
         assert_eq!(at_rest(&turns), (1, 0, 0, 1));
         turns.waiting.store(3, Relaxed);
         turns.lend(u64::MAX);
