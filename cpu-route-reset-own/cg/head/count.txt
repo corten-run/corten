@@ -1,0 +1,3 @@
+case              median     least      most  seconds  other threads  counts
+reset-own          22142     22131     22150      3.0    154746 in 1  22150 22142 22131 (serving + others per window; warm/count watch frees: 21996419 + 153479; 240/1000, 21986933 + 154746; 240/1000, 21976435 + 154717; 240/1000)
+exit 0
