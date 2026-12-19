@@ -1,0 +1,80 @@
+{
+  "plan": 2,
+  "name": "skip-read-3",
+  "base": "5ff590ad4963da5c784d5b8e584094ef7058e6cd",
+  "head": "0f1e80de64c580ffed8569d08d63bee1f3470472",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "unstaged",
+      "declared": "GET /unstaged to the probe's configuration plain, no request header of its own, one request a write on a kept connection: a route that says unstaged, a short str out, answered in the poll the look is made in, so the look before it is the plain one on every request. On the head, on a plain TCP socket on Linux with nothing unread, the look for the client's end before each handler is polled reads Tokio's cached readiness and leaves no waker; the connection makes the look that leaves the waker before it waits on a handler and before it yields after 16 answers in a row. On the base the look before each handler polls the socket and leaves the waker (kind 2: socket handling and when the read side's waker is left; kind 1: the socket's ScheduledIo waiters lock and loads). With bytes unread, a body being read or the client's end seen, no look is made and no waker is left, on both sides. Plan 3 reads the merged code, with the conditions read once and the look before the yield; plans 1 and 2 read earlier heads. Margin only: no reduction is claimed, since the counted saving, about 180 instructions a request, is estimated at under 1% of a keep-alive request's user plus kernel cycles. Class ordinary-shuffled: one short request a write, no deliberate wait, no pipelining, no compression.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121951,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    },
+    {
+      "name": "pipelined",
+      "declared": "GET /unstaged to the probe's configuration plain, 16 identical requests written together on a kept connection (batch 16). Every request but the last of a write has the next one unread behind it, so no look is made before its handler and no waker is left, on both sides; the last request's look is the plain one on the head, and after its answer, the sixteenth in a row, the head makes the look that leaves the waker before it yields. On the head, on a plain TCP socket on Linux with nothing unread, the look for the client's end before each handler is polled reads Tokio's cached readiness and leaves no waker; the connection makes the look that leaves the waker before it waits on a handler and before it yields after 16 answers in a row. On the base the look before each handler polls the socket and leaves the waker (kind 2: socket handling and when the read side's waker is left; kind 1: the socket's ScheduledIo waiters lock and loads). With bytes unread, a body being read or the client's end seen, no look is made and no waker is left, on both sides. Plan 3 reads the merged code, with the conditions read once and the look before the yield; plans 1 and 2 read earlier heads. Margin only: no reduction is claimed, since the counted saving, about 180 instructions a request, is estimated at under 1% of a keep-alive request's user plus kernel cycles. Class pipeline-shuffled: requests are written before their answers are read.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [],
+        "batch": 16
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline-shuffled",
+      "seed": 2026121952,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
