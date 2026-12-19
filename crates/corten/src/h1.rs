@@ -627,6 +627,50 @@ impl Drop for Out {
     }
 }
 
+std::thread_local! {
+    /// The emptied list of where a closed connection's last head's lines were, with room for no
+    /// more than [`LINES_KEPT`], for the next connection made on this thread.
+    static SPARE_LINES: std::cell::Cell<Vec<head::Indices>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Where the lines of the head being read are ([`head::scan`]). A connection begins with the
+/// thread's spare list, where one is kept, and gives its own back when it closes, so a connection
+/// that closes after one request does not allocate one of its own (a list is made by the first
+/// line pushed into it). Only one that has room for no more than [`LINES_KEPT`] lines is kept, as
+/// a waiting connection frees a larger one ([`Conn::rest`]), and a list given back over a spare
+/// already kept takes its place.
+struct Lines(Vec<head::Indices>);
+
+impl Lines {
+    /// The thread's spare list, or an empty one, which allocates nothing until a line is pushed.
+    fn lend() -> Lines {
+        Lines(SPARE_LINES.try_with(std::cell::Cell::take).unwrap_or_default())
+    }
+}
+
+impl std::ops::Deref for Lines {
+    type Target = Vec<head::Indices>;
+
+    fn deref(&self) -> &Vec<head::Indices> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Lines {
+    fn deref_mut(&mut self) -> &mut Vec<head::Indices> {
+        &mut self.0
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        if self.capacity() != 0 && self.capacity() <= LINES_KEPT {
+            self.clear();
+            let _ = SPARE_LINES.try_with(|spare| spare.set(std::mem::take(&mut self.0)));
+        }
+    }
+}
+
 /// One connection's buffers and IO.
 struct Conn<I> {
     io: I,
@@ -640,7 +684,7 @@ struct Conn<I> {
     /// The last successfully parsed request's version, or HTTP/1.1 before any request.
     http11: bool,
     tunnels: bool,
-    indices: Vec<head::Indices>,
+    indices: Lines,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
     /// [`crate::App::max_request_head`], less the empty lines dropped before the head being read
@@ -848,7 +892,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             together: false,
             http11: true,
             tunnels: false,
-            indices: Vec::new(),
+            indices: Lines::lend(),
             cached: None,
             limit,
             out: Out::default(),
@@ -1186,7 +1230,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn rest(&mut self) {
         self.inbox.settle();
         if self.indices.capacity() > LINES_KEPT {
-            self.indices = Vec::new();
+            self.indices.0 = Vec::new();
         }
         let sent = self.out.is_empty() && self.large.is_none();
         if sent && self.out.capacity() > OUT_KEPT {
@@ -2434,7 +2478,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn start_drain(&mut self, initial: usize) -> DrainLeft {
         let Some(bound) = self.quiet.bound() else { return DrainLeft::NONE };
         self.inbox = Inbox::new();
-        self.indices = Vec::new();
+        // The list of lines goes back to the thread's spare, as the buffer of answers does below.
+        self.indices = Lines(Vec::new());
         self.cached = None;
         self.out = Out::default();
         self.large = None;
@@ -3208,6 +3253,51 @@ mod tests {
         next.out.resize(OUT_FIRST + 1, 0);
         drop(next);
         assert_eq!(SPARE_OUT.take().capacity(), 0, "a grown buffer is freed");
+    }
+
+    /// A closed connection's list of lines, emptied, is the next connection's on its thread, so a
+    /// connection that closes after one request does not allocate one; a list with room for more than [`LINES_KEPT`]
+    /// lines is freed, and so is one given back over a spare already kept.
+    #[test]
+    fn connections_reuse_the_list_of_lines() {
+        drop(SPARE_LINES.take());
+        let connection = || Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+        let head = b"GET / HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n";
+        let mut first = connection();
+        assert_eq!(first.indices.capacity(), 0, "no spare yet");
+        head::scan(head, first.limit, &mut first.indices).unwrap().expect("a whole head");
+        assert_eq!(first.indices.len(), 2);
+        let allocation = first.indices.as_ptr();
+        drop(first);
+        let spare = SPARE_LINES.take();
+        assert_eq!(spare.as_ptr(), allocation);
+        assert!(spare.is_empty());
+        SPARE_LINES.set(spare);
+
+        // Where the thread's spare is, without taking it.
+        let kept = || {
+            SPARE_LINES.with(|spare| {
+                let kept = spare.take();
+                let at = (kept.capacity(), kept.as_ptr());
+                spare.set(kept);
+                at
+            })
+        };
+        let mut next = connection();
+        assert_eq!(next.indices.as_ptr(), allocation, "the spare is lent");
+        assert_eq!(kept().0, 0);
+        // One made while the spare is lent is kept when its connection closes, and the lent one
+        // then takes its place.
+        let mut other = connection();
+        head::scan(head, other.limit, &mut other.indices).unwrap().expect("a whole head");
+        let made = other.indices.as_ptr();
+        drop(other);
+        assert_eq!(kept().1, made);
+        drop(std::mem::replace(&mut next.indices, Lines(Vec::with_capacity(LINES_KEPT + 1))));
+        assert_eq!(kept().1, allocation);
+        drop(next);
+        assert_eq!(kept().1, allocation, "a list with more room is freed");
+        drop(SPARE_LINES.take());
     }
 
     /// A connection that waits keeps its buffers; once it has waited past the clock's mark
