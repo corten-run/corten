@@ -27,6 +27,16 @@ direct packages and the required `@remix-run/node-fetch-server` 1.1.0 are all pa
 wait. The transitive moved only as required by React Router 8.5.5. Earlier results keep
 their measured inputs; this changes future build inputs only.
 
+## Rails debug 1.12.0, 2026-12-19
+
+Both Rails benchmark apps move `debug` to 1.12.0: Fullstack moves from 1.11.2
+and Live moves from 1.11.1. RubyGems records `created_at` as
+2026-12-16T21:30:40.307Z. Bundler resolved the locks in the pinned Ruby
+4.0.10-slim image with Bundler 4.0.20 for Fullstack and 4.0.24 for Live. The
+existing `irb` and `reline` runtime dependencies remain unchanged, so no other
+gem moved. This takes the `debug` candidate the refresh below deferred. Earlier
+results keep their measured inputs; this changes future Rails build inputs only.
+
 ## Eligible server dependency refresh, 2026-12-19
 
 This refresh takes only candidates that had cleared the repository's 72-hour
