@@ -223,7 +223,13 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             again: Box::new(move |plan| again.clone().write_method(plan)),
             refused: move |req, _, _| refusing.refuse(req),
             // Admitted only without a coding to apply (`WriteMethod::planned`).
-            planned: move |req, matched, _| {
+            planned: move |mut req: Request, matched, _| {
+                // A head's lines outside its map (`crate::h1::fill`) stay there: of them, the
+                // reader reads its `Content-Type` alone, if any. Read here, not in the future
+                // below: the lines are the connection's only until this call returns.
+                if H::PLANNED_TYPE {
+                    crate::h1::fill_type(req.headers_mut());
+                }
                 let bound = bound.clone();
                 // Held once, as a planned read's is.
                 let mut matched = Some(matched);
@@ -1129,6 +1135,11 @@ struct Dispatch {
     known: Known,
     /// Held here, as `paths` is.
     policies: crate::security::WirePolicies,
+    /// The methods some route has a plan for ([`Entry::plans`], `crate::h1::head::READS_PLANNED`
+    /// and `WRITES_PLANNED`): Corten's connection gives a head of one that a plan may answer with
+    /// its field lines outside its map, which [`Dispatch::answer`] fills where the plan does not
+    /// answer it (`crate::h1::fill`).
+    plans: u8,
 }
 
 /// A path's handlers, ready to answer.
@@ -1147,18 +1158,19 @@ struct Entry {
 
 /// Only entries with a planned method select the stage slot that checks admission. The
 /// normal method selection still decides between explicit HEAD, GET, another method, or a refusal.
-fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> bool {
-    let mut any = false;
+/// Gives the methods it planned (`crate::h1::head::READS_PLANNED`, `WRITES_PLANNED`).
+fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> u8 {
+    let mut any = 0;
     for route in slots[..=HEAD].iter_mut().flatten() {
         if let Some(planned) = route.clone().bind_read(plans) {
             *route = planned;
-            any = true;
+            any |= crate::h1::head::READS_PLANNED;
         }
     }
     if let Some(route) = &mut slots[POST] {
         if let Some(planned) = route.clone().bind_write(plans) {
             *route = planned;
-            any = true;
+            any |= crate::h1::head::WRITES_PLANNED;
         }
     }
     any
@@ -1235,7 +1247,12 @@ where
         // The note's classes (`PlannedRead::names`) and the write's own list
         // (`PlannedWrite::accepts_fields`) are kept by hand: every request a debug build serves
         // checks that they agree.
-        debug_assert!(names == 0 || admitted == crate::app::PlannedWrite::accepts_fields(req.headers()), "{:?}", req.headers());
+        debug_assert!(
+            names == 0
+                || crate::h1::whole(req.headers(), |headers| admitted == crate::app::PlannedWrite::accepts_fields(headers)),
+            "{:?}",
+            req.headers()
+        );
         admitted
     }
 
@@ -1305,6 +1322,7 @@ impl Router {
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
+        let mut methods_planned = 0;
         for Placed { path, methods, written, through } in table.routes {
             if let Err(error) = paths.insert(&*path, routes.len()) {
                 panic!("corten: the route {path:?} cannot be routed beside the app's others: {error}");
@@ -1335,11 +1353,15 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            let (stages, plans) = match (around, plan) {
-                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => (Some(plan.stages), true),
-                (stages, _) => (stages, false),
+            let (stages, planned) = match (around, plan) {
+                (Some(around), Some(plan)) => match bind_reads(&mut slots, &plan) {
+                    0 => (Some(around), 0),
+                    planned => (Some(plan.stages), planned),
+                },
+                (stages, _) => (stages, 0),
             };
-            routes.push(Entry { path, slots, other, written, stages, plans });
+            methods_planned |= planned;
+            routes.push(Entry { path, slots, other, written, stages, plans: planned != 0 });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1347,7 +1369,8 @@ impl Router {
         if connect.is_some() {
             known.slots |= 1 << CONNECT;
         }
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies };
+        let plans = methods_planned;
+        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies, plans };
         Router { inner: Inner::Routes(Arc::new(dispatch)), edge: true }
     }
 
@@ -1360,6 +1383,16 @@ impl Router {
         match &self.inner {
             Inner::Routes(dispatch) => Router { inner: Inner::Routes(Arc::new(dispatch.for_worker())), edge: self.edge },
             Inner::Layered(_) => self.clone(),
+        }
+    }
+
+    /// The methods some route has a plan for, outside every layer (`crate::h1::head::READS_PLANNED`,
+    /// `WRITES_PLANNED`): such a router fills a request's header map where its plan does not
+    /// answer it ([`Dispatch::answer`]).
+    pub(crate) fn plans(&self) -> u8 {
+        match &self.inner {
+            Inner::Routes(dispatch) => dispatch.plans,
+            Inner::Layered(_) => 0,
         }
     }
 
@@ -1433,6 +1466,16 @@ impl From<Table> for Router {
 }
 
 impl Dispatch {
+    /// Puts the field lines a head a plan may answer came with outside its map in it
+    /// (`crate::h1::fill`), before anything but the plan's own checks reads the request: none came
+    /// so to a router with no plan.
+    #[inline(always)]
+    fn fill(&self, req: &mut Request) {
+        if self.plans != 0 {
+            crate::h1::fill(req.headers_mut());
+        }
+    }
+
     /// [`Router::for_worker`]: the same table, with each entry's own copy, one copy of each plan
     /// for all of them, and its own paths' tree and policies, which no request writes a count on
     /// but which the router reads in place.
@@ -1447,6 +1490,7 @@ impl Dispatch {
             not_implemented: self.not_implemented.clone(),
             known: self.known,
             policies: self.policies.clone(),
+            plans: self.plans,
         }
     }
 
@@ -1474,6 +1518,7 @@ impl Dispatch {
             Err(_) => None,
         };
         let Some((route, stages, matched, plans)) = routed else {
+            self.fill(&mut req);
             return self.unrouted(req, fix);
         };
         // Asked of the entry and the route first: the request is moved into the stages' look only
@@ -1482,11 +1527,17 @@ impl Dispatch {
             Some(stages) if plans && route.plans(&req) => match stages.planned(&req, route) {
                 // Only the plan's URL readers read the route, and nothing runs between here and
                 // them: it goes to the writer beside the request, not boxed in its extensions.
-                Ok((answer, offer)) => return RouterFuture { answering: answer(req, matched, offer), fix: Some(fix) },
+                Ok((answer, offer)) => {
+                    crate::h1::planned();
+                    return RouterFuture { answering: answer(req, matched, offer), fix: Some(fix) };
+                }
                 Err(declined) => Some(declined),
             },
             _ => None,
         };
+        // A head a plan may answer came with its field lines outside its map, which only the
+        // plan's own checks read there: they go in the map before anything else reads it.
+        self.fill(&mut req);
         req.extensions_mut().insert(matched);
         let answering = match (stages, declined) {
             (Some(stages), Some((route, offered))) => stages.clone().run_offered(req, route, offered),

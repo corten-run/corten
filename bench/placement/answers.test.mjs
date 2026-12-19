@@ -19,7 +19,7 @@ import * as legacy from "./legacy.mjs";
 import { capture, checkedVerdict, compare, comparisonBytes, create, handoff, Refusal, replayStarts, sha256, turn } from "./answers.mjs";
 import { finalBlock, problems as maskProblems, starts, stated } from "./mask.mjs";
 import { problems } from "./plan.mjs";
-import { checkScript, headerBytes, maskBytes, readBatch, requestScript, wireBytes, wireProof } from "./request.mjs";
+import { checkScript, headerBytes, maskBytes, readBatch, requestProblems, requestScript, wireBytes, wireProof } from "./request.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "placement-answers-")));
@@ -388,6 +388,33 @@ test("a standalone POST and a 16-deep GET can be declared independently", async 
   assert.equal(getServer.requests[0].toString(), `GET /deep HTTP/1.1\r\nHost: 127.0.0.1:${getServer.port}\r\n\r\n`.repeat(16));
 });
 
+test("a next GET alternates with the request in each write, and every reply of the pairs is read in order", async (t) => {
+  const pair = { path: "/api/json", headers: ["Accept: */*"], batch: 2, next: { path: "/page", headers: ["Host: example.test"] } };
+  const bodies = ["a1", "b1", "a2", "b2"];
+  const s = await batchServer(t, (socket) => socket.end(Buffer.concat(bodies.map((b) => frame(b)))), pair);
+  assert.deepEqual((await readBatch(s.port, pair, 1500)).map((r) => r.body.toString()), bodies);
+  const one = `GET /api/json HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nAccept: */*\r\n\r\nGET /page HTTP/1.1\r\nHost: example.test\r\n\r\n`;
+  assert.equal(s.requests[0].toString(), one.repeat(2));
+  assert.equal(wireProof(pair).replies, 4);
+  assert.equal(wireProof({ path: "/api/json", headers: [], next: { path: "/page", headers: [] } }).replies, 2);
+  // The script wrk sends writes the same bytes as the check.
+  const lua = requestScript(pair).toString();
+  assert.match(lua, /local batch = \("GET \/api\/json HTTP\/1\.1\\013\\010Host: 127\.0\.0\.1:" \.\. assert\(os\.getenv\("PLACEMENT_REQUEST_PORT"\)\) \.\. "\\013\\010Accept: \*\/\*\\013\\010\\013\\010" \.\. "GET \/page HTTP\/1\.1\\013\\010" \.\. "Host: example\.test\\013\\010\\013\\010"\):rep\(2\)/);
+});
+
+test("a next GET is declared as a path and headers alone, never with a counted status", () => {
+  const base = { path: "/api/json", headers: [] };
+  for (const [next, extra, reason] of [
+    [{ path: "/page", headers: [], method: "POST" }, {}, /request\.next: \{ path, headers \}/],
+    [[], {}, /request\.next: \{ path, headers \}/],
+    [{ path: "page", headers: [] }, {}, /request\.next: request\.path/],
+    [{ path: "/page", headers: ["Content-Length: 0"] }, {}, /request\.next\.headers: at most one Host/],
+    [{ path: "/page", headers: ["Host: a", "Host: b"] }, {}, /request\.next\.headers: at most one Host/],
+    [{ path: "/page", headers: [] }, { countStatus: 404 }, /requires one request per write/],
+  ]) assert.match(requestProblems({ ...base, ...extra, next }).join("; "), reason, JSON.stringify(next));
+  assert.deepEqual(requestProblems({ ...base, batch: 16, next: { path: "/page", headers: ["Accept: text/html"] } }), []);
+});
+
 test("a batch with a missing, truncated, or unsupported reply cannot pass", async (t) => {
   for (const [last, reason] of [
     [Buffer.alloc(0), /closed after 2 of 3/],
@@ -436,9 +463,11 @@ test("expected differences and masks still bind every slot, including a reversed
   assert.equal(same.outcome, "same");
 });
 
-for (const [framing, request] of [["length-framed", POST], ["chunked", CHUNKED]]) {
-  test(`real wrk sends exactly the generated ${framing} POST batch bytes on loopback`, { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
-    const s = await batchServer(t, (socket) => socket.write(Buffer.concat([frame("1"), frame("2"), frame("3")])), request);
+const PAIRS = { path: "/api/json", headers: [], batch: 2, next: { path: "/page", headers: ["Accept: text/html"] } };
+for (const [framing, request] of [["length-framed POST", POST], ["chunked POST", CHUNKED], ["alternating GET", PAIRS]]) {
+  test(`real wrk sends exactly the generated ${framing} batch bytes on loopback`, { skip: !process.env.PLACEMENT_TEST_WRK }, async (t) => {
+    const replies = Array.from({ length: wireProof(request).replies }, (_, i) => frame(String(i + 1)));
+    const s = await batchServer(t, (socket) => socket.write(Buffer.concat(replies)), request);
     const script = join(fresh(), "request.lua");
     writeFileSync(script, requestScript(request));
     const { stdout } = await new Promise((resolve, reject) => execFile(process.env.PLACEMENT_TEST_WRK,
