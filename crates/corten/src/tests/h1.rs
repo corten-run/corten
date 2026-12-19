@@ -1279,9 +1279,9 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
     ];
     // Each case alone, and behind a write the plan answers on the same connection, which has the
-    // native connection hold a head the plan may answer outside its map (`crate::h1::head::Fields`):
-    // every HTTP/1.1 head here with `Host` and no coding offered or name the write declines on,
-    // put in the map only where the plan does not answer it.
+    // native connection hold a head the plan may answer outside its map
+    // (`crate::h1::head::Fields`): every HTTP/1.1 head here with `Host` and no coding offered or
+    // name the write declines on, put in the map only where the plan does not answer it.
     let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
         let held = !matches!(label, "coding offer" | "expect" | "unknown field" | "HTTP/1.0");
@@ -1304,8 +1304,8 @@ async fn planned_json_write_wire_matches_the_layered_service() {
                 assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran) * ahead + usize::from(planned_here), "{label}");
                 let wrote = usize::from(planned_here && status == 200);
                 assert_eq!(PLANNED_WRITES.get() - writes, usize::from(ran) * ahead + wrote, "{label}");
-                // The plan answers the same-origin check's refusals itself, credentials or not, with
-                // the stages' bytes; a refused host is the stages' to answer.
+                // The plan answers the same-origin check's refusals itself, credentials or not,
+                // with the stages' bytes; a refused host is the stages' to answer.
                 let refused_here = ran && status == 403;
                 assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
                 assert_eq!(count.load(SeqCst) - before, ahead + usize::from(runs), "{label}: handler runs");
