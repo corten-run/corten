@@ -55,6 +55,11 @@ pub(crate) struct Turns {
     /// Turns lent and not yet taken: whoever takes a turn while one is lent keeps it for good,
     /// so the listener is back to its own turns once the lent ones are used.
     lent: AtomicUsize,
+    /// The listener's own turns given back and not taken again yet. Whoever takes a turn next
+    /// takes one of these before a lent one, so while lent turns are used, a step that follows
+    /// one in a turn of the listener's own still gives way to the runtime as rule 3 has it, and
+    /// counts what the others get meanwhile.
+    handed: AtomicUsize,
     /// Connections in their step now.
     stepping: AtomicUsize,
     /// Steps in line for a turn now: no more turns are lent than there are steps to take them.
@@ -98,6 +103,7 @@ impl Turns {
         Self {
             free: tokio::sync::Semaphore::new(workers.max(1)),
             lent: AtomicUsize::new(0),
+            handed: AtomicUsize::new(0),
             stepping: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             since: Instant::now(),
@@ -112,16 +118,11 @@ impl Turns {
         u64::try_from(self.since.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
-    /// Whether a turn just taken is a lent one, which its taker keeps.
+    /// Whether a turn just taken is a lent one, which its taker keeps: one of the listener's own
+    /// that was handed on is taken first.
     fn keeps(&self) -> bool {
-        let mut lent = self.lent.load(Relaxed);
-        while lent > 0 {
-            match self.lent.compare_exchange_weak(lent, lent - 1, Relaxed, Relaxed) {
-                Ok(_) => return true,
-                Err(now) => lent = now,
-            }
-        }
-        false
+        let take = |count: &AtomicUsize| count.fetch_update(Relaxed, Relaxed, |left| left.checked_sub(1)).is_ok();
+        !take(&self.handed) && take(&self.lent)
     }
 
     /// Lends the steps in line the turns that fit in `others`, the nanoseconds a step waited
@@ -203,6 +204,9 @@ impl Turns {
         self.took.store(took, Relaxed);
         self.cost.store(if cost == 0 { took } else { cost - cost / 8 + took / 8 }, Relaxed);
         STEPPED.set(STEPPED.get().wrapping_add(took));
+        if turn.is_some() {
+            self.handed.fetch_add(1, Relaxed);
+        }
         polled
     }
 }
@@ -269,7 +273,8 @@ mod tests {
         }
     }
 
-    /// The turns as they are when no step is in its step: the listener's own, none lent.
+    /// The turns free, those lent, the steps in line and the connections in their step: with no
+    /// connection in its step, the listener's own turns and nothing else.
     fn at_rest(turns: &Turns) -> (usize, usize, usize, usize) {
         (turns.free.available_permits(), turns.lent.load(Relaxed), turns.waiting.load(Relaxed), turns.stepping.load(Relaxed))
     }
@@ -365,6 +370,11 @@ mod tests {
         // Not alone in its step, so each takes a turn.
         turns.waiting.store(0, Relaxed);
         turns.stepping.fetch_add(1, Relaxed);
+        // One of the listener's own turns that a step gave back is taken before a lent one, and
+        // given back again.
+        turns.handed.store(1, Relaxed);
+        turns.stepped(std::pin::pin!(std::future::ready(()))).await;
+        assert_eq!((at_rest(&turns), turns.handed.swap(0, Relaxed)), ((5, 4, 0, 1), 1));
         for _ in 0..3 {
             turns.stepped(std::pin::pin!(std::future::ready(()))).await;
         }
