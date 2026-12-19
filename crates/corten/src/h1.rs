@@ -1555,7 +1555,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// answers in that poll, as most do, nothing more is needed, since the connection's next
     /// read, for the next head, leaves it; where it waits, [`Conn::poll_answer`] makes the look
     /// that leaves it before it waits, so a client that closes or resets while the handler waits
-    /// wakes the connection as before. The conditions are [`Conn::poll_left`]'s, read once.
+    /// wakes the connection as before, and the connection makes it too before it yields after
+    /// [`TURN`] answers in a row. The conditions are [`Conn::poll_left`]'s, read once.
     #[inline]
     fn look_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
         if self.eof || self.feed.is_some() {
@@ -1571,8 +1572,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.try_left(cx)
     }
 
-    /// Elsewhere than Linux, tokio leaves a socket's readiness after a short read (its selectors
-    /// there are not all edge-triggered), so the look is the one that leaves a waker.
+    /// Elsewhere than Linux, the look is the one that leaves a waker. That limit is this
+    /// connection's choice, not tokio's: tokio clears a socket's readiness after a short read on
+    /// kqueue as on epoll (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only
+    /// Linux was read and measured for the plain look (`docs/design.md#choice-own-http1`).
     #[cfg(not(target_os = "linux"))]
     fn try_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
         self.poll_look_left(cx)?;
@@ -3312,6 +3315,14 @@ where
                     return None;
                 }
                 if yielding {
+                    // Give way with the read side's waker left with the socket. The look before the
+                    // last handler may have been the plain one, which leaves none
+                    // ([`Conn::look_left`]); a task that yielded without it here made its runtime
+                    // poll the I/O driver more often (counted: about half again as many
+                    // `epoll_wait` calls, 64 connections writing 16 requests at a time). A failed
+                    // read is latched here as at every look, and ends the connection below.
+                    let _ = poll_fn(|cx| Poll::Ready(conn.poll_left(cx))).await;
+                    last |= conn.ends;
                     tokio::task::yield_now().await;
                     conn.waits(true);
                 }
