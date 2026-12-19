@@ -24,11 +24,13 @@
 //!    longer to come back to a step than a step poll takes: the yield lasts as long as the tasks
 //!    the worker runs before it polls the I/O driver again, and a runtime with one thread queues
 //!    a step that was handed its turn behind every task already waiting. The steps are owed the
-//!    time a step waited so while its worker ran other tasks, at most [`OWED_AT_MOST`], and each
-//!    poll in a turn takes its length off what is owed. While a poll of the recent mean length
-//!    is owed, a step takes its turn without the yield, and the steps in line are lent as many
-//!    more turns as such polls are owed, so a worker polls several steps in one pass over its
-//!    tasks. So the steps get about as long as the others took, in runs of about what is owed.
+//!    time a step waited so while its worker ran other tasks (the wait less the step polls its
+//!    thread ran meanwhile), at most [`OWED_AT_MOST`], and each poll in a turn takes its length
+//!    off what is owed. While a poll of the recent mean length is owed, a step takes its turn
+//!    without the yield, and the steps in line are lent as many more turns as such polls are
+//!    owed, so a worker polls several steps in one pass over its tasks; a lent turn is taken
+//!    once, without the yield. So the steps get about as long as the others took, in runs of
+//!    about what is owed.
 //!
 //! A turn is held for one poll and the yield before it, never while the step waits on its
 //! client, so a client that stalls its handshake holds no turn.
@@ -55,8 +57,9 @@ thread_local! {
     /// count's growth over it is what the others had of the worker meanwhile: a lent turn's
     /// poll, or one in another of the listener's turns, is not the others' time.
     static STEPPED: Cell<u64> = const { Cell::new(0) };
-    /// Until when this thread's time has been counted as the others', and `STEPPED` then: two
-    /// steps that waited through the same time count it once.
+    /// Until when a step that waited in the runtime's queue has counted this thread's time as
+    /// the others', and `STEPPED` then: a step that yielded through that time does not count it
+    /// again.
     static COUNTED: Cell<Option<(Instant, u64)>> = const { Cell::new(None) };
 }
 
@@ -219,11 +222,12 @@ impl Turns {
         };
         // A lent turn is taken for good, here and not after the poll, so a step that panics in
         // its poll leaves the listener no turn it did not have.
-        let _turn = if self.keeps() {
+        let own = !self.keeps();
+        let _turn = if own {
+            Some(turn)
+        } else {
             turn.forget();
             None
-        } else {
-            Some(turn)
         };
         let mut began = Instant::now();
         let now = self.at(began);
@@ -232,30 +236,26 @@ impl Turns {
             self.owed.store(0, Relaxed);
         }
         // What this step waited through while its worker ran other tasks, and what the thread
-        // had spent in step polls when that began: a yield, or the runtime's queue after it was
-        // handed its turn (no poll in a turn has ended since the last, on any thread).
-        let waited = if self.owed.load(Relaxed) < self.cost.load(Relaxed) && now.saturating_sub(last) < self.took.load(Relaxed) {
+        // had spent in step polls when that began.
+        let (mut from, mut stepped) = (now, STEPPED.get());
+        let counted = COUNTED.get().map(|(until, then)| (self.at(until), then));
+        if own && self.owed.load(Relaxed) < self.cost.load(Relaxed) && now.saturating_sub(last) < self.took.load(Relaxed) {
             // The last step poll took longer than the others have had since, and the steps are
-            // not owed a poll: the others go first.
-            let stepped = STEPPED.get();
+            // not owed a poll: the others go first. Each of the listener's own turns counts its
+            // own wait, since the listener has one for each worker.
             tokio::task::yield_now().await;
             began = Instant::now();
-            Some((now, stepped))
-        } else {
-            in_line.then(|| (last, STEPPED.get()))
-        };
-        let mut others = 0;
-        if let Some((mut from, mut stepped)) = waited {
-            if let Some((until, then)) = COUNTED.get().map(|(until, then)| (self.at(until), then)) {
-                if until > from {
-                    (from, stepped) = (until, then);
-                }
+            if let Some(counted) = counted.filter(|(until, _)| *until > from) {
+                (from, stepped) = counted;
             }
-            // Resumed on another thread, the count is not this wait's: nothing, or too little.
-            others = self.at(began).saturating_sub(from).saturating_sub(STEPPED.get().wrapping_sub(stepped));
-            COUNTED.set(Some((began, STEPPED.get())));
+        } else if in_line {
+            // In the runtime's queue since it was handed its turn: no poll in a turn has ended
+            // since the last, on any thread.
+            from = last.max(counted.map_or(0, |(until, _)| until));
+            COUNTED.set(Some((began, stepped)));
         }
-        self.owe(others);
+        // Resumed on another thread, the count is not this wait's: nothing, or too little.
+        self.owe(self.at(began).saturating_sub(from).saturating_sub(STEPPED.get().wrapping_sub(stepped)));
         let polled = std::future::poll_fn(|cx| Poll::Ready(step.as_mut().poll(cx))).await;
         let ended = Instant::now();
         let took = u64::try_from(ended.saturating_duration_since(began).as_nanos()).unwrap_or(u64::MAX);
@@ -470,26 +470,28 @@ mod tests {
         assert_eq!(turns.owed.load(Relaxed), 0);
     }
 
-    /// Steps that waited while their thread ran another task are owed that time once, and a
-    /// step that waited while its thread polled another step is owed nothing for that: it was
-    /// not the others' time.
+    /// A step that polls once, keeping the thread for 4 ms, and notes in `owed` what the steps
+    /// were owed when its poll began.
+    async fn owed_at_its_poll(turns: Arc<Turns>, owed: Arc<std::sync::Mutex<Vec<u64>>>) {
+        let step = std::future::poll_fn(|_| {
+            owed.lock().unwrap().push(turns.owed.load(Relaxed));
+            Poll::Ready(hold(Duration::from_millis(4)))
+        });
+        turns.stepped(std::pin::pin!(step)).await;
+    }
+
+    /// Each of the listener's own turns is owed its wait through a yield, less the step polls
+    /// its thread ran meanwhile: those were not the others' time.
     #[tokio::test]
-    async fn the_others_time_is_owed_once_and_a_steps_poll_is_not_the_others() {
-        let turns = Arc::new(Turns::with(2));
+    async fn a_turn_is_owed_its_yield_less_the_step_polls_in_it() {
+        let turns = Arc::new(Turns { owes_at_most: 100_000_000, ..Turns::with(2) });
         turns.stepping.fetch_add(1, Relaxed);
         let owed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut tasks = tokio::task::JoinSet::new();
         // The first is polled at once. The second and the third follow it sooner than its poll
         // took, so each yields holding a turn, and the third waits through the second's poll.
         for _ in 0..3 {
-            let (turns, owed) = (turns.clone(), owed.clone());
-            tasks.spawn(async move {
-                let step = std::future::poll_fn(|_| {
-                    owed.lock().unwrap().push(turns.owed.load(Relaxed));
-                    Poll::Ready(hold(Duration::from_millis(4)))
-                });
-                turns.stepped(std::pin::pin!(step)).await;
-            });
+            tasks.spawn(owed_at_its_poll(turns.clone(), owed.clone()));
         }
         // Ready while the two yield, so the runtime polls it before it comes back to them.
         tasks.spawn(async { hold(Duration::from_millis(8)) });
@@ -497,9 +499,38 @@ mod tests {
         let owed = owed.lock().unwrap();
         assert_eq!(owed[0], 0);
         assert!(owed[1] >= 7_000_000, "{owed:?}: the second waited through 8 ms of another task");
-        // Those 8 ms less the second's poll of 4 ms, with nothing more for the third's wait.
-        assert!(owed[2] < 6_000_000, "{owed:?}: the third is owed its wait again, or the second's poll");
+        // Those 8 ms less the second's poll of 4 ms, and 8 ms more for the third's own wait.
+        assert!((10_000_000..15_000_000).contains(&owed[2]), "{owed:?}: 12 ms, or 16 ms with the second's poll counted");
         assert_eq!(at_rest(&turns), (2, 0, 0, 1));
+    }
+
+    /// Time a step that waited in the runtime's queue was owed for is not owed again to the
+    /// step that yielded through it.
+    #[tokio::test]
+    async fn a_wait_in_the_queue_and_a_yield_through_it_are_owed_once() {
+        let turns = Arc::new(Turns { owes_at_most: 100_000_000, ..Turns::with(1) });
+        turns.stepping.fetch_add(1, Relaxed);
+        let owed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut tasks = tokio::task::JoinSet::new();
+        // The first is polled at once, the second yields holding the listener's turn, and the
+        // third waits in line.
+        for _ in 0..3 {
+            tasks.spawn(owed_at_its_poll(turns.clone(), owed.clone()));
+        }
+        // The third is lent a turn, and waits in the runtime's queue behind 6 ms of this task.
+        let lender = turns.clone();
+        tasks.spawn(async move {
+            lender.lent.fetch_add(1, Relaxed);
+            lender.free.add_permits(1);
+            hold(Duration::from_millis(6));
+        });
+        while tasks.join_next().await.is_some() {}
+        let owed = owed.lock().unwrap();
+        assert_eq!(owed[0], 0);
+        assert!(owed[1] >= 5_000_000, "{owed:?}: the third waited behind 6 ms of another task");
+        // Those 6 ms less the third's poll of 4 ms, and nothing more for the second's yield.
+        assert!(owed[2] < 5_000_000, "{owed:?}: 2 ms, or 8 ms with the 6 ms owed again");
+        assert_eq!(at_rest(&turns), (1, 0, 0, 1));
     }
     /// A step dropped while it waits in line, or in the yield it holds its turn through, gives
     /// its place and its turn back.
