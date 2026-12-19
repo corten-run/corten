@@ -491,7 +491,7 @@ mod tests {
         let turns = Turns { owes_at_most: 50_000_000, ..Turns::with(1) };
         turns.stepping.fetch_add(1, Relaxed);
         turns.owe(40_000_000);
-        turns.stepped(std::pin::pin!(std::future::poll_fn(|_| Poll::Ready(hold(Duration::from_millis(5)))))).await;
+        turns.stepped(std::pin::pin!(async { hold(Duration::from_millis(5)) })).await;
         let owed = turns.owed.load(Relaxed);
         assert!((1..=35_000_000).contains(&owed), "{owed} ns are owed after a poll of 5 ms took its length off 40 ms");
         hold(Duration::from_millis(60));
@@ -502,10 +502,10 @@ mod tests {
     /// A step that polls once, keeping the thread for 4 ms, and notes in `owed` what the steps
     /// were owed when its poll began.
     async fn owed_at_its_poll(turns: Arc<Turns>, owed: Arc<std::sync::Mutex<Vec<u64>>>) {
-        let step = std::future::poll_fn(|_| {
+        let step = async {
             owed.lock().unwrap().push(turns.owed.load(Relaxed));
-            Poll::Ready(hold(Duration::from_millis(4)))
-        });
+            hold(Duration::from_millis(4));
+        };
         turns.stepped(std::pin::pin!(step)).await;
     }
 
