@@ -21,15 +21,24 @@
 //! worker the timer goes off at most 0.15 ms after a deadline (the 0.1 ms grain and the 0.05 ms
 //! step), and the wait ends as soon after that as the kernel wakes the worker; that bound is what
 //! the grain and step imply, not a reading. A busy worker runs no park hooks: it
-//! checks its I/O, and so its timer, between runs of up to 61 tasks, so there a wait can end later,
-//! by as long as those tasks take.
+//! checks its I/O, and so its timer, between runs of up to 61 tasks. Once it has gone a millisecond
+//! without looking at its queue, a wait being queued has it look, so there a wait ends up to about
+//! a millisecond late and then waits for its task's turn, as long as the tasks queued ahead take.
+//!
+//! A wait made for a duration reads the clock once, for its deadline; queueing and ending it read
+//! none. A worker's queue reads the clock at each look, and as a wait is queued or moved only when the
+//! timer has to be set sooner for it. So a wait whose deadline has passed by its first poll ends at
+//! that poll when the queue knows the time has passed (by its own last reading, or the one this
+//! thread took for a deadline), and otherwise at the queue's next look: the timer is then set for
+//! a step no later than the one that deadline falls in, or has gone off already.
 //!
 //! On a clock that is not paused, a wait never ends before its deadline. Off a worker these are
 //! Tokio's, so a test that pauses Tokio's clock, which runs off a worker, sees them follow it. On a
-//! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, so a
-//! wait there can end before the paused clock reaches its deadline, and also long after it: Tokio's
-//! auto-advance and `advance` do not see the queue, so moving the paused clock past a deadline
-//! does not end the wait, which ends when the system's clock reaches it. No test covers that. A
+//! worker whose runtime's clock is paused, the worker's queue still reads the system's clock, and
+//! takes each reading of the paused clock a wait made for its deadline as no later than the
+//! system's, so a wait there can end before the paused clock reaches its deadline, and also long
+//! after it: Tokio's auto-advance and `advance` do not see the queue, so moving the paused clock
+//! past a deadline does not by itself end the wait. No test covers that. A
 //! wait polled away from the worker it was made on is
 //! Tokio's from then on, and must be polled on a thread with a Tokio runtime: polled first off any
 //! runtime, it panics, as a Tokio wait made there would.
