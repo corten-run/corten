@@ -389,7 +389,9 @@ mod tests {
         let mut steps = tokio::task::JoinSet::new();
         for name in 0..6 {
             let turns = turns.clone();
-            steps.spawn(async move { turns.stepped(std::pin::pin!(step(name, 2, Duration::from_millis(1), Order::default()))).await });
+            steps.spawn(
+                async move { turns.stepped(std::pin::pin!(step(name, 2, Duration::from_millis(1), Order::default()))).await },
+            );
         }
         // One pass: the first is polled alone, the second in a turn, the third yields holding
         // its turn and the others wait in line behind it.

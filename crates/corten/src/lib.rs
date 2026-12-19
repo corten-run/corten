@@ -550,8 +550,8 @@ pub mod stage;
 pub mod style;
 mod task;
 pub mod testing;
-mod turns;
 pub mod time;
+mod turns;
 #[cfg(feature = "types")]
 pub mod types;
 pub mod upgrade;

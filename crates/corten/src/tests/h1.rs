@@ -7175,14 +7175,10 @@ async fn a_request_is_answered_between_the_steps_of_a_burst() {
         seen.answered.lock().unwrap().push(seen.polls.load(SeqCst));
         answer(request)
     });
-    let server = tokio::spawn(crate::Server::default().serve_wrapped(
-        vec![listener],
-        move |io| steps.clone().step(io),
-        service,
-        async {
+    let server =
+        tokio::spawn(crate::Server::default().serve_wrapped(vec![listener], move |io| steps.clone().step(io), service, async {
             let _ = stopped.await;
-        },
-    ));
+        }));
     // Reads `client` until it has `answers` answers.
     async fn read_answers(client: &mut (impl AsyncRead + Unpin), answers: usize) {
         let mut got = Vec::new();
