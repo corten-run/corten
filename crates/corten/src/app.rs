@@ -1000,6 +1000,12 @@ pub(crate) trait TransportService: HttpService {
 
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
 
+    /// The methods for which its connection gives it a head a plan may answer with its field
+    /// lines outside its header map (`crate::h1::Readiness::defers`).
+    fn defers(&self) -> u8 {
+        0
+    }
+
     /// The service one per-core worker serves its connections with.
     fn for_worker(&self) -> Self {
         self.clone()
@@ -1012,6 +1018,10 @@ impl TransportService for Router {
 
     fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
         self.wire_policy(index)
+    }
+
+    fn defers(&self) -> u8 {
+        self.plans()
     }
 
     fn for_worker(&self) -> Self {
@@ -4170,6 +4180,10 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
     fn abandon(service: &mut Self) {
         C::abandon(&mut service.connection);
     }
+
+    fn defers(service: &Self) -> u8 {
+        C::defers(&service.connection)
+    }
 }
 
 impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
@@ -4201,6 +4215,10 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn abandon(service: &mut Self) {
         service.service.abandon(service.watch.as_deref());
+    }
+
+    fn defers(service: &Self) -> u8 {
+        service.service.defers()
     }
 }
 
@@ -4763,7 +4781,10 @@ impl PlannedRead {
         } else {
             // The note is of this request's names: nothing between the head's read and here
             // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
-            debug_assert_eq!(names & !(Self::CODED | Self::SITED), headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
+            debug_assert_eq!(
+                names & !(Self::CODED | Self::SITED),
+                crate::h1::whole(headers, |headers| headers.keys().fold(Self::READ, |all, name| all | Self::names(name)))
+            );
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
@@ -4827,29 +4848,40 @@ impl PlannedRead {
         }
     }
 
+    /// The values of the names `valued` marks, in `headers`, or in the lines of a head Corten's
+    /// connection left outside its request's map ([`crate::h1::fields`]).
     #[inline(never)]
     fn accepts_valued(headers: &http::HeaderMap, valued: u8) -> bool {
-        (valued & Self::ENCODING == 0 || Self::accepts_values(headers, &header::ACCEPT_ENCODING))
-            && (valued & Self::ACCEPT == 0 || Self::accepts_values(headers, &header::ACCEPT))
-            && (valued & Self::CONNECTION == 0 || Self::accepts_values(headers, &header::CONNECTION))
+        if let Some(accepts) = crate::h1::fields(|fields| Self::accepts_lines(valued, |name| move || fields.values(name))) {
+            return accepts;
+        }
+        Self::accepts_lines(valued, |name| {
+            let lines = headers.get_all(name);
+            move || lines.iter().map(http::HeaderValue::as_bytes)
+        })
     }
 
+    #[inline(always)]
+    fn accepts_lines<'v, L: Fn() -> I, I: Iterator<Item = &'v [u8]>>(
+        valued: u8,
+        lines: impl Fn(&'static http::HeaderName) -> L,
+    ) -> bool {
+        (valued & Self::ENCODING == 0 || Self::accepts_values(&header::ACCEPT_ENCODING, lines(&header::ACCEPT_ENCODING)))
+            && (valued & Self::ACCEPT == 0 || Self::accepts_values(&header::ACCEPT, lines(&header::ACCEPT)))
+            && (valued & Self::CONNECTION == 0 || Self::accepts_values(&header::CONNECTION, lines(&header::CONNECTION)))
+    }
+
+    /// Whether every one of `name`'s lines, whose values `lines` gives, is one the plan admits.
     #[inline(never)]
-    fn accepts_values(headers: &http::HeaderMap, name: &http::HeaderName) -> bool {
-        let lines = headers.get_all(name);
+    fn accepts_values<'v, I: Iterator<Item = &'v [u8]>>(name: &http::HeaderName, lines: impl Fn() -> I) -> bool {
         match *name {
-            header::ACCEPT_ENCODING => {
-                lines.iter().all(|value| value == "identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"))
-            }
-            header::ACCEPT => {
-                lines.iter().all(|value| value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"))
-            }
+            header::ACCEPT_ENCODING => lines().all(|value| value == b"identity" || value.eq_ignore_ascii_case(b"identity")),
+            header::ACCEPT => lines().all(|value| value == b"*/*" || value.eq_ignore_ascii_case(b"application/json")),
             // A lone close token, not a list spread over more than one line.
-            _ => lines.iter().all(|value| {
-                let value = value.as_bytes();
+            _ => lines().all(|value| {
                 value == b"keep-alive"
                     || value.eq_ignore_ascii_case(b"keep-alive")
-                    || (value.eq_ignore_ascii_case(b"close") && lines.iter().nth(1).is_none())
+                    || (value.eq_ignore_ascii_case(b"close") && lines().nth(1).is_none())
             }),
         }
     }
@@ -4974,7 +5006,9 @@ impl PlannedWrite {
         debug_assert!(
             names == 0
                 || names & !(PlannedRead::CODED | PlannedRead::SITED)
-                    == headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
+                    == crate::h1::whole(headers, |headers| {
+                        headers.keys().fold(PlannedRead::READ, |all, name| all | PlannedRead::names(name))
+                    })
         );
         let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
@@ -4987,9 +5021,40 @@ impl PlannedWrite {
         // it admits the write, so neither is looked up.
         planned.then(|| {
             let unsited = names != 0 && names & PlannedRead::SITED == 0;
-            debug_assert!(!unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers));
-            unsited || crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+            debug_assert!(
+                !unsited
+                    || crate::h1::whole(headers, |headers| crate::security::write_allowed(
+                        &self.allowed,
+                        self.hsts,
+                        req.uri(),
+                        headers
+                    ))
+            );
+            unsited || self.sited(req)
         })
+    }
+
+    /// The same-origin check of a write whose head has an `Origin` or `Sec-Fetch-Site` line: of
+    /// the lines Corten's connection left outside its map (`crate::h1::fields`), or of its map.
+    #[inline(never)]
+    fn sited(&self, req: &Request) -> bool {
+        static SITE: http::HeaderName = http::HeaderName::from_static("sec-fetch-site");
+        let allowed = crate::h1::fields(|fields| {
+            let lines = [fields.first(&header::ORIGIN), fields.first(&SITE), fields.first(&header::HOST)];
+            crate::security::write_allowed_lines(&self.allowed, self.hsts, req.uri(), lines)
+        })
+        .unwrap_or_else(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), req.headers()));
+        // The lines give the answer the map they would make gives.
+        debug_assert_eq!(
+            allowed,
+            crate::h1::whole(req.headers(), |headers| crate::security::write_allowed(
+                &self.allowed,
+                self.hsts,
+                req.uri(),
+                headers
+            ))
+        );
+        allowed
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
@@ -5211,6 +5276,12 @@ impl Offered for Offer<true> {
     fn read(req: &Request) -> Self::Held {
         #[cfg(test)]
         OFFERS_READ.set(OFFERS_READ.get() + 1);
+        // The lines of a head the connection left outside the map, where it did.
+        if let Some(held) = crate::h1::fields(|fields| {
+            (fields.len() != 1).then(|| crate::compress::negotiate_lines(fields.values(&header::ACCEPT_ENCODING)))
+        }) {
+            return held;
+        }
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]

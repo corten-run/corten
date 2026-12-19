@@ -332,7 +332,10 @@ there has been none. A `CONNECT` answered with `2xx` or `101` is replaced by an 
 `501`, not a tunnel.
 
 When a connection ends, its thread keeps at most one empty 1 KiB answer buffer for the next
-connection that needs to write. A buffer that grew beyond that size is not kept.
+connection that needs to write. A buffer that grew beyond that size is not kept. It also keeps
+at most one emptied list of where a head's lines were, with the room it had, up to 64 lines
+(2 KiB), for the next connection that reads a head: after a head of 33 to 64 lines, the thread
+keeps the whole 2 KiB.
 
 An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the version it is
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
@@ -1553,8 +1556,7 @@ It is still the one for what `corten::time` does not have: pausing and advancing
 (`tokio::time::pause` and `advance`; `corten::time` follows that clock off a worker, where such
 tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's `Interval`), and
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
-`DelayQueue` in `tokio-util`). A wait whose timing does not matter to within a millisecond can use
-either.
+`DelayQueue` in `tokio-util`).
 
 ### A listening socket for each worker
 
@@ -1846,8 +1848,13 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers, and any negotiated coding, without allocating a response header map. The handler still
-runs under its deadline, its failures use the API's error response, and the wire answer is
+headers, and any negotiated coding, without allocating a response header map. On a connection
+whose last request a plan answered, the server does not build the request's header map for a head
+the plan may answer either: the plan's checks read the head's lines where they are, and a request
+the plan does not answer gets the same map, in the same order, before anything else reads it. Once
+a connection sends such a request behind a planned one, it gets every later map built as it is
+read, so a client that mixes API reads with pages pays for one map built late. The
+handler still runs under its deadline, its failures use the API's error response, and the wire answer is
 unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
 body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
 access logging, and other requests or answer types keep the ordinary stages. The public `Router`
@@ -3768,9 +3775,9 @@ This proxy serves one configured peer. `authorized` is the app's credential veri
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*};
+use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
 use std::{net::SocketAddr, time::Duration};
-use tokio::{io::copy_bidirectional, net::TcpStream, time::timeout};
+use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
     App::new(Routes::new()).connect(move |mut req: Request| async move {

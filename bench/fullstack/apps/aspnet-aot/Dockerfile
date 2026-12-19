@@ -1,5 +1,5 @@
 # Native AOT needs clang and zlib to link; the result runs on runtime-deps (no .NET runtime).
-FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01 AS build
 COPY apt-update.sh /tmp/update-apt.sh
 # Keep Ubuntu's signed pockets and keyring, but use the mirror reachable in hosted builds.
 RUN sed -Ei 's#^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/$#URIs: https://azure.archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources \
@@ -19,7 +19,7 @@ COPY . .
 RUN dotnet publish -c Release -r linux-x64 -o /out --no-restore \
     && dotnet --version > /out/dotnet-sdk-version.txt
 
-FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.1@sha256:e774335391e7f308817411c09dc2066faf8de8250b1a2ee9cd6611024e366e71
+FROM mcr.microsoft.com/dotnet/runtime-deps:11.0.1@sha256:68290ec568683f4ad342146591b11bf24204367e47b06cd3dfc5b0f046323613
 WORKDIR /app
 COPY --from=build /out/ItemJson /out/dotnet-sdk-version.txt ./
 RUN --mount=type=bind,from=build,source=/out/dotnet-sdk-version.txt,target=/tmp/builder-sdk \

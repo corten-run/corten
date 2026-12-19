@@ -8,7 +8,7 @@
 // once the probe has been stopped: a run that fails there has printed no reading. A case with
 // `App::own_http1` on, given a probe built without that switch, is not run: the line says so
 // (with `--json`, its `unsupported` holds the probe's word), and the run exits 0.
-// Starts the probe (not under callgrind), opens the connections one after another, sends one
+// Starts the probe (not under callgrind), opens the connections 64 at a time, sends one
 // request of the case on each (or `--requests` of them, each after the answer before it) and
 // reads its answer (`--silent`: sends nothing), waits a second with nothing sent (`--wait`, in
 // milliseconds), and divides the growth of the process's resident memory (VmRSS) by the
@@ -22,8 +22,8 @@
 // taken on purpose past that, which that check does not refuse: it prints the sentence alone, never
 // `--json`, so no run of the plan reads it.
 //
-// One client address has ports for about 28,000 connections to the probe: `--addresses 4` opens
-// them from 127.0.0.1 to 127.0.0.4, for 100,000. This process and the probe each need that many
+// One client address has ports for about 28,000 connections to the probe: `--addresses 16` opens
+// them from 127.0.0.1 to 127.0.0.16, for 65,536. A bound address takes at most 4,096 of them. This process and the probe each need that many
 // open files (`ulimit -n`).
 import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -34,6 +34,8 @@ import { Connection, WithoutOwnHttp1, connect, send, start } from "./probe.mjs";
 import { cases, selectConnection, named } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
+// How many connections are opened at a time (README.md, Idle memory).
+const OPEN_AT_ONCE = 64;
 selectConnection(nativeConnection);
 
 const { values, positionals } = parseArgs({
@@ -63,6 +65,11 @@ const requests = whole("requests", values.requests ?? "1");
 const addresses = whole("addresses", values.addresses);
 const port = whole("port", values.port);
 if (addresses > 254) throw new Error("--addresses takes at most 254");
+// A client address bound for more connections than this opens them slowly as its ports fill:
+// README.md, Idle memory.
+const MOST_AN_ADDRESS = 4096;
+const anAddress = Math.ceil(connections / addresses);
+if (addresses > 1 && anAddress > MOST_AN_ADDRESS) throw new Error(`--addresses ${addresses} binds ${anAddress} connections to an address, more than ${MOST_AN_ADDRESS}: give --addresses ${Math.ceil(connections / MOST_AN_ADDRESS)} or more`);
 const wait = whole("wait", values.wait);
 // Any other wait is a reading past the mark, which `timely` would refuse and the plan never takes.
 const onTime = wait === 1000;
@@ -106,12 +113,31 @@ try {
   const beforeAllocator = values.allocator ? await probe.memory() : undefined;
   const all = [];
   const began = performance.now();
-  for (let at = 0; at < connections; at += 1) {
-    // An address is bound only to spread the connections: a bound client opens them more slowly.
-    const from = addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined;
-    const connection = values.silent ? await Connection.open(port, from) : await connect(name, port, from);
-    if (!values.silent) await send(connection, name, requests);
-    all.push(connection);
+  // OPEN_AT_ONCE openers take the connections in turn, each opening one, sending its requests and
+  // reading the answers before taking the next. After a failure they take no more, and the run
+  // fails once those already started have settled.
+  let next = 0;
+  /** @type {Error | undefined} */
+  let failed;
+  const opener = async () => {
+    while (failed === undefined && next < connections) {
+      const at = next;
+      next += 1;
+      // An address is bound only to spread the connections over more ports than one address has.
+      const from = addresses > 1 ? `127.0.0.${1 + (at % addresses)}` : undefined;
+      try {
+        const connection = values.silent ? await Connection.open(port, from) : await connect(name, port, from);
+        all.push(connection);
+        if (!values.silent) await send(connection, name, requests);
+      } catch (error) {
+        failed ??= /** @type {Error} */ (error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(OPEN_AT_ONCE, connections) }, opener));
+  if (failed !== undefined) {
+    for (const connection of all) connection.socket.destroy();
+    throw failed;
   }
   const seconds = (performance.now() - began) / 1000;
   const took = `${seconds.toFixed(1)} s`;

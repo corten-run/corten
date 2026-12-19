@@ -99,7 +99,7 @@ test("ASP.NET production images and Catalog checks use the same pinned SDK", () 
   const [aspnet, aot, live] = ["fullstack/apps/aspnet", "fullstack/apps/aspnet-aot", "live/apps/aspnet"]
     .map((app) => instructionsOf(readFileSync(join(repo, "bench", app, "Dockerfile"), "utf8"))
       .filter((line) => line.startsWith("FROM ")));
-  const sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d";
+  const sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01";
   assert.match(sdk, /^mcr\.microsoft\.com\/dotnet\/sdk:11\.0\.101@sha256:[0-9a-f]{64}$/);
   for (const recipe of [aspnet, aot, live]) {
     assert.equal(recipe.length, 2);

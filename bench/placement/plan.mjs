@@ -93,7 +93,7 @@ const FIELDS = {
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
   host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
   workload: ["name", "declared", "request", "status", "mask", "K", "retry", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "secondCpu", "expect"],
-  request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
+  request: ["path", "headers", "method", "body", "chunked", "batch", "next", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
 
