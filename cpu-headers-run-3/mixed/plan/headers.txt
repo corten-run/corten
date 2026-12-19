@@ -1,0 +1,10 @@
+Host: localhost
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0
+Accept: application/json
+Accept-Language: en-US
+Accept-Encoding: identity
+Referer: http://localhost/
+Sec-Fetch-Dest: empty
+Sec-Fetch-Mode: cors
+Sec-Fetch-Site: same-origin
+Priority: u=4

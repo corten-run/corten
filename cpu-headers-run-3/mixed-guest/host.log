@@ -1,0 +1,10 @@
+03:13:42 START setup
+03:14:16 PRE cpu-headers-3 mixed
+03:16:51 PRE-VERIFIED mixed
+03:16:51 READY
+03:19:41 GO 21503c484d496c5dda5da28f6716aa805b4b90e7
+03:19:44 PLAN mixed
+03:19:44 BUILD mixed
+03:23:24 RUN mixed
+05:01:30 RUN-ENDED complete: every comparison complete; results/report.md mixed
+05:01:31 END complete

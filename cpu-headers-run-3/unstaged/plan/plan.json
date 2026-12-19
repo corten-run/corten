@@ -1,0 +1,104 @@
+{
+  "plan": 2,
+  "name": "cpu-headers-3",
+  "base": "5c80bf64855180c49470558e4e1dbc3c523259d2",
+  "head": "aaa1d76b1a86a0465f6c3968dc93a0e3252950a9",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "mixed",
+      "declared": "The read workload's request, then GET /text with the same browser lines, written together on each write of a kept connection: two replies a write, read in order. /text is an app route through the stages that no plan answers. On the head the connection's first /text is parsed while the planned read before it is answered, held unbuilt, and then filled into a map when the router finds no plan for it (kind 5, the held-then-filled path); the connection then mixes planned requests with others and holds no head again, so every later head on it, planned read or /text, is decoded into its map as it is read, as on the base, where both are decoded into maps. A turn's cycles a request are those of a pair halved. Pipeline class: two requests are written before their replies are read, so the largest applicable class (docs/design.md, Choice 72) is pipeline-shuffled, not ordinary-shuffled.",
+      "request": {
+        "path": "/api/read/7",
+        "headers": [
+          "Host: localhost",
+          "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+          "Accept: application/json",
+          "Accept-Language: en-US",
+          "Accept-Encoding: identity",
+          "Referer: http://localhost/",
+          "Sec-Fetch-Dest: empty",
+          "Sec-Fetch-Mode: cors",
+          "Sec-Fetch-Site: same-origin",
+          "Priority: u=4"
+        ],
+        "batch": 1,
+        "next": {
+          "path": "/text",
+          "headers": [
+            "Host: localhost",
+            "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+            "Accept: application/json",
+            "Accept-Language: en-US",
+            "Accept-Encoding: identity",
+            "Referer: http://localhost/",
+            "Sec-Fetch-Dest: empty",
+            "Sec-Fetch-Mode: cors",
+            "Sec-Fetch-Site: same-origin",
+            "Priority: u=4"
+          ]
+        }
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline-shuffled",
+      "seed": 2026121813,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "unstaged",
+      "declared": "GET /unstaged, a route that says unstaged and returns a short str, with only the kit's Host line: no plan, no stages. The probe's router plans, so on the head a head after a planned answer would be held, but no request here is planned, so every head is decoded eagerly on both sides; the control for the change's added fields and thread-local on a path that never holds (kind 3). Ordinary class: one short request a write, no wait, no pipelining.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121814,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}

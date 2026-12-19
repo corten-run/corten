@@ -1,0 +1,12 @@
+plan cpu-headers-3, sha256 72dfcfdec1da78bedb8e3813f51d657fcb617ac6d668706e92d35db2527e6649: base 5c80bf64855180c49470558e4e1dbc3c523259d2, head aaa1d76b1a86a0465f6c3968dc93a0e3252950a9
+gated mixed: K = 62 placements (fixed PR class: pipeline-shuffled), R = 4 recorded pairs each after one that is not, 3 s turns; comparisons aa-mixed and change-mixed
+thresholds: the margin (+2%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 38th smallest of the 62 placement medians, the lower bound the 25th; the order is drawn from seed 2026121813
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088 15888 26592 37296 11072 21776 36576 6320 16960 31760 1504 16304 26944 37648 11488 22192 32832 6672 17376 32176 1856 12560 27360 38064 11840 22544 33248 7088 17728 32528 2272 12976 27712 38416 12256 22960 33600 7440 18144 28848 2624 13328
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096 11408 37584 26896 16224 1440 31712 16928 6256 36528 20528 12080 39424 27008 14400 832 29200 16656 7248 35664 23072 9504 37920 25440 12848 3376 31856 19312 5696 34240 21632 16256 40592 27984 14480 1936 30304 16736 4192 36768 23152 10608
+124 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 16, 16, 15, 15, by quarter of a page: 16, 15, 16, 15; q: 16, 16, 16, 14 and 15, 14, 17, 16
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 62 distinct values, 16, 16, 15, 15 by quarter of a page (at least 7 asked in each)
+link order: shuffled; each placement's link is LLD's order for --shuffle-sections=.text.*=<its pad's link seed> after the pad, base and head sharing a pad's seed; link seeds from seed 2026121813 and each pad size (links.mjs), listed in plan/link-seeds.txt, SHA-256 fc18e01ace2b4de3a15d4600dfd4b624a7fc7bd2108cde4583337dd1faf7fb14
+inputs: sha256 db4fd500b9a9baaa0eb6fd7fc31cffa9b57d34d2f6e49f7ceef070c8bd71948c over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: /root/work/mixed/plan
