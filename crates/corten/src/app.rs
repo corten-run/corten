@@ -3755,6 +3755,10 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    // Connections with a step before HTTP take turns at it; a plain listener's have none, and
+    // are spawned as they always were.
+    let steps = crate::turns::taken::<L::Io, F>()
+        .then(|| Arc::new(StepInTurns { wrap: wrap.clone(), turns: crate::turns::Turns::new() }));
     // Only a worker needs a future around both selects to observe every wait. Expand
     // the same admission rules directly in the caller's loop, without that extra poll.
     macro_rules! admit {
@@ -3816,15 +3820,18 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let (alive, stop, wrap) = (alive.clone(), tell(&stop), wrap.clone());
+        let (alive, stop) = (alive.clone(), tell(&stop));
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(wrap.clone(), io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
-        task.spawn(wrap, io, service.clone(), peer);
+        match &steps {
+            Some(steps) => task.spawn_in_turns(steps.clone(), io, service.clone(), peer),
+            None => task.spawn(wrap.clone(), io, service.clone(), peer),
+        }
     }
     drop(listener);
     drop(alive);
@@ -3837,6 +3844,13 @@ where
 
 #[cfg(test)]
 pub(crate) use oracle::HYPER_CONNECTIONS;
+
+/// A listener's step before HTTP with the turns its connections take at it ([`crate::turns`]),
+/// in one allocation, so a connection's task holds one pointer to both.
+struct StepInTurns<W> {
+    wrap: Arc<W>,
+    turns: crate::turns::Turns,
+}
 
 /// The accepted connection's limits and shutdown state.
 struct OwnConnection {
@@ -3864,6 +3878,30 @@ impl OwnConnection {
         Connection<S>: NativeService,
     {
         let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
+        #[cfg(test)]
+        crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
+        tokio::spawn(task);
+    }
+
+    /// [`Self::spawn`] for a listener whose connections take turns at their step.
+    #[inline(always)] // As `spawn`.
+    fn spawn_in_turns<W, Raw, F, Io, E, D, S>(self, steps: Arc<StepInTurns<W>>, io: Raw, service: S, peer: Peer)
+    where
+        Raw: Send + 'static,
+        W: Fn(Raw) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+        S: TransportService,
+        Connection<S>: NativeService,
+    {
+        let step = move || async move {
+            // Pinned here, so the turns hold a pointer to the step and the task has room for
+            // it once.
+            let step = std::pin::pin!((steps.wrap)(io));
+            steps.turns.stepped(step).await.ok()
+        };
+        let task = crate::deadline::Keeps::new(self.serve(step, service, peer));
         #[cfg(test)]
         crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
         tokio::spawn(task);
