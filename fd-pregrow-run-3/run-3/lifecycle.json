@@ -1,0 +1,50 @@
+{
+  "name": "httparena-gap-fd-pregrow-3",
+  "size": "c-8",
+  "requested_at": "2026-12-19T05:00:36.544782+00:00",
+  "phase": "destroyed",
+  "tries": [
+    {
+      "try": 1,
+      "id": 631618483,
+      "model": "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz",
+      "skylake": false,
+      "asked": "2026-12-19T05:00:36.545783+00:00",
+      "decided": "2026-12-19T05:00:59.042752+00:00",
+      "minutes_to_decide": 0.37,
+      "deleted_at": "2026-12-19T05:01:00.547712+00:00",
+      "absent": true,
+      "minutes": 0.4
+    },
+    {
+      "try": 2,
+      "id": 631618786,
+      "model": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz",
+      "skylake": false,
+      "asked": "2026-12-19T05:01:00.548713+00:00",
+      "decided": "2026-12-19T05:01:27.325080+00:00",
+      "minutes_to_decide": 0.45,
+      "deleted_at": "2026-12-19T05:01:28.815248+00:00",
+      "absent": true,
+      "minutes": 0.47
+    },
+    {
+      "try": 3,
+      "id": 631619014,
+      "model": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+      "skylake": true,
+      "asked": "2026-12-19T05:01:28.817251+00:00",
+      "decided": "2026-12-19T05:02:10.292341+00:00",
+      "minutes_to_decide": 0.69
+    }
+  ],
+  "id": 631619014,
+  "created": "2026-12-19T05:01:33Z",
+  "staged_at": "2026-12-19T05:02:15.392294+00:00",
+  "guest_exit": "0",
+  "archive_sha256": "cae76e8a45b5b2e6799adb83b366b8a577f5b5185425e686834524abed39a279",
+  "verified_files": 6113,
+  "deletion_returned_at": "2026-12-19T06:09:58.333810+00:00",
+  "absent_from_droplet_list": true,
+  "droplet_hours_total": 1.156052507777778
+}
