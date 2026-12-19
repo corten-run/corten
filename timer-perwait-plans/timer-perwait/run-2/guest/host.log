@@ -1,0 +1,8 @@
+11:51:00 START setup
+11:51:52 FIRST 9743 files of 54ee24f7cd75183c43c397f0a4694fdf15b3c639 verified
+11:51:52 GO 9cd81cc305bd6012a5d88d0ae211e433c157a9b7 retry
+11:51:52 PLAN delaytwo
+11:51:53 BUILD delaytwo
+11:58:46 RUN delaytwo
+15:42:47 RUN-ENDED complete: every comparison complete; results/report.md delaytwo
+15:42:48 END complete
