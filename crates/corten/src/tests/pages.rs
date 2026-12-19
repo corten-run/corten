@@ -2028,10 +2028,13 @@ async fn themed_fetch(
 #[tokio::test]
 async fn a_document_draws_a_value_a_middleware_provided_and_its_answer_is_private() {
     let routes = Table::new()
-        .route("/", get(|req: Req| async move {
-            let page: HtmlResult = req.page(Themed { req: &req, title: "Home", children: html! { <p>"home"</p> } });
-            page
-        }))
+        .route(
+            "/",
+            get(|req: Req| async move {
+                let page: HtmlResult = req.page(Themed { req: &req, title: "Home", children: html! { <p>"home"</p> } });
+                page
+            }),
+        )
         .route("/plain", get(|req: Req| async move { req.test_page("Plain", html! { <p>"plain"</p> }) }));
     let router = App::new(Routes::from(routes)).middleware((Appearance, CdnKeeps)).router();
     for (asked, drawn) in [(&[("x-mode", "dark")][..], "dark"), (&[("x-mode", "light")][..], "light"), (&[][..], "light")] {
