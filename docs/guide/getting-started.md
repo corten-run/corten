@@ -192,8 +192,8 @@ responsibilities grow. This is the recommended layout:
 [`auction-room`](../../examples/auction-room) follows this split of modules (`app.rs`, `views.rs`
 and `views/`, `store.rs`, `room.rs`, `text.rs`, `locales/`, `smoke.mjs`). It is a single binary, so
 it declares its modules in `main.rs`; an app with a test target or an example that uses its code
-keeps them in `src/lib.rs`, as the template does. Its README says how to run it and its browser
-smoke, and its Rust tests sit in `src/app.rs`, `src/room.rs` and `src/store.rs`.
+keeps them in `src/lib.rs`, as the template does. Its README gives the commands that run it,
+its Rust tests and its browser smoke ([Test it](../../examples/auction-room/README.md#test-it)).
 
 For a page route, the `GET` handler reads and builds the page data, then renders it. A write goes
 in the `POST` handler of that same route when the page owns both operations. Refusals and field
