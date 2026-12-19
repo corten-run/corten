@@ -3,8 +3,9 @@
 //! `/smoke` and at `/mcp`, read at `/smoke/requests`, so the test counts on the server what a
 //! navigation under the service worker sends; a one-time link under a `network_only` prefix, as an
 //! OAuth callback or a magic link is, that redirects to a page; that page, which the worker
-//! answers as any page; and a page that is the same for everyone (`Public`), which Back shows from
-//! the browser's cache while its lifetime lasts, and asks the server for again after a write.
+//! answers as any page; a page that is the same for everyone (`Public`), which Back shows from
+//! the browser's cache while its lifetime lasts, and asks the server for again after a write (one
+//! answered `204` too); and a page with another layout, which the runtime loads in full.
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -12,11 +13,11 @@ use std::{
 };
 
 use corten::{
-    http::{Request, Response},
+    http::{Request, Response, StatusCode},
     prelude::*,
 };
 
-use crate::views::Layout;
+use crate::views::{Layout, Static};
 
 #[corten::routes(area = Smoke, state = Requests)]
 pub mod url {
@@ -36,9 +37,14 @@ pub mod url {
     #[route("/smoke/landed", get = landed)]
     pub struct Landed;
 
-    /// A page that is the same for everyone, kept for a minute.
-    #[route("/smoke/shared", get = shared)]
+    /// A page that is the same for everyone, kept for a minute, and a write to it answered `204`.
+    #[route("/smoke/shared", get = shared, post = saved)]
     pub struct Shared;
+
+    /// A page in another layout than [`Shared`]'s, so a client navigation between them loads the
+    /// page in full.
+    #[route("/smoke/apart", get = apart)]
+    pub struct Apart;
 }
 
 /// The requests counted so far, by [`key`].
@@ -56,7 +62,7 @@ impl Middleware for Requests {
 
 /// The paths the test sends, and the queries it adds to them, each naming the engine it runs in.
 const PATHS: [&str; 4] = ["/mcp", "/smoke/once", "/smoke/landed", "/smoke/shared"];
-const QUERIES: [&str; 5] = ["code", "again", "offline", "back", "write"];
+const QUERIES: [&str; 7] = ["code", "again", "offline", "back", "write", "saved", "reload"];
 const ENGINES: [&str; 3] = ["Chromium", "Firefox", "WebKit"];
 
 /// What a request is counted as: its path and query when they are ones the test sends, `other`
@@ -104,6 +110,39 @@ async fn shared(req: Req) -> Public<HtmlResult> {
     Public::new(Duration::from_secs(60), page)
 }
 
+async fn saved() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+// Test fixture text, not a message, as above.
+async fn apart(req: Req) -> HtmlResult {
+    req.page(html! {
+        <Bare req={&req}>
+            <h1>"Apart"</h1>
+        </Bare>
+    })
+}
+
+/// A document with nothing around `<main>` (no site header), so its shell is not [`Layout`]'s, and
+/// the app's script, which marks when the runtime is ready.
+#[component]
+fn Bare(req: &Req, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Apart | Card Market"</title>
+                <Corten />
+                <script type="module" src={req.asset(Static::APP_JS)}></script>
+            </head>
+            <body>
+                <main>{children}</main>
+            </body>
+        </html>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::key;
@@ -116,6 +155,8 @@ mod tests {
         assert_eq!(key("/smoke/landed", Some("a=1&b=2")).as_deref(), Some("/smoke/landed?other"));
         assert_eq!(key("/smoke/shared", Some("back=Firefox")).as_deref(), Some("/smoke/shared?back=Firefox"));
         assert_eq!(key("/smoke/shared", Some("write=WebKit")).as_deref(), Some("/smoke/shared?write=WebKit"));
+        assert_eq!(key("/smoke/shared", Some("saved=Chromium")).as_deref(), Some("/smoke/shared?saved=Chromium"));
+        assert_eq!(key("/smoke/shared", Some("reload=Firefox")).as_deref(), Some("/smoke/shared?reload=Firefox"));
         assert_eq!(key("/smoke/nowhere", None).as_deref(), Some("other"));
         assert_eq!(key("/smoke/requests", None), None, "reading the count is not counted");
     }

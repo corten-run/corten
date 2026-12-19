@@ -229,20 +229,26 @@ after that, the kept copy is drawn at once while the browser asks the server for
 the background, which the next visit gets. Every other page is asked for again (it is
 `private, no-cache`), and so is a `Public` page when the request carries a cookie, since a
 `Public` answer to one is `private, no-cache`. A kept copy varies on `cookie`, so Chromium and
-Firefox ask again after a sign-in or sign-out. WebKit did not match that for a cookie a script set,
-and may show a copy kept before a sign-in until its `max_age` ends: the page anyone is shown, since
-a `Public` handler cannot read who is asking. The page a visit first loaded in full is asked for
+Firefox ask again after a sign-in or sign-out. A sign-in through a `data-patch` form is a write
+the runtime sends, so every engine asks the server again after it (below). For a cookie a script
+set, WebKit did not match `Vary: cookie` and showed the copy kept before it until its `max_age`
+ended, and a sign-in that loads a new document (a plain `method="post"` form) may do the same
+there, which was not measured. That copy is the page anyone is shown, since a `Public` handler
+cannot read who is asking. The page a visit first loaded in full is asked for
 again on the first Back to it, since the runtime's answer is not the document the browser kept.
 While a service worker (an app's PWA worker) controls the page, WebKit asks again each time;
 Chromium and Firefox still use their cache.
 
-After a write sent through the runtime (a `data-patch` form, a sign-in among them) is answered,
-the runtime has the browser check each page with the server the first time it reads that page
-after the write (`cache: "no-cache"`, a `304` when the page is unchanged), so the visitor who wrote
-never sees a copy kept from before their write. The read after that one uses the cache again. A write the
-runtime does not send (a plain `method="post"` form, which loads a new document, a script's own
-`fetch`, a write in another tab) does not do this, and neither does another visitor's write: a
-kept `Public` page shows it once its `max_age` ends, as the route allows.
+Once a write sent through the runtime (a `data-patch` form, a sign-in among them) goes out,
+whatever answers it (a page, a patch, a redirect, or a `204` with nothing to draw), the runtime
+has the browser check each page with the server the first time it reads that page after the
+write (`cache: "no-cache"`, a `304` when the page is unchanged), so the visitor who wrote never
+sees a copy kept from before their write. That holds in a document the write's answer loads in
+full (one with a changed layout), which the runtime tells through session storage. The read after
+that one uses the cache again. A write the runtime does not send (a plain `method="post"` form,
+which loads a new document, a script's own `fetch`, a write in another tab) does not do this,
+and neither does another visitor's write: a kept `Public` page shows it once its `max_age` ends,
+as the route allows.
 
 For a page that is the same for everyone and costly to draw, such as search results that join
 several reads, `max_age` is how old a copy a visitor may be shown on Back or on a return with no

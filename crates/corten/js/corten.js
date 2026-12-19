@@ -2983,8 +2983,16 @@ function drew({ through, write }) {
 const askedAfter = new WeakMap();
 
 /**
- * The pages the server answered since the write numbered `readFor` (the `corten` header each was
- * asked with, and its URL). At most 64: past that it starts again, which only asks the server again.
+ * How many times a write this document sent went out or had its answer, which can change any page
+ * (`forget` in {@link send}). It starts at 1 when the document before this one sent a write and
+ * loaded this one in full ({@link reload}), since the HTTP cache outlives a document.
+ */
+let written = 0;
+/** The session storage key {@link reload} leaves for that. */
+const WROTE = "corten-wrote";
+/**
+ * The pages the server answered since `written` was `readFor` (the `corten` header each was asked
+ * with, and its URL). At most 64: past that it starts again, which only asks the server again.
  * @type {Set<string>}
  */
 const readSince = new Set();
@@ -2992,20 +3000,22 @@ let readFor = 0;
 /**
  * Fetches a page, for a navigation or a prefetch, through the browser's HTTP cache, which keeps a
  * `Public` page for its lifetime (docs/design.md#choice-no-page-snapshot). Once this document has
- * a write answered, a page's first read after it asks the server (`no-cache`: a 304 when the page
- * is unchanged), so the user who wrote is not shown a copy kept from before the write; a later read
- * takes the copy that read refreshed. A read does not count as one while a write's change may still
- * be on its way (one a navigation cut off, one whose page is not drawn yet), or when another write
- * is answered before it is.
+ * sent a write, a page's first read after it asks the server (`no-cache`: a 304 when the page is
+ * unchanged), so the user who wrote is not shown a copy kept from before the write; a later read
+ * takes the copy that read refreshed. A read counts only when it is a page's answer (not a proxy's
+ * 204 to a prefetch), and not while a write's change may still be on its way (one a navigation cut
+ * off, one that failed on its way, one whose page is not drawn yet: none read before counts then
+ * either), or when another write goes out or is answered before it is.
  * @param {URL | string} url @param {Record<string, string>} headers @param {RequestInit} init
  */
 function fetchPage(url, headers, init) {
-  const n = writesIn;
-  if (readFor !== n) (readFor = n), readSince.clear();
-  const page = `${headers.corten} ${pageKey(new URL(url, location.href))}`;
+  const n = written;
   const settled = !undrawn.size;
+  if (readFor !== n || !settled) (readFor = n), readSince.clear();
+  const page = `${headers.corten} ${pageKey(new URL(url, location.href))}`;
   return fetch(url, { ...init, headers, cache: n && !readSince.has(page) ? "no-cache" : "default" }).then((res) => {
-    if (res.ok && settled && writesIn === n) {
+    const ofPage = res.headers.has("corten-page") || res.headers.has("corten-shell") || res.headers.has("corten-location");
+    if (n && res.ok && ofPage && settled && !undrawn.size && written === n) {
       if (readSince.size >= 64) readSince.clear();
       readSince.add(page);
     }
@@ -3570,12 +3580,11 @@ let left = 0;
  */
 function reload(notice = null) {
   left += 1;
-  if (notice && !notice.has("r")) {
-    try {
-      sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
-    } catch {
-      // No session storage (a sandboxed frame): the page loads without it.
-    }
+  try {
+    if (FULL && written) sessionStorage.setItem(WROTE, "");
+    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
+  } catch {
+    // No session storage (a sandboxed frame): the page loads without them.
   }
   location.reload();
 }
@@ -3721,6 +3730,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
   // while it was on its way (which may predate it, or use up a notice it sets).
   const forget = () => {
     if (method === "GET") return;
+    written += 1;
     for (const entry of prefetched.values()) discard(entry);
     prefetched.clear();
   };
@@ -4045,6 +4055,8 @@ else ready.catch(() => {});
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
 if (ALONE) try {
+  // A write the document before this one sent ({@link fetchPage}).
+  if (FULL && sessionStorage.getItem(WROTE) !== null) sessionStorage.removeItem(WROTE), (written = 1);
   const kept = sessionStorage.getItem(NOTICE);
   if (kept !== null) {
     sessionStorage.removeItem(NOTICE);
