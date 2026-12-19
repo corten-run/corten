@@ -787,7 +787,8 @@ impl Drop for Out {
 
 std::thread_local! {
     /// The emptied list of where a closed connection's last head's lines were, with room for no
-    /// more than [`LINES_KEPT`], for the next connection made on this thread.
+    /// more than [`LINES_KEPT`], for the next connection on this thread with no list of its own: a
+    /// new one, or one that freed a larger list while it waited ([`Conn::rest`]).
     static SPARE_LINES: std::cell::Cell<Vec<head::Indices>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
@@ -799,9 +800,9 @@ std::thread_local! {
 /// not touch the spare. Only one that has room for no more than [`LINES_KEPT`] lines is kept, as a
 /// waiting connection frees a larger one ([`Conn::rest`]), and a list given back over a spare
 /// already kept takes its place.
-struct Lines(Vec<head::Indices>);
+struct LinePlaces(Vec<head::Indices>);
 
-/// Makes `lines`, a list with no room, the thread's spare one ([`Lines`]), where one is kept.
+/// Makes `lines`, a list with no room, the thread's spare one ([`LinePlaces`]), where one is kept.
 #[inline(never)]
 pub(crate) fn borrow_lines(lines: &mut Vec<head::Indices>) {
     if let Ok(spare) = SPARE_LINES.try_with(std::cell::Cell::take) {
@@ -809,7 +810,7 @@ pub(crate) fn borrow_lines(lines: &mut Vec<head::Indices>) {
     }
 }
 
-impl std::ops::Deref for Lines {
+impl std::ops::Deref for LinePlaces {
     type Target = Vec<head::Indices>;
 
     fn deref(&self) -> &Vec<head::Indices> {
@@ -817,13 +818,13 @@ impl std::ops::Deref for Lines {
     }
 }
 
-impl std::ops::DerefMut for Lines {
+impl std::ops::DerefMut for LinePlaces {
     fn deref_mut(&mut self) -> &mut Vec<head::Indices> {
         &mut self.0
     }
 }
 
-impl Drop for Lines {
+impl Drop for LinePlaces {
     fn drop(&mut self) {
         if self.capacity() != 0 && self.capacity() <= LINES_KEPT {
             self.clear();
@@ -854,7 +855,7 @@ struct Conn<I> {
     /// ([`MIXES`]), so a client whose requests no plan answers, or whose heads a plan declines,
     /// has its lines put in the map as they are read.
     planned: u8,
-    indices: Lines,
+    indices: LinePlaces,
     /// The header map of the last answer, emptied, for the next request.
     cached: Option<HeaderMap>,
     /// [`crate::App::max_request_head`], less the empty lines dropped before the head being read
@@ -1064,7 +1065,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             tunnels: false,
             defers: 0,
             planned: 0,
-            indices: Lines(Vec::new()),
+            indices: LinePlaces(Vec::new()),
             cached: None,
             limit,
             out: Out::default(),
@@ -2674,7 +2675,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let Some(bound) = self.quiet.bound() else { return DrainLeft::NONE };
         self.inbox = Inbox::new();
         // The list of lines goes back to the thread's spare, as the buffer of answers does below.
-        self.indices = Lines(Vec::new());
+        self.indices = LinePlaces(Vec::new());
         self.cached = None;
         self.out = Out::default();
         self.large = None;
@@ -3507,8 +3508,9 @@ mod tests {
 
     /// A closed connection's list of lines, emptied, is the next connection's on its thread once
     /// a head's first line is noted, so a connection that closes after one request does not allocate
-    /// one; a list with room for more than [`LINES_KEPT`] lines is freed, and so is one given back
-    /// over a spare already kept.
+    /// one; a list with room for more than [`LINES_KEPT`] lines is freed, and so is the spare a
+    /// list is given back over. A connection that noted no lines leaves the spare, and one that
+    /// drains before it closes gives its list back as the drain begins.
     #[test]
     fn connections_reuse_the_list_of_lines() {
         drop(SPARE_LINES.take());
@@ -3533,6 +3535,9 @@ mod tests {
                 at
             })
         };
+        // A connection that noted no lines leaves the spare when it closes.
+        drop(connection());
+        assert_eq!(kept().1, allocation);
         // A head refused before its lines are noted, and one with no lines, leave the spare.
         let mut next = connection();
         assert!(matches!(
@@ -3552,10 +3557,20 @@ mod tests {
         let made = other.indices.as_ptr();
         drop(other);
         assert_eq!(kept().1, made);
-        drop(std::mem::replace(&mut next.indices, Lines(Vec::with_capacity(LINES_KEPT + 1))));
+        drop(std::mem::replace(&mut next.indices, LinePlaces(Vec::with_capacity(LINES_KEPT + 1))));
         assert_eq!(kept().1, allocation);
         drop(next);
         assert_eq!(kept().1, allocation, "a list with more room is freed");
+        drop(SPARE_LINES.take());
+
+        // A connection that drains before it closes gives its list back as the drain begins.
+        let mut draining = connection();
+        head::scan(head, draining.limit, &mut draining.indices).unwrap().expect("a whole head");
+        let list = draining.indices.as_ptr();
+        let _ = draining.start_drain(0);
+        assert_eq!(kept().1, list, "the drain gives the list back");
+        drop(draining);
+        assert_eq!(kept().1, list);
         drop(SPARE_LINES.take());
     }
 

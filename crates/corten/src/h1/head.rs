@@ -284,7 +284,9 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
     let http11 = version == 1;
     indices.clear();
     // A connection's list with no room yet is the thread's spare one, where one is kept, before
-    // its first line is pushed (`super::Lines`).
+    // its first line is pushed (`super::LinePlaces`). Here, not when the connection is made or
+    // its head first looked through: a head refused before its lines are noted would take the
+    // spare and give it back for nothing, about 45 instructions under the counted kit.
     if indices.capacity() == 0 && !req.headers.is_empty() {
         super::borrow_lines(indices);
     }
@@ -1673,30 +1675,31 @@ fn digits(value: &[u8]) -> Option<u64> {
     })
 }
 
-/// `number` in decimal. One of up to three digits, as the lengths of most answers that say theirs
-/// are, is written as that many bytes, a length known when this is compiled: a longer one is
-/// copied from its place in `text`, a length known only as it runs, which is a call to `memcpy`
-/// that costs a short number more than its digits do.
+/// `number` in decimal. One of up to three digits is written as that many bytes, a length known
+/// when this is compiled: a longer one is copied from its place in `text`, a length known only as
+/// it runs, which is a call to `memcpy` that costs a short number more than its digits do. The
+/// longer one is told apart first, with one compare, so it pays no more than that for the cut.
 #[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
     let digit = |number: u64| b'0' + (number % 10) as u8;
-    match number {
-        0..=9 => out.push(digit(number)),
-        10..=99 => out.extend_from_slice(&[digit(number / 10), digit(number)]),
-        100..=999 => out.extend_from_slice(&[digit(number / 100), digit(number / 10), digit(number)]),
-        _ => {
-            let mut text = [0u8; 20];
-            let mut at = text.len();
-            loop {
-                at -= 1;
-                text[at] = digit(number);
-                number /= 10;
-                if number == 0 {
-                    break;
-                }
+    if number >= 1000 {
+        let mut text = [0u8; 20];
+        let mut at = text.len();
+        loop {
+            at -= 1;
+            text[at] = digit(number);
+            number /= 10;
+            if number == 0 {
+                break;
             }
-            out.extend_from_slice(&text[at..]);
         }
+        out.extend_from_slice(&text[at..]);
+    } else if number < 10 {
+        out.push(digit(number));
+    } else if number < 100 {
+        out.extend_from_slice(&[digit(number / 10), digit(number)]);
+    } else {
+        out.extend_from_slice(&[digit(number / 100), digit(number / 10), digit(number)]);
     }
 }
 
