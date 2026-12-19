@@ -1864,7 +1864,8 @@ impl<M: Middleware> App<M> {
     /// at a shorter p99 latency, and three to five times as many with 48 or 56, where every
     /// worker woke for each connection and one socket's workers spent 89-117 µs of CPU a request.
     /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
-    /// requests, and with 8 their p99 latency was 50-55 ms against one socket's 20
+    /// requests. One socket's lower p99 there at 4,096 connections left out the clients its full
+    /// queue turned away, so it is not counted until measured again
     /// (`docs/design.md#choice-per-core`).
     ///
     /// The trade of sockets of their own: the share is uneven, since connections go by hash and
@@ -1881,7 +1882,10 @@ impl<M: Middleware> App<M> {
     /// `SO_REUSEPORT` and take a share. The sockets Corten opens take the listener's address, its
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
-    /// `TCP_FASTOPEN`.
+    /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set:
+    /// [`listeners`] takes only a port, and sizing the socket [`serve`] binds by the app's
+    /// runtime is left to a later change.
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -2461,9 +2465,16 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// ([`serve_wrapped`]), or whose own default port is not 3000
 /// (`corten::serve_on(corten::listeners(8320).await?, app)`, with no `PORT` to set from the
 /// program). Each asks the system to queue 1,024 connections that have finished their TCP
-/// handshake but have not been accepted, where `TcpListener::bind` asks for 128. The system may
-/// hold fewer: Linux caps it at `net.core.somaxconn`, and macOS at `kern.ipc.somaxconn` (128 by
-/// default). Windows 11 held 200 in an earlier loopback test that asked for 511.
+/// handshake but have not been accepted for each CPU the process may use below 32, where
+/// `TcpListener::bind` asks for 128: there every connection comes through this one queue, on
+/// the default runtime, on [`App::per_core`] and with [`App::max_connections`]. From 32 CPUs on
+/// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
+/// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
+/// `per_core_sockets(false)` share that one queue of 1,024 among every worker, since this takes
+/// only a port and not the app (sizing [`serve`]'s socket by its app is deferred). Off Linux it is
+/// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
+/// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
+/// Windows 11 held 200 in an earlier loopback test that asked for 511.
 pub async fn listeners(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     let host = std::env::var("HOST").ok();
     let port: u16 = match std::env::var("PORT") {
@@ -2711,21 +2722,46 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
     }
 }
 
-/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted.
+/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted, for each
+/// worker that accepts from the queue: a socket a worker has to itself asks for this
+/// ([`sibling`]), one every worker shares this times the workers ([`backlog`]).
 /// 1,024 was the smallest tested depth that avoided retransmits in a 1,024-client burst on
 /// Linux. A deeper queue can use more kernel memory when [`App::max_connections`] holds off
 /// accepts (`docs/design.md#choice-listen-backlog`).
 const BACKLOG: u32 = 1024;
 
-/// A listener on `addr` with [`BACKLOG`], otherwise as `TcpListener::bind` makes it
-/// (`SO_REUSEADDR` on Unix, so a restarted server binds a port its last connections still hold
-/// in `TIME_WAIT`).
+/// The depth [`listen`] asks for when `workers` workers may serve what the socket queues:
+/// [`BACKLOG`] for each below [`OWN_SOCKETS_FROM`], and off Linux at any number, where every
+/// connection comes through this one queue. From [`OWN_SOCKETS_FROM`] on Linux, [`BACKLOG`]:
+/// `per_core` gives each worker a socket of its own there, and this one is the first worker's.
+/// [`listeners`] takes only a port, so from [`OWN_SOCKETS_FROM`] the default runtime,
+/// [`App::max_connections`] and `per_core_sockets(false)`, which share this socket among every
+/// worker, have [`BACKLOG`] in all. [`serve`] holds the app when it binds and could size that
+/// shared socket by its workers; that is deferred to a change measured on such a host
+/// (`docs/design.md#choice-listen-backlog`).
+/// The system lowers it to its cap without an error (Linux to `net.core.somaxconn`).
+pub(crate) fn backlog(workers: usize) -> u32 {
+    if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {
+        return BACKLOG;
+    }
+    BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
+}
+
+/// The CPUs this process may use: how many per-core workers it starts ([`workers`]), and how
+/// many threads Tokio's default runtime starts unless told otherwise.
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |count| count.get())
+}
+
+/// A listener on `addr` with [`backlog`] for this machine's [`cores`], otherwise as
+/// `TcpListener::bind` makes it (`SO_REUSEADDR` on Unix, so a restarted server binds a port its
+/// last connections still hold in `TIME_WAIT`).
 fn listen(addr: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
     let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
     #[cfg(unix)]
     socket.set_reuseaddr(true)?;
     socket.bind(addr)?;
-    socket.listen(BACKLOG)
+    socket.listen(backlog(cores()))
 }
 
 /// Serves `router` on every listener, each connection after its step `wrap`, until `stop`
@@ -2995,10 +3031,7 @@ fn report_drain(drain: Drain, cut: usize) {
 /// stay on the caller's runtime. A failed start leaves the slot empty so a later server can retry.
 fn workers() -> std::io::Result<Arc<[tokio::runtime::Handle]>> {
     static WORKERS: std::sync::Mutex<Option<WorkerPool>> = std::sync::Mutex::new(None);
-    WorkerPool::get_or_start(&WORKERS, || {
-        let count = std::thread::available_parallelism().map_or(1, |count| count.get());
-        WorkerPool::start(count, |_| WorkerPool::runtime())
-    })
+    WorkerPool::get_or_start(&WORKERS, || WorkerPool::start(cores(), |_| WorkerPool::runtime()))
 }
 
 pub(crate) struct WorkerPool {
@@ -3326,9 +3359,9 @@ fn register_tcp<'a>(
 }
 
 /// A listening socket on `socket`'s address that joins its `SO_REUSEPORT` group, with its
-/// IPv6-only setting and bound device, and Corten's [`BACKLOG`]. Without the device, a sibling
-/// of a listener bound to one interface (`SO_BINDTODEVICE`, a VRF, systemd's `BindToDevice=`)
-/// would listen on every interface.
+/// IPv6-only setting and bound device, and Corten's [`BACKLOG`] for the one worker it is for.
+/// Without the device, a sibling of a listener bound to one interface (`SO_BINDTODEVICE`, a
+/// VRF, systemd's `BindToDevice=`) would listen on every interface.
 #[cfg(target_os = "linux")]
 pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockRef, Socket, Type};

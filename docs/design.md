@@ -4879,8 +4879,13 @@ rules something out.
     at `25acd6a7`.
 
 34. <a id="choice-listen-backlog"></a>**A listener asks the system to queue 1,024 completed
-    TCP connections.** `corten::listeners`, and so `serve`, asks for that depth per socket for
-    connections whose handshake is done and that the server has not yet accepted.
+    TCP connections for each worker that takes from it.** `corten::listeners`, and so `serve`,
+    asks for that depth for connections whose handshake is done and that the server has not yet
+    accepted, times the CPUs the process may use below 32, where every connection comes through
+    that one socket (the default runtime, `App::per_core`'s workers, one per CPU, and
+    `App::max_connections`); from 32 on Linux it asks for 1,024, sized for `per_core`, where each
+    worker has a socket of its own ([Choice 79](#choice-per-core)) that asks for 1,024. Off
+    Linux, where no worker has a socket of its own, it is 1,024 per CPU at any count.
     `TcpListener::bind` asks for 128 (mio's and the standard library's number).
     Investigating round r17's page timeouts and dropped load iterations
     ([#1128 Benchmark r17: investigate widespread page timeouts and dropped load iterations](https://github.com/corten-run/corten/issues/1128))
@@ -4914,11 +4919,13 @@ rules something out.
     setting). Windows 11 held 200 and refused the next connection in one loopback run asking for
     511; Windows with a requested depth of 1,024 was not tested. A listener of the app's own
     (`serve_on`) sets its own backlog.
-    Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 (neither
-    held a measured burst that 1,024 did not, but full-queue memory was about twice and four times
-    as high, respectively); the system's maximum (which may queue even more without a demonstrated
-    benefit); a setting on `App` (an app that needs another depth can already set it on a listener
-    of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
+    Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 for one
+    queue (neither held a measured burst that 1,024 did not, but full-queue memory was about twice
+    and four times as high, respectively; the 2026-12-18 revisit below sizes the shared queue by
+    the CPUs below 32, which reaches those depths on 2 and 4 CPUs, for bursts that grow with the
+    CPUs, and measures what that costs established clients); the system's maximum (which may
+    queue even more without a demonstrated benefit); a setting on `App` (an app that needs
+    another depth can already set it on a listener of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
     minimum for every burst.
 
     Revisited 2026-12-15: with `per_core` and every worker accepting from one socket, HttpArena's
@@ -4933,19 +4940,168 @@ rules something out.
     holding the kernel memory of an established socket; the full-queue memory measured here is
     for one queue.
 
+    Revisited 2026-12-18: that left an address on 32 or more CPUs 1,024 queued connections per
+    worker, and one on fewer 1,024 in all, though a burst grows with the clients a server's CPUs
+    serve, not with how its sockets are split. HttpArena's `async` opens 500 connections per
+    server CPU at once. On a c-8 with the server on 4 CPUs, ten interleaved rounds of `main`
+    (one queue of 1,024) against 1,024 per worker (`ss` showed 4,096), each run 10 s in a fresh
+    container, gave, as median [min-max] over the rounds:
+
+    | Load (connections) | Overflows, main | Overflows, per worker | SYN retries, main / per worker | Accepted, main / per worker | p99.9 ms, main | p99.9 ms, per worker |
+    |---|---|---|---|---|---|---|
+    | `async` 1x (2,000) | 944 [931-946] | 0 [0-0] | 943 / 0 | 2,000 / 2,000 | 14.8 [14.6-18.2] | 15.3 [14.9-21.5] |
+    | `async` 2x (4,000) | 3,903 [3,717-4,646] | 0 [0-0] | 2,876 / 0 | 4,000 / 4,000 | 20.4 [19.6-22.2] | 54.3 [43.5-68.4] |
+    | `async` 4x (8,000) | 14,834 [11,132-17,830] | 3,672 [2,913-3,807] | 6,622 / 3,648 | 8,000 / 8,000 | 334.6 [40.1-565.1] | 54.6 [46.9-77.0] |
+    | `async` 8x (16,000) | 54,880 [40,239-68,337] | 21,110 [7,841-23,463] | 13,234 / 10,338 | 14,582 / 16,000 | 4,500 [4,090-4,730] | 4,350 [1,010-5,000] |
+    | `baseline` 8x (2,048) | 928 [802-929] | 0 [0-0] | 928 / 0 | 2,048 / 2,048 | 8.6 [8.2-12.8] | 10.1 [8.0-13.1] |
+
+    Overflows and drops were equal in every run (`nstat`'s `ListenOverflows` and `ListenDrops`);
+    accepted is `TcpPassiveOpens`. Requests per second moved by 1.033 [1.013-1.054] at 8x, where
+    every connection was accepted within the run, and by no more than 0.970 [0.899-1.047] to 1.011
+    [0.991-1.031] elsewhere (geometric mean of per-round ratios, 95% interval); `baseline` 1x
+    changed in nothing measured, and `async` 1x in nothing but its overflows. The tradeoff is
+    the one above: a client whose SYN the full queue dropped had waited a second or more to
+    connect, which gcannon's request latency leaves out (it times a request from its send), and
+    now connects at once and waits behind the others. At 2x the p99.9 rose 2.60 times
+    [2.33-2.90] while the p99 held (1.006 [0.962-1.052]): by the counters (reasoned), because
+    the first requests of all 4,000 connections arrived in the same instant. At 4x the p99 rose
+    1.145 times [1.029-1.273] and the p99.9 fell to 0.249 [0.121-0.511]. The container's peak memory held
+    at 1x to 4x and rose 7.9% [4.0-12.0%] at 8x (195.4 to 212.9 MiB), serving 1,418 more
+    connections; by Linux's source (reasoned), a queued socket is charged to the container's
+    memory only once accepted, so that peak leaves out what the queue held. Outgoing TCP
+    segments per response on `main` (`nstat`'s `TcpOutSegs` over gcannon's responses, medians
+    over the rounds) were 2.12 at 1x (mean latency 12.5 ms), 2.09 at 2x (16.8 ms), 2.31 at 4x
+    (36.7 ms) and 3.34 at 8x (90.0 ms), the figures [Performance](performance.md) cites.
+
+    The synchronized burst above was then run on the default runtime, which the arena does not
+    use: on a c-8 with the server on 4 CPUs (so `main` asked for 1,024 and this rule for 4,096; `ss`
+    checked each trial), 192 established HTTPS clients requested JSON from one client CPU while
+    one process on each of the other three opened its share of the newcomers over TLS. Each
+    newcomer process issued all its connects at the release before any handshake, so the SYNs
+    went out within 7 to 43 ms of it; a first version that handshook as each connect finished
+    spread them over two seconds and never filled `main`'s queue. Twelve interleaved rounds, a
+    fresh server each trial; the table's established p99 counts only requests started in the
+    first second after the release; median [min-max] over the rounds, and the ratio this rule
+    over `main` as the geometric mean of per-round ratios [95% interval] (measured):
+
+    | Newcomers | Overflows, main / this | Established p99 ms, main | this | ratio | Newcomers' mean ready ms, main / this | Slowest newcomer ms, main / this |
+    |---|---|---|---|---|---|---|
+    | 1,024 | 0 / 0 | 186.4 [158.4-203.4] | 168.0 [140.6-202.0] | 0.918 [0.848-0.993] | 338 / 349 | 456 / 453 |
+    | 2,048 | 752 [323-970] / 0 | 194.9 [156.5-414.2] | 376.8 [266.5-410.4] | 1.694 [1.427-2.011] | 774 / 702 | 1,384 / 895 |
+    | 4,096 | 3,980 [2,967-4,155] / 0 | 230.8 [190.1-282.5] | 649.8 [492.4-800.5] | 2.707 [2.369-3.093] | 1,447 / 1,364 | 2,161 / 1,785 |
+
+    At the earlier burst's 1,024 newcomers neither queue overflowed and the established p99 was
+    0.918 times. Past it, the newcomers `main`'s full queue turned away retried their SYN after a
+    second (751 and 2,730 a trial), and this rule let all of them in at once, so the established
+    clients' p99 in that first second rose 1.7 times at 2,048 and 2.7 times at 4,096 (p99.9 1.46
+    [1.23-1.73] and 2.53 [2.28-2.82] times; median from about 0.32 to 0.43 ms). Over the whole
+    run the established p99 rose 1.721 [1.448-2.044] times at 2,048 and 2.325 [1.983-2.726]
+    times at 4,096. The newcomers
+    gained less than the retries suggest: their mean time to a finished TLS handshake fell to
+    0.894 [0.868-0.921] at 2,048 and did not move at 4,096 (0.963 [0.916-1.012]), and the
+    slowest fell to 0.657 and 0.834 times, while their median rose 1.33 times at 2,048 (the
+    first 1,024 on `main` had the server to themselves). Those bursts' handshakes kept the 4
+    server CPUs busy for about a second and a half (reasoned from the newcomers' times), so the
+    deeper queue did not add capacity: it moved the waiting from a SYN retry onto every client's
+    requests. `main` also reset 2 to 14 newcomers in 7 of its 12 trials at 4,096 (left out of
+    its times), this rule none. The container's peak memory rose 13.7% at 2,048 and 7.0% at
+    4,096. `per_core` gave the same shape: established p99 in the first second 0.957
+    [0.758-1.209], 1.551 [1.289-1.866] and 3.009 [2.395-3.782] times at 1,024, 2,048 and 4,096
+    newcomers, and over the whole run 0.957, 1.624 [1.371-1.925] and 2.872 [2.329-3.543] times.
+    The established clients' cost is the one this
+    Choice accepted from 511 to 1,024 (6.60 to 13.79 ms), larger here because these bursts
+    outlast the retry they replace: with plain HTTP (`async` above), where admission is cheap,
+    the retries went away and the p99 held to 2x.
+
+    The maintainer decided the trade (2026-12-18, recorded in
+    [#3449 Size the shared listener's backlog by the workers that drain it (Choice 34)](https://github.com/corten-run/corten/pull/3449))
+    in two answers, both relayed to the change's author rather than given on the pull request.
+    The first question was "#3449: keep the deeper queue, accepting the 1.7 to 2.7x p99 rise for
+    clients already connected during bursts above 1,024? I recommend yes.", asked in one message
+    with a second question about
+    [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366);
+    the reply, "Yes to both, go with your recommendations", answered both. That question named
+    the default runtime's figures only. The second question, after a table of `per_core`'s
+    figures and a recommendation to accept them, was "Does your acceptance also cover the
+    per-core runtime's 1.55x to 3.01x?", and the reply was "go with your recommendation". So the
+    accepted trade is the one measured above with 4 server CPUs: the established clients' p99 in
+    the burst's first second at 1.69 [1.43-2.01] times with 2,048 newcomers and 2.71
+    [2.37-3.09] times with 4,096 on the default runtime, 1.55 [1.29-1.87] and 3.01 [2.40-3.78]
+    times on `per_core`, no change at 1,024, and no overflows or resets with the deeper queue.
+    It does not cover the shared socket from 32 CPUs on Linux (below), which stays a separate
+    change.
+
+    The premises of the depth, for the shared queue:
+    - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
+      by default since 5.4), so on a default kernel the shared queue stops growing at 4 CPUs.
+      Corten does not read `/proc/sys/net/core/somaxconn`: the system applies it per network
+      namespace at `listen`, and reading it could only warn or ask for less, which queues
+      nothing more.
+    - Memory: the system reserves nothing for an empty queue; the depth is a bound. A queued
+      connection is a socket as an accepted one is, holding what its client sent before accept,
+      up to its receive buffer. With 1 KiB clients a full 1,024 held 6.37 MiB (4.00 MiB of
+      receive memory and 2.37 MiB of active TCP slab) and a full 4,096 about 25.5 MiB (16.00 and
+      9.49; measured, #3153 above), and 1,024 per worker is what the queues of their own from 32
+      workers already allowed.
+    - 1,024 was the smallest depth that held a 1,024-client burst on one queue; the arena's
+      bursts above scale with CPUs, and each queue a worker drains alone keeps 1,024.
+
+    The depth is chosen when `listeners` binds, which takes only a port, by the CPU count
+    the per-core pool also uses (`std::thread::available_parallelism`), which is also how many
+    threads Tokio's default runtime starts unless told otherwise. So from 32 CPUs on Linux the
+    listener asks for 1,024 for `per_core`'s sockets of their own, and the default runtime,
+    `App::max_connections` and `per_core_sockets(false)`, which share it among every worker
+    there, get 1,024 in all, as before this rule. That gap is deferred, not forced: `serve`
+    holds the app when it calls `listeners`, so it knows whether the socket will be shared and
+    could size it by its workers there. Doing so would extend the trade above to those hosts,
+    so it is left to a separate change with a measurement on such a host
+    ([#3455 From 32 CPUs on Linux, size the shared listening socket by the workers that drain it](https://github.com/corten-run/corten/issues/3455)).
+    With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
+    count times the memory above while the cap holds off accepts. Not chosen: reading
+    `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
+    lower a deeper backlog the app or systemd chose, and Corten has no safe way to read a
+    socket's backlog); more than 1,024 per worker (4x and 8x still overflowed at 4,096, a
+    default kernel caps there anyway, and no deeper full-queue memory was measured); a setting
+    on `App` (as above).
+
     Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
-    the earlier k6 and Windows loopback runs above); platform (Linux admits backlog plus one in
-    these tests; the caps above); value (avoid a second-long connect under a burst, Values 1,
-    as a default with no setting to find, Values 7).
+    the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
+    rounds of each `async` and `baseline` load above and twelve of the synchronized burst on the
+    default runtime and `per_core`, each on one c-8 with 4 server CPUs, `nstat` and `ss` per
+    run); platform (Linux admits backlog plus one in these tests; the caps above;
+    `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
+    quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
+    2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
+    default runtime start one worker per CPU, and every connection comes through the one socket
+    below 32; why the p99.9 rose at 2x `async`; that a queued socket is charged to the
+    container's memory only once accepted; that the synchronized bursts were bound by the
+    server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
+    default with no setting to find, Values 7, at the established clients' cost measured above,
+    which the maintainer accepted).
 
-    Revisit when: a round or app sees listen overflows at 1,024 in a burst the server should
-    take; the tested full-queue memory cost or delay to established clients is shown to outweigh
-    the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
+    Revisit when: a round or app sees listen overflows at 1,024 per worker in a burst the server
+    should take; the tested full-queue memory cost or delay to established clients is shown to
+    outweigh the benefit in a deploy; a like burst measures the established clients' p99 ratio
+    above the 95% interval of a figure the maintainer accepted (above 2.01 or 3.09 times on the
+    default runtime, or 1.87 or 3.78 times on `per_core`, at 2,048 or 4,096 newcomers on 4
+    CPUs); the shared socket from 32 CPUs (the
+    default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
+    burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
+    `available_parallelism` stops counting the cgroup quota or affinity; or a platform's cap
+    changes or is shown to need a different default.
 
-    Last checked: 2026-12-15, the `limited-conn` and `async` rounds in [Choice 79](#choice-per-core) of
-    `6ab6a7d699` and `62de700fb9` (Linux 7.0,
+    Last checked: 2026-12-18, the depth per worker on Linux 7.0.0 (a c-8, Xeon Platinum 8280,
+    `net.core.somaxconn` raised to 65,535 as HttpArena does), the arena entry with PGO at `main`
+    `1609f40bcf` against `e220172d8e`, gcannon 0.16.1; 2026-12-18, the synchronized burst on
+    Linux 7.0.0 (a c-8, Xeon Platinum 8358, the same host tuning, the server in the host's
+    network on 4 CPUs), the arena entry without PGO serving TLS on `corten::listeners(8081)`
+    with HttpArena's RSA-2048 test certificate and choosing its runtime by an environment
+    variable, at `main` `1609f40bcf` against `db7fdb75ea`, the generator a Python 3.14 `asyncio`
+    script not in the Corten repository; 2026-12-18, `available_parallelism` on Linux 7.0 with
+    cgroup v2, Rust 1.100.1; 2026-12-15, the `limited-conn` and `async` rounds in
+    [Choice 79](#choice-per-core) of `6ab6a7d699` and `62de700fb9` (Linux 7.0,
     `nstat` per round); 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
     (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
     2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
@@ -15260,6 +15416,16 @@ rules something out.
     blocked in their own epoll woke one (Linux 7.0): the flag takes effect only for a thread
     waiting in that epoll itself.
 
+    Revisited 2026-12-18 ([Choice 34](#choice-listen-backlog)): the sweep above measured one
+    socket asking for a queue of 1,024 at every worker count, and the listener now asks for
+    1,024 for each CPU below 32 (8,192 with 8 workers and 16,384 with 16 where `somaxconn`
+    allows). The throughput crossover stands on the shared socket's lock and wake-ups, which
+    the depth does not change (reasoned). One socket's lower p99 below 32 at 4,096 connections
+    does not stand as measured: it left out the 136,000 to 175,000 overflowed clients a round,
+    and with the deeper queue those clients wait in it and are timed as the clients with sockets
+    of their own were. Until that point is measured again, sharing below 32 stands on throughput
+    within about 3% and on the 512-connection p99 (0.9 against 3.2 ms), where nothing overflowed.
+
     Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
     not a database workload or an Internet latency result; the crossover at 32 workers is one
     CPU model, one kernel and HttpArena's loads, on droplets, since no placement-kit host
@@ -15278,7 +15444,9 @@ rules something out.
     measures a better default including a small proxy connection pool, blocking
     work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
     requests, limits throughput with this setting. Revisit the crossover at 32 workers when it is
-    measured on another CPU, kernel or load, or a deploy loses more to the uneven share the hash
+    measured on another CPU, kernel or load, when the 4,096-connection points at 8 and 16
+    workers are measured again with the shared socket's queue of 1,024 for each CPU and one
+    socket's p99 no longer beats sockets of their own, or a deploy loses more to the uneven share the hash
     gives each worker or to the new connections a blocked worker holds than it gains in
     turnover; revisit sockets of their own altogether if Tokio (or a reactor of Corten's) can
     register the shared socket with `EPOLLEXCLUSIVE`, which would remove the shared socket's
