@@ -2902,12 +2902,17 @@ rules something out.
     an idle connection. After the handler succeeds, the buffered size threshold and one-shot
     encoder are the ordinary stage's. The selected coding goes in that storage (a new map once a
     wide request took its own), and the body still holds exactly one pointer to its compiled
-    fields. The writer adds the selected
+    fields, beside the handler's bytes as it made them (its `String` or `Vec<u8>`, made `Bytes`
+    only where a frame is asked for: Corten's connection copies an answer that fits the buffer
+    of answers behind its head straight from them, as it would copy it as one piece, so neither
+    a second box nor a shared count is made for it). The writer adds the selected
     coding after the compiled fields and frames the encoded length. A HEAD runs the same
     selection before the router removes the body, and uses that storage for its length. An
     explicit HEAD handler is classified separately. No second path match or author option.
-    On a planned read the method borrows `MatchedPath` once and passes it directly to each
-    `Params` reader. The reader itself is the private proof that the argument needs only the
+    On a planned read or write the router hands `MatchedPath` to the plan beside the request,
+    not in its extension map, which nothing a plan admits reads: the map comes back to the
+    connection as it came, and the matched route costs no box of its own. The method passes it
+    to each `Params` reader. The reader itself is the private proof that the argument needs only the
     URL. No middleware or earlier argument can rewrite it, so the matched query is still the
     request's. The ordinary path keeps the matched ranges but reads the current query: an
     app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
@@ -4050,7 +4055,13 @@ rules something out.
     `COMPACT_HEADERS` changes, or if `http`'s lookups on a short map get cheap enough that the
     counted range and page cases no longer save instructions with them.
 
-    Last checked: 2026-12-16, the write plan's readers and answers when `String` and `Bytes`
+    Last checked: 2026-12-18, the route matched handed beside the request and the planned body
+    holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
+    on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
+    `planned_read_future_sizes` read 1,424 bytes for the stage in debug and release builds, from
+    1,400 at `e43df9a240`, and 80 for the handler, unchanged, and the planned body box stays 40
+    bytes;
+    2026-12-16, the write plan's readers and answers when `String` and `Bytes`
     joined `Json<T>` on it, at `703f451667` against `8be3479c8a` (the counted figures with the
     write plan above); 2026-12-16, the declined text writes from the connection's note of the
     names, at `bac5f499d8` against `8be3479c8a`; 2026-12-16, the page and cookie lines against RFC 9110 section 5.3 and

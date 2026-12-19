@@ -89,7 +89,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 /// The body supplies its framing and any deferred response fields in one virtual call.
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known, Option<PolicyIndex>),
-    Planned(&'a Whole<false, crate::app::ReadFields>),
+    Planned(&'a Planned),
     RelayedHead,
 }
 
@@ -239,15 +239,108 @@ impl Piece for Whole<false, TunnelCommit> {
     }
 }
 
-impl Whole<false, crate::app::ReadFields> {
-    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        out.planned(&self.1, self.0.len() as u64)
+/// A planned answer's body ([`crate::app::ReadOutput::finish`]): its bytes, with the fixed fields
+/// its head is written from.
+pub(crate) struct Planned {
+    content: Content,
+    fields: crate::app::ReadFields,
+}
+
+/// A planned answer's bytes as its handler made them. A `String` or a `Vec<u8>` with room to
+/// spare is kept as it is, not made `Bytes`, which for such a vector allocates a count of its
+/// own: Corten's connection copies an answer that fits its buffer behind its head from here
+/// (`h1::Conn::planned_content`) and never needs one. A frame or compression makes it `Bytes`.
+pub(crate) enum Content {
+    Shared(Bytes),
+    Owned(Vec<u8>),
+}
+
+impl Content {
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Content::Shared(bytes) => bytes,
+            Content::Owned(vec) => vec,
+        }
+    }
+
+    /// The bytes as `Bytes`, the content left empty: for a frame, or for a stage that replaces
+    /// them (compression).
+    #[inline]
+    fn shared(&mut self) -> &mut Bytes {
+        if let Content::Owned(vec) = self {
+            *self = Content::Shared(Bytes::from(std::mem::take(vec)));
+        }
+        match self {
+            Content::Shared(bytes) => bytes,
+            Content::Owned(_) => unreachable!("made shared above"),
+        }
     }
 }
 
-impl Piece for Whole<false, crate::app::ReadFields> {
+impl From<&'static str> for Content {
+    #[inline]
+    fn from(text: &'static str) -> Self {
+        Content::Shared(Bytes::from_static(text.as_bytes()))
+    }
+}
+
+impl From<Vec<u8>> for Content {
+    #[inline]
+    fn from(vec: Vec<u8>) -> Self {
+        Content::Owned(vec)
+    }
+}
+
+impl From<String> for Content {
+    #[inline]
+    fn from(text: String) -> Self {
+        Content::Owned(text.into_bytes())
+    }
+}
+
+impl Planned {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.planned(&self.fields, self.content.as_slice().len() as u64)
+    }
+
+    /// The bytes, which Corten's connection copies behind the head where they are short.
+    #[inline]
+    pub(crate) fn content(&self) -> &[u8] {
+        self.content.as_slice()
+    }
+
+    /// Whether the handler's vector is still held as it was made, not made `Bytes`.
+    #[cfg(test)]
+    pub(crate) fn kept_vector(&self) -> bool {
+        matches!(self.content, Content::Owned(_))
+    }
+}
+
+impl http_body::Body for Planned {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    #[inline]
+    fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let content = &mut self.get_mut().content;
+        Poll::Ready((!content.as_slice().is_empty()).then(|| Ok(Frame::data(std::mem::take(content.shared())))))
+    }
+
+    #[inline]
+    fn is_end_stream(&self) -> bool {
+        self.content.as_slice().is_empty()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.content.as_slice().len() as u64)
+    }
+}
+
+impl Piece for Planned {
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
+        Some(self.get_mut().content.shared())
     }
 
     fn framing(&self) -> Framing<'_> {
@@ -255,13 +348,13 @@ impl Piece for Whole<false, crate::app::ReadFields> {
     }
 
     fn for_head(mut self: Pin<Box<Self>>) -> Body {
-        self.0 = Bytes::new();
+        self.content = Content::Shared(Bytes::new());
         Body(Some(self))
     }
 
     #[cfg(test)]
     fn read_fields(&self) -> Option<&crate::app::ReadFields> {
-        Some(&self.1)
+        Some(&self.fields)
     }
 }
 
@@ -271,8 +364,8 @@ impl Body {
         self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing, None), |piece| piece.framing())
     }
 
-    pub(crate) fn planned_read(bytes: Bytes, fields: crate::app::ReadFields) -> Self {
-        Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
+    pub(crate) fn planned_read(content: Content, fields: crate::app::ReadFields) -> Self {
+        Body(Some(Box::pin(Planned { content, fields })))
     }
 
     #[inline(never)]

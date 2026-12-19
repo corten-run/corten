@@ -4376,8 +4376,8 @@ impl ReadOutput {
         *headers = http::HeaderMap::new();
     }
 
-    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
+    pub(crate) fn finish(self, content: impl Into<crate::body::Content>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(content.into(), fields))
     }
 }
 
@@ -4941,9 +4941,15 @@ impl PlannedWrite {
 
 // After the deadline and panic catch, but before HEAD drops the body. The recycled
 // request map already has room for its two fields: keep the coding there, not in the body box.
+// The length is read before `held_mut`, which makes a handler's vector `Bytes`: an answer too
+// short to encode keeps its vector for the connection to copy behind its head.
 #[cfg(feature = "compress-rust")]
 fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Response {
-    if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
+    let len = http_body::Body::size_hint(res.body()).exact();
+    if !len.is_some_and(crate::compress::buffered_size) {
+        return res;
+    }
+    if let Some(bytes) = res.body_mut().held_mut() {
         let coding = winner.coding(bytes.len());
         *bytes = crate::compress::encode_now(coding, bytes);
         res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
@@ -5862,36 +5868,77 @@ mod tests {
                 .unwrap()
         };
         let handler = || async { crate::Json(7_i64) };
-        let read = |req, fields| handler.read(req, (), fields);
+        // The route matched goes beside the request: the router's future holds it once and the
+        // plan's call borrows it until the handler's call takes it, as `router::read_method`'s.
+        let matched = || crate::router::MatchedPath::without_params("/api/item", &"/api/item".parse().unwrap());
         let mut req = request();
         let output = ReadOutput::prepare(req.headers_mut(), plan.fields.clone());
-        let handler_size = size_of_val(&read(req, output));
-        let stage_size = size_of_val(&plan.run(request(), Default::default(), read));
+        let handler_size = size_of_val(&handler.read(req, matched(), (), output));
+        let mut held = Some(matched());
+        let stage_size =
+            size_of_val(&plan.run(request(), Default::default(), |req, fields| {
+                handler.read(req, held.take().expect("called once"), (), fields)
+            }));
         let plan_size = size_of::<PlannedRead>();
         let compiled_size = size_of::<CompiledRead>();
         let fields_size = size_of::<ReadFields>();
-        let body_size = size_of::<crate::body::Whole<false, ReadFields>>();
+        let body_size = size_of::<crate::body::Planned>();
         eprintln!("planned read: stage {stage_size}, handler {handler_size}, plan {plan_size}, compiled {compiled_size}, fields {fields_size}, body {body_size} bytes");
         // The body box and the plan hold their coding in room they already had: one pointer to
-        // the compiled fields, and a bit of the plan's flag byte.
+        // the compiled fields, and a bit of the plan's flag byte. The box holds the handler's
+        // bytes as it made them, a `Vec<u8>` or `Bytes` in the same 32 bytes.
         assert_eq!(fields_size, 8);
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features:
-        // 1,400 bytes for the stage future and 80 for the handler's, in debug and release builds,
-        // with a request of 192 bytes. As in
+        // 1,424 bytes for the stage future and 80 for the handler's, in debug and release builds,
+        // with a request of 192 bytes (1,400 for the stage before the route matched went beside
+        // the request, whose plan's call borrows it from the stage future). As in
         // `router::tests::staged_page_future_sizes`, each is held within the size of one request
         // of that: a future that grew by a request or more holds something that size again, and
         // one that shrank that far, or another rustc that moved the layout, needs both profiles
         // measured again and the figures moved with them.
         const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
-        for (name, size, measured) in [("stage", stage_size, 1400), ("handler", handler_size, 80)] {
+        for (name, size, measured) in [("stage", stage_size, 1424), ("handler", handler_size, 80)] {
             assert!(
                 size < measured + REQUEST && size + REQUEST > measured,
                 "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
                  measured. See this test's comment before moving a measurement"
             );
         }
+    }
+
+    /// A planned answer the offer would encode, but too short to, keeps the handler's vector:
+    /// reading its length must not make it `Bytes`, which allocates a count for a vector with
+    /// room to spare. One long enough is encoded.
+    #[cfg(all(feature = "json", feature = "compress-rust"))]
+    #[test]
+    fn a_planned_answer_too_short_to_encode_keeps_its_vector() {
+        use crate::body::{Content, Framing};
+        use crate::compress::{Coding, Winner, MIN_SIZE};
+
+        let policy = crate::security::Applied::new(crate::security::Policy::new(), &[]);
+        let own = super::Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
+        let scopes = super::Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
+        let (fields, _) = super::ReadFields::new(&scopes.app.lines, crate::api::JSON, true).unwrap();
+        let answer = |len: usize| {
+            let mut vec = Vec::with_capacity(len * 2);
+            vec.resize(len, b'7');
+            let res = crate::http::Response::new(crate::http::Body::planned_read(Content::Owned(vec), fields.clone()));
+            super::encode_planned(res, Winner::Only(Coding::Gzip))
+        };
+        let kept = |res: &crate::http::Response| match res.body().framing() {
+            Framing::Planned(planned) => planned.kept_vector(),
+            _ => panic!("a planned answer keeps its planned body"),
+        };
+
+        let short = answer(MIN_SIZE as usize - 1);
+        assert!(short.headers().get(http::header::CONTENT_ENCODING).is_none());
+        assert!(kept(&short), "an answer too short to encode keeps its vector");
+
+        let long = answer(MIN_SIZE as usize);
+        assert_eq!(long.headers()[http::header::CONTENT_ENCODING], "gzip");
+        assert!(!kept(&long), "an encoded answer holds the encoder's bytes");
     }
 
     /// A connection's bound at shutdown: the longer of the grace and its request's deadline; the
