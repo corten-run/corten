@@ -7052,6 +7052,8 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let stops = |stopped: tokio::sync::oneshot::Receiver<()>| async {
         let _ = stopped.await;
     };
+    // A plain listener's connections take no turns at a step, and their task has no room for one.
+    let plain = task_size(|listener, service, stopped| crate::Server::default().serve_on(vec![listener], service, stops(stopped))).await;
     let tcp = task_size(|listener, service, stopped| {
         crate::Server::default().serve_wrapped(
             vec![listener],
@@ -7101,8 +7103,9 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let free_wide_with =
         task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
     eprintln!(
-        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
+        "connection task: Server::serve_on {plain} bytes; Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
     );
+    assert!(plain > 0 && plain <= tcp, "a plain connection's task is {plain} bytes, a wrapped one's {tcp}");
     for (name, tcp, wide) in [
         ("Server::serve_wrapped", tcp, wide),
         ("Server::serve_wrapped_with", tcp_with, wide_with),
