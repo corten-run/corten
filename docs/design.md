@@ -14627,11 +14627,16 @@ rules something out.
     On plain TCP on Linux, the look for a client's end or reset before a handler is polled
     leaves no waker with the socket (`try_io`): it reads only where Tokio holds read readiness,
     which the edge-triggered driver records whether or not a waker waits, and clears that
-    readiness after a short read as a poll's read does, so it makes the same system calls. A
-    handler that answers in that poll needs no waker on the read side, since the read for the
-    next head leaves one; where it waits, the look that leaves the waker is made before the
-    connection waits. TLS and other transports, and a connection with bytes unread, keep the
-    look that leaves it.
+    readiness after a short read as a poll's read does. A handler that answers in that poll
+    needs no waker on the read side, since the read for the next head leaves one; where it
+    waits, the look that leaves the waker is made before the connection waits. TLS and other
+    transports keep the look that leaves it. With bytes unread, a body being read or the
+    client's end seen, no look is made and no waker is left, before this change or after it.
+    The look calls Tokio's `TcpStream::try_read_buf`, itself a `try_io`, inside `try_io`'s
+    closure, and returns `WouldBlock` after a short read that succeeded, which `try_io`'s
+    documentation does not provide for: it is sound in the Tokio versions read (Last checked)
+    because the clear that follows is tick-checked, so an edge the driver records after the look
+    read the readiness is kept, not cleared.
 
     **Answer heads tightened past the reference.** Decided once hyper no longer served any
     connection
@@ -15354,7 +15359,16 @@ rules something out.
     wait for their client, which the app guide budgets, set against the work of a connection
     that comes back after the mark, and the few instructions a kept request pays to look at it;
     and work that every new connection pays, set against work that only a connection back after
-    six idle seconds saves, which decided against the thread's lists).
+    six idle seconds saves, which decided against the thread's lists); platform (the look before a
+    handler without a waker, in Tokio 1.54.2, and in 1.53.0 and 1.53.1, the least the crate
+    allows: the I/O driver sets a socket's readiness from each epoll event before it wakes any
+    waker, so it records an edge no waker waits for; `Registration::try_io` returns `WouldBlock`
+    without a call where it holds no read readiness, and clears what it read only when its
+    closure returns `WouldBlock`, by a clear checked against the readiness's tick;
+    `PollEvented::poll_read` clears readiness after a short read); measured (the placement
+    readings of the look at `873593888b` against `2f2f139a92`, `unstaged` and `pipelined`, and its
+    Request Cost counts, in
+    [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462)).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
     different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
@@ -15434,9 +15448,18 @@ rules something out.
     where the gate met it, which lets the gate send bodies over pipes that hold
     little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
-    hyper's connection.
+    hyper's connection; a Tokio release changes how `try_io` reads or clears readiness, whether
+    the driver records an event with no waker, how `poll_read` clears readiness after a short
+    read, or the tick its clear is checked against (the look without a waker, which nests a
+    `try_io` and returns `WouldBlock` after a read, is read against it again), or offers a read
+    without a waker that clears readiness after a short read (use it instead).
 
-    Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
+    Last checked: 2026-12-19, Tokio 1.54.2, 1.53.1 and 1.53.0 (`runtime/io/registration.rs`,
+    `scheduled_io.rs` and `driver.rs`, `io/poll_evented.rs`, `net/tcp/stream.rs`) for the look
+    before a handler without a waker: what it rests on is the same in all three (the 1.53 files
+    are identical to each other); 1.54 also marks an accepted socket ready before its first event
+    and widens the tick to 16 bits, neither of which the look rests on;
+    2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification (and at `bac5f499d8` the write plan's classes beside it and
     the mark of an `Accept-Encoding` value other than `identity`), and the order of `close` and `keep-alive` on
     separate lines in `h1/head.rs`; 2026-12-16, `h1/head.rs` at `bc8818d14f` against `http` 1.6.0's
