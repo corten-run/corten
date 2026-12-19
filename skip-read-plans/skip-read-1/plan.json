@@ -1,0 +1,78 @@
+{
+  "plan": 2,
+  "name": "skip-read-1",
+  "base": "2f2f139a928f884c5ccef317f1e8bff87db9c4af",
+  "head": "873593888b79b3ab207aee431eefd096fafc5439",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "unstaged",
+      "declared": "GET /unstaged to the probe's configuration plain, no request header of its own, one request a write on a kept connection: a route that says unstaged, a short str out, answered in the poll the look is made in, so the look before it is the plain one on every request. On the head, the look for the client's end before each handler is polled leaves no waker with the plain TCP socket on Linux when nothing is unread (kind 2: it changes the connection's socket handling, and when the read side's waker is left); on the base it polls the socket and leaves the waker. Margin only: no reduction is claimed, since the counted saving, 164 instructions a request, is estimated at under 1% of a keep-alive request's user plus kernel cycles. Class ordinary-shuffled: one short request a write, no deliberate wait, no pipelining, no compression.",
+      "request": {
+        "path": "/unstaged",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121922,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    },
+    {
+      "name": "pipelined",
+      "declared": "GET /unstaged to the probe's configuration plain, 16 identical requests written together on a kept connection (batch 16). Every request but the last of a write has the next one unread behind it, so its look is the polling one on both sides, as before; the last request's look is the plain one on the head. The control for the change on a pipeline. On the head, the look for the client's end before each handler is polled leaves no waker with the plain TCP socket on Linux when nothing is unread (kind 2: it changes the connection's socket handling, and when the read side's waker is left); on the base it polls the socket and leaves the waker. Margin only: no reduction is claimed, since the counted saving, 164 instructions a request, is estimated at under 1% of a keep-alive request's user plus kernel cycles. Class pipeline-shuffled: requests are written before their answers are read.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [],
+        "batch": 16
+      },
+      "status": 200,
+      "mask": [],
+      "K": "pipeline-shuffled",
+      "seed": 2026121923,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
