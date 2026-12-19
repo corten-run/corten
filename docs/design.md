@@ -15698,7 +15698,8 @@ rules something out.
     at 19.74 and 19.62 CPU microseconds per request (medians of three interleaved 10-second
     runs, 21,328 connections, 16 server CPUs). Three of 384 shared-app worker stacks waited on
     the shutdown channel's notification lock, against none of 384 in the separate apps. The
-    current connection polls that wait again only when notified, not on each socket wake. No
+    current connection polls that wait again only when notified, not on each socket wake, and
+    so does each accept loop, which holds one wait for the whole loop. No
     split of app state follows from that difference.
 
     On the HttpArena entry's `/delay/10` handler and its single listening socket, main, the

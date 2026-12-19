@@ -5,6 +5,17 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Laravel 13.48.0, 2026-12-19
+
+Both Laravel benchmark apps move `laravel/framework` to
+[13.48.0](https://github.com/laravel/framework/releases/tag/v13.48.0): Fullstack moves
+from 13.46.0 and Live moves from 13.45.0. Packagist records the version at
+2026-12-16T15:02:24Z and its published time at 2026-12-16T15:02:34Z. Composer, using
+the PHP 8.6 and Composer 2.11.4 tools pinned by each Dockerfile, changed only that
+framework entry in each lock; the lock audit found no changed transitives and no
+package held for the waiting period. Earlier results keep their measured inputs;
+this changes future Laravel build inputs only.
+
 ## React Router 8.5.5, 2026-12-19
 
 The React Router app moves `@react-router/dev`, `@react-router/express`,
