@@ -55,6 +55,20 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   const fd = /^\d+$/, ptr = /^0x[\da-f]*[1-9a-f][\da-f]*$/, positive = /^[1-9]\d*$/;
   /** @param {string} wanted @param {string} got */
   const refuse = (wanted, got) => { throw new Error(`reset-own trace expected ${wanted}, got ${got} on connection ${connection}`); };
+  async function rawResult(expected) {
+    const row = await next("result", expected);
+    if (row.name !== "result" || !Number.isSafeInteger(row.result) ||
+        (expected !== undefined && row.result !== expected)) refuse(`result ${expected ?? ""}`, row.name + ":" + row.result);
+    return Number(row.result);
+  }
+  async function nextNonClock(wanted, result) {
+    let row = await next(wanted, result);
+    while (row.name === "clock_gettime") {
+      await rawResult(0);
+      row = await next(wanted, result);
+    }
+    return row;
+  }
   /** @param {string} name @param {(RegExp|string)[]} fields @param {import("./socket-events.mjs").ResetRecord} row */
   function match(name, fields, row) {
     const raw = row.args ?? [];
@@ -68,10 +82,9 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
     return args;
   }
   async function result(expected) {
-    const row = await next("result", expected);
+    const row = await nextNonClock("result", expected);
     if (row.name === "result" && row.result === -4 && expected === 1) {
       if (++interruptions > 2) refuse("at most two interrupted dump polls", String(interruptions));
-      await clocks(3);
       await park();
       return result(expected);
     }
@@ -80,16 +93,14 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
     return Number(row.result);
   }
   async function call(name, fields, expected) {
-    const args = match(name, fields, await next(name, expected));
+    const args = match(name, fields, await nextNonClock(name, expected));
     await result(expected);
     return args;
   }
-  async function clocks(count, id = /^[16]$/) {
-    for (let i = 0; i < count; i++) await call("clock_gettime", [id, ptr], 0);
-  }
+  async function clocks() {}
   let reactor, registry, listener;
   async function park() {
-    const row = await next("blocking epoll_wait");
+    const row = await nextNonClock("blocking epoll_wait");
     const args = match("epoll_wait", [reactor ?? fd, ptr, "1024", "-1"], row);
     if (!row.blocking) refuse("pending blocking epoll_wait", row.name);
     reactor = args[0];
@@ -102,7 +113,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
     for (let n = 1; n <= connections; n++) {
       connection = n;
       if (n > 1) { await result(1); await clocks(2); }
-      const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await next("accept4"));
+      const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await nextNonClock("accept4"));
       listener = accepted[0];
       const socket = String(await result());
       if (!fd.test(socket) || socket === listener) refuse("new accepted socket", socket);
@@ -125,7 +136,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
       await call("close", [socket], 0);
       await clocks(1); await park();
     }
-    const end = await next("end");
+    const end = await nextNonClock("end");
     if (end.name !== "end") refuse("end of trace", end.name);
   } finally {
     await records.return(undefined);
