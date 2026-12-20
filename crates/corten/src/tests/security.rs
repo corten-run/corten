@@ -2734,6 +2734,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
             ("data", get("/", "Accept: application/json\r\n"), None, 0),
+            ("data that takes HTML", get("/", "Accept: application/json, text/html\r\n"), None, 0),
             ("public page", get("/inline", ""), Some(ok), 0),
             ("shared page", get("/shared", ""), Some(ok), 0),
             ("redirect", get("/moved", ""), None, 0),
@@ -3071,7 +3072,7 @@ async fn lines_sent(router: &Router, method: &str, path: &str, headers: &[(&str,
 }
 
 /// The requests each path of a [`lines_app`] is asked with: a method and header lines.
-const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
+const LINES_REQUESTS: [(&str, &[(&str, &str)]); 15] = [
     ("GET", &[]),
     (
         "GET",
@@ -3087,6 +3088,8 @@ const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
     ("HEAD", &[]),
     ("GET", &[("corten", "nav"), ("accept-encoding", "br")]),
     ("GET", &[("accept", "application/json")]),
+    // A data client that takes HTML too: a page without data answers it the document.
+    ("GET", &[("accept", "application/json, text/html")]),
     ("GET", &[("cookie", "viewer=ann")]),
     ("GET", &[("authorization", "Bearer t"), ("accept-encoding", "zstd")]),
     ("GET", &[("origin", "https://partner.example"), ("accept-encoding", "br")]),
