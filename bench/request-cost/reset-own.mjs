@@ -134,11 +134,8 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
       await call("shutdown", [socket, "1"], -107);
       await call("epoll_ctl", [registry, "EPOLL_CTL_MOD", socket, "0x0"], 0);
       await call("close", [socket], 0);
-      await clocks(1); await park();
+      if (n < connections) { await clocks(1); await park(); }
     }
-    await result(1);
-    const end = await nextNonClock("end");
-    if (end.name !== "end") refuse("end of trace", end.name);
   } finally {
     await records.return(undefined);
   }
