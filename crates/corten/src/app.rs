@@ -3466,8 +3466,10 @@ fn prepare_owned_tcp_with_backlog(
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
     let local = duplicate(&listeners, workers);
     let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
-    if !own && let Some(bind_depth) = bind_depth {
-        raise_shared_backlog_after_per_core_fallback(&listeners, workers.len(), bind_depth);
+    if !own {
+        if let Some(bind_depth) = bind_depth {
+            raise_shared_backlog_after_per_core_fallback(&listeners, workers.len(), bind_depth);
+        }
     }
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
     let (listeners, siblings) = match local {
