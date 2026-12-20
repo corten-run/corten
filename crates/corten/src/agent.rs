@@ -739,7 +739,8 @@ const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
 /// ```
 ///
 /// An origin is `https://` and a host, with perhaps a port (`http://` only on `localhost` or a
-/// loopback address), checked when it is given, so a source a page's policy takes but the spec's
+/// loopback address; a name or an IPv4 address, since a policy's source cannot hold an IPv6
+/// one), checked when it is given, so a source a page's policy takes but the spec's
 /// lists do not panics:
 ///
 /// ```should_panic
@@ -916,6 +917,13 @@ fn add_origin(list: &mut Vec<String>, method: &str, origin: &str, sockets: bool)
              path or wildcard, not {origin:?}"
         );
     };
+    // CSP's `host-source` has no IP literal, so a host would drop the source and the view would
+    // load nothing from it.
+    assert!(
+        !parsed.contains('['),
+        "corten: a view's Ui::{method} cannot name an IPv6 address, which a Content-Security-Policy source \
+         cannot hold; use localhost or 127.0.0.1, not {origin:?}"
+    );
     if !list.contains(&parsed) {
         list.push(parsed);
     }
@@ -3420,6 +3428,12 @@ mod tests {
     )]
     fn a_wildcard_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).loads("https://*.example.com");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::connects cannot name an IPv6 address")]
+    fn an_ipv6_address_is_refused_for_a_view() {
+        let _ = Ui::new("item", CARD).connects("http://[::1]:3000");
     }
 
     #[test]

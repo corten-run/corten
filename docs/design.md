@@ -18299,9 +18299,9 @@ rules something out.
     2026-07-28 makes `-32602`; the `ServerCapabilities` of MCP 2025-11-25, 2025-06-18 and
     2025-03-26, which "is not a closed set:
     any server can define its own, additional capabilities", so the `extensions` key that MCP
-    2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and its
-    Lifecycle's "Only use capabilities that were successfully negotiated", which `resources`
-    meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
+    2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
+    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
     of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
     first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
