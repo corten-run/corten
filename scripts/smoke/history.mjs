@@ -268,16 +268,18 @@ const backToLinkCases = [
           body: body.replaceAll(' aria-current="page"', '').replaceAll(' href="/news?sector=', ' data-nav href="/news?sector='),
         });
       });
-      await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
-        const set = (el, properties) => {
-          for (const [property, value] of Object.entries(properties)) el?.style.setProperty(property, value, "important");
-        };
-        set(document.querySelector("#sector-nav"), { width: "50rem", marginLeft: "40rem", whiteSpace: "nowrap" });
-        const stories = document.querySelector("#stories");
-        set(stories, { width: "12rem", overflowX: "auto" });
-        for (const item of document.querySelectorAll("#stories > li")) set(item, { minWidth: "50rem" });
-        for (const link of document.querySelectorAll("#stories > li p:last-child a")) set(link, { marginLeft: "40rem" });
+      await routes.install((url) => url.pathname === "/smoke-traversal.css", (route) => route.fulfill({
+        contentType: "text/css",
+        body: "#sector-nav { width: 50rem !important; margin-left: 40rem !important; white-space: nowrap !important; } #stories { width: 12rem !important; overflow-x: auto !important; } #stories > li { min-width: 50rem !important; } #stories > li p:last-child a { margin-left: 40rem !important; }",
       }));
+      await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "/smoke-traversal.css";
+        document.head.append(link);
+      }));
+      await driverStep(`${name}: wait for the overflowing result row`, page.waitForFunction(() =>
+        Array.from(document.styleSheets).some((sheet) => sheet.href?.endsWith("/smoke-traversal.css"))));
       await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
       const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window);
       const sample = () => {
