@@ -3946,8 +3946,8 @@ pub(crate) use oracle::HYPER_CONNECTIONS;
 /// copies at its task's whole size. Handed a pointer, the cell holds the pointer and a box the
 /// task, an allocation more a connection. Which takes less room is the task's size, known when
 /// this is compiled for it ([`less_room_boxed`]): a task for which it is the box is boxed, and
-/// any other is spawned as it is, so no connection holds more than its task alone took (design
-/// Choice 60).
+/// any other is spawned as it is, so no connection holds more than its task alone took
+/// (`docs/design.md#choice-connection-info`).
 #[inline(always)] // The task is made where it is moved from, not copied across a call boundary.
 pub(crate) fn spawn_task<T: Future<Output = ()> + Send + 'static>(task: T) {
     #[cfg(test)]

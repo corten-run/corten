@@ -9025,7 +9025,21 @@ rules something out.
     or lays out its cell otherwise (it is read again at each Tokio release that changes
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
-    Last checked: 2026-12-16, at `bc8818d14f`, the connection value against
+    Last checked: 2026-12-19, at `08921625c3` against `main` at `501a9c66b2`, the boxed task,
+    with the Request Cost kit on one x86-64 Linux host (Callgrind 3.26.0, jemalloc 5.3.0):
+    each of the 30 cases that open a connection for a request counted 476 to 1,372 instructions
+    a connection fewer (`close` 21,578 to 20,396), with one allocation and one free more, the
+    other 94 cases moved by -73 to +167 instructions a request, none by more than +0.05%, with
+    their allocations unchanged, and 5,000 held connections took 640,000 live bytes fewer in
+    each of the six idle rows, 128 a connection (after one request, 30,698,272 to 30,058,272).
+    The task of a connection with no step read 1,144 bytes at `6249a56f60` and 992 at
+    `0b9ba683c4` in the kit's probe (`-Zprint-type-sizes`), and 1,160 and 1,024 in a probe with
+    Tokio's multi-thread runtime compiled in, where the task of a connection over tokio-rustls
+    0.26.6 (rustls 0.23.49) read 2,344 and 2,208. 5,000 held TLS 1.3 connections of that probe,
+    each after one request, took 66,600,544 live bytes at `501a9c66b2` and at `08921625c3`, and
+    67,240,544 at `b63c5c995a`, where every task was boxed: 128 a connection more. The probe,
+    its readings and the kit's record are under `evidence/boxed-task-plans`;
+    2026-12-16, at `bc8818d14f`, the connection value against
     `http` 1.6.0's `Extensions::insert`: the bounds and storage are unchanged from 1.5.0;
     2026-11-17, before `6c5f17b11` (merged as `b08c48d23`), and the metadata
     path's Rust sources matching `caebfa19d` in the counts above, the connection-info

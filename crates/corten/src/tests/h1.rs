@@ -7272,14 +7272,14 @@ async fn a_connection_task_fits_a_block_of_1024_bytes() {
          1,024 or under, cell and box take 1,152 bytes for a held connection where the cell with the task in it took 1,280. \
          Over it they would take 1,408, 128 bytes more for every held connection, so the task is handed over whole again \
          and every connection pays for the copies of its task as it ends. Find what the task now keeps across a wait \
-         (design Choice 60)."
+         (`docs/design.md#choice-connection-info`)."
     );
     if !cfg!(debug_assertions) {
         assert!(
             crate::app::less_room_boxed(task) && spawned == std::mem::size_of::<usize>(),
             "the task of a connection with no step, {task} bytes, was handed over as {spawned}: not boxed. Under 921 bytes \
              its cell alone fits the allocator's 1,024 class, and the box takes no less room. That holds no more memory, \
-             but each connection pays for the copies of its task again: decide that on purpose (design Choice 60) and \
+             but each connection pays for the copies of its task again: decide that on purpose (`docs/design.md#choice-connection-info`) and \
              change this test."
         );
     }
