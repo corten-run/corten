@@ -17676,12 +17676,15 @@ rules something out.
     0.971 [0.945-1.019] on `per_core`. A build with nothing owed, so the first three rules
     alone, read that p99 at 0.356 and 0.325 times `main`'s and the slowest newcomer at 1.635 and
     1.738 times: rule 4 gives the newcomers that time back (the slowest 0.852 and 0.548 times
-    the three rules') for 1.156 and 1.754 times the three rules' p99. What the turns cost the
-    plain load's own rate is not decided. It read 0.935 [0.920-0.999] times `main`'s on the
-    default runtime, within the plan's bound of 0.90, and 0.955 [0.916-1.052] on `per_core`,
-    where `main` against itself read 0.966 [0.862-1.019], outside the factor of 1.15 the plan
-    allowed an A/A; a reading of that rate alone is declared under the tag
-    `evidence/handshake-turns-plans-4`.
+    the three rules') for 1.156 and 1.754 times the three rules' p99. That reading did not
+    decide what the turns cost the plain load's own rate: it read 0.935 [0.920-0.999] times
+    `main`'s on the default runtime, within the plan's bound of 0.90, and 0.955 [0.916-1.052] on
+    `per_core`, where `main` against itself read 0.966 [0.862-1.019], outside the factor of 1.15
+    the plan allowed an A/A. A reading declared for that rate alone (2026-12-20, sixteen rounds,
+    this change with `main` merged against that `main`, tag `evidence/handshake-turns-run-4`)
+    read 1.013 [0.973-1.057] times on the default runtime and 1.004 [0.993-1.028] on `per_core`,
+    with `main` against itself at 0.972 [0.927-1.024] and 1.007 [0.970-1.054]: the load lost no
+    rate that was measured, against a bound of 0.90.
 
     The same plan on the head before a fix that changed no rule (`ae5f0c8fe9`, on a Xeon
     Platinum 8168, tag `evidence/handshake-turns-run-2`) passed every one of those bounds too,
@@ -17689,6 +17692,19 @@ rules something out.
     bounds of 0.840 and 0.814). Not measured: more than 4 server CPUs, a step other than a
     rustls handshake with an RSA-2048 certificate, resumed sessions, and a server kept busy by
     TLS requests rather than plain HTTP.
+
+    The trade, plainly. The turns favor the clients a server already has, and on a server whose
+    CPUs are all busy someone pays for that. On the default runtime it is the newcomers: the
+    slowest of a 1,024 burst finished its handshake about 1.34 times later than on `main`
+    (1.335, 1.442 and 1.337 times in the three readings that have it; their mean did not move).
+    On `per_core` it is part of the established clients' gain: rule 4 gives the newcomers their
+    time back there (the slowest at 1.008, 0.971 and 0.996 times `main`'s), and the established
+    clients' p99 during the burst is then 1.57 to 1.78 times what the first three rules alone
+    gave them (1.574, 1.754 and 1.783 times), still about half `main`'s (0.503, 0.539 and
+    0.548 times). The server's other requests kept their rate in the reading declared for it
+    (1.013 and 1.004 times), though in the reading before it the default runtime's read a median
+    6.5% lower (0.935 [0.920-0.999], within its bound). And a burst on an idle server took 2% to
+    8% more of the server's CPU time.
 
     Limit. On the default runtime a step waits on the worker Tokio queued it on, and Tokio
     moves a queued task to another worker only when that one has nothing to run. On a server
@@ -17718,8 +17734,10 @@ rules something out.
     load, each on the default runtime and `per_core`, against `main` with an A/A, by a plan
     whose gates were declared before the run, tags `evidence/handshake-turns-plans-3` and
     `evidence/handshake-turns-run-3`; the same plan on the head before the fix, on a Xeon
-    Platinum 8168, tag `evidence/handshake-turns-run-2`; the plain load's rate under the turns
-    is not decided); reasoned (a step alone in its step takes no turn, so one connection at a time
+    Platinum 8168, tag `evidence/handshake-turns-run-2`; the plain load's rate on a busy
+    server by a plan declared for it alone, sixteen rounds on one c-8 with a Xeon Platinum 8280,
+    tags `evidence/handshake-turns-plans-4` and `evidence/handshake-turns-run-4`); reasoned (a
+    step alone in its step takes no turn, so one connection at a time
     pays nothing; a turn is never held while a step waits for its client, so no client can
     hold one; what is owed is bounded, lapses and is only what a step's poll waited while its
     thread ran something else, so an idle server never owes); bet (an app's step before HTTP is
@@ -17740,9 +17758,9 @@ rules something out.
     reading's gates); a like burst measures the established clients' p99 during it, or its
     newcomers' time to a finished handshake on an idle server, outside the bounds the reading's
     plan gated; a busy server's other requests are shown to be served at less than 0.90 times
-    `main`'s rate during a burst (the reading's bound, not decided so far); a step other than a
-    TLS handshake (one whose polls are all short, or one that
-    blocks its thread) is shown to be served worse in turns; a deploy shows a run of step polls
+    `main`'s rate during a burst (the reading's bound); a step other than a TLS handshake (one
+    whose polls are all short, or one that blocks its thread) is shown to be served worse in
+    turns; a deploy shows a run of step polls
     holding its requests longer than the 10 ms bound allows for; or the step is given a place
     of its own to run (then the turns are that place's).
 
@@ -17758,7 +17776,11 @@ rules something out.
     `evidence/handshake-turns-run-3`; 2026-12-19, the same bursts at `ae5f0c8fe9` on a Xeon
     Platinum 8168, receipts sha256
     8d799b27ab27db0b2450c6ef1f0d6dc4e174fd6f878da12b9e065b1ebbb9d928, tag
-    `evidence/handshake-turns-run-2`.
+    `evidence/handshake-turns-run-2`; 2026-12-20, the plain load's rate during the 1,024 burst
+    on a busy server, on the same kind of host with the same entry, at `1b32c17d6e` against
+    `main` `501a9c66b2`, receipts sha256
+    0340a23dff7ed04dba8aa2ceb94dddfde5bc4f9312816b0964159f0749397c3a, tag
+    `evidence/handshake-turns-run-4`.
 
 ## Rules
 
