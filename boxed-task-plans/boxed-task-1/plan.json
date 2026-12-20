@@ -1,0 +1,63 @@
+{
+  "plan": 2,
+  "name": "boxed-task-1",
+  "base": "501a9c66b2df6f1eb78ff9f578dc39ac0e066895",
+  "head": "1f64493df17fa38b24db3115b3b078a0bb6b972d",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "multiworker",
+      "secondCpu": 3,
+      "declared": "GET /unstaged with Connection: close, a new connection for each short text response, on one shared app with two per-core workers, each accepting from a listening socket of its own (App::per_core_sockets, on both sides). Each request opens a connection, so each spawns and ends a connection task, which is the changed code: on the base the runtime is handed the task itself, moves it into the task's cell and writes a stage as large over it three times as the task ends; on the head it is handed a pointer to the boxed task where the box takes less room, which this probe's task does (992 bytes in the counted kit's probe, 1,144 on the base: a 128-byte cell and a 1,024-byte block where the cell took 1,280), at one allocation and one free more a connection (kind 3, and the allocation rise of kind 6, which this reading does not decide). Class ordinary-shuffled: one short request a connection, no deliberate wait, no pipelining, no compression. Margin only, no reduction is claimed: the counted kit (08921625c3, which this head differs from in comments, a test's message and docs, against 501a9c66b2) counts its connection-turnover cases 476 to 1,372 instructions a connection lower, which is estimated at well under 1% of a connection's user plus kernel cycles, most of which are the kernel's work to open and close it, and an earlier reading of a saving of about 1,300 instructions on this workload (evidence/accept-loop-run) did not establish 1%. The load client does not count connections, so turnover is what the request asks for, not a measured count.",
+      "request": {
+        "path": "/unstaged",
+        "headers": [
+          "Connection: close"
+        ]
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026121961,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false
+    }
+  ]
+}
