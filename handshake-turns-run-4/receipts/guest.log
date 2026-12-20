@@ -1,0 +1,38 @@
+.............................................status: done
+corten-base.tar: OK
+corten-head.tar: OK
+harness.tar: OK
+fixture.tar: OK
+guest.sh: OK
+burst.py: OK
+summarize.py: OK
+built handshake-turns:base in 137s: server 867ad1e1038413b353ef6ed20884900930abb58503ab3540a442362d02323c40
+built handshake-turns:head in 117s: server 88df9c48c2575046be8aa791ace9f1f3716dbe704ef08bd6ba5b6d7047792fb3
+built handshake-turns:alone in 119s: server 7f25dcff989deea95e168a823dd7540b4148493058dcb4dd536c0515e9cc63e0
+3e7192876249c807bea4807760b0949d7b81ae06d5db00532f0d35d8fb835c4a
+setup done 2026-12-20T01:02:35+00:00
+SERVER=0,1,2,3
+MAIN=4
+NEWCOMERS=5,6,7
+ONE=5
+LOAD=6,7
+LOAD_N=2
+answers s: identical to m
+preflight done 2026-12-20T01:02:50+00:00
+round C1 done 2026-12-20T01:04:53+00:00
+round C2 done 2026-12-20T01:06:56+00:00
+round C3 done 2026-12-20T01:08:59+00:00
+round C4 done 2026-12-20T01:11:02+00:00
+round C5 done 2026-12-20T01:13:05+00:00
+round C6 done 2026-12-20T01:15:08+00:00
+round C7 done 2026-12-20T01:17:11+00:00
+round C8 done 2026-12-20T01:19:14+00:00
+round C9 done 2026-12-20T01:21:17+00:00
+round C10 done 2026-12-20T01:23:20+00:00
+round C11 done 2026-12-20T01:25:23+00:00
+round C12 done 2026-12-20T01:27:26+00:00
+round C13 done 2026-12-20T01:29:29+00:00
+round C14 done 2026-12-20T01:31:32+00:00
+round C15 done 2026-12-20T01:33:35+00:00
+round C16 done 2026-12-20T01:35:37+00:00
+guest exit 0 2026-12-20T01:35:37+00:00

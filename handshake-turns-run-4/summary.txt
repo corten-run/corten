@@ -1,0 +1,36 @@
+C: 1,024 newcomers while plain HTTP load keeps the server busy; ms; trials 128 not finished []
+default m n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.97-4.00] load 2xx/s 169259 [149248-188545] | established before p99 14.4 [11.9-18.4] | burst p50 9.41 [9.00-10.26] p99 50.7 [37.9-109.5] max 61.3 [53.2-143.4] | newcomers ready mean 1360.9 [1185.3-1394.6] p50 1356.0 [1156.2-1390.0] max 1444.1 [1308.4-1478.3]
+default n n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.96-4.00] load 2xx/s 165243 [147634-181116] | established before p99 15.1 [12.3-17.5] | burst p50 9.46 [7.67-10.32] p99 49.7 [41.0-125.3] max 65.2 [52.5-159.0] | newcomers ready mean 1308.1 [1149.6-1381.6] p50 1300.4 [1115.5-1376.9] max 1407.4 [1275.1-1463.6]
+default s n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.95-4.00] load 2xx/s 168058 [138160-187746] | established before p99 13.1 [11.7-16.8] | burst p50 7.85 [7.53-8.67] p99 20.4 [19.3-23.0] max 26.8 [23.2-32.2] | newcomers ready mean 1298.0 [1256.6-1357.7] p50 1190.4 [1135.1-1294.1] max 1885.7 [1818.0-2047.0]
+default y n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.96-4.00] load 2xx/s 166861 [140733-187631] | established before p99 14.9 [12.0-17.0] | burst p50 7.41 [7.14-8.23] p99 17.2 [15.5-29.2] max 23.4 [20.5-40.2] | newcomers ready mean 1503.3 [1446.8-1576.8] p50 1475.5 [1374.8-1551.5] max 2332.2 [2168.5-2460.6]
+per     m n=16 load outlasted 16 errors 0 server CPUs busy 3.98 [3.95-4.00] load 2xx/s 166913 [156544-187023] | established before p99 8.6 [7.3-10.1] | burst p50 8.26 [7.86-8.98] p99 35.8 [27.8-54.6] max 39.9 [30.1-62.2] | newcomers ready mean 1356.2 [1219.3-1377.0] p50 1351.1 [1209.5-1373.2] max 1439.8 [1308.8-1456.8]
+per     n n=16 load outlasted 16 errors 0 server CPUs busy 3.99 [3.95-4.00] load 2xx/s 166760 [155036-188836] | established before p99 8.3 [7.6-9.7] | burst p50 8.40 [7.64-9.14] p99 40.4 [27.3-57.8] max 44.6 [30.3-67.8] | newcomers ready mean 1352.3 [1224.4-1377.2] p50 1346.8 [1212.9-1373.4] max 1436.0 [1323.4-1465.4]
+per     s n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.93-4.00] load 2xx/s 167428 [161180-183905] | established before p99 9.2 [7.4-10.4] | burst p50 9.99 [8.89-11.56] p99 20.2 [19.1-20.7] max 24.2 [22.7-26.6] | newcomers ready mean 1281.1 [1146.7-1364.9] p50 1213.9 [1059.7-1286.7] max 1425.7 [1318.0-1516.1]
+per     y n=16 load outlasted 16 errors 0 server CPUs busy 4.00 [3.94-4.00] load 2xx/s 164084 [135358-181824] | established before p99 9.0 [7.6-11.2] | burst p50 7.62 [6.98-7.95] p99 11.4 [10.3-13.6] max 14.2 [11.0-18.7] | newcomers ready mean 1541.7 [1440.8-1602.8] p50 1496.7 [1330.6-1574.8] max 2439.1 [2273.5-2831.9]
+
+gate: head/base (s/m) and the A/A (n/m): median of the rounds' ratios [one-sided 95% bounds]
+C    default       load_rps   lower >= 0.90: change 1.013 [0.973-1.057] n=16; A/A 0.972 [0.927-1.024] n=16: pass
+C    per           load_rps   lower >= 0.90: change 1.004 [0.993-1.028] n=16; A/A 1.007 [0.970-1.054] n=16: pass
+
+reported, no gate and no verdict: the third plan's gates 7 to 9 on these trials, beside the bound it gave each
+C    default       est99_1s   (third plan: upper <= 1.00): change 0.420 [0.384-0.443] n=16; A/A 1.089 [0.927-1.204] n=16
+C    default       readymean  (third plan: upper <= 1.75): change 0.971 [0.954-0.999] n=16; A/A 0.983 [0.949-1.001] n=16
+C    default       readymax   (third plan: upper <= 2.50): change 1.337 [1.311-1.371] n=16; A/A 0.984 [0.957-1.002] n=16
+C    per           est99_1s   (third plan: upper <= 1.00): change 0.548 [0.424-0.596] n=16; A/A 1.113 [0.830-1.390] n=16
+C    per           readymean  (third plan: upper <= 1.25): change 0.951 [0.938-0.990] n=16; A/A 1.003 [0.984-1.006] n=16
+C    per           readymax   (third plan: upper <= 1.75): change 0.996 [0.985-1.025] n=16; A/A 1.003 [0.985-1.006] n=16
+C    default       newcomers that did not finish: head 0, base 0
+C    per           newcomers that did not finish: head 0, base 0
+
+reported, no gate: rules 1 to 3 alone (y), against the base and the head against it
+C    default       est99_1s   y/m 0.347 [0.304-0.364] n=16; s/y 1.184 [1.164-1.245] n=16
+C    default       readymean  y/m 1.133 [1.094-1.194] n=16; s/y 0.866 [0.835-0.871] n=16
+C    default       readymax   y/m 1.657 [1.564-1.699] n=16; s/y 0.814 [0.786-0.859] n=16
+C    default       load_rps   y/m 0.997 [0.962-1.016] n=16; s/y 1.017 [0.946-1.062] n=16
+C    per           est99_1s   y/m 0.310 [0.249-0.349] n=16; s/y 1.783 [1.672-1.841] n=16
+C    per           readymean  y/m 1.142 [1.111-1.167] n=16; s/y 0.833 [0.805-0.858] n=16
+C    per           readymax   y/m 1.708 [1.658-1.755] n=16; s/y 0.584 [0.555-0.591] n=16
+C    per           load_rps   y/m 0.981 [0.940-1.037] n=16; s/y 1.026 [0.986-1.052] n=16
+
+not usable: []
+verdict: pass {'pass': 2}
