@@ -18198,7 +18198,12 @@ rules something out.
     counts were read before
     [#3502 Keep the first value a request stores on its Signal inline](https://github.com/corten-run/corten/pull/3502),
     which keeps a request's first kept value inline and so removes the list's allocation for a
-    request that keeps one; the endpoint was not measured again with it); platform (RFC 9728 5.1 for
+    request that keeps one. Counted again with it on 2026-12-20 the same way, two runs of each, with
+    rustc 1.100.0 and `--features agent` (so not comparable digit for digit with the counts
+    above), at `7339283315` and, with [Choice 94](#choice-mcp-apps)'s views, at `d0c7cda9e3`: the
+    endpoint whose tool takes the caller is 26,916.6 instructions and 57 allocations against
+    23,724.9 and 51 for the endpoint for anyone, 3,191.7 and 6 more, and 26,909.7 and 57 against
+    23,719.8 and 51, 3,189.9 and 6 more; the runs of each agreed within 0.1); platform (RFC 9728 5.1 for
     `resource_metadata` in `WWW-Authenticate`, RFC 6750 3 and 3.1, JSON-RPC 2.0 5 for a `null` id
     when the request's cannot be read, and the MCP 2025-11-25 authorization spec, whose server
     answers a request without a valid token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
@@ -18216,7 +18221,120 @@ rules something out.
 
     Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
     the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at
-    `79506a72d4`, and the callgrind counts above.
+    `79506a72d4`, and the callgrind counts above; 2026-12-20, the callgrind counts taken again at
+    `7339283315` and `d0c7cda9e3`, and the tests in `crates/corten/src/agent.rs` and the MCP cache
+    tests at `d0c7cda9e3`.
+
+94. <a id="choice-mcp-apps"></a>**An MCP tool's view is an MCP Apps UI resource: the endpoint serves `ui://` documents with `resources/list` and `resources/read` and names a tool's in `_meta.ui`, as the extension's 2026-01-26 revision specifies.**
+    A view is an `agent::Ui` (the type named for the spec's `_meta.ui`), a name and a whole HTML
+    document given to `Tools::ui`, served at `ui://{endpoint}/{name}` as
+    `text/html;profile=mcp-app`. `Ui::shows(tool)` links a tool the agent and the view both call,
+    written in `tools/list` as `_meta.ui.resourceUri` alone (the spec's default visibility,
+    `["model", "app"]`), and `Ui::owns(tool)` one only the view calls, with `visibility: ["app"]`;
+    several tools may show one view, a tool shows one, and a view shows one at least.
+    `resources/list` names each view once, its `name` the URI's segment (MCP's identifier for
+    programs) and its `title`, for people, only when `Ui::title` gives one. `resources/read`
+    answers one content item whose `_meta.ui` carries what the view declares and nothing empty,
+    in the spec's own lists, one method each: `Ui::loads(origin)` for `resourceDomains`,
+    documented as allowing scripts too, since hosts apply that one list to scripts, stylesheets,
+    images, fonts and media alike; `Ui::connects` for `connectDomains`; `Ui::frames` for
+    `frameDomains`; `Ui::base` for `baseUriDomains`; `Ui::allow(Permission)` for `permissions`,
+    an `agent::Permission` of the spec's four (`Camera`, `Microphone`, `Geolocation`,
+    `ClipboardWrite`), so a permission the spec lacks does not build; and `Ui::border` for
+    `prefersBorder`. An origin is parsed as the endpoint's own are: `https` and a host, perhaps
+    with a non-zero port, `http` only on `localhost` or a loopback address, written lowercase
+    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; anything
+    else panics at startup naming the method and the value. That refuses the spec's wildcard
+    subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
+    scripts in the view, one serving users' uploads included, so each origin is named. The one
+    field left unwritten is `domain`, the view's own sandbox origin, whose format each host
+    defines and a server must read from that host's documents; it waits for an app that targets
+    one host. The answers to both methods are written once when the route is made and sent as
+    written, and go through the path `tools/list` does: an endpoint whose tools take a `Caller`
+    finds it first and answers that caller alone ([Choice 93](#choice-tool-caller)). Only an
+    endpoint with a view adds `resources` and `extensions["io.modelcontextprotocol/ui"]` to
+    `initialize`'s capabilities, for every revision it agrees, and answers `resources/*` (an empty
+    `resources/templates/list` too, since its views are fixed URIs); one without answers every
+    method as before, `-32601` for those included. A read of a URI it does not serve, matched
+    exactly, is `-32002` with the URI in `data`, as 2025-11-25 says, one without a URI `-32602`.
+    A view that shows no tool, one the endpoint lacks or one twice, two views at one URI, a tool
+    two views show, a view name that is not one lowercase path segment (no `%` and no capitals,
+    so the URI a host reads is the one written) and an endpoint name that cannot be a lowercase
+    URI authority (a host may lowercase it) each panic at startup, naming them, so no link
+    dangles. The extension is the standard ([Rule 10](#rule-standard-formats)): Corten adds no
+    format of its own, and a host that does not render views still gets the call's text and
+    `structuredContent`, unchanged. The endpoint departs from one of the spec's SHOULDs: servers
+    should check a client's capabilities before listing tools with views, and this endpoint lists
+    the same tools, `_meta.ui` included, and the same views to every client, since it keeps no
+    session, so `tools/list` cannot know what an earlier `initialize` said.
+    Not chosen: mcp-ui's pre-standard embedded resources (a `ui://` resource with the HTML in every
+    tool result), which the extension replaced with templates a host can review and cache before a
+    call, and whose packages now implement it; OpenAI's Apps SDK (`window.openai` and its
+    `openai/` `_meta` keys), one host's API, which that host now reads MCP Apps beside; the flat
+    `_meta["ui/resourceUri"]` key, which the spec deprecates and drops before general availability;
+    a session to keep each client's capabilities for that SHOULD, which the endpoint does not have
+    for anything else; taking the `security::Sources` a part of the app's pages is declared with,
+    which has a list per directive where the spec has one `resourceDomains` for scripts and the
+    rest alike, so an origin given as `img_src` would have let the view run scripts from it without
+    a word, and a page's keywords and schemes (`'self'`, `data:`) would have needed refusing one by
+    one; taking `security::Feature` for permissions, which names a dozen features the spec cannot
+    ask for and not `clipboardWrite`; and linking a tool to its view at compile time, when tools
+    are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
+    The document itself and the script that talks to the host are
+    [#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)
+    and
+    [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520),
+    not this Choice.
+
+    Stands on: platform (MCP Apps 2026-01-26, `specification/2026-01-26/apps.mdx`, status Stable:
+    `_meta.ui.resourceUri` and `visibility`, `text/html;profile=mcp-app`, `resources/read`'s
+    `_meta.ui` with `csp` (one `resourceDomains` for scripts, styles, images, fonts and media,
+    wildcard subdomains allowed, and `connectDomains`, `frameDomains` and `baseUriDomains`),
+    `permissions` (`camera`, `microphone`, `geolocation`, `clipboardWrite`), `domain`, whose
+    format is host-dependent, and `prefersBorder`, the extension's identifier, the rule that a host
+    renders a view when "`ui.resourceUri` is present and host supports MCP Apps", which no server
+    declaration gates, and Server Behavior's "Servers SHOULD check client capabilities"; MCP
+    2025-11-25 Resources: the `resources` capability, `name` and `title`, `resources/list`,
+    `resources/read`, `resources/templates/list` and `-32002` for a resource not found, which MCP
+    2026-07-28 makes `-32602`; the `ServerCapabilities` of MCP 2025-11-25, 2025-06-18 and
+    2025-03-26, which "is not a closed set:
+    any server can define its own, additional capabilities", so the `extensions` key that MCP
+    2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
+    2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
+    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
+    of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
+    first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
+    against 23,724.9 and 51 before, and to one whose tool takes the caller 26,909.7 and 57 against
+    26,916.6 and 57, so a tool call pays nothing measurable for views; the endpoint in that test
+    has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
+    `04f5ef19fa` change only how views are checked and written at startup, not the path a call
+    takes, so they were not counted again); reasoned (each answer is written once and its links
+    checked against the tools when the route is made, so a read costs a map lookup and a tool
+    call takes the path it took; resources go through the path `tools/list` takes, which
+    [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a 2025-11-25, 2025-06-18
+    or 2025-03-26 client tolerates a capability it does not know, the `extensions` entry, and a
+    client that does not render MCP Apps is unharmed by `_meta.ui` on a tool and `ui://`
+    documents in `resources/list` it never negotiated, ignoring the one and listing or skipping
+    the other); value (standards first, Value 2, and one server for every surface, Value 8: the
+    tool's result and its view come from one handler).
+
+    Revisit when: a later dated MCP Apps revision is Stable; the spec adds `externalUrl` (a view
+    that is a remote page, so a Corten page could be the view as it is); Corten speaks MCP
+    2026-07-28 (`agent::PROTOCOL_VERSIONS`), where the server's `extensions` capability is defined
+    and a resource not found is `-32602`, not `-32002` (its clients should still accept `-32002`),
+    so the code moves with the revision a request names; a client fails or misrenders on
+    `_meta.ui` or `ui://` resources it did not negotiate, or the endpoint gains a session, either
+    of which brings the SHOULD back; an app needs `domain` or a wildcard origin; or a host an app
+    targets renders a view only from the flat key or a host-specific `_meta`.
+
+    Last checked: 2026-12-20, `specification/2026-01-26/apps.mdx` as
+    `modelcontextprotocol/ext-apps@298e884ec3` wrote it, unchanged since; 2026-12-20, the
+    2025-11-25 and 2026-07-28 Resources pages, the 2025-11-25 Lifecycle page and the 2025-03-26,
+    2025-06-18, 2025-11-25, 2026-07-28 and draft schemas at
+    `modelcontextprotocol/modelcontextprotocol@4f01812225`;
+    2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
+    tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`.
 
 ## Rules
 
