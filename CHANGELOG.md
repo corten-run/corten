@@ -12,8 +12,9 @@ Pending entries are in [changelog.d/](changelog.d/).
 0.6.0 gives a page that uses only handlers a smaller runtime, serves scripts by URL with no
 import map, lets an MCP tool find its caller through the app's `Identify`, and gives `per_core()`
 workers a listening socket each from 32 workers and a timer of their own. Corten's HTTP/1.1
-connection takes fewer instructions for reads, planned API calls and connection turnover, with
-the same answers. The six breaking notes come first, and each says what to change.
+connection takes fewer instructions for reads, planned API calls and connection turnover; an
+ordinary page's `Vary` names now share one line, and a connection whose task is boxed makes one
+allocation more. The seven breaking notes come first, and each says what to change.
 
 - **Breaking:** An MCP tool takes `Caller<T>`, not `Tools::auth`
   ([App guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#json-only-routes)):
@@ -40,6 +41,7 @@ the same answers. The six breaking notes come first, and each says what to chang
   ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
 - **Breaking:** A static file under `corten-handlers/` is a startup error: Corten serves its handlers-only runtime's modules there, so move or rename such a file. A page that says `<Corten handlers />` loads that smaller runtime, with handlers, `keep()` and views alone (4.3 KB Brotli, not 16.2 KB); its links and forms work as plain HTML, and one needing more gets the whole runtime ([Scripts](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#pages-that-use-only-handlers)). `<Corten />` loads the whole runtime as before.
+  [#3361 Load a handlers-only runtime on pages that say `<Corten handlers />`](https://github.com/corten-run/corten/pull/3361)
 
 - **Breaking:** With 32 or more workers, `per_core()` gives each worker a listening socket of its own (`SO_REUSEPORT`); at shutdown it answers the connections waiting there instead of leaving them for a supervisor. To keep them in a supplied listener for a supervisor, call `per_core_sockets(false)`; `per_core_sockets(bool)` chooses at any number of workers.
   [#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)
@@ -48,6 +50,17 @@ the same answers. The six breaking notes come first, and each says what to chang
   Corten stopped calling: a planned write reads its URL readers from the route it matched, as a
   planned read does. An extractor that defined it removes that method.
   [#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)
+
+- **Breaking:** `MenuButton` and `ComboBox` now use the opener as the popup's implicit anchor.
+  App authors styling against `--<id>` anchor names should switch to the implicit anchor.
+  [#3448 Anchor corten-ui popups to their opener the platform's way](https://github.com/corten-run/corten/pull/3448),
+  [#3437 MenuButton and ComboBox write a named anchor-name and position-anchor from script, while Tooltip and Popover use the implicit anchor popovertarget and showPopover({ source }) give: two ways to anchor a popup](https://github.com/corten-run/corten/issues/3437)
+
+- A deploy that changes the runtime changes its URL, so a page left open that imports a script late
+  loads the new runtime beside its own. That one adds no listener and hands its calls to the page's
+  runtime; beside one from before this release, a call asks for a reload. A navigation loads the
+  page whole ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#static-files)).
+  ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
 - `Policy::without_security_headers()` sends none of the security headers, and
   `Policy::without_default_cache_control()` no `private, no-cache` on an answer that says nothing
@@ -79,11 +92,9 @@ the same answers. The six breaking notes come first, and each says what to chang
 - Derived `ToJson` responses now check short strings for escapes and copy unescaped strings at the field, without a separate call. The JSON bytes are unchanged.
   [#1974 A JSON answer writes each number by a call of 49 instructions and tests each string by a call of 66: the writer is 52% of the 54,400 instructions a marketplace record takes, on the row where Corten leads by least](https://github.com/corten-run/corten/issues/1974)
 
-- Watchlist argument, module retry, history, navigation, upload and failed Alerts read smokes name stalled steps and wait for cleanup before passing. History also waits for the Alerts form before reading it. [#2094 Smoke cases outside the Firefox fixes still make and close contexts, routes and init scripts with no bound, so a stuck call hangs the suite with no step named](https://github.com/corten-run/corten/issues/2094)
-
-- Corten's locked builds now use rustls 0.23.49, which `corten-cluster` reaches through async-nats for TLS connections to NATS, and
-  current `autocfg`, `httpdate` and tracing releases. The minimum versions your app can use
-  have not changed.
+- Corten's locked builds now use rustls 0.23.49, which `corten-cluster` reaches through
+  async-nats for TLS connections to NATS, and current `autocfg`, `httpdate` and tracing
+  releases. The minimum versions your app can use have not changed.
   [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554)
 
 - The design notes now say why `App::per_core()` answers open connections later than the
@@ -118,10 +129,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   at once, 256 MiB unless set.
   [#3436 The compressed-stream budget is a fixed 256 MiB with no App setting, so a 128 MiB app runs out of memory before the budget refuses a gzip stream, and the live examples strip Accept-Encoding from streams to stay inside it](https://github.com/corten-run/corten/issues/3436)
 
-- `MenuButton` and `ComboBox` now use the opener as the popup's implicit anchor. App authors
-  styling against `--<id>` anchor names should switch to the implicit anchor.
-  [#3437 MenuButton and ComboBox write a named anchor-name and position-anchor from script, while Tooltip and Popover use the implicit anchor popovertarget and showPopover({ source }) give: two ways to anchor a popup](https://github.com/corten-run/corten/issues/3437)
-
 - `corten new` now has a documented production app layout, including the API-only path and the boundaries Corten leaves to the app ([#3475 Define Corten's canonical production app architecture and make it the corten new path](https://github.com/corten-run/corten/issues/3475)).
 
 - The docs now say what Corten owns and what each app owns for identity, persistence, background
@@ -149,12 +156,6 @@ the same answers. The six breaking notes come first, and each says what to chang
 
 - A `serde_json::Value` or `Map` answered as `Json` sizes its buffer from what values of its kind wrote before on the same thread, as a derived type does but never starting past 64 KiB, instead of starting at 128 bytes and growing.
   [#3429 Size a serde_json value's JSON buffer as a derived type's](https://github.com/corten-run/corten/pull/3429)
-
-- A deploy that changes the runtime changes its URL, so a page left open that imports a script late
-  loads the new runtime beside its own. That one adds no listener and hands its calls to the page's
-  runtime; beside one from before this release, a call asks for a reload. A navigation loads the
-  page whole ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#static-files)).
-  ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
 - A read can name the stages it goes without, `#[route("/api/figure", get = figure, without(allowed_origins, compression))]`: `deadline`, `error_pages`, `compression` and `allowed_origins`, each checked against its handler when the crate compiles ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343), [the app guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-route-without-some-stages)).
 
@@ -266,7 +267,13 @@ the same answers. The six breaking notes come first, and each says what to chang
   [#3495 Box a connection's task before spawning it](https://github.com/corten-run/corten/pull/3495)
 
 - The benchmark comparison apps and the example Site's deployment took dependency and security
-  refreshes; earlier benchmark results keep their measured inputs.
+  refreshes; earlier benchmark results keep their measured inputs
+  ([#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)).
+  If you copied the Site's deployment, it now installs OpenTofu 1.13.12, a security release
+  ([#3439 The Site machine workflow installs OpenTofu 1.13.11 while 1.13.12 fixes a module-installation file disclosure advisory and three CVEs](https://github.com/corten-run/corten/issues/3439)),
+  and creates its machines from Ubuntu 26.04 on `s-1vcpu-1gb-intel`, since DigitalOcean no longer
+  offers 512 MB droplets in `sfo3`
+  ([#3413 The Site droplet and the remote benchmark guests are created from Ubuntu 24.04 while DigitalOcean offers Ubuntu 26.04 LTS](https://github.com/corten-run/corten/issues/3413)).
 
 ## Release archive
 
