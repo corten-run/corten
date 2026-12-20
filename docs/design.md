@@ -9057,7 +9057,14 @@ rules something out.
     or lays out its cell otherwise (it is read again at each Tokio release that changes
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
-    Last checked: 2026-12-19, at `08921625c3` against `main` at `501a9c66b2`, the boxed task,
+    Last checked: 2026-12-20, at `4b42d170d5` against `main` at `2c95a9b368`, the boxed task
+    once a step before HTTP takes turns ([Choice 92](#choice-handshake-turns), which changed where
+    the task is spawned): the sizes are as they were, 992 bytes for a connection with no step in
+    the kit's probe and 1,024 with Tokio's multi-thread runtime compiled in, boxed in both, and
+    2,208 over tokio-rustls (2,344 on `main`), not boxed, and 5,000 held connections took
+    66,600,544 live bytes over TLS on both and 27,938,272 against 27,298,272 with no step, three
+    runs a side;
+    2026-12-19, at `08921625c3` against `main` at `501a9c66b2`, the boxed task,
     with the Request Cost kit on one x86-64 Linux host (Callgrind 3.26.0, jemalloc 5.3.0, three
     windows of 1,000 a case, and three runs a side of each idle and held-connection reading):
     each of the 30 cases that open a connection for a request counted 476 to 1,372 instructions
