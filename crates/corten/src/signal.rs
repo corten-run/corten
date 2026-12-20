@@ -144,16 +144,46 @@ impl Default for Kept {
 }
 
 impl Kept {
-    fn find<T: Send + Sync + 'static>(&self) -> Option<Arc<tokio::sync::OnceCell<T>>> {
-        let cells = match self {
-            Self::Empty => return None,
+    fn cells(&self) -> &[ErasedCell] {
+        match self {
+            Self::Empty => &[],
             Self::One(cell) => std::slice::from_ref(cell),
-            Self::Many(cells) => cells.as_slice(),
-        };
-        if let Some(cell) = cells.iter().find(|cell| cell.is::<tokio::sync::OnceCell<T>>()) {
+            Self::Many(cells) => cells,
+        }
+    }
+
+    fn cells_mut(&mut self) -> &mut [ErasedCell] {
+        match self {
+            Self::Empty => &mut [],
+            Self::One(cell) => std::slice::from_mut(cell),
+            Self::Many(cells) => cells,
+        }
+    }
+
+    fn find<T: Send + Sync + 'static>(&self) -> Option<Arc<tokio::sync::OnceCell<T>>> {
+        if let Some(cell) = self.cells().iter().find(|cell| cell.is::<tokio::sync::OnceCell<T>>()) {
             return Some(cell.clone().downcast().expect("checked above"));
         }
         None
+    }
+
+    fn remove(&mut self, at: usize) -> ErasedCell {
+        match std::mem::take(self) {
+            Self::Empty => panic!("cannot remove from empty kept values"),
+            Self::One(cell) => {
+                assert_eq!(at, 0);
+                cell
+            }
+            Self::Many(mut cells) => {
+                let removed = cells.swap_remove(at);
+                *self = match cells.len() {
+                    0 => Self::Empty,
+                    1 => Self::One(cells.pop().expect("length checked")),
+                    _ => Self::Many(cells),
+                };
+                removed
+            }
+        }
     }
 
     fn push(&mut self, cell: ErasedCell) {
@@ -598,11 +628,11 @@ impl Signal {
         if self.0.late.fetch_or(EARLY_KEPT, Ordering::Relaxed) & EARLY_CLOSED != 0 {
             return 0;
         }
-        let slot = match found.iter().position(|kept| kept.is::<EarlyHeads>()) {
-            Some(at) => &mut found[at],
+        let slot = match found.cells().iter().position(|kept| kept.is::<EarlyHeads>()) {
+            Some(at) => &mut found.cells_mut()[at],
             None => {
                 found.push(Arc::new(EarlyHeads::new()));
-                found.last_mut().expect("just added")
+                found.cells_mut().last_mut().expect("just added")
             }
         };
         let heads = Arc::get_mut(slot).and_then(|slot| slot.downcast_mut::<EarlyHeads>()).expect("owned by the signal");
@@ -617,7 +647,7 @@ impl Signal {
     pub(crate) fn early_head(&self, at: u8) -> Option<Arc<http::request::Parts>> {
         let at = usize::from(at).checked_sub(1)?;
         let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        found.iter().find_map(|kept| kept.downcast_ref::<EarlyHeads>())?.get(at).cloned()
+        found.cells().iter().find_map(|kept| kept.downcast_ref::<EarlyHeads>())?.get(at).cloned()
     }
 
     /// Closes the slot before releasing the heads (which hold this signal in turn).
@@ -625,8 +655,8 @@ impl Signal {
         if self.0.late.fetch_or(EARLY_CLOSED, Ordering::Relaxed) & EARLY_KEPT != 0 {
             let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.0.late.fetch_and(!EARLY_KEPT, Ordering::Relaxed);
-            if let Some(at) = found.iter().position(|kept| kept.is::<EarlyHeads>()) {
-                let heads = found.swap_remove(at);
+            if let Some(at) = found.cells().iter().position(|kept| kept.is::<EarlyHeads>()) {
+                let heads = found.remove(at);
                 drop(found);
                 drop(heads);
             }
@@ -889,7 +919,7 @@ impl Signal {
         // once share one place; the value itself is written under the place's own lock, after.
         let provided = {
             let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match found.iter().find(|kept| kept.is::<Provided<T>>()) {
+            match found.cells().iter().find(|kept| kept.is::<Provided<T>>()) {
                 Some(kept) => kept.clone(),
                 None => {
                     let place: Arc<dyn std::any::Any + Send + Sync> = Arc::new(Provided::<T>(std::sync::Mutex::new(None)));
@@ -909,7 +939,7 @@ impl Signal {
     pub(crate) fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
         let provided = {
             let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            found.iter().find(|kept| kept.is::<Provided<T>>())?.clone()
+            found.cells().iter().find(|kept| kept.is::<Provided<T>>())?.clone()
         };
         let provided = provided.downcast::<Provided<T>>().expect("checked above");
         let value = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -1387,10 +1417,9 @@ mod tests {
             assert!(!Arc::ptr_eq(&a, &c), "different caller types have distinct cells");
 
             let found = signal.0.found.lock().unwrap();
-            let Kept::Many(found) = &*found else { panic!("two caller types move both cells to the list") };
-            assert_eq!(found.len(), 2, "exactly one cell per caller type");
-            assert!(found.iter().any(|cell| cell.is::<tokio::sync::OnceCell<u8>>()));
-            assert!(found.iter().any(|cell| cell.is::<tokio::sync::OnceCell<u16>>()));
+            assert_eq!(found.cells().len(), 2, "exactly one cell per caller type");
+            assert!(found.cells().iter().any(|cell| cell.is::<tokio::sync::OnceCell<u8>>()));
+            assert!(found.cells().iter().any(|cell| cell.is::<tokio::sync::OnceCell<u16>>()));
         });
     }
 
