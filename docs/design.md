@@ -5246,8 +5246,8 @@ rules something out.
     successful `per_core`, and the calling runtime's count when per-core startup falls back. It
     raises only, so a larger bind-time depth stays. `per_core_sockets(true)` keeps 1,024 on each
     socket of its own. The measurement above found the shared queue prevents the main arm's
-    overflows and retries, but moves work onto established clients; the maintainer decision on
-    that 32-worker plain-HTTP cost is pending.
+    overflows and retries, but moves work onto established clients; the maintainer accepted that
+    32-worker plain-HTTP cost on 2026-12-20 ([decision](https://github.com/corten-run/corten/pull/3498#issuecomment-7887349180)).
     With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
     `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
@@ -5282,8 +5282,9 @@ rules something out.
     4,096 and 4.74 to 4.85 times at 16,384 (from about 0.6 ms to 2.8 to 3.2 ms). Over the whole
     trial their p99 fell instead, to 0.29 to 0.35 times at 4,096 and about 0.68 times at 16,384,
     because the main arm's dropped newcomers kept retrying after the first second. This was plain HTTP rather than TLS, so TLS-specific
-    handshake cost was not measured. **Maintainer decision: pending.** The change stays pending
-    until the maintainer accepts or rejects that established-client cost at 32 workers.
+    handshake cost was not measured. **Maintainer decision: accepted** on 2026-12-20
+    ([decision](https://github.com/corten-run/corten/pull/3498#issuecomment-7887349180)): the established-client cost at 32 workers is taken for ending the
+    overflows, drops and retries.
 
     Stands on: measured (the 2026-12-19 c-48 shared-socket run above, 96 trials in eight rounds,
     receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`; Linux
@@ -5309,7 +5310,8 @@ rules something out.
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
     default with no setting to find, Values 7, at the established clients' cost measured in the
-    accepted 4-CPU TLS trade above; the separate 32-worker plain-HTTP cost remains pending).
+    accepted 4-CPU TLS trade above and the 32-worker plain-HTTP trade the maintainer accepted on
+    2026-12-20).
 
     Revisit when: a round or app sees listen overflows at 1,024 per worker in a burst the server
     should take; the tested full-queue memory cost or delay to established clients is shown to
@@ -5327,7 +5329,7 @@ rules something out.
 
     Last checked: 2026-12-19, the c-48 shared-socket run above (sfo2, Linux 7.0.0-48-generic,
     96 trials, receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`,
-    maintainer decision pending); 2026-12-19, the established clients' cost with handshakes taking
+    accepted by the maintainer on 2026-12-20); 2026-12-19, the established clients' cost with handshakes taking
     turns, as [Choice 92](#choice-handshake-turns) records it (`7e8e34301b` against `main`
     `076bcf5b5a`, tag `evidence/handshake-turns-run-3`); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
     Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to

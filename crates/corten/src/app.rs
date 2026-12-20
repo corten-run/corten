@@ -1939,9 +1939,8 @@ impl<M: Middleware> App<M> {
     /// worker count for the default and connection-limited modes, the started worker count for
     /// `per_core`, and the calling runtime's count when `per_core` falls back. A raise never
     /// lowers the depth chosen at bind time; sockets of their own stay at 1,024 each.
-    /// The accepted backlog trade was measured with four server CPUs and TLS; the 32-worker
-    /// plain-HTTP cost is measured in `docs/design.md#choice-listen-backlog` and awaits the maintainer's
-    /// decision.
+    /// The accepted backlog trades were measured with four server CPUs and TLS, and with 32
+    /// workers and plain HTTP (`docs/design.md#choice-listen-backlog`).
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
