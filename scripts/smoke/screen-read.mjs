@@ -56,7 +56,7 @@ export async function screenRead(browser) {
       const response = await fetch(`${base}/smoke/reading`, { signal, headers: { accept: "application/json", "if-none-match": tags[0] ?? "" } });
       return { status: response.status, body: await response.text() };
     });
-    if (engine === "webkit") skip(revalidateName, "Playwright's WebKit does not revalidate a fetch it kept: it asks again without If-None-Match");
+    if (engine === "webkit") skip(revalidateName, "Playwright's WebKit, in an ephemeral context, was seen to ask again without If-None-Match (taken to mean it keeps no HTTP cache there)");
     else
       check(
         revalidateName,
