@@ -26,6 +26,7 @@ import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from
 import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
+import { RESET_OWN_SEQUENCE, resetOwnPlan } from "./reset-own.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -1221,7 +1222,9 @@ function seedReadings(at) {
     const drain = scenario?.closingDrain ? { drainReads: {
       case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
     } } : {};
-    const reset = turnover === "reset" ? { resetReads: WARM + expect.requests } : scenario?.bodyReset ? { resetReads: {
+    const reset = turnover === "reset" ? { resetReads: {
+      case: expect.case, port, ...resetOwnPlan(port), connections: WARM + expect.requests, sequence: RESET_OWN_SEQUENCE,
+    } } : scenario?.bodyReset ? { resetReads: {
       case: expect.case, port, ...resetPlan(port), connections: WARM + expect.requests,
     } } : {};
     const offer = scenario?.stalledOffer ? { offerReads: {

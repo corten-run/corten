@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { checkDiscardReads, discardPlan, discardTask, DISCARD_SEQUENCE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
+import { checkResetOwnFile, resetOwnPlan } from "./reset-own.mjs";
 import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
@@ -637,6 +638,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let offerReads;
   if (bodyReset) {
     resetReads = { case: name, port, ...await checkBodyResetTrace(trace, resetTrace, { ...resetPlan(port), connections: WARM + COUNTED }) };
+  } else if (headReset) {
+    resetReads = { case: name, port, ...await checkResetOwnFile(trace, { ...resetOwnPlan(port), connections: WARM + COUNTED }) };
   } else if (traced && !headReset) {
     const bytes = request(port);
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
@@ -681,7 +684,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */
