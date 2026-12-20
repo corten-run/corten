@@ -266,10 +266,11 @@ fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-/// Whether `Accept` gives `text/html` a weight above zero (RFC 9110 12.5.1): the most specific
-/// range that matches it decides, `text/html` (whatever its parameters) over `text/*` over `*/*`,
-/// and of equally specific ones the highest weight. An item whose weight does not parse is
-/// skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
+/// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
+/// 12.5.1): the most specific range that matches it decides, `text/html` with matching parameters
+/// over bare `text/html` over `text/*` over `*/*`, and of equally specific ones the highest
+/// weight. A range with a parameter the page does not have (`level=1`, another charset) does not
+/// match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
 fn admits_html(headers: &HeaderMap) -> bool {
     use crate::http::{list_items, weight};
@@ -285,7 +286,10 @@ fn admits_html(headers: &HeaderMap) -> bool {
             };
             let name = name.trim_ascii();
             let specific = if name.eq_ignore_ascii_case(b"text/html") {
-                3
+                match params.map_or(Some(0), html_parameters) {
+                    Some(matched) => 3 + matched,
+                    None => continue,
+                }
             } else if name.eq_ignore_ascii_case(b"text/*") {
                 2
             } else if name == b"*/*" {
@@ -300,6 +304,31 @@ fn admits_html(headers: &HeaderMap) -> bool {
         }
     }
     best.1 > 0
+}
+
+/// How many of a `text/html` range's media-type parameters (those before its weight) the page's
+/// `text/html; charset=utf-8` has, or `None` if it lacks one: only `charset=utf-8` matches.
+fn html_parameters(params: &[u8]) -> Option<u8> {
+    let mut matched = 0;
+    for param in params.split(|&b| b == b';') {
+        let param = param.trim_ascii();
+        if param.is_empty() {
+            continue;
+        }
+        let (name, value) = match param.iter().position(|&b| b == b'=') {
+            Some(at) => (param[..at].trim_ascii(), param[at + 1..].trim_ascii()),
+            None => (param, &b""[..]),
+        };
+        if name.eq_ignore_ascii_case(b"q") {
+            break;
+        }
+        let value = value.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\"")).unwrap_or(value);
+        if !name.eq_ignore_ascii_case(b"charset") || !value.eq_ignore_ascii_case(b"utf-8") {
+            return None;
+        }
+        matched = 1;
+    }
+    Some(matched)
 }
 
 /// A page without data, asked for by a data client that does not accept HTML ([`Req::page`]):
