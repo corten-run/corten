@@ -4073,6 +4073,9 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    // The step with the turns this listener's connections take at it. A plain listener's take
+    // none: its connections never look at them (`OwnConnection::spawn`).
+    let step = Arc::new(Step { wrap, turns: crate::turns::Turns::new() });
     // One wait for shutdown for the whole loop, on a receiver of its own (`stop` is lent to each
     // connection), polled only at first and when its own waker has fired ([`Hearing`]): a new
     // wait for each connection, as the loop made, registered with the channel and left it again
@@ -4150,15 +4153,15 @@ where
         };
         let watch = held.clock.as_ref().map(crate::watch::Clock::watch);
         let bound = held.bounds.then(|| Arc::new(Bound::new()));
-        let (alive, stop, wrap) = (alive.clone(), tell(&stop), wrap.clone());
+        let (alive, stop, step) = (alive.clone(), tell(&stop), step.clone());
         #[cfg(test)]
         if held.reference {
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(step.wrap.clone(), io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
-        task.spawn(wrap, io, service.clone(), peer);
+        task.spawn(step, io, service.clone(), peer);
     }
     drop(listener);
     drop(alive);
@@ -4171,6 +4174,13 @@ where
 
 #[cfg(test)]
 pub(crate) use oracle::HYPER_CONNECTIONS;
+
+/// A listener's step before HTTP with the turns its connections take at it ([`crate::turns`]),
+/// in one allocation, so a connection's task holds one pointer to both.
+struct Step<W> {
+    wrap: Arc<W>,
+    turns: crate::turns::Turns,
+}
 
 /// The accepted connection's limits and shutdown state.
 struct OwnConnection {
@@ -4186,8 +4196,13 @@ struct OwnConnection {
 impl OwnConnection {
     // The task belongs to the accepted stream, not the listener. Both accept loops use the
     // same task and poll function; the wrapping step is constructed inside the task.
+    //
+    // A step that waits takes its turn among the listener's; a plain listener's is ready at once
+    // and takes none. Which it is, is known when the step's type is, so each listener's task has
+    // one of the two and the connection after the step is the same code for both: a second
+    // `spawn` for the turns would make `serve`, and what it awaits, twice for every listener.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<W, Raw, F, Io, E, D, S>(self, wrap: Arc<W>, io: Raw, service: S, peer: Peer)
+    fn spawn<W, Raw, F, Io, E, D, S>(self, step: Arc<Step<W>>, io: Raw, service: S, peer: Peer)
     where
         Raw: Send + 'static,
         W: Fn(Raw) -> F + Send + Sync + 'static,
@@ -4197,7 +4212,17 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
+        let step = move || async move {
+            if crate::turns::taken::<Raw, F>() {
+                // Pinned here, so the turns hold a pointer to the step and the task has room
+                // for it once.
+                let waiting = std::pin::pin!((step.wrap)(io));
+                step.turns.stepped(waiting).await.ok()
+            } else {
+                (step.wrap)(io).await.ok()
+            }
+        };
+        let task = crate::deadline::Keeps::new(self.serve(step, service, peer));
         #[cfg(test)]
         crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
         tokio::spawn(task);
