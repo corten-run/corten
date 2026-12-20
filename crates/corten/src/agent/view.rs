@@ -82,11 +82,11 @@ pub(crate) fn document(
     let mut css = crate::assets::inline_stylesheet(components).map_err(|e| e.to_string())?;
     css.push_str(&vars);
     let (script, modules, views) = script(components, &used)?;
-    ends_early("style", &css)?;
-    ends_early("script", &script)?;
+    let css = inline_text("style", css)?;
+    let script = inline_text("script", script)?;
     let csp = format!(
-        "default-src 'none'; script-src {}; style-src {}; img-src data:; base-uri 'none'; form-action 'none'; \
-         require-trusted-types-for 'script'; trusted-types corten",
+        "default-src 'none'; script-src {}; style-src {}; img-src data:; font-src data:; base-uri 'none'; \
+         form-action 'none'; require-trusted-types-for 'script'; trusted-types corten",
         crate::security::hash_source(&script),
         crate::security::hash_source(&css)
     );
@@ -117,6 +117,79 @@ fn app_origin(origin: &str) -> bool {
         && port.len() <= 5
 }
 
+/// The text of the inline element `<{element}>` as the browser hashes it: the HTML parser reads
+/// each `\r\n` and `\r` as `\n` before the policy's hash is checked (a component written with
+/// Windows line ends would otherwise not run), and turns a NUL into U+FFFD, so one is refused.
+/// Refused too when it would end early ([`ends_early`]).
+pub(crate) fn inline_text(element: &str, text: String) -> Result<String, String> {
+    if text.contains('\0') {
+        return Err(format!("its {} holds a NUL character, which the HTML parser does not keep", what(element)));
+    }
+    let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
+    ends_early(element, &text)?;
+    Ok(text)
+}
+
+fn what(element: &str) -> &'static str {
+    if element == "style" {
+        "stylesheet"
+    } else {
+        "script"
+    }
+}
+
+/// What in a component's stylesheet (as written into the document) its policy would refuse: a
+/// `url(..)` or an `image-set(..)` string that is not a `data:` URL, or an `@import`. A view loads
+/// nothing, so an image or a font in its stylesheet is a `data:` URL.
+pub(crate) fn css_loads(css: &str) -> Option<String> {
+    // Comments are not read: what one says loads nothing.
+    let mut text = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(open) = rest.find("/*") {
+        text.push_str(&rest[..open]);
+        rest = rest[open + 2..].find("*/").map_or("", |end| &rest[open + 2 + end + 2..]);
+    }
+    text.push_str(rest);
+    let lower = text.to_ascii_lowercase();
+    let data = |value: &str| {
+        let value = value.trim().trim_matches(['"', '\'']).trim_start();
+        value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    };
+    if lower.contains("@import") {
+        return Some("an @import".into());
+    }
+    for (at, _) in lower.match_indices("url(") {
+        let inner = &text[at + 4..];
+        let value = &inner[..inner.find(')').unwrap_or(inner.len())];
+        if !data(value) {
+            return Some(format!("url({})", value.trim()));
+        }
+    }
+    for (at, _) in lower.match_indices("image-set(") {
+        let inner = &text[at + 10..];
+        let (mut depth, mut end) = (1, inner.len());
+        for (i, c) in inner.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+        let set = &inner[..end];
+        for quote in ['"', '\''] {
+            let mut parts = set.split(quote).skip(1).step_by(2);
+            if let Some(value) = parts.find(|value| !data(value)) {
+                return Some(format!("image-set({value:?})"));
+            }
+        }
+    }
+    None
+}
+
 /// Refuses the text of the inline element `<{element}>` when it holds `</script`, `</style` or
 /// `<!--` in any case: the parser ends a `<style>` or `<script>` at its end tag wherever it
 /// stands, and a script that has `<!--` (then `<script`) reads on past its own.
@@ -124,7 +197,7 @@ pub(crate) fn ends_early(element: &str, text: &str) -> Result<(), String> {
     match ["</script", "</style", "<!--"].into_iter().find(|end| contains_ignore_case(text, end)) {
         Some(end) => Err(format!(
             "its {} holds {end}, which would end the inline <{element}> early: write it another way (\"<\\/\" in a string, a CSS escape)",
-            if element == "style" { "stylesheet" } else { "script" }
+            what(element)
         )),
         None => Ok(()),
     }
@@ -134,11 +207,23 @@ fn contains_ignore_case(text: &str, what: &str) -> bool {
     text.as_bytes().windows(what.len()).any(|w| w.eq_ignore_ascii_case(what.as_bytes()))
 }
 
+/// The marks only the whole runtime acts on (`js/marks.js`'s `WHOLE_ONLY`, a selector list of
+/// `tag`, `[attribute]` and `tag[attribute]`), each as its tag and its attribute.
+fn whole_only() -> impl Iterator<Item = (Option<&'static str>, Option<&'static str>)> {
+    let marks = crate::DEV_MARKS_JS;
+    let list = marks.split_once("WHOLE_ONLY = \"").and_then(|(_, rest)| rest.split_once('"')).map_or("", |(list, _)| list);
+    list.split(',').map(|selector| match selector.split_once('[') {
+        Some((tag, attr)) => ((!tag.is_empty()).then_some(tag), Some(attr.trim_end_matches(']'))),
+        None => (Some(selector), None),
+    })
+}
+
 /// Elements whose text is not markup, which the scan skips to their end tag.
 const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title", "xmp", "noembed", "noframes"];
 
 /// Refuses markup the document cannot hold, as the HTML tokenizer reads start tags (a quoted
-/// value is read to its own quote, comments are skipped): a `<corten-live>`, a `data-patch` form,
+/// value is read to its own quote, comments are skipped): a mark only the whole runtime reads (a
+/// `<corten-live>`, a part to read again or now, `js/marks.js`'s `WHOLE_ONLY`), a `data-patch` form,
 /// an element that loads or styles (`<script>`, `<style>`, `<link>`, frames and embeds, `<base>`),
 /// a `style` attribute, and a `src`, `srcset` or `poster` that is not a `data:` URL. The policy
 /// would refuse each in the host; here the app does not start.
@@ -202,10 +287,13 @@ fn refuse_markup(html: &str) -> Result<(), String> {
             attrs.push((name, value));
         }
         let has = |name: &str| attrs.iter().any(|(a, _)| a.eq_ignore_ascii_case(name));
+        if let Some(mark) = whole_only().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
+            return Err(format!(
+                "it has a <{tag}>{}, which only the whole runtime reads, from the app's server: a view's document holds the handlers runtime and reaches no server",
+                mark.1.map(|a| format!(" with {a}")).unwrap_or_default()
+            ));
+        }
         match tag.as_str() {
-            "corten-live" => {
-                return Err("it draws a <corten-live>, a live part the app's server streams: a view's document reaches no server".into())
-            }
             "form" if has("data-patch") => {
                 return Err(
                     "it has a data-patch form, which posts to the app's server: in a view a write is a tool, called with call() from corten/host"
@@ -388,6 +476,12 @@ pub(crate) fn inline(script: &Script, views: &[crate::script::ViewDef]) -> Resul
             }
             Found::Export { at } => {
                 let rest = source[at + "export".len()..].trim_start();
+                // `export` as a key or a member (`{ export: 1 }`, `a.export`) is not a statement.
+                let key = rest.starts_with([':', ',', '}', ')', '(', '=', '.', ';', ']'])
+                    || source[..at].trim_end().ends_with(['.', '?']);
+                if key {
+                    return;
+                }
                 // `export * ..` and `export { .. } from` are re-exports, which the import that
                 // follows names; `export { .. };` alone is a list of names, not a function.
                 let list_end = rest.strip_prefix('{').and_then(|r| r.find('}')).map(|end| rest[end + 2..].trim_start());

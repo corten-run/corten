@@ -2,7 +2,7 @@
 //! holds, what it is refused for as the app starts, and the endpoint serving it.
 
 use super::*;
-use crate::agent::view::{document, ends_early, inline, script};
+use crate::agent::view::{css_loads, document, ends_early, inline, inline_text, script};
 use crate::agent::{Tools, Ui};
 use crate::script::ViewDef;
 use crate::{Component, Document, Script};
@@ -34,6 +34,18 @@ struct ItemNine;
 #[crate::component(css)]
 fn AppGapped() -> impl Render {
     html! { <p class={Gapped}>"Gapped"</p> }
+}
+
+/// A component whose stylesheet loads an image from a URL.
+#[crate::component(css)]
+fn AppRemote() -> impl Render {
+    html! { <p class={Remote}>"Remote"</p> }
+}
+
+/// A component whose stylesheet holds its font and images as data: URLs.
+#[crate::component(css)]
+fn AppGlyph() -> impl Render {
+    html! { <p class={Glyph}>"Glyph"</p> }
 }
 
 /// `body` in a document with `<Corten />`, as a view's is written.
@@ -78,7 +90,7 @@ fn a_view_is_one_document_that_holds_its_styles_and_scripts_and_loads_nothing() 
     assert!(js.starts_with("// Corten runtime for an MCP App view") && built.runtime < built.script, "{js}");
     // The policy allows the two inline elements by their hashes, and nothing else.
     let csp = format!(
-        "default-src 'none'; script-src {}; style-src {}; img-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types corten",
+        "default-src 'none'; script-src {}; style-src {}; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types corten",
         crate::security::hash_source(js),
         crate::security::hash_source(css)
     );
@@ -137,6 +149,58 @@ fn what_needs_the_server_or_the_whole_runtime_is_refused() {
     assert!(error.contains("a page to read again (ReadAgain)"), "{error}");
     let error = written(&[], html! { <form method="post" data-patch><button>"Save"</button></form> }).err().unwrap();
     assert!(error.contains("data-patch form"), "{error}");
+    // The whole runtime's marks (js/marks.js, WHOLE_ONLY), however they were written.
+    for (markup, says) in [
+        (r#"<div data-corten-part="/x"></div>"#, "a <div> with data-corten-part"),
+        (r#"<p data-corten-read-again="2">x</p>"#, "a <p> with data-corten-read-again"),
+        (r#"<template data-corten-read-now></template>"#, "a <template> with data-corten-read-now"),
+        (r#"<section data-corten-read-failed></section>"#, "with data-corten-read-failed"),
+    ] {
+        let error = written(&[], crate::raw(markup)).err().unwrap_or_else(|| panic!("{markup} was not refused"));
+        assert!(error.contains(says) && error.contains("only the whole runtime reads"), "{markup}: {error}");
+    }
+    // Only a template is read now.
+    assert!(written(&[], crate::raw("<div data-corten-read-now></div>")).is_ok());
+}
+
+#[test]
+fn a_stylesheet_that_loads_from_a_url_is_refused() {
+    let error = written(&[AppRemote], html! { <AppRemote /> }).err().unwrap();
+    assert!(error.contains("the stylesheet of AppRemote") && error.contains("url(\"/bg.png\")"), "{error}");
+    // A font and images as data: URLs are held; the policy allows data: fonts and images.
+    let built = written(&[AppGlyph], html! { <AppGlyph /> }).unwrap();
+    assert!(built.csp.contains("img-src data:; font-src data:;"), "{}", built.csp);
+    for (css, says) in [
+        ("a{background:URL( 'https://x.example/a.png' )}", Some("url('https://x.example/a.png')")),
+        ("a{background:image-set('/a.png' 1x, \"data:image/png;base64,AA\" 2x)}", Some("image-set(\"/a.png\")")),
+        ("@import \"theme.css\";", Some("an @import")),
+        ("a{background:url(data:image/png;base64,AA)}/* url(/b.png) */", None),
+    ] {
+        assert_eq!(css_loads(css).as_deref(), says, "{css}");
+    }
+}
+
+#[test]
+fn line_ends_are_the_parsers_and_a_nul_is_refused() {
+    // The HTML parser reads \r\n and \r as \n before it hashes an inline element: the hash is of
+    // the text as written into the document, which has none.
+    const CRLF: Component = note("export function f() {\r\n  return 1;\r}\r\n", &[]);
+    let (js, ..) = script(&[CRLF], &["note"]).unwrap();
+    assert!(js.contains('\r'));
+    let text = inline_text("script", js.clone()).unwrap();
+    assert!(!text.contains('\r'));
+    assert_eq!(crate::security::hash_source(&text), crate::security::hash_source(&js.replace("\r\n", "\n").replace('\r', "\n")));
+    assert!(text.contains("function f() {\n  return 1;\n}\n"), "{text}");
+    let error = inline_text("style", "a{}\0".into()).err().unwrap();
+    assert!(error.contains("its stylesheet holds a NUL"), "{error}");
+}
+
+#[test]
+#[should_panic(
+    expected = "corten: the view item: Ui::connects names an origin, and Ui::view writes a document that loads nothing"
+)]
+fn a_written_view_declares_no_origin() {
+    let _ = Ui::view("item", ORIGIN, &[], page(html! { <p>"x"</p> })).connects("https://api.cards.example");
 }
 
 #[test]
@@ -215,6 +279,9 @@ fn its_script(component: &Component) -> &Script {
 fn a_module_becomes_a_function_body() {
     const SOURCE: &str = "import { keep, ready as r } from \"corten\";\nimport { call } from 'corten/host'\nimport { Row, rows } from \"corten/views\";\nconst note = 'export function no() {} import { x } from \"corten\"';\nexport function save(a) { return keep(() => a); }\nexport async function load() { await r; }\nfunction own() {}\n";
     let (body, exports) = inline(its_script(&note(SOURCE, &[])), &[ROW.view.unwrap()]).unwrap();
+    // `export` as a key or a member is not an export.
+    const KEYS: Component = note("export function f(a) { return { export: a.export, b: a?.export }; }\n", &[]);
+    assert_eq!(inline(its_script(&KEYS), &[]).unwrap().1, ["f"]);
     assert_eq!(
         body,
         "const { keep, ready: r } = __corten;\nconst { call } = __corten;\nconst { Row, rows } = __corten_views;\nconst note = 'export function no() {} import { x } from \"corten\"';\nfunction save(a) { return keep(() => a); }\nasync function load() { await r; }\nfunction own() {}\n"

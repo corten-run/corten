@@ -778,6 +778,8 @@ pub struct Ui {
     bases: Vec<String>,
     /// The `permissions` it asks for, each once.
     permissions: Vec<Permission>,
+    /// Written by [`Ui::view`], whose document's own policy loads nothing, so it declares no origin.
+    written: bool,
 }
 
 /// A permission a view asks the host for (MCP Apps' `permissions`); a host may refuse it, so the
@@ -830,6 +832,7 @@ impl Ui {
             frames: Vec::new(),
             bases: Vec::new(),
             permissions: Vec::new(),
+            written: false,
         }
     }
 
@@ -849,7 +852,11 @@ impl Ui {
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
     /// `corten/views` (or imports from them other than by name), or exports other than
     /// `export function` and `export async function`, an element that loads from a URL or a
-    /// `style` attribute, and a stylesheet or script with `</script`, `</style` or `<!--` in it.
+    /// `style` attribute, a stylesheet with a `url(..)`, `image-set(..)` or `@import` that is not a
+    /// `data:` URL, and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it.
+    /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
+    /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
+    /// every script of the document: keep `await` inside functions.
     ///
     /// ```should_panic
     /// use corten::prelude::*;
@@ -865,7 +872,19 @@ impl Ui {
         let written =
             view::document(name, origin, components, &document).unwrap_or_else(|why| panic!("corten: the view {name}: {why}"));
         ui.html = written.html;
+        ui.written = true;
         ui
+    }
+
+    /// Panics for `method` on a view [`Ui::view`] wrote: its document's own policy
+    /// (`default-src 'none'`) would refuse whatever an origin the host allows serves.
+    fn declares(&self, method: &str) {
+        assert!(
+            !self.written,
+            "corten: the view {}: Ui::{method} names an origin, and Ui::view writes a document that loads nothing \
+             (its policy is default-src 'none'): put what it needs in the document, or write the document with Ui::new",
+            self.name
+        );
     }
 
     /// The view's name for people (`title` in `resources/list`), which a host may show.
@@ -908,6 +927,7 @@ impl Ui {
     /// alike (the spec has one list for all of them), so an origin named here for its images may
     /// also run scripts in the view: name only one the app trusts with its scripts.
     pub fn loads(mut self, origin: &str) -> Self {
+        self.declares("loads");
         add_origin(&mut self.loads, "loads", origin, false);
         self
     }
@@ -917,12 +937,14 @@ impl Ui {
     /// loopback address. The view runs on the host's sandbox origin, which each host chooses, so
     /// an API it calls with `fetch` allows that origin by CORS.
     pub fn connects(mut self, origin: &str) -> Self {
+        self.declares("connects");
         add_origin(&mut self.connects, "connects", origin, true);
         self
     }
 
     /// An origin the view may show in an `<iframe>` (`frameDomains`).
     pub fn frames(mut self, origin: &str) -> Self {
+        self.declares("frames");
         add_origin(&mut self.frames, "frames", origin, false);
         self
     }
@@ -930,6 +952,7 @@ impl Ui {
     /// An origin the view's `<base href>` may name (`baseUriDomains`); with none named, the host
     /// allows only the view's own origin (`base-uri 'self'`).
     pub fn base(mut self, origin: &str) -> Self {
+        self.declares("base");
         add_origin(&mut self.bases, "base", origin, false);
         self
     }
