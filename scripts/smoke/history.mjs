@@ -255,8 +255,8 @@ const backToLinkCases = [
   ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
     await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
       const w = /** @type {Window & { traverseGeometry?: { focused: boolean, top: number, bottom: number, viewport: number } }} */ (window);
-      navigation.addEventListener("navigate", (raw) => {
-        const event = /** @type {NavigateEvent} */ (raw);
+      navigation.addEventListener("currententrychange", (raw) => {
+        const event = /** @type {CurrentEntryChangeEvent} */ (raw);
         if (event.navigationType !== "traverse") return;
         const finished = navigation.transition?.finished;
         if (!finished) return;
