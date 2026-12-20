@@ -265,7 +265,7 @@ const backToLinkCases = [
         await route.fulfill({
           status: response.status(),
           headers,
-          body: body.replaceAll(' href="/news?sector=', ' data-nav href="/news?sector='),
+          body: body.replaceAll(' aria-current="page"', '').replaceAll(' href="/news?sector=', ' data-nav href="/news?sector='),
         });
       });
       await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
@@ -274,7 +274,7 @@ const backToLinkCases = [
         document.head.append(style);
       }));
       await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
-      const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } }, traverseEvents?: { kind: string, transition: boolean }[] }} */ (window);
+      const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window);
       const sample = () => {
         const link = document.querySelector("#stories > li:nth-child(2) p a");
         const list = document.querySelector("#stories");
@@ -282,10 +282,8 @@ const backToLinkCases = [
         if (!link || !list || !rect) throw Error("the result link was not drawn after traversal");
         return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current") };
       };
-      const observe = (raw, kind) => {
-        const event = /** @type {NavigateEvent | CurrentEntryChangeEvent} */ (raw);
-        w.traverseEvents ??= [];
-        if (event.navigationType === "traverse") w.traverseEvents.push({ kind, transition: !!navigation.transition });
+      const observe = (raw) => {
+        const event = /** @type {CurrentEntryChangeEvent} */ (raw);
         if (event.navigationType !== "traverse") return;
         const finished = navigation.transition?.finished;
         if (!finished) return;
@@ -297,8 +295,7 @@ const backToLinkCases = [
           }));
         });
       };
-      navigation.addEventListener("navigate", (raw) => observe(raw, "navigate"));
-      navigation.addEventListener("currententrychange", (raw) => observe(raw, "currententrychange"));
+      navigation.addEventListener("currententrychange", observe);
       }));
       const link = story(2, "p");
       const { to, before } = await follow(page, name, link, { scroll: "bottom" });
@@ -311,9 +308,8 @@ const backToLinkCases = [
       const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
       return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window).traverseGeometry;
       }));
-    const events = await driverStep(`${name}: read traversal events`, page.evaluate(() => /** @type {Window & { traverseEvents?: unknown }} */ (window).traverseEvents));
     check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left !== geometry.after.left && before > 0,
-        JSON.stringify({ before, to, geometry, events }));
+        JSON.stringify({ before, to, geometry }));
     });
   }],
   ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
