@@ -2500,6 +2500,11 @@ impl<M: Middleware> From<App<M>> for Router {
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
 pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     let listeners = listeners(3000).await?;
+    let shown = match std::env::var("HOST").ok().as_deref() {
+        None | Some("0.0.0.0" | "::") => "localhost".to_string(),
+        Some(host) => host.to_string(),
+    };
+    println!("corten: listening on http://{shown}:{}", listeners[0].local_addr()?.port());
     #[cfg(target_os = "linux")]
     if app.connections.per_core {
         #[cfg(feature = "log")]
@@ -2521,11 +2526,6 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
     }
     #[cfg(target_os = "linux")]
     raise_shared_backlog(&listeners, serve_backlog(&app.connections, runtime_workers()))?;
-    let shown = match std::env::var("HOST").ok().as_deref() {
-        None | Some("0.0.0.0" | "::") => "localhost".to_string(),
-        Some(host) => host.to_string(),
-    };
-    println!("corten: listening on http://{shown}:{}", listeners[0].local_addr()?.port());
     serve_on(listeners, app).await
 }
 
