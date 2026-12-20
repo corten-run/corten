@@ -9685,9 +9685,12 @@ struct CostFound {
 /// the tool's place); `unknown`, a call to a tool the endpoint does not have (Corten's JSON-RPC
 /// error, `-32602`, at `200`); `checked`, the call `call` makes to an endpoint whose tools take a
 /// `Caller<McpBearer>`, found in the request's bearer token by its `Identify` (the tool's answer is
-/// that caller's, never shared). With
-/// `MCP_CDN` set, a staged middleware writes the six caching
-/// headers a CDN reads first on every answer, and each answer is checked to keep them (`kept`) or
+/// that caller's, never shared). Two more cases are routes, not the endpoint, for a route's cost to
+/// set the endpoint's against: `route`, a handler for the same `POST` that takes the request and
+/// answers JSON, and `route-checked`, the same handler taking the same `Caller<McpBearer>` too, so
+/// what `checked` adds to `call` compares with what reading a caller adds to a route. With
+/// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
+/// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
 /// [`what_settling_a_page_costs`] is: `MCP_REQUESTS=1200 LD_PRELOAD=.. valgrind --tool=callgrind
 /// <the release test binary> --ignored --exact tests::cache::what_an_mcp_call_costs`, and again at 200.
@@ -9717,22 +9720,33 @@ fn what_an_mcp_call_costs() {
         other => panic!("MCP_CDN is kept or dropped, not {other:?}"),
     });
     let message = match case.as_str() {
-        "call" | "checked" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#,
+        "call" | "checked" | "route" | "route-checked" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
+        }
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
-        other => panic!("MCP_CASE is call, checked, unfit or unknown, not {other:?}"),
+        other => panic!("MCP_CASE is call, checked, unfit, unknown, route or route-checked, not {other:?}"),
     };
-    let checked = case == "checked";
-    let route = if checked {
-        Tools::new("cost", "1.0")
+    let checked = case == "checked" || case == "route-checked";
+    let route = match case.as_str() {
+        "checked" => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
                 Ok(CostFound { id: format!("{caller}:{}", item.id) })
             })
-            .route()
-    } else {
-        Tools::new("cost", "1.0")
+            .route(),
+        // The request is taken whole and dropped, as the endpoint takes it, so the two routes differ
+        // by the caller alone.
+        "route" => crate::route::post(|request: Request| async move {
+            drop(request);
+            crate::Media::new("application/json", r#"{"id":"7"}"#.to_string())
+        }),
+        "route-checked" => crate::route::post(|Caller(McpBearer(caller)): Caller<McpBearer>, request: Request| async move {
+            drop(request);
+            crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
+        }),
+        _ => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
-            .route()
+            .route(),
     };
     let app = App::new(Routes::new()).api::<CostMcp>(|api| api.route::<CostMcp>(route));
     let router = if kept.is_some() { app.middleware(Cdn).router() } else { app.router() };
@@ -9753,6 +9767,8 @@ fn what_an_mcp_call_costs() {
             match case.as_str() {
                 "call" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}"),
                 "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
+                "route" => assert_eq!(body, r#"{"id":"7"}"#),
+                "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
                 "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
                 _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
             }
