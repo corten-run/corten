@@ -3904,8 +3904,10 @@ mod tests {
         }
     }
 
-    /// [`dotted_quad`] finds what `Ipv4Addr`'s parser finds: for every name of digits, dots and a
-    /// letter up to seven bytes, and for every name of one to five parts from a list near each edge.
+    /// [`dotted_quad`] finds what `Ipv4Addr`'s parser finds: for every name of up to seven bytes
+    /// of `0`, `1`, `2`, `5`, `6`, `9`, `.` and `a`; for every name of one to four parts from a
+    /// list of parts near each edge; and for each four-part name of that list with a fifth part
+    /// that is empty, `0`, `1` or `255`.
     #[test]
     fn a_dotted_quad_is_found_as_ipv4_addr_finds_it() {
         let same = |name: &str| assert_eq!(dotted_quad(name.as_bytes()), name.parse::<std::net::Ipv4Addr>().is_ok(), "{name:?}");
