@@ -164,9 +164,11 @@ use crate::{body::Body, upgrade::Offered, watch::Answered};
 /// of most requests a browser sends fits, and so do forty short requests in a pipeline. A read
 /// that fills what it was offered doubles the next.
 ///
-/// Not 2 KB, which is the size the allocator gives a connection's task: a buffer is made before
-/// the connection's first byte has come, and one of the task's size shares a page with a task, so
-/// it counts as memory in use while it is still empty.
+/// Not 2 KB, which was the size the allocator gave a connection's task when this was chosen: a
+/// buffer is made before the connection's first byte has come, and one of the task's size shares
+/// a page with a task, so it counts as memory in use while it is still empty. The task of a
+/// connection with no step is now boxed in a block of 1,024 bytes
+/// (`docs/design.md#choice-connection-info`).
 pub(crate) const FIRST: usize = 2560;
 /// The room a read is offered once reads have filled less (a pipeline, a long head), as hyper's at
 /// first (`INIT_BUFFER_SIZE`): from here up, how much is offered follows the pieces the connection

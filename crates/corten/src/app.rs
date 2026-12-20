@@ -3973,7 +3973,9 @@ pub(crate) fn spawn_task<T: Future<Output = ()> + Send + 'static>(task: T) {
 /// its class, so the box saves room only for a task just under a class's edge: one of 992 bytes
 /// takes 128 and 1,024 boxed where its cell took 1,280, and one of 2,200 (a TLS stream's) would
 /// take 128 and 2,560 where its cell takes 2,560. An allocator that rounds less differs by less
-/// either way.
+/// either way. A build with `tokio_unstable` keeps where a task was spawned in its cell
+/// (`spawned_at`), which can take a boxed task's cell to 256 bytes: a connection's task of 1,024
+/// then takes boxed what its cell took, 1,280, never more.
 pub(crate) const fn less_room_boxed(task: usize) -> bool {
     const CELL: usize = 128;
     const AROUND: usize = 104;

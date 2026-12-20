@@ -8917,8 +8917,15 @@ rules something out.
     large as that future over it three times; handed the task itself, every connection paid for
     those copies at the task's whole size, which a connection opened for one request paid in
     full for that one request. Handed a pointer, the cell holds the pointer and the box the
-    task: one allocation and one free more for each connection, none for a request on a
-    connection already open, which this Choice accepts for the copies it ends. Two blocks take
+    task: one allocation and one free more for each connection whose task is boxed (one with no
+    step; a TLS connection's task is not), none for a request on a connection already open. The
+    counted way allows no rise in allocations, so this one was the maintainer's to decide
+    (2026-12-20, recorded in
+    [#3495 Box a connection's task before spawning it](https://github.com/corten-run/corten/pull/3495)),
+    in an answer relayed to the change's author rather than given on the pull request: asked
+    whether to accept one allocation and one free more for each new connection for the
+    instruction and memory savings measured below, with acceptance recommended, the maintainer
+    answered "Proceed as recommended when confident". Two blocks take
     more room than one unless the task lies just under one of the allocator's size classes: the
     runtime's cell is aligned to 128 bytes and holds 104 around the future, so a boxed task has
     a cell of 128 bytes and a block of its own, and with jemalloc's classes a task of 1,144
@@ -9031,7 +9038,8 @@ rules something out.
     `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
     Last checked: 2026-12-19, at `08921625c3` against `main` at `501a9c66b2`, the boxed task,
-    with the Request Cost kit on one x86-64 Linux host (Callgrind 3.26.0, jemalloc 5.3.0):
+    with the Request Cost kit on one x86-64 Linux host (Callgrind 3.26.0, jemalloc 5.3.0, three
+    windows of 1,000 a case, and three runs a side of each idle and held-connection reading):
     each of the 30 cases that open a connection for a request counted 476 to 1,372 instructions
     a connection fewer (`close` 21,578 to 20,396), with one allocation and one free more, the
     other 94 cases moved by -73 to +167 instructions a request, none by more than +0.05%, with

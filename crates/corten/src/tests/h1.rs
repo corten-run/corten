@@ -7272,7 +7272,8 @@ async fn a_connection_task_fits_a_block_of_1024_bytes() {
          1,024 or under, cell and box take 1,152 bytes for a held connection where the cell with the task in it took 1,280. \
          Over it they would take 1,408, 128 bytes more for every held connection, so the task is handed over whole again \
          and every connection pays for the copies of its task as it ends. Find what the task now keeps across a wait \
-         (`docs/design.md#choice-connection-info`)."
+         (`docs/design.md#choice-connection-info`), or what a dependency refresh changed: the task holds Tokio's handles \
+         (a socket's and a timer's), so a Tokio release that makes one larger trips this too."
     );
     if !cfg!(debug_assertions) {
         assert!(
