@@ -151,11 +151,12 @@ with a test that drives an example through it (surface rule 6, below).
    [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
    `ui://` resource and names in the tool's `_meta.ui`, which a host that renders MCP Apps shows
    in a sandboxed frame; a host that does not still reads the
-   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)). The
-   document is the app's HTML for now. Rendering it from `html!` components and giving its script
-   a typed bridge to the host are next
-   ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519),
-   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)).
+   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)).
+   `Ui::view` writes the document from an `html!` document and its components as the app starts:
+   one file holding its stylesheet, its scripts and a policy that lets it load nothing, with a
+   runtime of its own (`embed.js`). Its scripts reach the host through `corten/host`: the tool's
+   input and result, the host's context, the app's other tools and links, typed from the
+   endpoint's tools by `corten::types`.
 4. Agents in the browser (WebMCP, not built): a page offering tools to an agent running in the
    browser. When it was reviewed (Corten `e9cb241`) it was a W3C Community Group draft, not on
    the Standards Track; only Chrome shipped it, behind an origin trial; its API had moved during

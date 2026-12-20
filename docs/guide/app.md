@@ -3429,6 +3429,41 @@ names one the view's `fetch` and `WebSocket` reach (`connectDomains`), `frames` 
 feature panics. `border` asks the host to draw a border, or not; left out, the host decides.
 `title` is a name for people, beside the view's `name`.
 
+`Ui::new` takes a document written by hand. `Ui::view` writes one from an `html!` document, the
+components whose stylesheets and scripts it holds, and the app's own origin, as the app starts:
+
+```rust,ignore
+let item = Ui::view("item", "https://cards.example", views::ITEM_APP, views::item_app_document(Msg::default()))
+    .title("Item")
+    .shows("items.get");
+```
+
+The document is a page's (`<html lang>`, a `<title>`, `<Corten />` in the `<head>`, one `<main>`).
+At `<Corten />` Corten writes the view's policy, one `<style>` with the listed components'
+stylesheets (their `tokens!` files among them) and the values the render wrote, and one
+`<script type="module">` with the view runtime, `corten/host` and the scripts the render used,
+each a function rather than a module ([Scripts](scripts.md#in-an-agents-host)). The policy is a
+`<meta http-equiv="Content-Security-Policy">` that allows those two elements by their hashes,
+images only as `data:` URLs, no `<base>`, no form posts, and Trusted Types, so the view loads
+nothing in the host's frame and needs no `loads`, `connects` or `frames`. The app's static
+stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
+app's origin, through the host: `http://localhost:8080` in development, the public origin in
+production.
+
+The host reads the document once, before any call and without the call's arguments, so the server
+draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
+the tool's result. What a document cannot hold panics as the app starts, naming the view and what
+it found: a document without `<Corten />`; a live part (`<corten-live>`), a part to read again
+(`ReadAgain`) or a `data-patch` form, which need the app's server; a script module the render used
+that none of the listed components has; a handler that takes a format, a field or an upload's
+progress, whose modules a view does not hold; a script that imports another module than `corten`,
+`corten/host` and `corten/views`, imports from them other than by name, or exports other than
+`export function` and `export async function`; an element that loads a URL (`<link>`, `<img
+src>` other than `data:`, `<iframe>`) or has a `style` attribute; and a stylesheet or script with
+`</script`, `</style` or `<!--` in it. A script with a top-level `await` is not refused but stops
+the document's other scripts, so keep `await` inside its functions. Card-market's item view
+(`views::ITEM_APP`) is 25,724 bytes, 9,764 gzipped, as `resources/read` returned it at `298c222a49`.
+
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
 and `resources/read` (the document as `text/html;profile=mcp-app`, with what it declares), written
