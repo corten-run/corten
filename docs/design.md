@@ -2572,10 +2572,11 @@ rules something out.
     second way to write one: an app whose realm comes from configuration builds its `Challenge`
     once at startup and clones it, which fails at startup). The MCP endpoint answers with the
     challenge its caller's `Identify` refused with, adding its `Authorization`'s
-    `resource_metadata` and scopes ([Choice 92](#choice-tool-caller)); for a caller sent to sign
-    in, which an agent cannot follow, it builds its own from its origin and scopes when it is
-    mounted, and without an `Authorization` names itself as the realm, or `mcp` when its name,
-    which is also its `serverInfo` and may be any text, is empty or not printable ASCII.
+    `resource_metadata`, and its scopes to a `Bearer` one ([Choice 92](#choice-tool-caller)); for a
+    caller sent to sign in, which an agent cannot follow, it builds its own from its origin and
+    scopes when it is mounted, and without an `Authorization` names itself as the realm, or `mcp`
+    when its name, which is also its `serverInfo` and may be any text, is empty or not printable
+    ASCII.
     `caller::bearer` takes `Bearer` with no token after it as no token, so an `Identify` that
     asks for one tells the client where to get one (RFC 6750 2.1 does not allow an empty token,
     and 3.1 would let it be `invalid_request`, a 400 no `Refused` makes). A 401
@@ -17759,12 +17760,12 @@ rules something out.
     refusal is answered in JSON-RPC's envelope with a `null` id, since the body that holds the id
     was not read (JSON-RPC 2.0, 5): the refusal's status and message (or the status's), its
     `Retry-After`, and its challenge, to which an `Authorization` adds RFC 9728's
-    `resource_metadata` and its scopes unless the challenge names them, and to a `Bearer` 401 for
-    a request that sent bearer credentials `error="invalid_token"` unless it names an error (RFC 6750
-    3.1). A caller sent to sign in, which an agent cannot follow, gets the endpoint's own challenge,
-    and one that cannot be looked up now a 503 whose error is logged and not sent, as a route's is.
-    The mismatch the issue names, a header closure next to the route's `Identify`, ends: the
-    refusal comes from one place for both surfaces.
+    `resource_metadata`, and to a `Bearer` one its scopes (RFC 6750 3), unless the challenge names
+    them, and to a `Bearer` 401 for a request that sent bearer credentials `error="invalid_token"`
+    unless it names an error (RFC 6750 3.1). A caller sent to sign in, which an agent cannot follow,
+    gets the endpoint's own challenge, and one that cannot be looked up now a 503 whose error is
+    logged and not sent, as a route's is. The mismatch the issue names, a header closure next to
+    the route's `Identify`, ends: the refusal comes from one place for both surfaces.
     Not chosen: keeping `Tools::auth(|headers| ..)` beside it, a second way to find a caller
     (Value 5) that is synchronous and sees only the headers, not the routes' state, so a key in a
     store is a blocking call or a cache of the app's own, and whose refusal was a 401 with no
@@ -17782,17 +17783,24 @@ rules something out.
     [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
     not this Choice.
 
-    Stands on: measured (an MCP tool call in `tests::cache::what_an_mcp_call_costs` under callgrind with
-    jemalloc preloaded, 1,200 calls less 200 over 1,000, one run of each at `c628fc8d6c` and at
-    `416687f463`: a call to an endpoint whose tool takes the caller is 27,543.3 instructions and 58
-    allocations against 25,967.1 and 55 with `Tools::auth`'s closure, the three more attributed by
-    callgrind to the endpoint's handler and to the lookup `Caller::find` keeps on the request's
-    `Signal` for its other readers, as it does for a route (a cost accepted for one way to find a
-    caller, not measured further); a call to an endpoint for anyone is 24,263.4 and 51 against
-    24,198.7 and 51); platform (RFC 9728 5.1 for `resource_metadata` in
-    `WWW-Authenticate`, RFC 6750 3.1, JSON-RPC 2.0 5 for a `null` id when the request's cannot be
-    read, and the MCP 2025-11-25 authorization spec, whose server answers a request without a valid
-    token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
+    Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    preloaded, 1,200 calls less 200 over 1,000, two runs of each case at `c628fc8d6c` and at
+    `79506a72d4`, which agreed within 1.2 instructions, the first shown: a call to an endpoint
+    whose tool takes the caller is 27,061.8 instructions and 58 allocations against 25,420.5 and
+    55 with `Tools::auth`'s closure, 1,641.3 (6.5%) and 3 more, and a call to an endpoint for
+    anyone 23,751.9 and 51 against 23,673.0 and 51. A route's handler that takes the same
+    `Caller` is 12,900.0 and 27 against 9,969.6 and 20 for the same handler without it, 2,930.4
+    and 7 more, where the endpoint whose tool takes it is 3,309.9 and 7 more than the endpoint for
+    anyone. Callgrind puts the endpoint's 3 allocations over `Tools::auth`'s in the lookup a
+    route's `Caller` makes as well: the cell for it and the list of cells on the request's
+    `Signal`, which keep it for the request's other readers (`Caller::find`, the error page), and
+    the copy the tool takes while the cell keeps its own. So the endpoint pays about what a route
+    pays to read a caller, and 1,641.3 instructions and 3 allocations a call more than the closure
+    it replaces; whether that cost is accepted for one way to find a caller awaits the
+    maintainer's decision recorded in the pull request); platform (RFC 9728 5.1 for
+    `resource_metadata` in `WWW-Authenticate`, RFC 6750 3 and 3.1, JSON-RPC 2.0 5 for a `null` id
+    when the request's cannot be read, and the MCP 2025-11-25 authorization spec, whose server
+    answers a request without a valid token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
     as a route's `Caller` is, is the same `Identify` and `Caller::find` a route runs, so a route
     and a tool cannot disagree on who is asking or how a refusal reads); bet (an app's tools share
     one caller type, as a routes module's `caller = T` does); value (one way to find a caller, Value
@@ -17802,11 +17810,12 @@ rules something out.
     Revisit when: an app needs tools for anyone and tools for a caller on one endpoint, or a caller
     per tool; MCP specifies an error id or envelope for a request refused before its body is read;
     an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or the
-    lookup's cost per call, above, grows past what a route's `Caller` costs.
+    lookup's cost per call, above, grows past what a route's `Caller` costs (2,930.4 instructions
+    and 7 allocations above).
 
     Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
-    the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test, and the
-    callgrind counts above, at `416687f463`.
+    the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at
+    `79506a72d4`, and the callgrind counts above.
 
 ## Rules
 

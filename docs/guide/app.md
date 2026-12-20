@@ -3289,7 +3289,7 @@ let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Audi
 Corten then serves the endpoint's protected-resource metadata (RFC 9728) at
 `/.well-known/oauth-protected-resource/mcp`, the path RFC 9728 makes from the route's, and
 every 401 from the endpoint names it: the challenge the caller's `Identify` refused with gets
-`resource_metadata` and the scopes, unless it names them itself, as in
+`resource_metadata`, and the scopes when it is `Bearer`, unless it names them itself, as in
 `WWW-Authenticate: Bearer realm="card-market", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp", scope="inventory:read"`.
 A client that is refused reads the authorization server from there, gets a token for the
 resource `https://cards.example/mcp`, and calls again. The `Identify` takes only tokens issued
