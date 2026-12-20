@@ -773,13 +773,18 @@ impl Signal {
 
     /// The request's one cell for a lookup of its type, made the first time it is asked for.
     pub(crate) fn found<T: Send + Sync + 'static>(&self) -> Arc<tokio::sync::OnceCell<T>> {
-        if let Some(kept) = self.0.first_found.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
-            return kept.clone().downcast().expect("checked above");
-        }
-        let cell = Arc::new(tokio::sync::OnceCell::new());
-        let erased: Arc<dyn std::any::Any + Send + Sync> = cell.clone();
-        if self.0.first_found.set(erased).is_ok() {
-            return cell;
+        match self.0.first_found.get() {
+            Some(kept) if kept.is::<tokio::sync::OnceCell<T>>() => {
+                return kept.clone().downcast().expect("checked above");
+            }
+            Some(_) => {}
+            None => {
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                let erased: Arc<dyn std::any::Any + Send + Sync> = cell.clone();
+                if self.0.first_found.set(erased).is_ok() {
+                    return cell;
+                }
+            }
         }
         let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(kept) = self.0.first_found.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
@@ -788,6 +793,7 @@ impl Signal {
         if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
             return kept.clone().downcast().expect("checked above");
         }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
         found.push(cell.clone());
         cell
     }
