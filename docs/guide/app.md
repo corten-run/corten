@@ -3248,8 +3248,15 @@ Corten's `get` and the others check its handlers as a routes module does.
 
 A tool finds who is calling the way a route's handler does: it takes a `Caller<T>` as its first
 argument, found by `T`'s `Identify` with the state its route is made for
-(`tools.route::<S>().with_state(state)`, [Who is asking](#who-is-asking)), so a session or key looked up in a store serves the tools as it
-serves the routes. The endpoint looks the caller up once for each request, from its head and
+(`tools.route::<S>().with_state(state)`, [Who is asking](#who-is-asking)), so a key or token
+looked up in a store serves the tools as it serves the API routes that read it. `T` reads the
+request's own credentials (`caller::bearer`), not a session cookie: tools found by a page's
+session would let a page on an origin the app allows call them with its visitor's cookies, and a
+cookie-only `Identify` that answers `Refused::sign_in` gives an agent a `Bearer` challenge it
+cannot meet, since that `Identify` never reads a token. A rule the tools share with routes (who
+may change stock) is a caller type over the token-reading one, whose `Identify` reads it with
+`Caller::<Agent>::find(parts, state)` and checks the rule, so one lookup serves both. The
+endpoint looks the caller up once for each request, from its head and
 before its body is read, and a refusal is answered from that one `Refused`, in JSON-RPC's
 envelope with a `null` id (the table under [Who is asking](#who-is-asking) has its column). Every
 tool of an endpoint takes the same first argument, `()` for anyone or one `Caller<T>`, so mixing
@@ -3296,8 +3303,9 @@ resource `https://cards.example/mcp`, and calls again. The `Identify` takes only
 for that resource, as the spec requires: `Authorization::resource` is the one Corten publishes,
 so the check and the document cannot disagree. Since the caller is found for every request, a
 client without a token is refused at `initialize` and learns where to get one before its session
-starts. A caller sent to sign in (`Refused::sign_in`, from an `Identify` a page route shares) is
-a 401 with the endpoint's own challenge, since an agent has no page to sign in on; `forbidden` is
+starts. A caller sent to sign in (`Refused::sign_in`, a page's refusal, which an `Identify` that
+reads a token has no reason to give) is a 401 with the endpoint's own challenge, since an agent
+has no page to sign in on; `forbidden` is
 a 403, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error is logged and
 not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
 area's middleware) has its metadata served the same way, outside the area. A call whose token

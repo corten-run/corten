@@ -74,11 +74,16 @@
 //! A form's input struct (`#[derive(Fields)]`, which is a `FromJson` too) can be the tool's input
 //! as is, so the browser and the agent share one definition and one set of rules.
 //!
-//! Agents authenticate the way any other client does, with a bearer token and never ambient
-//! cookies, and a tool finds who is calling the way a route's handler does: it takes a
+//! Agents authenticate with credentials they send themselves, a bearer token, and never with a
+//! browser's cookies. A tool finds who is calling the way a route's handler does: it takes a
 //! [`Caller<T>`](crate::Caller), found by `T`'s [`Identify`](crate::Identify) with the routes'
 //! state (a key looked up in a store, a token checked against its issuer), once per request and
-//! before the body is read. A caller type a route reads serves the tools as it is. A refusal is
+//! before the body is read. So `T` reads the request's own credentials
+//! ([`caller::bearer`](crate::caller::bearer)), not a session cookie: tools found by a page's
+//! session would let a page on an origin the app allows call them with its visitor's cookies, and
+//! a cookie-only `Identify` that answers [`Refused::sign_in`](crate::Refused::sign_in) gives an
+//! agent a `Bearer` challenge it cannot meet, since that `Identify` never reads a token. A rule
+//! the tools share with routes is a caller type over the token-reading one (below). A refusal is
 //! answered from that one [`Refused`](crate::Refused): its status (401, 403, 429, or 503 when who
 //! is asking cannot be known now), its message, and its `WWW-Authenticate` or `Retry-After`, in
 //! JSON-RPC's envelope. Every tool of an endpoint takes the same first argument, `()` for anyone or
@@ -86,7 +91,7 @@
 //! (`initialize` and `tools/list` too), as a routes module with `caller = T` does for its routes:
 //!
 //! ```
-//! use corten::{agent::{ToolError, Tools}, caller, http::request::Parts, prelude::*};
+//! use corten::{agent::Tools, caller, http::request::Parts, prelude::*};
 //!
 //! /// Who the token says is calling.
 //! #[derive(Clone, Hash)]
@@ -131,6 +136,60 @@
 //! let methods = tools.route::<Tokens>().with_state(Tokens);
 //! let app = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(methods));
 //! # let _ = app.router();
+//! ```
+//!
+//! A rule the tools share with routes (who may change stock) is written once, as a caller type
+//! over the token-reading one that reads it with [`Caller::find`](crate::Caller::find), so the
+//! request's one lookup serves both; an API route that reads the same token takes it too:
+//!
+//! ```
+//! use corten::{agent::Tools, caller, http::request::Parts, prelude::*};
+//!
+//! /// Who the token says is calling.
+//! #[derive(Clone, Hash)]
+//! struct User { name: String, clerk: bool }
+//!
+//! impl<S: Sync> Identify<S> for User {
+//!     async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+//!         // A real app looks the token up in its store here.
+//!         match caller::bearer(&parts.headers) {
+//!             Some("dev-token") => Ok(User { name: "dev".into(), clerk: true }),
+//!             None => Err(Refused::unauthorized(Challenge::bearer("inventory"))),
+//!             Some(_) => Err(Refused::unauthorized(Challenge::bearer("inventory").param("error", "invalid_token"))),
+//!         }
+//!     }
+//! }
+//!
+//! /// A user who may change stock.
+//! #[derive(Clone, Hash)]
+//! struct Clerk(User);
+//!
+//! impl<S: Sync> Identify<S> for Clerk {
+//!     async fn identify(parts: &Parts, state: &S) -> Result<Self, Refused> {
+//!         let Caller(user) = Caller::<User>::find(parts, state).await?;
+//!         if user.clerk { Ok(Clerk(user)) } else { Err(Refused::forbidden()) }
+//!     }
+//! }
+//!
+//! #[derive(corten::FromJson)]
+//! struct Adjust { id: String, delta: i64 }
+//!
+//! #[derive(corten::ToJson)]
+//! struct Adjusted { id: String, quantity: i64, by: String }
+//!
+//! let tools = Tools::new("card-market", "1.0").tool(
+//!     "inventory.adjust",
+//!     "Change the quantity of an inventory item",
+//!     |Caller(Clerk(user)): Caller<Clerk>, input: Adjust| async move {
+//!         Ok(Adjusted { id: input.id, quantity: input.delta, by: user.name })
+//!     },
+//! );
+//! # #[corten::routes(api = Mcp)]
+//! # mod mcp {
+//! #     #[route("/mcp")]
+//! #     pub struct Mcp;
+//! # }
+//! # let _ = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route())).router();
 //! ```
 //!
 //! The caller type's `Identify` is for the state the endpoint's route is made for, so one for
@@ -676,6 +735,11 @@ impl<A> Tools<A> {
 /// Who calls an endpoint's tools, as each tool takes it: `()`, anyone, or [`crate::Caller<T>`],
 /// found by `T`'s [`Identify`](crate::Identify) for the routes' state `S`, the impl a route's
 /// handler reads. Corten implements it for those two alone.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not who may call these tools with the route's state `{S}`",
+    label = "the first argument the tools take",
+    note = "a tool's first argument is `()` for anyone, or `Caller<T>` where `T: Identify<{S}>`, the state the endpoint's route is made for (`tools.route::<{S}>().with_state(state)`)"
+)]
 pub trait ToolCaller<S>: Sized + Send + 'static + sealed::Sealed {
     /// Whether the endpoint finds a caller for every request.
     #[doc(hidden)]

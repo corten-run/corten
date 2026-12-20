@@ -11516,8 +11516,10 @@ struct McpFound {
 /// `isError` for arguments that do not fit the tool's input, and the `403` for a caller its
 /// [`crate::Identify`] turned away before the body was read. Behind a staged middleware that marks
 /// every answer for a CDN, each goes out `private, no-cache` with none of the caching headers a CDN
-/// reads first. What a tool of an endpoint for anyone answers, its own `isError` result included,
-/// and what the endpoint answers to a message it serves keep what the middleware wrote (the
+/// reads first, on the endpoint for anyone and, for a caller its `Identify` found, on the one
+/// whose tools take a caller (a message that is not JSON, an unknown tool, arguments that do not
+/// fit). What a tool of an endpoint for anyone answers, its own `isError` result included, and
+/// what the endpoint answers to a message it serves keep what the middleware wrote (the
 /// controls).
 #[cfg(feature = "agent")]
 #[tokio::test]
@@ -11545,9 +11547,10 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
     };
     let json = &[("content-type", "application/json")][..];
     let banned = &[("content-type", "application/json"), ("authorization", "Bearer banned")][..];
+    let found = &[("content-type", "application/json"), ("authorization", "Bearer ann")][..];
     // What each is, its message and headers, what the answer must say (a JSON-RPC error's code, or
-    // `isError`), and whether it is Corten's. Only the caller turned away is asked of the endpoint
-    // whose tools take one.
+    // `isError`), and whether it is Corten's. A message with a token is asked of the endpoint whose
+    // tools take a caller, the rest of the endpoint for anyone.
     type Case<'a> = (&'a str, String, &'a [(&'static str, &'static str)], serde_json::Value, bool);
     let cases: Vec<Case> = vec![
         ("not JSON", "{".into(), json, serde_json::json!(-32700), true),
@@ -11577,13 +11580,23 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         ("arguments that are not an object", call("[]"), json, serde_json::json!(-32602), true),
         ("arguments that do not fit", call("{}"), json, serde_json::json!(true), true),
         ("a caller its Identify turned away", call(r#"{"id":"7"}"#), banned, serde_json::json!(-32001), true),
+        ("not JSON, from a caller it found", "{".into(), found, serde_json::json!(-32700), true),
+        (
+            "an unknown tool, from a caller it found",
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost"}}"#.into(),
+            found,
+            serde_json::json!(-32602),
+            true,
+        ),
+        ("arguments that do not fit, from a caller it found", call("{}"), found, serde_json::json!(true), true),
         ("the tool's own refusal", call(r#"{"id":"locked"}"#), json, serde_json::json!(true), false),
         ("the tool's answer", call(r#"{"id":"7"}"#), json, serde_json::json!(false), false),
         ("the tools' list", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(), json, serde_json::Value::Null, false),
     ];
     let mut wrong = Vec::new();
     for (item, message, asked, says, corten) in cases {
-        let (router, answered) = if asked == banned { (&checked, StatusCode::FORBIDDEN) } else { (&open, StatusCode::OK) };
+        let router = if asked == json { &open } else { &checked };
+        let answered = if asked == banned { StatusCode::FORBIDDEN } else { StatusCode::OK };
         let (status, headers, body) = sent_by_ann(router, "POST", "/mcp", asked, message.as_bytes()).await;
         let body: serde_json::Value = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
         // The protocol's status and envelope, as before.

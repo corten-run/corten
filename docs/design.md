@@ -17750,9 +17750,14 @@ rules something out.
 92. <a id="choice-tool-caller"></a>**An MCP tool finds who is calling as a route's handler does: it takes a `Caller<T>`, found by the app's `Identify` once for every request to the endpoint, and the refusal is that `Refused`.**
     `Tools<A>` is typed by the first argument every tool takes, `()` for anyone or one
     `Caller<T>` (sealed in `agent::ToolCaller<S>`), and `Tools::route::<S>()` takes it only where
-    `T: Identify<S>` for the state `S` its route is made for (`.with_state(state)`). So a session or
-    key looked up in a store, async and with the routes' state, serves the tools as it serves the
-    routes ([Choice 27](#choice-caller-types)), and an `Identify` for another state, or tools of
+    `T: Identify<S>` for the state `S` its route is made for (`.with_state(state)`). So a key or
+    token looked up in a store, async and with the routes' state, serves the tools as it serves the
+    API routes that read it ([Choice 27](#choice-caller-types)), and a rule the tools share with
+    routes is a caller type over the token-reading one that reads it with `Caller::find`. `T` reads
+    the request's own credentials (`caller::bearer`), not a session cookie: tools found by a page's
+    session would let a page on an origin the app allows call them with its visitor's cookies, and
+    a cookie-only `Identify` that answers `Refused::sign_in` gives an agent a `Bearer` challenge it
+    cannot meet. An `Identify` for another state, or tools of
     one endpoint taking different callers, does not compile (the `compile_fail` doctests in
     `crates/corten/src/agent.rs`). The endpoint finds the caller from the request's head before it
     reads the body, as a route's `Caller` is found, on every request (`initialize`, `tools/list`
@@ -17776,9 +17781,16 @@ rules something out.
     body before a refusal a route would give unread; a caller per tool (`Option<Caller<T>>`, or two
     types on one endpoint), which would look up per tool and is not one an app has needed: tools
     open to anyone go on an endpoint of their own; and reading the id from the body to put on the
-    refusal. What an app sees change: `tools/list` and `initialize` without credentials are a 401
-    on an endpoint whose tools take a caller, a refusal's id is `null`, and a request is refused
-    for its caller before its `MCP-Protocol-Version` is read. Deriving the tool from the route
+    refusal; refusing a caller type that reads a cookie, which Corten cannot see from outside the
+    app's `Identify`, and which a check of the request's headers would get wrong both ways (an API
+    key in a header of the app's own, a browser that sends cookies beside its token): the guide and
+    `agent`'s documentation say it instead. What an app sees change: `tools/list`, `initialize` and `ping` without credentials are a 401
+    on an endpoint whose tools take a caller, a refusal's id is `null`, a request is refused for
+    its caller before its `MCP-Protocol-Version` is read (which is still a 400 when unsupported),
+    a token the `Identify` refuses is its 401, not a 400 `invalid_request`, a lookup that fails is a
+    503 (was a 500), a refusal of a request without an `Authorization` that is not a 401 (a 403, a
+    429, a 503) is that HTTP status, not a tool result with `isError`, and an endpoint with no tools
+    names its caller, `Tools::<()>::new`. Deriving the tool from the route
     (`#[route(.., tool = "..")]`, so each action is written once) is the rest of
     [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
     not this Choice.
@@ -17809,9 +17821,9 @@ rules something out.
 
     Revisit when: an app needs tools for anyone and tools for a caller on one endpoint, or a caller
     per tool; MCP specifies an error id or envelope for a request refused before its body is read;
-    an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or the
-    lookup's cost per call, above, grows past what a route's `Caller` costs (2,930.4 instructions
-    and 7 allocations above).
+    an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or a call to
+    an endpoint whose tool takes the caller, counted as above, costs more than 3,309.9 instructions
+    or 7 allocations over the same call to the endpoint for anyone.
 
     Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
     the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at
