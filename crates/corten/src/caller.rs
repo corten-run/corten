@@ -492,7 +492,7 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
     };
     // One cell per type for the request: readers at the same time (a middleware's two derived
     // types joined) wait for the one lookup, which alone marks the page's key.
-    let cell = signal.found::<(Found<T>, u64, std::sync::atomic::AtomicBool)>();
+    let cell = signal.found_caller::<(Found<T>, u64, std::sync::atomic::AtomicBool)>();
     let (Found(found), hash, marked) = cell
         .get_or_init(|| async {
             // A layer outside the app's (`App::layer`) read it before the request had its signal.

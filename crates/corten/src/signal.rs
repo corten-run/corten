@@ -194,12 +194,14 @@ struct Inner {
     /// The first callers marked, so one marked again (a rule that holds only the caller it is
     /// over, the error page's [`crate::ClientIp`] looked up again) is not mixed in twice.
     marked: [AtomicU64; 4],
-    /// The first lookup cell, kept inline so the usual one-cell request does not allocate a list.
-    /// The list below holds later cells (and the app's other per-request values).
-    first_found: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
+    /// The first caller lookup cell, kept inline so the usual one-caller request does not
+    /// allocate a list. Only `caller.rs` uses this slot; its tuple type cannot be stored here and
+    /// in the list below at the same time.
+    first_caller: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     /// Each caller type's lookup ([`crate::Caller`]), kept for the request: its handler, its
     /// middleware, a caller type that is a rule over another and its error page share one.
-    /// One entry per caller type read; a request reads one or two, so a list beats a map after the first.
+    /// One entry per caller type read and Corten's other per-request values; a request reads one
+    /// or two, so a list beats a map.
     found: std::sync::Mutex<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     /// The app's, for a request it serves: carried here rather than as a request extension of
     /// its own, so the request's extensions stay within their first allocation.
@@ -773,7 +775,20 @@ impl Signal {
 
     /// The request's one cell for a lookup of its type, made the first time it is asked for.
     pub(crate) fn found<T: Send + Sync + 'static>(&self) -> Arc<tokio::sync::OnceCell<T>> {
-        match self.0.first_found.get() {
+        let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
+            return kept.clone().downcast().expect("checked above");
+        }
+        let cell = Arc::new(tokio::sync::OnceCell::new());
+        found.push(cell.clone());
+        cell
+    }
+
+    /// The caller lookup cell, with the first caller type inline and later caller types in the
+    /// list. The tuple stored by `caller.rs` is used only there, so it cannot collide with an
+    /// internal value stored by [`Signal::found`].
+    pub(crate) fn found_caller<T: Send + Sync + 'static>(&self) -> Arc<tokio::sync::OnceCell<T>> {
+        match self.0.first_caller.get() {
             Some(kept) if kept.is::<tokio::sync::OnceCell<T>>() => {
                 return kept.clone().downcast().expect("checked above");
             }
@@ -781,13 +796,13 @@ impl Signal {
             None => {
                 let cell = Arc::new(tokio::sync::OnceCell::new());
                 let erased: Arc<dyn std::any::Any + Send + Sync> = cell.clone();
-                if self.0.first_found.set(erased).is_ok() {
+                if self.0.first_caller.set(erased).is_ok() {
                     return cell;
                 }
             }
         }
         let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kept) = self.0.first_found.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
+        if let Some(kept) = self.0.first_caller.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
             return kept.clone().downcast().expect("checked above");
         }
         if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
@@ -1305,6 +1320,71 @@ mod tests {
         assert_eq!(outer.callers(), 0, "a caller's hash stays with the signal that read it");
         assert_eq!(STAGES.get(), 0, "no stages outside a poll");
         SEEN.set(0);
+    }
+
+    #[test]
+    fn caller_cells_share_by_type_and_keep_one_cell_per_type_concurrently() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let signal = Signal::default();
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let tasks = [
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        signal.found_caller::<u8>()
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        signal.found_caller::<u8>()
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        signal.found_caller::<u16>()
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        signal.found_caller::<u16>()
+                    })
+                },
+            ];
+            let [a, b, c, d] = tasks;
+            let (a, b, c, d) = tokio::join!(a, b, c, d);
+            let (a, b, c, d) = (a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap());
+            assert!(Arc::ptr_eq(&a, &b), "same caller type has one cell");
+            assert!(Arc::ptr_eq(&c, &d), "same caller type has one cell");
+            let a: Arc<dyn std::any::Any + Send + Sync> = a;
+            let c: Arc<dyn std::any::Any + Send + Sync> = c;
+            assert!(!Arc::ptr_eq(&a, &c), "different caller types have distinct cells");
+
+            let first = signal.0.first_caller.get().expect("one caller cell is inline");
+            let found = signal.0.found.lock().unwrap();
+            assert_eq!(found.len(), 1, "only the other caller type is in the list");
+            assert_ne!(first.type_id(), found[0].type_id(), "exactly one cell per caller type");
+            assert!(
+                (first.is::<tokio::sync::OnceCell<u8>>() && found[0].is::<tokio::sync::OnceCell<u16>>())
+                    || (first.is::<tokio::sync::OnceCell<u16>>() && found[0].is::<tokio::sync::OnceCell<u8>>()),
+                "the inline and list cells are the two caller types"
+            );
+        });
     }
 
     /// A signal a `Req` was made with in a poll, other than the stages', is tied to theirs as the
