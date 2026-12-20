@@ -1,0 +1,10 @@
+04:09:08 START setup
+04:09:43 PRE planned-future-2 planwrite
+04:12:38 PRE-VERIFIED planwrite
+04:12:38 READY
+04:13:23 GO be2d731c221551c79cb644412acbaaa3ddc67b71
+04:13:25 PLAN planwrite
+04:13:26 BUILD planwrite
+04:17:18 RUN planwrite
+05:42:58 RUN-ENDED complete: every comparison complete; results/report.md planwrite
+05:42:58 END complete
