@@ -5318,9 +5318,11 @@ rules something out.
     outweigh the benefit in a deploy; a like burst measures the established clients' p99 ratio
     above the 95% interval of the accepted 4-CPU TLS figure (above 2.01 or 3.09 times on the
     default runtime, or 1.87 or 3.78 times on `per_core`, at 2,048 or 4,096 newcomers on 4
-    CPUs); the shared socket from 32 CPUs (the
-    default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
-    burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
+    CPUs); a like burst of 16,384 newcomers on 32 workers measures the established clients'
+    first-second p99 ratio above the 95% interval of the accepted 32-worker figure (above 8.03
+    times on the default runtime or 6.73 times under `App::max_connections`), or sees the
+    shared queue overflow or drop at 4,096 or 16,384; `per_core_sockets(false)`'s shared socket
+    from 32 CPUs, which that run did not take, is measured under a burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
     `available_parallelism` stops counting the cgroup quota or affinity; a descriptor table
     grown before serving is shown not to cost the `per_core` rate on a host like the 8168 (the
     drop is measured on one such host, its absence on one 8358), or the kernel grows a table
