@@ -97,7 +97,6 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
     await result(expected);
     return args;
   }
-  async function clocks() {}
   let reactor, registry, listener;
   async function park() {
     const row = await nextNonClock("blocking epoll_wait");
@@ -112,7 +111,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   try {
     for (let n = 1; n <= connections; n++) {
       connection = n;
-      if (n > 1) { await result(1); await clocks(2); }
+      if (n > 1) await result(1);
       const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await nextNonClock("accept4"));
       listener = accepted[0];
       const socket = String(await result());
@@ -124,22 +123,21 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
 
       // Two blocked polls are fixed before the request is released. The first
       // absorbs the prior close turn; the second is the request's own turn.
-      await clocks(1); await park(); await result(1); await clocks(3);
-      await park(); await result(1); await clocks(2);
+      await park(); await result(1);
+      await park(); await result(1);
       await receive(socket, requestBytes);
-      await clocks(n === 1 ? 2 : 1, "0");
       await call("sendto", [socket, ptr, String(REPLY_BYTES), "16384", "0x0", "0"], REPLY_BYTES);
-      await clocks(1); await park(); await result(1); await clocks(2);
+      await park(); await result(1);
       await receive(socket, -104);
       await call("shutdown", [socket, "1"], -107);
       await call("epoll_ctl", [registry, "EPOLL_CTL_MOD", socket, "0x0"], 0);
       await call("close", [socket], 0);
-      if (n < connections) { await clocks(1); await park(); }
+      if (n < connections) await park();
     }
   } finally {
     await records.return(undefined);
   }
-  return { ...resetOwnPlan(0), requestBytes, connections, sequence: RESET_OWN_SEQUENCE };
+  return { requestBytes, connections, sequence: RESET_OWN_SEQUENCE };
 }
 
 /** @param {string} path @param {{requestBytes:number, connections:number}} plan */
