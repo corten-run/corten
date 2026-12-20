@@ -3140,7 +3140,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   }
   // A whole draw can replace the layout's failure UI. Leave it to another page, even if another
   // write is undrawn or the last whole page asked to be read again while its write lands.
-  const written = !!event.info?.[WRITTEN] ||
+  const wrote = !!event.info?.[WRITTEN] ||
     ((undrawn.size > 0 || cut || (!!again && swappedWhole !== "")) &&
       !((again || pageKey(url) === pageKey(new URL(location.href))) && failedUndrawn()));
   // The same page read again, or a form or link marked `data-keep-place` (filters applied as they
@@ -3170,7 +3170,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       event.signal.addEventListener("abort", stop);
       event.intercept({ handler: async () => {
         const back = navigation?.currentEntry;
-        await visit(url, event.signal, redirected, false, undefined, undefined, written, through).finally(stop);
+        await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through).finally(stop);
         const saved = back && followed.get(back);
         if (!saved || event.signal.aborted) return;
         followed.delete(back);
@@ -3211,7 +3211,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       const at = fragmentOf(fragment);
       if (at && (at === was || document.querySelector(":target") !== at)) elementOwn.scrollIntoView.call(at);
     };
-    interceptVisit(event, (precommit) => visit(url, event.signal, redirected, false, undefined, startedBy(event), written, through, precommit), after, { scroll: "manual" });
+    interceptVisit(event, (precommit) => visit(url, event.signal, redirected, false, undefined, startedBy(event), wrote, through, precommit), after, { scroll: "manual" });
     return;
   }
   const after = () => {
@@ -3227,7 +3227,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       if (start !== null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(start, end, direction);
     } catch {}
   };
-  const visiting = (/** @type {Precommit | undefined} */ precommit) => visit(url, event.signal, redirected, again, place, startedBy(event), written, through, precommit);
+  const visiting = (/** @type {Precommit | undefined} */ precommit) => visit(url, event.signal, redirected, again, place, startedBy(event), wrote, through, precommit);
   // A page reading itself again keeps its address: nothing to wait for.
   interceptVisit(event, visiting, after, { scroll: "manual", focusReset: "manual" }, !again);
 });

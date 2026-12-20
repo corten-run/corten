@@ -227,8 +227,8 @@ request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
 server, on Back, on forward and on a link back to it. Within its `stale_while_revalidate` time
 after that, the kept copy is drawn at once while the browser asks the server for a fresh one in
 the background, which the next visit gets. Every other page is asked for again (it is
-`private, no-cache`), and so is a `Public` page when the request carries a cookie, since a
-`Public` answer to one is `private, no-cache`. A kept copy varies on `cookie`, so Chromium and
+`private, no-cache`), and so is a `Public` page when the request carries a cookie other than the
+time zone's, since a `Public` answer to one is `private, no-cache`. A kept copy varies on `cookie`, so Chromium and
 Firefox ask again after a sign-in or sign-out. A sign-in through a `data-patch` form is a write
 the runtime sends, so every engine asks the server again after it (below). For a cookie a script
 set, WebKit did not match `Vary: cookie` and showed the copy kept before it until its `max_age`
@@ -242,9 +242,12 @@ Chromium and Firefox still use their cache.
 Once a write sent through the runtime (a `data-patch` form, a sign-in among them) goes out,
 whatever answers it (a page, a patch, a redirect, or a `204` with nothing to draw), the runtime
 has the browser check each page with the server the first time it reads that page after the
-write (`cache: "no-cache"`, a `304` when the page is unchanged), so the visitor who wrote never
-sees a copy kept from before their write. That holds in a document the write's answer loads in
-full (one with a changed layout), which the runtime tells through session storage. The read after
+write (`cache: "no-cache"`, a `304` when the page is unchanged), so the visitor who wrote is not
+shown a copy kept from before their write. That holds in a document the write's answer loads in
+full (one with a changed layout), which the runtime tells through session storage. A full load the
+runtime does not start (the browser's reload, a `data-reload` link, or Back to a page the runtime
+replaced in full) starts without that mark, so its first read of a `Public` page may still take
+the copy kept from before the write until its `max_age` ends. The read after
 that one uses the cache again. A write the runtime does not send (a plain `method="post"` form,
 which loads a new document, a script's own `fetch`, a write in another tab) does not do this,
 and neither does another visitor's write: a kept `Public` page shows it once its `max_age` ends,
