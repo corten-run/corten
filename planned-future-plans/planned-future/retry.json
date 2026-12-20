@@ -1,0 +1,62 @@
+{
+  "plan": 2,
+  "name": "planned-future",
+  "base": "501a9c66b2df6f1eb78ff9f578dc39ac0e066895",
+  "head": "37aa37beb0292488fd46531c5be1d88740248a44",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "plantext",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "GET /api/text, an API's planned text read (a String through the API stages, no middleware, the default policy), the shape of Request Cost's text-planned case, on one worker, as the multiworker probe serves it with 1 after the port. Head makes the router's boxed future for a planned read or write hold the request once, in the slot beside the route matched, and has the plan's future borrow it until the handler's call takes it, where base moved the request into the plan's call and held it again there: the boxed future the router allocates for every planned answer is 1,176 bytes from 1,736 for a read and 1,784 from 2,344 for a write, and the plan's own future 864 from 1,424 (kind 3). No lock, atomic, wake, timer or system call changes. Ordinary class: no deliberate wait, pipelining or compression.",
+      "request": {
+        "path": "/api/text",
+        "headers": []
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122011,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
