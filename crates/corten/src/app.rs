@@ -2865,7 +2865,7 @@ pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
 }
 
 #[cfg(target_os = "linux")]
-fn raise_shared_backlog(listeners: &[tokio::net::TcpListener], depth: u32) -> std::io::Result<()> {
+pub(crate) fn raise_shared_backlog(listeners: &[tokio::net::TcpListener], depth: u32) -> std::io::Result<()> {
     // `listeners` already asked for the CPU-sized depth at bind time. Never replace a larger
     // request made there with a smaller runtime-worker count.
     let initial = backlog(cores());
