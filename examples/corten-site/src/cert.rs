@@ -643,13 +643,9 @@ mod tests {
             let written = format!("{case} {ours} against {}'s {theirs}", named(other));
             assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
         }
-        for profile in ["256-user closed loop"] {
-            assert!(
-                tables(localized).iter().any(|(heading, _, rows)| {
-                    heading.ends_with(profile) && rows.iter().any(|row| row[0].starts_with("Fail: "))
-                })
-            );
-        }
+        assert!(tables(localized).iter().any(|(heading, _, rows)| {
+            heading.ends_with("256-user closed loop") && rows.iter().any(|row| row[0].starts_with("Fail: "))
+        }));
         let mut widest = 0.0_f64;
         for (heading, heads, rows) in tables(localized) {
             if !heading.ends_with("Cold start") {
