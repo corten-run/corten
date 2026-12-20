@@ -1944,7 +1944,11 @@ is added. A page's own document takes the same deferral when served directly: th
 `If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
-a redirect and the error page keep the ordinary path.
+a redirect and the error page keep the ordinary path. Any other answer of a page scope that is
+given its lines in one pass (a handler's text, JSON or HTML with its type alone, for example)
+takes the scope's lines as one block the same way, to a `GET` that names no `If-None-Match` and
+accepts no coding, under the same gate; an answer whose request took a nonce keeps the
+ordinary path, so its nonce is new each time.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
