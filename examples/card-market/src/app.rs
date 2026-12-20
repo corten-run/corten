@@ -1510,6 +1510,11 @@ mod tests {
         assert_eq!(get["_meta"], json!({ "ui": { "resourceUri": "ui://card-market-item-page/item" } }));
         let create = tools.iter().find(|tool| tool["name"] == "alerts.create").unwrap();
         assert!(create.get("_meta").is_none(), "{create}");
+        let resources = ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).await;
+        assert_eq!(
+            resources["result"]["resources"],
+            json!([{ "uri": "ui://card-market-item-page/item", "name": "item", "title": "Item", "mimeType": "text/html;profile=mcp-app" }])
+        );
         let read = json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "ui://card-market-item-page/item" } });
         let read = ask(read).await;
         let content = &read["result"]["contents"][0];
@@ -1523,7 +1528,6 @@ mod tests {
         assert_eq!((html.matches("<style>").count(), html.matches("<script").count()), (1, 1));
         assert!(html.contains("__corten.register(\"item_app\""), "{html}");
         assert!(html.contains("const __corten_views=(()=>{"), "the rows' view class: {html}");
-        eprintln!("item view document: {} bytes", html.len());
     }
 
     #[tokio::test]
