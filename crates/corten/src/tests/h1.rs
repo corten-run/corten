@@ -711,7 +711,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             let head = std::str::from_utf8(&got[..end]).unwrap();
             let field = |name| head.split("\r\n").find_map(|line| line.strip_prefix(name));
             assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
-            assert_eq!(field("vary: "), Some("accept-encoding"));
+            // Under the size coding starts at, the answer is the same to every offer and names none.
+            assert_eq!(field("vary: "), (size >= MIN_SIZE).then_some("accept-encoding"), "{request:?}");
             assert_eq!(field("strict-transport-security: "), Some("max-age=31536000; includeSubDomains"));
             assert_eq!(field("content-encoding: "), coding);
             let length: usize = field("content-length: ").unwrap().parse().unwrap();
@@ -733,6 +734,31 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
                     }
                 };
                 assert_eq!(decoded, format!("\"{}\"", "x".repeat(size as usize - 2)).as_bytes());
+            }
+        }
+    }
+    // A short answer goes out as the same bytes whatever the request offers, from the stages
+    // (`eager`) and from the plan, so it names no coding in `Vary`; one at the size varies, coded
+    // or not (docs/design.md#choice-short-answer-vary).
+    let offers = ["", "Accept-Encoding: gzip, deflate, br, zstd\r\n", "Accept-Encoding: identity\r\n", "Accept-Encoding: gzip;q=0\r\n"];
+    for (server, planned) in [(&native, 1), (&eager, 0)] {
+        for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
+            for size in [2, MIN_SIZE - 1, MIN_SIZE] {
+                let mut replies = Vec::new();
+                for offer in offers {
+                    let request = format!("{method} /api/{kind}/{size} HTTP/1.1\r\nHost: localhost\r\n{offer}\r\n");
+                    let before = PLANNED_WRITES.get();
+                    let got = half_close_bytes(server, &request).await;
+                    assert_eq!(PLANNED_WRITES.get() - before, planned, "{request:?}");
+                    let end = find(&got, b"\r\n\r\n").unwrap();
+                    let varies = find(&got[..end], b"\r\nvary: accept-encoding\r\n").is_some();
+                    assert_eq!(varies, size >= MIN_SIZE, "{request:?}");
+                    assert!(find(&got[..end], b"\r\nvary:").is_none() || varies, "{request:?}");
+                    replies.push(undated(&got));
+                }
+                if size < MIN_SIZE {
+                    assert!(replies.iter().all(|reply| *reply == replies[0]), "{method} {kind} {size}");
+                }
             }
         }
     }

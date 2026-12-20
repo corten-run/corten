@@ -2044,7 +2044,11 @@ before it (a route that says `unstaged` goes through none;
    `304 Not Modified` replaces the body when the client's tag matches
    ([design Limit 21](../design.md#limit-etag)), then compression. A middleware sees the `200` with the
    whole body, also when the client gets the `304`. On eligible buffered responses, compression still
-   adds `Vary: accept-encoding` even when sending the body as it is, such as when it is too small to encode.
+   adds `Vary: accept-encoding` when it sends the body as it is to a client that offers no coding
+   it sends. A body under 1,024 bytes is sent as it is to every client, so it gets no `Vary:
+   accept-encoding`, and neither does the `304` in its place
+   ([design Choice 93](../design.md#choice-short-answer-vary)). A tower layer of the app's own
+   (`App::layer`) that codes answers names the coding in `Vary` itself.
 
 Corten's stages hold the request once and hand it to the first middleware, or straight to the
 handler when there is none. The outer stages keep only what they need to finish the response.

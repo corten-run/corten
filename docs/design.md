@@ -2992,7 +2992,9 @@ rules something out.
     spelling; `If-Match`,
     `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
     outside it. The body carries the scope's compiled type,
-    security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
+    security, cache and, where the type can be coded, `Vary` fields to the writer, which leaves
+    the `Vary` line, the last, out of an answer too short to code, as the stages do
+    ([Choice 93](#choice-short-answer-vary)). The plan reuses
     the request's emptied header storage instead of allocating a response map or cloning the
     compiled fields into one, while that storage has no more room than a staged answer's map
     starts with (`APP_HEADERS`, twelve slots). The connection decodes its next request in it, so
@@ -18078,6 +18080,58 @@ rules something out.
     `main` `501a9c66b2`, receipts sha256
     0340a23dff7ed04dba8aa2ceb94dddfde5bc4f9312816b0964159f0749397c3a, tag
     `evidence/handshake-turns-run-4`.
+
+93. <a id="choice-short-answer-vary"></a>**An answer too short to code names no coding in
+    `Vary`.** Compression names `accept-encoding` in an answer's `Vary` only where the request's
+    `Accept-Encoding` can change what is sent: a type it codes, without `no-transform`, unless the
+    body is held whole and is under 1,024 bytes, the size it starts coding at
+    (`compress::MIN_SIZE`). Such a body, an empty one too, goes to every client as it is, and so
+    does a streamed `Media` whose `Content-Length` says it is that short. Neither names a coding in
+    `Vary`, and the `304` given in place of a held one names none either, as its `200` does not.
+    A planned read or write leaves compression's line, the last of its fixed lines, out of the
+    same answers, so the plan and the stages still send the same bytes. Before this, every answer
+    of such a type named it whatever its size. A short answer to a route that keeps compression
+    now sends `vary: corten, accept` where it sent `vary: corten, accept, accept-encoding` (a
+    page or a patch), or no `Vary` where it sent `vary: accept-encoding` (JSON or text).
+
+    `Vary` says which parts of a request, beside its method and target, chose the content, and an
+    origin server sends it when its choice of representation varies on them (RFC 9110 section
+    12.5.5); a cache matches a stored answer without one to any request for its URL (RFC 9111
+    section 4.1), and a `200` may be reused with no freshness of its own (RFC 9110 section 15.1).
+    For these answers that reuse is right: compression is the last of Corten's stages
+    ([Choice 28](#choice-fixed-stages), and the order in `middleware.rs`), so it sees the body
+    that is sent, and it codes no held body under the size whatever the offer, nor a stored or
+    kept coding of one (both are made past it). The tag stage reads the same body before it, so a
+    `304` sends the `Vary` its `200` would (RFC 9110 section 15.4.5). Nothing of Corten's after
+    compression codes: the router empties a `HEAD`'s body after every layer, keeping its length,
+    and Corten's connection writes what it is given. A tower layer of the app's own (`App::layer`),
+    outside the router, may code an answer; the coding is that layer's, and so is naming it in
+    `Vary`, as it already is for every answer Corten sends with no `Vary` (an image, a
+    `no-transform` answer, a route that says `without(compression)`). A handler whose content
+    depends on `Accept-Encoding` itself names the header in `Vary` as it would any header it reads.
+
+    Considered and not taken. Keeping the line on every such answer, as before: it costs a header
+    a short answer, and it tells a cache to keep copies apart that are the same bytes. Leaving it
+    out on the stages alone: a planned read's bytes would then differ from the stages' for the
+    same request, which Corten's tests hold equal (`planned_json_wire_heads_match_the_layered_service`).
+    Leaving it out of every answer compression does not code (one whose client offered no coding
+    it sends): the same URL and offer would then vary on the offer, which is what `Vary` is for.
+
+    Stands on: platform (RFC 9110 sections 12.5.5, 15.1 and 15.4.5; RFC 9111 section 4.1);
+    reasoned (compression is Corten's last stage and codes no held body under 1,024 bytes, and no
+    streamed `Media` that states a shorter length, whatever the offer; the tag stage reads the
+    body compression reads; nothing of Corten's after compression codes); bet (an app's own layer
+    that codes names its coding in `Vary`, as it must for the answers Corten already sends without
+    one); value (standards first and a fast request path, Values 2 and 1: `Vary` as HTTP defines
+    it, and no header a short answer does not need).
+
+    Revisit when: Corten codes after the compression stage, codes a body under 1,024 bytes, or
+    makes the size it starts at depend on the request; the tag stage and compression come to
+    read different bodies; or a cache in front of Corten is shown to give a client a coding it
+    did not offer from a URL whose answers change between naming a coding in `Vary` and not.
+
+    Last checked: 2026-12-20, RFC 9110 and RFC 9111 read, and the stages' order, the compression
+    stage and the tag stage read, at `fae63b21aa`.
 
 ## Rules
 

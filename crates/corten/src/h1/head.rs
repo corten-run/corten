@@ -1289,13 +1289,22 @@ impl Output<'_> {
             },
             _ => return self.ordinary(fields, length),
         };
+        // Content too short to code goes to every client as it is, so its `Vary` names no coding,
+        // as the stages' does (`crate::compress::finish`). A `HEAD`'s is gone; the router wrote
+        // its length above.
+        #[cfg(feature = "compress-rust")]
+        let short = coding.is_none()
+            && !crate::compress::buffered_size(head_length.and_then(|value| digits(value.as_bytes())).unwrap_or(length));
+        #[cfg(not(feature = "compress-rust"))]
+        let short = false;
+        let fixed = fields.fixed(short);
         let out = self.out;
         #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
         // The room the fixed lines took before, and 24 for the longest `content-encoding` line.
-        out.reserve(fields.bytes().len() + 124);
+        out.reserve(fixed.len() + 124);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
-        out.extend_from_slice(fields.bytes());
+        out.extend_from_slice(fixed);
         if let Some(coding) = coding {
             out.extend_from_slice(b"content-encoding: ");
             out.extend_from_slice(coding.as_bytes());
@@ -1330,7 +1339,20 @@ impl Output<'_> {
 
     #[cold]
     fn ordinary(self, fields: &crate::app::ReadFields, length: u64) -> Written {
-        fields.materialize(&mut self.parts.headers);
+        // As `planned` decides it: uncoded content under the size compression starts at, a
+        // `HEAD`'s length as the router wrote it.
+        #[cfg(feature = "compress-rust")]
+        let short = {
+            let headers = &self.parts.headers;
+            let length = match headers.get(header::CONTENT_LENGTH).and_then(|value| digits(value.as_bytes())) {
+                Some(stated) if self.asked.head => stated,
+                _ => length,
+            };
+            !headers.contains_key(header::CONTENT_ENCODING) && !crate::compress::buffered_size(length)
+        };
+        #[cfg(not(feature = "compress-rust"))]
+        let short = false;
+        fields.materialize(&mut self.parts.headers, short);
         let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
         write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked, None)
     }

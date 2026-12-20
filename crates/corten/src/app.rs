@@ -4676,7 +4676,9 @@ impl ReadFields {
             fields.append(name.clone(), value.clone());
         }
         // The plan derives this from its media type and allowed scope fields once. An
-        // eligible answer varies even if its particular offer or size leaves it as identity.
+        // eligible answer varies even if its particular offer leaves it as identity; one too
+        // short to code names no coding, as the stages' does (`compress::finish`), and is written
+        // without compression's line ([`Self::fixed`]).
         #[cfg(feature = "compress-rust")]
         let varies = code && crate::compress::varies(content_type, &fields);
         #[cfg(not(feature = "compress-rust"))]
@@ -4686,6 +4688,11 @@ impl ReadFields {
         };
         #[cfg(feature = "compress-rust")]
         if varies {
+            // Compression's line is then the last, alone: no scope's lines name `Vary`, and one
+            // that did would take the stages.
+            if fields.contains_key(header::VARY) {
+                return None;
+            }
             crate::compress::vary(&mut fields);
         }
         let mut bytes = Vec::new();
@@ -4695,6 +4702,11 @@ impl ReadFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
+        // The last line is compression's exactly when the answer varies, so [`Self::fixed`] can
+        // tell from the bytes alone.
+        if bytes.ends_with(VARY_LINE) != varies {
+            return None;
+        }
         Some((Self(Arc::new(CompiledRead { encoded: bytes.into(), headers: fields })), varies))
     }
 
@@ -4702,18 +4714,39 @@ impl ReadFields {
         &self.0.encoded
     }
 
+    /// The fixed lines written for an answer: without compression's `Vary` line for one too short
+    /// to code (`short`), which goes to every client as it is.
+    #[inline(always)]
+    pub(crate) fn fixed(&self, short: bool) -> &[u8] {
+        let bytes = &*self.0.encoded;
+        match bytes.strip_suffix(VARY_LINE) {
+            Some(lines) if short => lines,
+            _ => bytes,
+        }
+    }
+
     /// The same fields in a copy of their own ([`PlannedRead::for_worker`]).
     fn for_worker(&self) -> Self {
         Self(Arc::new(CompiledRead { encoded: self.0.encoded.clone(), headers: self.0.headers.clone() }))
     }
 
-    /// Restore the same fields before the ordinary writer handles a changed response.
+    /// Restore the same fields before the ordinary writer handles a changed response: without
+    /// compression's `Vary` for an answer too short to code (`short`), as [`Self::fixed`] writes.
     #[cold]
-    pub(crate) fn materialize(&self, headers: &mut http::HeaderMap) {
-        let overrides = std::mem::replace(headers, self.0.headers.clone());
+    pub(crate) fn materialize(&self, headers: &mut http::HeaderMap, short: bool) {
+        let mut fixed = self.0.headers.clone();
+        if short && self.0.encoded.ends_with(VARY_LINE) {
+            // The last entry, and the only `Vary` ([`Self::new`]): the others keep their order.
+            fixed.remove(header::VARY);
+        }
+        let overrides = std::mem::replace(headers, fixed);
         headers.extend(overrides);
     }
 }
+
+/// The line compression gives a planned answer it may code, the last of its fixed lines
+/// ([`ReadFields::new`]).
+const VARY_LINE: &[u8] = b"vary: accept-encoding\r\n";
 
 /// The coding a planned read answers with: the winner of the stages' one negotiation, which the
 /// body's length settles only for a client that ranks gzip and brotli the same.

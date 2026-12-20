@@ -46,7 +46,8 @@
 //!
 //! [`crate::App`] compresses every response itself. Images, fonts, bodies under 1 KiB,
 //! another server's answer ([`crate::Relay`]) and responses that are already encoded or marked
-//! `no-transform` pass through.
+//! `no-transform` pass through. Each of them goes out the same whatever the request offers, so
+//! none gets `Vary: accept-encoding` from here (`docs/design.md#choice-short-answer-vary`).
 
 use std::{
     cell::RefCell,
@@ -953,10 +954,10 @@ pub(crate) fn finish(
         if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
             return finish_unencoded(res, pending.as_deref());
         }
-        // One whose length is too small to be worth it keeps it, as a buffered body does.
+        // One whose length is too small to be worth it is sent as it is to every client, as a
+        // buffered body is, and so names no coding in `Vary` either.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         if length.is_some_and(|n| n < MIN_SIZE) {
-            vary(res.headers_mut());
             return finish_unencoded(res, pending.as_deref());
         }
         return stream(res, accepts.streamed(), pending.as_deref());
@@ -965,6 +966,14 @@ pub(crate) fn finish(
         || given.map_or_else(|| blocks_buffered_coding(headers), |given| !given.0)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
+        return finish_unencoded(res, pending.as_deref());
+    }
+    // Held bytes too few to be worth coding go out as they are whatever the request offers: no
+    // field of it chose them, so `Vary` names no coding (RFC 9110 12.5.5), and the `304` in
+    // their place names none either (`crate::cache::tag`). This stage is the last of Corten's,
+    // so nothing codes them after it (docs/design.md#choice-short-answer-vary).
+    // An empty body is held too, as the tag stage reads it.
+    if res.body().held().is_some_and(|bytes| !buffered_size(bytes.len() as u64)) {
         return finish_unencoded(res, pending.as_deref());
     }
     vary(res.headers_mut());
@@ -2525,10 +2534,65 @@ mod tests {
     #[tokio::test]
     async fn small_bodies_and_images_pass_through() {
         let (headers, _) = get_with("/small", "zstd").await;
-        assert!(!headers.contains_key("content-encoding"));
+        assert!(!headers.contains_key("content-encoding") && !headers.contains_key("vary"), "{headers:?}");
         let (headers, body) = get_with("/png", "zstd").await;
         assert!(!headers.contains_key("content-encoding") && !headers.contains_key("vary"));
         assert_eq!(body.len(), 4096);
+    }
+
+    /// A held body under the size coding starts at goes out as it is whatever the request offers,
+    /// so neither it nor the `304` in its place names a coding in `Vary`; one of that size does,
+    /// coded or not. A streamed `Media` that states a shorter length is sent as it is too
+    /// (`docs/design.md#choice-short-answer-vary`).
+    #[tokio::test]
+    async fn a_body_too_short_to_code_names_no_coding_in_vary() {
+        let min = MIN_SIZE as usize;
+        let offers = ["gzip, deflate, br, zstd", "gzip", "identity", "br;q=0, gzip;q=0", ""];
+        for (len, page) in [(0, false), (1, false), (min - 1, false), (min - 1, true), (min, false), (min, true)] {
+            let varies = len >= min;
+            let answer = || {
+                let mut res = Response::new(Body::from("x".repeat(len)));
+                let kind = if page { "text/html; charset=utf-8" } else { "text/plain; charset=utf-8" };
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                if page {
+                    // A page's own line, which compression extends in place.
+                    res.headers_mut().insert(header::VARY, HeaderValue::from_static(crate::page::VARY));
+                }
+                res
+            };
+            let mut sent = Vec::new();
+            for offer in offers {
+                let asked = if offer.is_empty() { HeaderMap::new() } else { accept(offer) };
+                let res = finish(answer(), negotiate(&asked), None, None);
+                let lines: Vec<_> = res.headers().get_all(header::VARY).iter().map(|v| v.to_str().unwrap().to_owned()).collect();
+                let want: &[&str] = match (page, varies) {
+                    (false, false) => &[],
+                    (false, true) => &["accept-encoding"],
+                    (true, false) => &[crate::page::VARY],
+                    (true, true) => &["corten, accept, accept-encoding"],
+                };
+                assert_eq!(lines, want, "{len} {page} {offer:?}");
+                let coded = res.headers().contains_key(header::CONTENT_ENCODING);
+                assert!(varies || !coded, "{len} {page} {offer:?}");
+                // The `304` in its place, through the same stages, names what its `200` does.
+                let tagged = crate::cache::tag(answer(), &[HeaderValue::from_static("*")], None, crate::stage::Words::NONE).await;
+                assert_eq!(tagged.status(), StatusCode::NOT_MODIFIED);
+                let tagged = finish(tagged, negotiate(&asked), None, None);
+                assert!(tagged.headers().get_all(header::VARY).iter().eq(res.headers().get_all(header::VARY).iter()), "304: {len} {page} {offer:?}");
+                if !varies {
+                    let (parts, body) = res.into_parts();
+                    sent.push((parts.headers, body.collect().await.unwrap().to_bytes()));
+                }
+            }
+            // The same headers and bytes to every offer.
+            assert!(sent.windows(2).all(|pair| pair[0] == pair[1]), "{len} {page}");
+        }
+        let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"a,b\n"))]);
+        for (stated, varies) in [(4, false), (MIN_SIZE - 1, false), (MIN_SIZE, true)] {
+            let media = crate::response::IntoResponse::into_response(crate::Media::stream_sized("text/csv", stated, chunks()));
+            let res = finish(media, negotiate(&accept("gzip")), None, None);
+            assert_eq!(res.headers().contains_key(header::VARY), varies, "{stated}");
+        }
     }
 
     #[tokio::test]

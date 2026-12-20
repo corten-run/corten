@@ -995,7 +995,14 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, opted_out), opted_out)
     };
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
+    // One held whole and too short to code is sent as it is to every client, and its `200` names
+    // no coding in `Vary` (`crate::compress::finish`), so neither does its `304`.
+    let mut _short = false;
     let ((tag, _opted_out), body, collected) = if let Some(bytes) = body.held() {
+        #[cfg(feature = "compress-rust")]
+        {
+            _short = !crate::compress::buffered_size(bytes.len() as u64);
+        }
         (validator(&parts, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
@@ -1016,6 +1023,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         let _ = said;
         #[cfg(feature = "compress-rust")]
         if !_opted_out
+            && !_short
             && !said.has(crate::stage::Words::COMPRESSION)
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
