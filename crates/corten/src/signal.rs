@@ -1324,11 +1324,7 @@ mod tests {
 
     #[test]
     fn caller_cells_share_by_type_and_keep_one_cell_per_type_concurrently() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .enable_all()
-            .build()
-            .unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
         runtime.block_on(async {
             let signal = Signal::default();
             let barrier = Arc::new(std::sync::Barrier::new(4));
