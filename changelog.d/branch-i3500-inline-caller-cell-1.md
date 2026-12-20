@@ -1,1 +1,0 @@
-- The first value a request keeps on its `Signal` stays inline, so a route's one caller lookup avoids the lookup-list allocation. [Keep a request's first caller lookup cell on its Signal, so reading one Caller type makes one allocation fewer](https://github.com/corten-run/corten/issues/3500)

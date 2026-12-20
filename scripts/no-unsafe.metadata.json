@@ -1,13 +1,13 @@
 {
   "workspace_root": "/repo",
   "workspace_members": [
-    "path+file:///repo/crates/corten#corten-run@0.5.0",
-    "path+file:///repo/crates/corten-feed#0.5.0",
-    "path+file:///repo/crates/corten-protocol#0.5.0",
-    "path+file:///repo/crates/corten-macros#0.5.0",
-    "path+file:///repo/crates/corten-cli#0.5.0",
-    "path+file:///repo/crates/corten-cluster#0.5.0",
-    "path+file:///repo/crates/corten-ui#0.5.0",
+    "path+file:///repo/crates/corten#corten-run@0.6.0",
+    "path+file:///repo/crates/corten-feed#0.6.0",
+    "path+file:///repo/crates/corten-protocol#0.6.0",
+    "path+file:///repo/crates/corten-macros#0.6.0",
+    "path+file:///repo/crates/corten-cli#0.6.0",
+    "path+file:///repo/crates/corten-cluster#0.6.0",
+    "path+file:///repo/crates/corten-ui#0.6.0",
     "path+file:///repo/examples/auction-room#0.1.0",
     "path+file:///repo/examples/card-market#0.1.0",
     "path+file:///repo/examples/corten-site#0.1.0",
@@ -19,7 +19,7 @@
   ],
   "packages": [
     {
-      "id": "path+file:///repo/crates/corten#corten-run@0.5.0",
+      "id": "path+file:///repo/crates/corten#corten-run@0.6.0",
       "name": "corten-run",
       "manifest_path": "/repo/crates/corten/Cargo.toml",
       "targets": [
@@ -33,7 +33,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-feed#0.5.0",
+      "id": "path+file:///repo/crates/corten-feed#0.6.0",
       "name": "corten-feed",
       "manifest_path": "/repo/crates/corten-feed/Cargo.toml",
       "targets": [
@@ -47,7 +47,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-protocol#0.5.0",
+      "id": "path+file:///repo/crates/corten-protocol#0.6.0",
       "name": "corten-protocol",
       "manifest_path": "/repo/crates/corten-protocol/Cargo.toml",
       "targets": [
@@ -61,7 +61,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-macros#0.5.0",
+      "id": "path+file:///repo/crates/corten-macros#0.6.0",
       "name": "corten-macros",
       "manifest_path": "/repo/crates/corten-macros/Cargo.toml",
       "targets": [
@@ -75,7 +75,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-cli#0.5.0",
+      "id": "path+file:///repo/crates/corten-cli#0.6.0",
       "name": "corten-cli",
       "manifest_path": "/repo/crates/corten-cli/Cargo.toml",
       "targets": [
@@ -96,7 +96,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-cluster#0.5.0",
+      "id": "path+file:///repo/crates/corten-cluster#0.6.0",
       "name": "corten-cluster",
       "manifest_path": "/repo/crates/corten-cluster/Cargo.toml",
       "targets": [
@@ -110,7 +110,7 @@
       ]
     },
     {
-      "id": "path+file:///repo/crates/corten-ui#0.5.0",
+      "id": "path+file:///repo/crates/corten-ui#0.6.0",
       "name": "corten-ui",
       "manifest_path": "/repo/crates/corten-ui/Cargo.toml",
       "targets": [

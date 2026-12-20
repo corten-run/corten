@@ -23,7 +23,8 @@
 //              path from the trend's plan file, and may lead out of its directory, since the
 //              probe is copied beside the run's own plan; every workload's K is "pilot", and
 //              none names a request script, since nothing but the probe is copied
-// For each pair in order (release, then previous head under <run dir>/previous-head), each
+// For each pair in order (release, then previous head under <run dir>/previous-head, which is
+// not made when the previous head is the release's commit and the release pair is read twice), each
 // step is one of the kit's own commands with its output in that pair's log directory:
 //   resolve    <run dir>/check.json, the plan with the run's base, head and seeds, and
 //              <run dir>/probe, the probe's copy
@@ -78,7 +79,9 @@
 // the draft to one already open, is the reader's.
 // Exit 0: no unread workloads or flags; 1: a release or previous-head flag without an unread
 // workload; 3: an unread workload in either pair, whatever another read (3 outranks 1).
-// With no previous row or the same head there is no second pair. Exit describes this row
+// With no previous row or the same head there is no second pair. Nor is there one when the
+// previous row's head is the release's commit (the full ids compared): the release pair is then
+// read under both rules, and a workload it leaves unread is unread in both. Exit describes this row
 // alone; RELEASING.md requires checking earlier previous-head readings separately.
 // 2: refused, with nothing run, nothing made and no row; anything else (4): trend.mjs itself failed, by a defect in it
 // or because the page changed while the run was made so that its row cannot be added (once the
@@ -211,10 +214,14 @@ export function verdict(threshold, readings, previous = false) {
 
 const link = (commit) => `[\`${short(commit)}\`](${REPOSITORY}/commit/${commit})`;
 const previousLabel = ({ date, head }) => `<br>Previous head (${date}, ${link(head)}): `;
+/** What the previous-head part of a row says when that head is the release's commit, read from the release pair. */
+export const REUSED = "previous head is the release commit; read from the release pair";
 
 /**
- * The page's row for a run: { date, tag, base, head, threshold, readings, differ }, base and
- * head full commit ids, differ the workloads whose two sides answer differently.
+ * The page's row for a run: { date, tag, base, head, threshold, readings, differ, previous },
+ * base and head full commit ids, differ the workloads whose two sides answer differently;
+ * previous { prior, skipped, readings, differ, reused }, reused when the previous head is the
+ * release's commit and its readings are the release pair's read under the previous head's rule.
  */
 export function row({ date, tag, base, head, threshold, readings, differ = [], previous = null }) {
   const describe = (readings, differ) => {
@@ -225,7 +232,7 @@ export function row({ date, tag, base, head, threshold, readings, differ = [], p
   let workloads = describe(readings, differ), result = verdict(threshold, readings);
   if (previous) {
     const { prior, skipped } = previous;
-    if (!skipped) workloads += previousLabel(prior) + describe(previous.readings, previous.differ);
+    if (!skipped) workloads += previousLabel(prior) + (previous.reused ? REUSED : describe(previous.readings, previous.differ));
     result = `Release: ${result}${PREVIOUS_CELL}${skipped ?? verdict(PREVIOUS_THRESHOLD, previous.readings, true)}`;
   }
   return `| ${date} | ${tag} ${link(base)} | ${link(head)} | ${cell(workloads)} | ${cell(result)} |`;
@@ -476,7 +483,10 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const prior = earlier[0] ?? null;
   const skipped = !prior ? "not compared: no previous row" : prior.head === head
     ? `same head as the ${prior.date} row; no previous-head comparison` : null;
-  const previousAvailable = prior && !skipped && git("rev-parse", "--verify", "--quiet", `${prior.head}^{commit}`) === prior.head;
+  // A previous head that is the release's own commit (the two full ids, not the names) makes the
+  // second pair the first one again: the release pair is measured once and read under both rules.
+  const reused = Boolean(prior) && !skipped && prior.head === base;
+  const previousAvailable = prior && !skipped && !reused && git("rev-parse", "--verify", "--quiet", `${prior.head}^{commit}`) === prior.head;
   // The last refusal makes the directory, and makes it alone: two runs cannot share one.
   try { mkdirSync(dir); } catch (e) {
     refuse(e.code === "EEXIST" ? `${dir} is already there, and a run is made once in a directory of its own: nothing is run again for its result` : e.code === "ENOENT" ? `${dirname(dir)}, where the run's directory is to be made, is not there` : `${dir} cannot be made: ${e.message}`);
@@ -489,8 +499,13 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const release = compare({ ...inputs, dir, base, baseName: tag });
   const { readings, differ, expected } = release;
   const previous = { prior, skipped };
-  if (previousAvailable) Object.assign(previous, compare({ ...inputs, dir: previousDir, base: prior.head, baseName: "previous head", previous: true }));
-  else if (!skipped) {
+  if (reused) {
+    say(`previous head ${prior.head} (the ${prior.date} row) is ${tag}'s commit: the release pair is read against the previous head's rule too, and no second pair is run`);
+    Object.assign(previous, { readings: release.read(PREVIOUS_THRESHOLD, true), differ, reused: true });
+  } else if (previousAvailable) {
+    const { readings, differ } = compare({ ...inputs, dir: previousDir, base: prior.head, baseName: "previous head", previous: true });
+    Object.assign(previous, { readings, differ });
+  } else if (!skipped) {
     previous.readings = t.plan.workloads.map(({ name }) => reading(PREVIOUS_THRESHOLD, name, { why: "the exact previous head is not available in the checkout" }));
     previous.differ = [];
   }
@@ -648,15 +663,21 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     const gatedSaved = saved(gated);
     failed = evidence("gated", gated, gatedSaved, K);
     if (failed) return failed;
-    return reading(threshold, w, { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run }, previous });
+    return { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run } };
   };
   // Whatever of a workload's own files cannot be read leaves that workload not read, and the row is still written.
-  const readings = names.map((w) => {
+  const inputs = names.map((w) => {
     let r = why[w];
     if (!r) try { r = workload(w); } catch (e) { r = `the report could not be read (${clean(e?.message ?? e)})`; }
-    return typeof r === "string" ? reading(threshold, w, { why: r }) : r;
+    return typeof r === "string" ? { why: r } : r;
   });
-  return { readings, differ: Object.keys(expect), expected };
+  // The pair's readings under a rule: the release's, or the previous head's. The pair read under
+  // the release's rule is read under the previous head's too when that head is the release's own
+  // commit (run()), so the same report is unread under both or read under both.
+  const read = (rule, asPrevious) => inputs.map((x, i) => {
+    try { return reading(rule, names[i], { ...x, previous: asPrevious }); } catch (e) { return reading(rule, names[i], { why: `the report could not be read (${clean(e?.message ?? e)})` }); }
+  });
+  return { readings: read(threshold, previous), read, differ: Object.keys(expect), expected };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

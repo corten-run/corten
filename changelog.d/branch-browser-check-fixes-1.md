@@ -1,1 +1,0 @@
-- Fullstack Browser no-JavaScript cases now ignore browser CSP blocks for script resources while still checking other request failures and HTTP errors.

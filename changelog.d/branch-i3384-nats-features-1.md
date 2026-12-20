@@ -1,2 +1,0 @@
-- `corten-cluster` takes only the async-nats features it uses. Declare async-nats as the live data guide shows to keep NKeys, WebSockets and the rest out of your build.
-  [#3384 corten-cluster takes async-nats's default features, so every cluster app builds nkeys, curve25519-dalek 4.1.3 (RUSTSEC-2026-0620), tokio-websockets and a second syn it never uses](https://github.com/corten-run/corten/issues/3384)
