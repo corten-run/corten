@@ -199,13 +199,28 @@ pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Op
 }
 
 /// The pairs of `pairs` (sorted by key, as [`with_sorted_pairs`] gives them) whose key is `key`,
-/// which sort together in the order they were sent.
+/// which sort together in the order they were sent. A query of up to [`WALKED`] pairs is walked
+/// from its first pair, each key compared for equality, which looks at a key's length before its
+/// bytes; a longer one is searched, whose ordered comparisons read the bytes of every key they
+/// meet. Either finds the first pair with the key, or none.
 #[inline]
 fn keyed<'p, 'a>(pairs: &'p [Pair<'a>], key: &str) -> &'p [Pair<'a>] {
-    let start = pairs.partition_point(|(k, _)| k.as_ref() < key);
+    let start = if pairs.len() <= WALKED {
+        pairs.iter().position(|(k, _)| k == key).unwrap_or(pairs.len())
+    } else {
+        pairs.partition_point(|(k, _)| k.as_ref() < key)
+    };
     let end = start + pairs[start..].iter().take_while(|(k, _)| k == key).count();
     &pairs[start..end]
 }
+
+/// The most pairs [`keyed`] walks rather than searches. A walk reads every pair before the key,
+/// and every pair for a key the query lacks, where a search reads about `log2(len) + 1`. Counted
+/// a call at a time, the walk was the cheaper at every length up to 4, for a key found or not and
+/// for keys of one length or of several; its worst case, a key the query lacks among keys of its
+/// own length, came to the search's at 6 pairs and passed it at 8. A query of up to 4 pairs is
+/// also what [`with_sorted_pairs`] holds without growing its vector.
+const WALKED: usize = 4;
 
 /// A key read as missing in place of a word the app does not know: `None` for an `Option`, and
 /// an error for anything else.
