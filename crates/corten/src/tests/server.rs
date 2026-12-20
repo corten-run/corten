@@ -2137,7 +2137,7 @@ async fn a_framework_listener_raises_its_shared_queue() {
         println!("skipping raised backlog probe: bind-time depth {initial} already reaches the {PROBE}-connection probe");
         return;
     }
-    let mut listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     crate::app::raise_shared_backlog(&listeners, 32 * 1_024).unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let wait = Duration::from_millis(900);
