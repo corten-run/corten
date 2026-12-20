@@ -2991,6 +2991,7 @@ impl Connections {
 }
 
 /// The alternate serving future: only a server opting in creates it or polls its join set.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
@@ -3012,6 +3013,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     serve_per_core_with_fallback(listeners, wrap, service, connections, stop, workers, prepare, |_, _| {}).await;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_per_core_with_fallback<L, W, F, Io, E, D, S, R>(
     listeners: Vec<L>,
     wrap: W,
