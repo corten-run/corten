@@ -215,6 +215,14 @@ export async function checkFeedClose(lines, requestBytes, connections) {
   return { requestBytes, connections, sequence: FEED_CLOSE_SEQUENCE };
 }
 
+/** Whether a line enters a blocking `epoll_wait` on the serving thread: timeout -1 (as a
+ * 32-bit int) and a result that arrives on a later line.
+ * @param {string} line */
+export function blockedPoll(line) {
+  const wait = /^SYSCALL\[\d+,1\]\(232\) sys_epoll_wait\s*\(\s*[^,()]+,\s*[^,()]+,\s*[^,()]+,\s*(-?\d{1,20}|0x[\da-f]{1,16})\s*\)\s*--> \[async\] \.\.\.\s*$/i.exec(line);
+  return Boolean(wait && BigInt.asIntN(32, BigInt(wait[1]) & 0xffffffffn) === -1n);
+}
+
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
  * @param {boolean | "parked" | "reset" | "upload"} [watchClose] Observe the first direct read after shut-write, or before an upload head. */
@@ -248,8 +256,7 @@ export function followReads(path, multiple = false, watchClose = false) {
   let received = 0;
   const log = followLines(path, line => {
     received += read(line);
-    if (watchClose === "reset" && headWait && headPark < headWait &&
-        line.includes("sys_epoll_wait") && line.includes("[async]")) {
+    if (watchClose === "reset" && headWait && headPark < headWait && blockedPoll(line)) {
       headPolls++;
       if (headPolls >= headWait * 2) headPark = headWait;
     }
