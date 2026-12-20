@@ -355,7 +355,8 @@ enum Ran {
 /// well-known path (`/.well-known/oauth-protected-resource/mcp` for `/mcp`), and every 401 the
 /// endpoint answers names it: the challenge the caller's [`Identify`](crate::Identify) refused with
 /// gets `resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp"`, and
-/// `scope` when [`Authorization::scopes`] lists some, unless it names them itself.
+/// to a `Bearer` challenge `scope` when [`Authorization::scopes`] lists some (RFC 6750 3), unless it
+/// names them itself.
 ///
 /// The document's `resource` is the endpoint's URL, the origin and the path of the route it is
 /// for (`https://cards.example/mcp`), which the caller's `Identify` takes from
@@ -957,12 +958,12 @@ impl<A: Send + 'static> Tools<A> {
     /// A request the caller's [`Identify`](crate::Identify) turned away, before its body was
     /// read, so with no `id` (JSON-RPC's `null`): the refusal's status, its message or the
     /// status's, and its header, as a route's [`crate::Caller`] answers it. A 401's challenge is
-    /// the app's, with RFC 9728's `resource_metadata` and the scopes added when the endpoint has
-    /// an [`Authorization`], and RFC 6750's `error="invalid_token"` when the request sent a bearer
-    /// token and the challenge names no error; a caller sent to sign in is given the endpoint's own
-    /// challenge, since an agent has no page to sign in on. A lookup that cannot run now is a 503,
-    /// its error logged and not sent. Never the answer, and never shared
-    /// ([`crate::cache::Unshared`]): each is about who is asking.
+    /// the app's, with RFC 9728's `resource_metadata` added when the endpoint has an
+    /// [`Authorization`], its scopes too when the challenge is `Bearer`, and RFC 6750's
+    /// `error="invalid_token"` when the request sent a bearer token and the challenge names no
+    /// error; a caller sent to sign in is given the endpoint's own challenge, since an agent has no
+    /// page to sign in on. A lookup that cannot run now is a 503, its error logged and not sent.
+    /// Never the answer, and never shared ([`crate::cache::Unshared`]): each is about who is asking.
     fn turned_away(&self, refused: &crate::Refused, headers: &HeaderMap) -> Response {
         use crate::caller::Told;
         let (status, message, challenge, retry_after) = match refused.told() {
@@ -977,9 +978,10 @@ impl<A: Send + 'static> Tools<A> {
                 let challenge = challenge.map(|challenge| match self.challenge.get() {
                     Some(protected) => {
                         let challenge = challenge.or_param("resource_metadata", &protected.metadata);
+                        // `scope` is a `Bearer` parameter (RFC 6750 3); another scheme's is the app's.
                         match &protected.scope {
-                            Some(scope) => challenge.or_param("scope", scope),
-                            None => challenge,
+                            Some(scope) if challenge.is_bearer() => challenge.or_param("scope", scope),
+                            _ => challenge,
                         }
                     }
                     None => challenge,
@@ -2188,6 +2190,75 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND, "no document is served");
     }
 
+    /// A caller whose `Identify` refuses with a challenge of the app's own: `x-refuse: basic` is a
+    /// 401 that asks for `Basic` credentials, and `x-refuse: named` a `Bearer` 401 that names its
+    /// own `scope` and `resource_metadata`.
+    #[derive(Clone, Hash)]
+    struct OwnChallenge;
+
+    impl<S: Sync> crate::Identify<S> for OwnChallenge {
+        async fn identify(parts: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+            match parts.headers.get("x-refuse").map(HeaderValue::as_bytes) {
+                Some(b"basic") => Err(crate::Refused::unauthorized(crate::Challenge::basic("test"))),
+                Some(b"named") => Err(crate::Refused::unauthorized(
+                    crate::Challenge::bearer("test")
+                        .param("scope", "own:read")
+                        .param("resource_metadata", "https://own.example/.well-known/oauth-protected-resource"),
+                )),
+                _ => Ok(OwnChallenge),
+            }
+        }
+    }
+
+    /// An [`Authorization`] adds to an app's challenge only what it lacks and its scheme takes:
+    /// `resource_metadata` (RFC 9728 5.1) to any, and `scope` only to `Bearer`'s (RFC 6750 3), so a
+    /// `Basic` 401 names no scope and no token error, even for a request that sent `Authorization`;
+    /// and a challenge that names its own `scope` and `resource_metadata` keeps them, once each.
+    #[tokio::test]
+    async fn an_authorization_adds_to_an_app_s_challenge_only_what_it_lacks_and_takes() {
+        let authorization =
+            Authorization::new::<Mcp>("https://cards.example", "https://auth.example").scopes(&["inventory:read"]);
+        let tools = Tools::new("test", "1.0").authorization(authorization).tool(
+            "inventory.adjust",
+            "Adjust quantity",
+            |_: crate::Caller<OwnChallenge>, input: Adjust| async move { Ok(Adjusted { id: input.id, quantity: input.delta }) },
+        );
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let metadata = "https://cards.example/.well-known/oauth-protected-resource/mcp";
+        let refused = |refuse: &'static str, authorization: Option<&'static str>| {
+            let mut req = adjust(None);
+            req.headers_mut().insert("x-refuse", HeaderValue::from_static(refuse));
+            if let Some(authorization) = authorization {
+                req.headers_mut().insert("authorization", HeaderValue::from_static(authorization));
+            }
+            req
+        };
+        for sent in [None, Some("Basic YTpi"), Some("Bearer t")] {
+            let (status, headers, _) = send(&app, refused("basic", sent)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+            assert_eq!(
+                headers.get_all("www-authenticate").iter().collect::<Vec<_>>(),
+                [&HeaderValue::from_str(&format!(r#"Basic realm="test", resource_metadata="{metadata}""#)).unwrap()],
+                "{sent:?}"
+            );
+        }
+        let own = r#"scope="own:read", resource_metadata="https://own.example/.well-known/oauth-protected-resource""#;
+        for (sent, error) in [(None, ""), (Some("Bearer t"), r#", error="invalid_token""#)] {
+            let (status, headers, _) = send(&app, refused("named", sent)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+            assert_eq!(
+                headers.get_all("www-authenticate").iter().collect::<Vec<_>>(),
+                [&HeaderValue::from_str(&format!(r#"Bearer realm="test", {own}{error}"#)).unwrap()],
+                "{sent:?}"
+            );
+        }
+        // The control: the same endpoint serves a caller its `Identify` found.
+        let (status, _, body) = send(&app, adjust(None)).await;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body).unwrap()["result"]["isError"].clone()),
+            (StatusCode::OK, json!(false))
+        );
+    }
     /// A route served outside every stage at the metadata's path, which Corten adds when the app
     /// starts, would join its route there: refused then.
     #[test]
