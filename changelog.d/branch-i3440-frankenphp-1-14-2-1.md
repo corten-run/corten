@@ -1,0 +1,1 @@
+- Future Laravel benchmark builds use FrankenPHP 1.14.2 with PHP 8.6.1, a security release, without changing saved results. See [#3440 Both Laravel benchmark apps run FrankenPHP 1.14.1 with PHP 8.6.0 while 1.14.2 with PHP 8.6.1 fixes 13 FrankenPHP advisories and 15 PHP vulnerabilities](https://github.com/corten-run/corten/issues/3440).

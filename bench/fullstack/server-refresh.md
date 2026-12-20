@@ -651,6 +651,18 @@ These dependencies are inputs to future builds. Saved results and reservations
 keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
 result. Do not infer a speedup from this refresh.
 
+## FrankenPHP 1.14.2 security release (2026-12-20)
+
+Both Laravel recipes move from FrankenPHP 1.14.1 with PHP 8.6.0 to the same
+digest-pinned [FrankenPHP 1.14.2](https://github.com/php/frankenphp/releases/tag/v1.14.2)
+image with PHP 8.6.1 ZTS, keeping the explicit `mbstring` install. The release
+fixes 13 FrankenPHP advisories, including worker-mode ones that keep a previous
+request's session ID or body, and PHP 8.6.1 fixes 15 PHP vulnerabilities. It was
+published 2026-12-17T18:49Z, so it is past the waiting period; the
+`1.14.2-php8.6-trixie` tag is rebuilt daily on Debian updates, and the pinned
+digest is the build pushed 2026-12-20T04:28Z. Future Laravel builds change their
+measured runtime; saved results keep the images they recorded.
+
 ## Django, FrankenPHP, and Nuxt security patches (2026-12-03)
 
 Django moves from 6.1.3 to [6.1.4](https://www.djangoproject.com/weblog/2026/dec/02/security-releases/)
