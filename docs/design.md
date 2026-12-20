@@ -14633,6 +14633,33 @@ rules something out.
     drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
     tree; [Choice 77](#choice-deadline-timer) records the corresponding Tokio minimum.
 
+    On plain TCP on Linux, the look for a client's end or reset before a handler is polled
+    leaves no waker with the socket (`try_io`): it reads only where Tokio holds read readiness,
+    which the edge-triggered driver records whether or not a waker waits, and clears that
+    readiness after a short read as a poll's read does. A handler that answers in that poll
+    needs no waker on the read side, since the read for the next head leaves one. Where the
+    connection would otherwise give way with none, it makes the look that leaves the waker
+    first: before it returns `Pending` while a handler waits, and before it yields after 16
+    answers in a row (without it there, 64 connections writing 16 requests at a time made
+    about half again as many `epoll_wait` calls). The look before the yield runs on every
+    transport and platform: where the look before the last handler already left the waker
+    (TLS, other transports, other platforms), it is one more poll each 16 answers, not
+    measured. TLS and other transports keep the look that leaves the waker before a handler,
+    and so do other platforms: Tokio clears readiness after a short read on kqueue as on epoll
+    (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only Linux was read and
+    measured, so the plain look is Linux's alone by this Choice. With bytes unread, a body
+    being read or the client's end seen, no look is made and no waker is left, before this
+    change or after it.
+    The look calls Tokio's `TcpStream::try_read_buf`, itself a `try_io`, inside `try_io`'s
+    closure, and returns `WouldBlock` after a short read that succeeded, which `try_io`'s
+    documentation does not provide for: it is sound in the Tokio versions read (Last checked)
+    because the clear that follows is tick-checked, so an edge the driver records after the look
+    read the readiness is kept, not cleared: in 1.54 the event carries the tick as a `u16`
+    while the readiness word packs it in 15 bits, and in 1.53 the clear compared the tick
+    truncated to 8 bits; so a stale clear would take an edge only if the driver ticked a
+    multiple of 256 times (1.53) or of 32,768 times (1.54) between the look's read of the
+    readiness and its clear, which happen within one call.
+
     **Answer heads tightened past the reference.** Decided once hyper no longer served any
     connection
     ([#2622 Decide whether answer heads that match hyper but confuse strict clients are tightened on both HTTP/1.1 connections](https://github.com/corten-run/corten/issues/2622)).
@@ -15349,6 +15376,21 @@ rules something out.
     fails decoding at the client and not framing, and the deploy guide keeps an app's own
     transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
+    platform (the look before a
+    handler without a waker, in Tokio 1.54.2, and in 1.53.0 and 1.53.1, the least the crate
+    allows: the I/O driver sets a socket's readiness from each epoll event before it wakes any
+    waker, so it records an edge no waker waits for; `Registration::try_io` returns `WouldBlock`
+    without a call where it holds no read readiness, and clears what it read only when its
+    closure returns `WouldBlock`, by a clear checked against the readiness's tick;
+    `PollEvented::poll_read` clears readiness after a short read, on epoll and kqueue alike
+    unless `mio_unsupported_force_poll_poll` is set); measured (the placement readings of the
+    look, each at its own head: plan 1, `unstaged` and `pipelined`, at `873593888b` against
+    `2f2f139a92`; plan 2, `multiworker` (kind 1), at `7242a556db` against `46ac20be9d`; plan 3,
+    `unstaged` and `pipelined`, at `0f1e80de64` against `5ff590ad49`; its Request Cost counts at
+    `7242a556db` and `0f1e80de64`; and the `epoll_wait` counts of 64 connections writing 16
+    requests at a time with and without the look before the yield, in
+    [#3462 Look before a handler on a plain socket without leaving the
+    waker](https://github.com/corten-run/corten/pull/3462));
     value (proven user performance, correctness and deliberate dependencies, with the direct
     `socket2` use already in Tokio's dependency tree); value (memory held by connections that
     wait for their client, which the app guide budgets, set against the work of a connection
@@ -15434,9 +15476,21 @@ rules something out.
     where the gate met it, which lets the gate send bodies over pipes that hold
     little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
-    hyper's connection.
+    hyper's connection; a Tokio release changes how `try_io` reads or clears readiness, whether
+    the driver records an event with no waker, how `poll_read` clears readiness after a short
+    read, or the tick its clear is checked against (the look without a waker, which nests a
+    `try_io` and returns `WouldBlock` after a read, is read against it again), or offers a read
+    without a waker that clears readiness after a short read (use it instead); an app is found
+    to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
+    Last checked: 2026-12-19, Tokio 1.54.2, 1.53.1 and 1.53.0 (`runtime/io/registration.rs`,
+    `scheduled_io.rs` and `driver.rs`, `io/poll_evented.rs`, `net/tcp/stream.rs`) for the look
+    before a handler without a waker: what it rests on is the same in all three (the 1.53 files
+    are identical to each other), and 1.54 also marks an accepted socket ready before its first
+    event, which the look does not rest on, and carries the event's tick as a `u16` where 1.53's
+    clear compared it truncated to 8 bits (the readiness word packs it in 15 bits in both), which
+    changes only how many driver ticks a stale clear would need to take an edge;
+    2026-12-16, `7fb5e9366e`, the range, write and switch names against `HeaderName::from_bytes`
     and the planned read's classification (and at `bac5f499d8` the write plan's classes beside it and
     the mark of an `Accept-Encoding` value other than `identity`), and the order of `close` and `keep-alive` on
     separate lines in `h1/head.rs`; 2026-12-16, `h1/head.rs` at `bc8818d14f` against `http` 1.6.0's
