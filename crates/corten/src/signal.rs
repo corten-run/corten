@@ -127,6 +127,74 @@ pub(crate) struct Detached(pub(crate) Signal);
 /// Corten's own, so it is never taken for one of them.
 struct Provided<T>(std::sync::Mutex<Option<T>>);
 
+type ErasedCell = Arc<dyn std::any::Any + Send + Sync>;
+
+/// Values kept by a request: the first stays in the mutex inline, and the second moves both to a
+/// list. The enum is niche-packed to the size of its `Many` vector on 64-bit targets.
+#[derive(Default)]
+enum Kept {
+    #[default]
+    Empty,
+    One(ErasedCell),
+    Many(Vec<ErasedCell>),
+}
+
+impl Kept {
+    fn cells(&self) -> &[ErasedCell] {
+        match self {
+            Self::Empty => &[],
+            Self::One(cell) => std::slice::from_ref(cell),
+            Self::Many(cells) => cells,
+        }
+    }
+
+    fn cells_mut(&mut self) -> &mut [ErasedCell] {
+        match self {
+            Self::Empty => &mut [],
+            Self::One(cell) => std::slice::from_mut(cell),
+            Self::Many(cells) => cells,
+        }
+    }
+
+    fn find<T: Send + Sync + 'static>(&self) -> Option<Arc<tokio::sync::OnceCell<T>>> {
+        if let Some(cell) = self.cells().iter().find(|cell| cell.is::<tokio::sync::OnceCell<T>>()) {
+            return Some(cell.clone().downcast().expect("checked above"));
+        }
+        None
+    }
+
+    fn remove(&mut self, at: usize) -> ErasedCell {
+        match std::mem::take(self) {
+            Self::Empty => panic!("cannot remove from empty kept values"),
+            Self::One(cell) => {
+                assert_eq!(at, 0);
+                cell
+            }
+            Self::Many(mut cells) => {
+                let removed = cells.swap_remove(at);
+                *self = match cells.len() {
+                    0 => Self::Empty,
+                    1 => Self::One(cells.pop().expect("length checked")),
+                    _ => Self::Many(cells),
+                };
+                removed
+            }
+        }
+    }
+
+    fn push(&mut self, cell: ErasedCell) {
+        let kept = std::mem::take(self);
+        *self = match kept {
+            Self::Empty => Self::One(cell),
+            Self::One(first) => Self::Many(vec![first, cell]),
+            Self::Many(mut cells) => {
+                cells.push(cell);
+                Self::Many(cells)
+            }
+        };
+    }
+}
+
 /// [`Inner::locale`]: the handler chose it.
 const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
@@ -194,10 +262,10 @@ struct Inner {
     /// The first callers marked, so one marked again (a rule that holds only the caller it is
     /// over, the error page's [`crate::ClientIp`] looked up again) is not mixed in twice.
     marked: [AtomicU64; 4],
-    /// Each caller type's lookup ([`crate::Caller`]), kept for the request: its handler, its
-    /// middleware, a caller type that is a rule over another and its error page share one.
-    /// One entry per caller type read; a request reads one or two, so a list beats a map.
-    found: std::sync::Mutex<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
+    /// Values kept for the request: a caller type's lookup ([`crate::Caller`]), its handler, its
+    /// middleware, a caller type that is a rule over another and its error page share one, as do
+    /// Corten's other per-request values. The first stays inline; a second moves both into a list.
+    found: std::sync::Mutex<Kept>,
     /// The app's, for a request it serves: carried here rather than as a request extension of
     /// its own, so the request's extensions stay within their first allocation.
     shared: Option<Arc<crate::page::Shared>>,
@@ -556,11 +624,11 @@ impl Signal {
         if self.0.late.fetch_or(EARLY_KEPT, Ordering::Relaxed) & EARLY_CLOSED != 0 {
             return 0;
         }
-        let slot = match found.iter().position(|kept| kept.is::<EarlyHeads>()) {
-            Some(at) => &mut found[at],
+        let slot = match found.cells().iter().position(|kept| kept.is::<EarlyHeads>()) {
+            Some(at) => &mut found.cells_mut()[at],
             None => {
                 found.push(Arc::new(EarlyHeads::new()));
-                found.last_mut().expect("just added")
+                found.cells_mut().last_mut().expect("just added")
             }
         };
         let heads = Arc::get_mut(slot).and_then(|slot| slot.downcast_mut::<EarlyHeads>()).expect("owned by the signal");
@@ -575,7 +643,7 @@ impl Signal {
     pub(crate) fn early_head(&self, at: u8) -> Option<Arc<http::request::Parts>> {
         let at = usize::from(at).checked_sub(1)?;
         let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        found.iter().find_map(|kept| kept.downcast_ref::<EarlyHeads>())?.get(at).cloned()
+        found.cells().iter().find_map(|kept| kept.downcast_ref::<EarlyHeads>())?.get(at).cloned()
     }
 
     /// Closes the slot before releasing the heads (which hold this signal in turn).
@@ -583,8 +651,8 @@ impl Signal {
         if self.0.late.fetch_or(EARLY_CLOSED, Ordering::Relaxed) & EARLY_KEPT != 0 {
             let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             self.0.late.fetch_and(!EARLY_KEPT, Ordering::Relaxed);
-            if let Some(at) = found.iter().position(|kept| kept.is::<EarlyHeads>()) {
-                let heads = found.swap_remove(at);
+            if let Some(at) = found.cells().iter().position(|kept| kept.is::<EarlyHeads>()) {
+                let heads = found.remove(at);
                 drop(found);
                 drop(heads);
             }
@@ -771,11 +839,12 @@ impl Signal {
     /// The request's one cell for a lookup of its type, made the first time it is asked for.
     pub(crate) fn found<T: Send + Sync + 'static>(&self) -> Arc<tokio::sync::OnceCell<T>> {
         let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
-            return kept.clone().downcast().expect("checked above");
+        if let Some(cell) = found.find::<T>() {
+            return cell;
         }
         let cell = Arc::new(tokio::sync::OnceCell::new());
-        found.push(cell.clone());
+        let erased: ErasedCell = cell.clone();
+        found.push(erased);
         cell
     }
 
@@ -846,7 +915,7 @@ impl Signal {
         // once share one place; the value itself is written under the place's own lock, after.
         let provided = {
             let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match found.iter().find(|kept| kept.is::<Provided<T>>()) {
+            match found.cells().iter().find(|kept| kept.is::<Provided<T>>()) {
                 Some(kept) => kept.clone(),
                 None => {
                     let place: Arc<dyn std::any::Any + Send + Sync> = Arc::new(Provided::<T>(std::sync::Mutex::new(None)));
@@ -866,7 +935,7 @@ impl Signal {
     pub(crate) fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
         let provided = {
             let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            found.iter().find(|kept| kept.is::<Provided<T>>())?.clone()
+            found.cells().iter().find(|kept| kept.is::<Provided<T>>())?.clone()
         };
         let provided = provided.downcast::<Provided<T>>().expect("checked above");
         let value = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -1286,6 +1355,76 @@ mod tests {
         assert_eq!(outer.callers(), 0, "a caller's hash stays with the signal that read it");
         assert_eq!(STAGES.get(), 0, "no stages outside a poll");
         SEEN.set(0);
+    }
+
+    #[test]
+    fn caller_cells_share_by_type_and_keep_one_cell_per_type_concurrently() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        runtime.block_on(async {
+            let signal = Signal::default();
+            let barrier = Arc::new(std::sync::Barrier::new(4));
+            let tasks = [
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        let cell = signal.found::<u8>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        let cell = signal.found::<u8>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        let cell = signal.found::<u16>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
+                    })
+                },
+                {
+                    let signal = signal.clone();
+                    let barrier = barrier.clone();
+                    tokio::spawn(async move {
+                        barrier.wait();
+                        let cell = signal.found::<u16>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
+                    })
+                },
+            ];
+            let [a, b, c, d] = tasks;
+            let (a, b, c, d) = tokio::join!(a, b, c, d);
+            let (a, b, c, d) = (a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap());
+            assert!(Arc::ptr_eq(&a, &b), "same caller type has one cell");
+            assert!(Arc::ptr_eq(&c, &d), "same caller type has one cell");
+            assert!(!Arc::ptr_eq(&a, &c), "different caller types have distinct cells");
+
+            let found = signal.0.found.lock().unwrap();
+            assert_eq!(found.cells().len(), 2, "exactly one cell per caller type");
+            assert!(found.cells().iter().any(|cell| cell.is::<tokio::sync::OnceCell<u8>>()));
+            assert!(found.cells().iter().any(|cell| cell.is::<tokio::sync::OnceCell<u16>>()));
+        });
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn inner_stays_in_the_arc_allocation_size_class() {
+        // Keeping Inner at 240 bytes keeps Signal's Arc allocation in jemalloc's 256-byte class.
+        assert!(std::mem::size_of::<Inner>() <= 240);
+        assert_eq!(std::mem::size_of::<Kept>(), 24);
     }
 
     /// A signal a `Req` was made with in a poll, other than the stages', is tied to theirs as the
