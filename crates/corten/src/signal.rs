@@ -131,16 +131,12 @@ type ErasedCell = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Values kept by a request: the first stays in the mutex inline, and the second moves both to a
 /// list. The enum is niche-packed to the size of its `Many` vector on 64-bit targets.
+#[derive(Default)]
 enum Kept {
+    #[default]
     Empty,
     One(ErasedCell),
     Many(Vec<ErasedCell>),
-}
-
-impl Default for Kept {
-    fn default() -> Self {
-        Self::Empty
-    }
 }
 
 impl Kept {
