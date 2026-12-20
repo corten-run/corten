@@ -136,6 +136,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
       await call("close", [socket], 0);
       await clocks(1); await park();
     }
+    await result(1);
     const end = await nextNonClock("end");
     if (end.name !== "end") refuse("end of trace", end.name);
   } finally {
