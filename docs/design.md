@@ -2558,9 +2558,9 @@ rules something out.
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
     refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
     to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. The first value
-    a request keeps on its `Signal` is inline (in practice, a route's one caller
-    lookup); a second value moves both into a list. A 401 from
+    or middleware reads it, once per request, and reading it makes the answer private. The first
+    value a request keeps on its `Signal` is inline (in practice, a route's one caller lookup); a
+    second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
@@ -2675,7 +2675,8 @@ rules something out.
 
     Last checked: 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
     (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
-    callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests that hold `caller = T`
+    callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests
+    that hold `caller = T`
     (`crates/corten/src/route.rs`) and the caller's own (`crates/corten/src/caller.rs`) at
     `bcd31ffe`; 2026-11-09, the `unstaged` `compile_fail` doctests in
     `crates/corten/src/route.rs` (a stage's input, a header reader, a body reader, a
