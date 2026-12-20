@@ -4197,8 +4197,9 @@ rules something out.
     on both. Counted by hosted Request Cost at `37aa37beb0` against `501a9c66b2`,
     `text-planned` read 8,264 instructions from 8,470 (-2.43%) and `post` 1,965 requested bytes
     from 2,525, with the same allocations. Placement plan 2 (`evidence/planned-future-plans`)
-    read the planned text read's change at -0.45% (bound -0.03%), within the +2% margin, with
-    its A/A resolved;
+    read the planned text read's change at -0.45% (bound -0.03%), and the addendum
+    (`evidence/planned-future-plans-2`) the planned write's at -0.70% (bound -0.43%), each
+    within the +2% margin with its A/A resolved;
     2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
     on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
