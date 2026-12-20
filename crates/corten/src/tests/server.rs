@@ -2115,6 +2115,49 @@ fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
     assert_eq!(serve_backlog(&Connections { per_core: true, sockets: Some(true), ..Connections::default() }, 32), own);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn the_runtime_worker_count_matches_a_current_thread_runtime() {
+    assert_eq!(crate::app::runtime_workers(), 1);
+}
+
+/// A framework-owned listener really holds the raised queue, not only the policy value. The
+/// connect count is deliberately bounded and skips when the host's cap cannot distinguish the
+/// bind-time queue from the raised one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_framework_listener_raises_its_shared_queue() {
+    const PROBE: usize = 2_048;
+    let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
+    let initial = crate::app::backlog(crate::app::cores()) as usize;
+    if somaxconn < PROBE {
+        println!("skipping raised backlog probe: somaxconn {somaxconn} is below the {PROBE}-connection probe");
+        return;
+    }
+    if initial >= PROBE {
+        println!("skipping raised backlog probe: bind-time depth {initial} already reaches the {PROBE}-connection probe");
+        return;
+    }
+    let mut listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    crate::app::raise_shared_backlog(&listeners, 32 * 1_024).unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let wait = Duration::from_millis(900);
+    let mut clients = Vec::with_capacity(PROBE);
+    for n in 1..=PROBE {
+        clients.push(
+            tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
+                .await
+                .unwrap_or_else(|_| panic!("{addr}: connection {n}/{PROBE} was not held by the raised queue"))
+                .unwrap_or_else(|error| panic!("{addr}: connection {n}/{PROBE} failed: {error}")),
+        );
+    }
+    for n in 1..=PROBE {
+        tokio::time::timeout(wait, listeners[0].accept())
+            .await
+            .unwrap_or_else(|_| panic!("{addr}: queued connection {n}/{PROBE} was not accepted"))
+            .unwrap();
+    }
+}
+
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
 /// get a socket of their own, and both serve. The workers are one runtime given 31 or 32 times,
 /// so the test does not start 63 threads beside the others.

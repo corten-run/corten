@@ -5221,14 +5221,15 @@ rules something out.
     - 1,024 was the smallest depth that held a 1,024-client burst on one queue; the arena's
       bursts above scale with CPUs, and each queue a worker drains alone keeps 1,024.
 
-    The depth is chosen when `listeners` binds, which takes only a port, by the CPU count
-    the per-core pool also uses (`std::thread::available_parallelism`), which is also how many
-    threads Tokio's default runtime starts unless told otherwise. So from 32 CPUs on Linux the
-    listener asks for 1,024 for `per_core`'s sockets of their own, and `serve` raises the shared
-    socket for the default runtime, `App::max_connections` and `per_core_sockets(false)` to
-    1,024 per worker. `per_core_sockets(true)` keeps 1,024 on each socket of its own. The
-    measurement above found the shared queue prevents the main arm's overflows and retries, but
-    moves work onto established clients; the maintainer decision on that cost is pending.
+    The depth is initially chosen when `listeners` binds, which takes only a port, by the CPU count
+    the per-core pool uses (`std::thread::available_parallelism`). `serve` then uses the workers
+    that actually drain the shared socket: the calling Tokio runtime's `Handle::metrics().num_workers()`
+    for the default runtime and `App::max_connections`, the started worker-handle count for a
+    successful `per_core`, and the calling runtime's count when per-core startup falls back. It
+    raises only, so a larger bind-time depth stays. `per_core_sockets(true)` keeps 1,024 on each
+    socket of its own. The measurement above found the shared queue prevents the main arm's
+    overflows and retries, but moves work onto established clients; the maintainer decision on
+    that 32-worker plain-HTTP cost is pending.
     With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
     `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
@@ -5278,18 +5279,19 @@ rules something out.
     `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
-    2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
-    default runtime start one worker per CPU, and every connection comes through the one socket
-    below 32; that accepts wait while a shared descriptor table grows; that a queued socket is charged to the
+    2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool uses those CPUs,
+    while the default runtime's actual worker count is read from Tokio's metrics, and every
+    connection comes through the one socket below 32; that accepts wait while a shared descriptor
+    table grows; that a queued socket is charged to the
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
-    default with no setting to find, Values 7, at the established clients' cost measured above,
-    which the maintainer accepted).
+    default with no setting to find, Values 7, at the established clients' cost measured in the
+    accepted 4-CPU TLS trade above; the separate 32-worker plain-HTTP cost remains pending).
 
     Revisit when: a round or app sees listen overflows at 1,024 per worker in a burst the server
     should take; the tested full-queue memory cost or delay to established clients is shown to
     outweigh the benefit in a deploy; a like burst measures the established clients' p99 ratio
-    above the 95% interval of a figure the maintainer accepted (above 2.01 or 3.09 times on the
+    above the 95% interval of the accepted 4-CPU TLS figure (above 2.01 or 3.09 times on the
     default runtime, or 1.87 or 3.78 times on `per_core`, at 2,048 or 4,096 newcomers on 4
     CPUs); the shared socket from 32 CPUs (the
     default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
