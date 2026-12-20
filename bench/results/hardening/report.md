@@ -1,10 +1,10 @@
 # hardening
 
-Measured commit: `12de6b2574ff49873b0ce25ebfdee0931e84972d`
+Measured commit: `2c95a9b3685aabba3949a72c9735b6ed451403a6`
 
-Host: `c-8` (sfo2), CPU: `unknown`, architecture: `unknown`
+Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz`, architecture: `x86_64`
 
-Started (UTC): 2026-12-13T05:03:22Z
+Started (UTC): 2026-12-20T04:58:27Z
 
 Runner exit: 0
 

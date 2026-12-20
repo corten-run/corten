@@ -2,11 +2,13 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "mixed-production",
-    "commit": "12de6b2574ff49873b0ce25ebfdee0931e84972d",
+    "commit": "2c95a9b3685aabba3949a72c9735b6ed451403a6",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-13T05:04:19Z",
-    "exitCode": 0
+    "startedAt": "2026-12-20T04:58:49Z",
+    "exitCode": 0,
+    "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
+    "architecture": "x86_64"
   },
   "data": {
     "functionalPassed": true,
@@ -27,15 +29,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 7.968851422185287
+                "rate": 8.62145203234941
               },
               {
                 "outcome": "measured",
-                "rate": 7.9332705289950916
+                "rate": 8.533217152249282
               },
               {
                 "outcome": "measured",
-                "rate": 7.985714513964296
+                "rate": 8.609454874785746
               }
             ],
             "calibration": "measured"
@@ -44,15 +46,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3621316247596156
+                "rate": 1.3679732193974512
               },
               {
                 "outcome": "measured",
-                "rate": 1.36076269992864
+                "rate": 1.3714872017202098
               },
               {
                 "outcome": "measured",
-                "rate": 1.3604265927319927
+                "rate": 1.372038716373001
               }
             ],
             "calibration": "measured"
@@ -72,15 +74,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 8.085969406379588
+                "rate": 8.659940447413707
               },
               {
                 "outcome": "measured",
-                "rate": 8.102745642822011
+                "rate": 8.627717077020247
               },
               {
                 "outcome": "measured",
-                "rate": 8.034429206019489
+                "rate": 8.780400379735875
               }
             ],
             "calibration": "measured"
@@ -89,15 +91,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3659905745540086
+                "rate": 1.3686271638718461
               },
               {
                 "outcome": "measured",
-                "rate": 1.365468263976537
+                "rate": 1.3713203594950307
               },
               {
                 "outcome": "measured",
-                "rate": 1.3629281921629852
+                "rate": 1.3730523196345985
               }
             ],
             "calibration": "measured"
@@ -117,15 +119,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 7.662283223163703
+                "rate": 8.321734983998972
               },
               {
                 "outcome": "measured",
-                "rate": 7.639870962657824
+                "rate": 8.186682843268821
               },
               {
                 "outcome": "measured",
-                "rate": 7.637397448052787
+                "rate": 8.272679053804785
               }
             ],
             "calibration": "measured"
@@ -134,15 +136,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3382779100463122
+                "rate": 1.3498838151582038
               },
               {
                 "outcome": "measured",
-                "rate": 1.3442828875591182
+                "rate": 1.3484373634744324
               },
               {
                 "outcome": "measured",
-                "rate": 1.338785027001367
+                "rate": 1.346540406322337
               }
             ],
             "calibration": "measured"
@@ -162,15 +164,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 7.251164681354243
+                "rate": 7.4824923739645115
               },
               {
                 "outcome": "measured",
-                "rate": 7.195989417553136
+                "rate": 7.667111908135829
               },
               {
                 "outcome": "measured",
-                "rate": 7.2416415079963725
+                "rate": 7.457544043699795
               }
             ],
             "calibration": "measured"
@@ -179,15 +181,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3443857688881007
+                "rate": 1.3485756758301024
               },
               {
                 "outcome": "measured",
-                "rate": 1.3451734221725704
+                "rate": 1.3480255720298817
               },
               {
                 "outcome": "measured",
-                "rate": 1.343119384645452
+                "rate": 1.3453517464995015
               }
             ],
             "calibration": "measured"
@@ -207,15 +209,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 8.094135011852684
+                "rate": 8.745830836041467
               },
               {
                 "outcome": "measured",
-                "rate": 8.04051363184234
+                "rate": 8.86402423576286
               },
               {
                 "outcome": "measured",
-                "rate": 8.06161477964992
+                "rate": 8.63665404780405
               }
             ],
             "calibration": "measured"
@@ -224,15 +226,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.356736824771016
+                "rate": 1.3734437326207516
               },
               {
                 "outcome": "measured",
-                "rate": 1.3596609305378684
+                "rate": 1.369996620152048
               },
               {
                 "outcome": "measured",
-                "rate": 1.3594851893252138
+                "rate": 1.366673327622566
               }
             ],
             "calibration": "measured"
@@ -252,15 +254,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 7.766983064248522
+                "rate": 8.298874667351726
               },
               {
                 "outcome": "measured",
-                "rate": 7.8614183510855
+                "rate": 8.211341170815757
               },
               {
                 "outcome": "measured",
-                "rate": 7.748455134170025
+                "rate": 8.304107284922472
               }
             ],
             "calibration": "measured"
@@ -269,15 +271,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3381825475621008
+                "rate": 1.36086538689558
               },
               {
                 "outcome": "measured",
-                "rate": 1.355082572139178
+                "rate": 1.3628226689403784
               },
               {
                 "outcome": "measured",
-                "rate": 1.3553926397555935
+                "rate": 1.3634923810201165
               }
             ],
             "calibration": "measured"
@@ -297,15 +299,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 8.027499864934494
+                "rate": 8.666405752971736
               },
               {
                 "outcome": "measured",
-                "rate": 8.057433980871258
+                "rate": 8.705770094831037
               },
               {
                 "outcome": "measured",
-                "rate": 8.10309430244828
+                "rate": 8.677737432233528
               }
             ],
             "calibration": "measured"
@@ -314,15 +316,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3613200491785837
+                "rate": 1.3738296294920278
               },
               {
                 "outcome": "measured",
-                "rate": 1.3649878858867344
+                "rate": 1.372078075191024
               },
               {
                 "outcome": "measured",
-                "rate": 1.3620517154438656
+                "rate": 1.3704022437781782
               }
             ],
             "calibration": "measured"
@@ -342,15 +344,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 8.11292277475315
+                "rate": 8.698000423954758
               },
               {
                 "outcome": "measured",
-                "rate": 8.09964540568269
+                "rate": 8.604370045920374
               },
               {
                 "outcome": "measured",
-                "rate": 8.13958760157552
+                "rate": 8.73430920883514
               }
             ],
             "calibration": "measured"
@@ -359,15 +361,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3625960029772668
+                "rate": 1.3735374735618318
               },
               {
                 "outcome": "measured",
-                "rate": 1.3626559862214427
+                "rate": 1.374452244604166
               },
               {
                 "outcome": "measured",
-                "rate": 1.3636720913352791
+                "rate": 1.3704691036496262
               }
             ],
             "calibration": "measured"
@@ -387,15 +389,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 8.129448753325775
+                "rate": 8.56343642257804
               },
               {
                 "outcome": "measured",
-                "rate": 8.156369519233307
+                "rate": 8.74181410787019
               },
               {
                 "outcome": "measured",
-                "rate": 8.115380835519563
+                "rate": 8.655963944499591
               }
             ],
             "calibration": "measured"
@@ -404,15 +406,15 @@
             "windows": [
               {
                 "outcome": "measured",
-                "rate": 1.3607087435780636
+                "rate": 1.3694830050398785
               },
               {
                 "outcome": "measured",
-                "rate": 1.36139374418303
+                "rate": 1.3686949577588412
               },
               {
                 "outcome": "measured",
-                "rate": 1.3589301654951307
+                "rate": 1.3724192075040262
               }
             ],
             "calibration": "measured"
