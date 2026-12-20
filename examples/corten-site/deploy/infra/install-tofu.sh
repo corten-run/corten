@@ -2,7 +2,7 @@
 # Installs OpenTofu on a runner: the Linux amd64 archive of release $TOFU_VERSION, and only if its
 # SHA-256 is $TOFU_SHA256, the digest the Site machine workflow pins beside the version. Used by
 # both of that workflow's jobs, which have no other way to install OpenTofu.
-#   TOFU_VERSION=1.13.11 TOFU_SHA256=<digest> RUNNER_TEMP=/tmp GITHUB_PATH=/dev/null bash install-tofu.sh
+#   TOFU_VERSION=1.13.12 TOFU_SHA256=<digest> RUNNER_TEMP=/tmp GITHUB_PATH=/dev/null bash install-tofu.sh
 # ../README.md says why the digest is pinned here, and how it changes with a version.
 set -euo pipefail
 
