@@ -536,9 +536,10 @@ fn without_comments(line: &str) -> String {
 }
 
 /// Corten's modules a script imports by name, each with the module it is served as (corten's
-/// `IMPORTED`): `corten/keys` (`shortcut`) and `corten/read` (`read`). Each is served only to apps
-/// with a listed script that imports it, and preloaded with that script like a sibling.
-const OWN: &[(&str, &str)] = &[("corten/keys", "corten-keys"), ("corten/read", "corten-read")];
+/// `IMPORTED`): `corten/keys` (`shortcut`), `corten/read` (`read`) and `corten/host` (an MCP Apps
+/// host's bridge). Each is served only to apps with a listed script that imports it, and preloaded
+/// with that script like a sibling.
+const OWN: &[(&str, &str)] = &[("corten/keys", "corten-keys"), ("corten/read", "corten-read"), ("corten/host", "corten-host")];
 
 /// The module a static import names when it is a script of the same directory:
 /// `import { a } from "./stripe.js";` and `import "./stripe.js";` are `stripe`. Another path (a

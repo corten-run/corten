@@ -2368,6 +2368,7 @@ pub(crate) fn imports_of(source: &str) -> Imports<'_> {
         },
         Found::Named { name, .. } => imports.modules.push(name),
         Found::Computed => imports.computed = true,
+        Found::Export { .. } | Found::Meta => {}
     });
     imports
 }
@@ -2390,17 +2391,22 @@ fn clause_names(clause: &str) -> Vec<&str> {
 }
 
 /// An import [`scan_imports`] found.
-enum Found<'a> {
+pub(crate) enum Found<'a> {
     /// A module named by a string: `at` is where the name starts in the source. `clause` is what a
     /// static `import` or `export .. from` takes (empty for `import "x"`), None for `import("x")`.
-    Named { at: usize, name: &'a str, clause: Option<&'a str> },
+    /// `keyword` is where the statement's `import` or `export` starts.
+    Named { at: usize, name: &'a str, clause: Option<&'a str>, keyword: usize },
+    /// An `export` keyword, at `at`: a declaration's, a list's or a re-export's (which is `Named` too).
+    Export { at: usize },
+    /// `import.meta`.
+    Meta,
     /// An `import(..)` whose name is not a literal.
     Computed,
 }
 
 /// Calls `each` for every import in `source`, read the way the browser does: a name in a comment,
 /// another string, a template literal or a regular expression is none.
-fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
+pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
     let bytes = source.as_bytes();
     let mut last = Token::Start;
     // Just past the last `import` or `export` keyword, and where the last `from` starts: the clause
@@ -2440,7 +2446,12 @@ fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
                         Token::Import => Some(""),
                         _ => None,
                     };
-                    each(Found::Named { at: i + 1, name: &source[i + 1..end - 1], clause });
+                    each(Found::Named {
+                        at: i + 1,
+                        name: &source[i + 1..end - 1],
+                        clause,
+                        keyword: statement.saturating_sub("import".len()),
+                    });
                 } else if last == Token::ImportCall {
                     each(Found::Computed);
                 }
@@ -2473,12 +2484,18 @@ fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>)) {
                         from_at = start;
                         Token::From
                     }
+                    // `import.meta`: the module's own URL, not an import.
+                    "import" if source[i..].trim_start().starts_with('.') => {
+                        each(Found::Meta);
+                        Token::Value
+                    }
                     "import" => {
                         statement = i;
                         Token::Import
                     }
                     "export" => {
                         statement = i;
+                        each(Found::Export { at: start });
                         Token::Punct
                     }
                     "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
@@ -3914,12 +3931,25 @@ pub(crate) const READ_MODULE: &str = "corten-read";
 /// [`READ_MODULE`]'s source.
 pub(crate) const READ_JS: &str = include_str!("../js/dist/read.js");
 
+/// The module of a view's side of an MCP Apps host (`js/host.js`), which scripts import as
+/// `corten/host`: in a view's document (`agent::Ui::view`) it is part of the runtime the document
+/// holds (`js/dist/embed.js`); on a page, where nothing frames it for a host, it is this build of
+/// the same functions doing nothing (`js/dist/host.js`), served and preloaded as [`KEYS_MODULE`]
+/// is, so a component a page and a view share loads on both.
+pub(crate) const HOST_MODULE: &str = "corten-host";
+
+/// [`HOST_MODULE`]'s source, as a page gets it.
+pub(crate) const HOST_JS: &str = include_str!("../js/dist/host.js");
+
 /// Corten's modules a script imports by name, each served with the app's scripts only when a
 /// listed script imports it (its scripts are linked to it then), and preloaded with each script that
 /// does: (the name scripts import, the module it is served as, its source, what it is called in
 /// an error). `corten-macros` writes the module's name into such a script's imports.
-pub(crate) const IMPORTED: &[(&str, &str, &str, &str)] =
-    &[("corten/keys", KEYS_MODULE, KEYS_JS, "keys"), ("corten/read", READ_MODULE, READ_JS, "read")];
+pub(crate) const IMPORTED: &[(&str, &str, &str, &str)] = &[
+    ("corten/keys", KEYS_MODULE, KEYS_JS, "keys"),
+    ("corten/read", READ_MODULE, READ_JS, "read"),
+    ("corten/host", HOST_MODULE, HOST_JS, "host"),
+];
 
 /// The module that sends a `data-patch` form's multipart body by `XMLHttpRequest` to report its
 /// progress (`js/upload.js`, minified into `js/dist/upload.js`): served with the app's scripts,

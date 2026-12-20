@@ -1,0 +1,2 @@
+// Corten host (MIT). Built from crates/corten/js/host.js by scripts/build-js.mjs; do not edit.
+function n(n,t,e){return new Promise((n,t)=>t(new Error("corten: not in an MCP Apps host")))}new Map;function t(n,t,{signal:e}={}){}function e(n,{signal:t}={}){}async function o(t,e,{signal:o}={}){let r=await n();if(r.isError)throw new Error((n=>(n.content??[]).map(n=>n.text??"").join("\n"))(r));return r.structuredContent}async function r(t){await n(0,String(t))}new Set,new Set;export{o as call,e as context,r as openLink,t as shown};

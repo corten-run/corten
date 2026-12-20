@@ -34,7 +34,8 @@
 import { patchOf, snapshotOf } from "./feed.js";
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
-import { FULL } from "./full.js";
+import { EMBED, FULL } from "./full.js";
+import { modules } from "./modules.js";
 import { WHOLE_ONLY } from "./marks.js";
 
 // One runtime a page. The first puts `{ exports }` under `Symbol.for("corten.runtime")` on
@@ -61,7 +62,7 @@ const WHOLE = "./corten.js";
 // whole URL (with the origin), one of another version, a `modulepreload` link or a script's
 // dynamic import, which load the whole runtime as a second runtime that hands its calls to this one
 // (a call it has no export for throws); `corten dev` warns of each script that loads it.
-const HANDOVER = !FULL && !FIRST && !!document.querySelector(`${WHOLE_ONLY},script[src="${new URL(WHOLE, import.meta.url).pathname}"]`);
+const HANDOVER = !EMBED && !FULL && !FIRST && !!document.querySelector(`${WHOLE_ONLY},script[src="${new URL(WHOLE, import.meta.url).pathname}"]`);
 if (HANDOVER) SHARED[RUNNING] = null;
 const HANDED = FIRST === null;
 const ALONE = !HANDOVER && !FIRST && !globalThis.customElements?.get("corten-live");
@@ -172,8 +173,6 @@ const UPLOAD = "corten-upload";
 /** The runtime's event on such a form, a `ProgressEvent`. */
 const PROGRESS = "corten:progress";
 
-/** Script modules by name, once imported. @type {Map<string, Record<string, unknown>>} */
-const modules = new Map();
 /** @type {Map<string, Promise<unknown>>} */
 const loading = new Map();
 /**
@@ -191,7 +190,7 @@ const arriving = new Map();
 // Handed the page by the handlers runtime, which it loaded after the page's modules ran: each is
 // imported the usual way (no request: the browser has it), as their events are past.
 let contentLoaded = HANDED;
-if (ALONE) document.addEventListener("DOMContentLoaded", () => {
+if (!EMBED && ALONE) document.addEventListener("DOMContentLoaded", () => {
   contentLoaded = true;
   // A module script that failed or never arrived: imported the usual way instead.
   for (const done of arriving.values()) done();
@@ -205,7 +204,9 @@ const moduleScript = (name) => /** @type {HTMLScriptElement | null} */ (document
 // name, URL and exports, so a module the page loads with a module script is found without waiting
 // on an import(). It is not an API: the runtime takes exports only from the module the page's own
 // script tag for that name loaded (its URL), once, and only while the page loads.
-if (ALONE) document.addEventListener("corten:module", (event) => {
+// A document that holds its scripts inline (an MCP App view, embed.js) puts its modules in by
+// `register` instead, from its one script: it listens for no event.
+if (!EMBED && ALONE) document.addEventListener("corten:module", (event) => {
   const { name, url, exports } = /** @type {CustomEvent<{ name: string, url: string, exports: Record<string, unknown> }>} */ (event).detail;
   if (contentLoaded || modules.has(name) || moduleScript(name)?.src !== url) return;
   modules.set(name, exports);
@@ -244,7 +245,14 @@ function load(name) {
         },
       );
     if (modules.has(name)) pending = Promise.resolve();
-    else if (!contentLoaded && moduleScript(name)) {
+    // A document that holds its scripts inline (embed.js) has every module it will ever have in
+    // its one script, which puts each in as it runs, after the runtime: a microtask later the
+    // script has ended. Nothing is imported by URL, which the document's CSP refuses.
+    else if (EMBED) {
+      pending = Promise.resolve().then(() => {
+        if (!modules.has(name)) console.error(`corten: this document holds no script module ${name}`);
+      });
+    } else if (!contentLoaded && moduleScript(name)) {
       pending = new Promise((done) => arriving.set(name, () => done(undefined))).then(() => (modules.has(name) ? undefined : fromUrl()));
     } else pending = fromUrl();
     loading.set(name, pending);
@@ -4072,7 +4080,8 @@ if (ALONE) try {
 // reconnects to a server that started later, and the page reloads. Its other checks are a module
 // only a dev server serves (js/dev.js).
 const devStart = queryOne(metas, 'meta[name="corten-dev"]')?.getAttribute("content");
-if (ALONE && devStart) {
+// (Not in a document that holds its scripts inline: it imports nothing by URL.)
+if (!EMBED && ALONE && devStart) {
   new EventSource("/corten/dev").addEventListener("message", (event) => {
     if (/** @type {MessageEvent<string>} */ (event).data !== devStart) reload();
   });
