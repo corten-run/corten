@@ -18198,7 +18198,12 @@ rules something out.
     counts were read before
     [#3502 Keep the first value a request stores on its Signal inline](https://github.com/corten-run/corten/pull/3502),
     which keeps a request's first kept value inline and so removes the list's allocation for a
-    request that keeps one; the endpoint was not measured again with it); platform (RFC 9728 5.1 for
+    request that keeps one. Counted again with it on 2026-12-20 the same way, two runs of each, with
+    rustc 1.100.0 and `--features agent` (so not comparable digit for digit with the counts
+    above), at `7339283315` and, with [Choice 94](#choice-mcp-apps)'s views, at `d0c7cda9e3`: the
+    endpoint whose tool takes the caller is 26,916.6 instructions and 57 allocations against
+    23,724.9 and 51 for the endpoint for anyone, 3,191.7 and 6 more, and 26,909.7 and 57 against
+    23,719.8 and 51, 3,189.9 and 6 more; the runs of each agreed within 0.1); platform (RFC 9728 5.1 for
     `resource_metadata` in `WWW-Authenticate`, RFC 6750 3 and 3.1, JSON-RPC 2.0 5 for a `null` id
     when the request's cannot be read, and the MCP 2025-11-25 authorization spec, whose server
     answers a request without a valid token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
@@ -18216,7 +18221,9 @@ rules something out.
 
     Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
     the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at
-    `79506a72d4`, and the callgrind counts above.
+    `79506a72d4`, and the callgrind counts above; 2026-12-20, the callgrind counts taken again at
+    `7339283315` and `d0c7cda9e3`, and the tests in `crates/corten/src/agent.rs` and the MCP cache
+    tests at `d0c7cda9e3`.
 
 94. <a id="choice-mcp-apps"></a>**An MCP tool's view is an MCP Apps UI resource: the endpoint serves `ui://` documents with `resources/list` and `resources/read` and names a tool's in `_meta.ui`, as the extension's 2026-01-26 revision specifies.**
     A view is an `agent::Ui`, a name and a whole HTML document given to `Tools::ui`, served at
@@ -18265,7 +18272,14 @@ rules something out.
     `_meta.ui` with `csp`, `permissions` and `prefersBorder`, and the extension's identifier; MCP
     2025-11-25 Resources: the `resources` capability, `resources/list`, `resources/read`,
     `resources/templates/list` and `-32002` for a resource not found. `ServerCapabilities`
-    defines `extensions` in MCP 2026-07-28 and the draft, not in 2025-11-25); reasoned (each answer
+    defines `extensions` in MCP 2026-07-28 and the draft, not in 2025-11-25); measured
+    (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc preloaded, a release
+    build with `--features agent`, 1,200 calls less 200 over 1,000, two runs of each case at
+    `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the first shown: a
+    call to an endpoint for anyone is 23,719.8 instructions and 51 allocations against 23,724.9 and
+    51 before, and to one whose tool takes the caller 26,909.7 and 57 against 26,916.6 and 57, so a
+    tool call pays nothing measurable for views; the endpoint in that test has none, and a call to
+    one with a view, or a read, was not counted); reasoned (each answer
     is written once and its links checked against the tools when the route is made, so a read
     costs a map lookup and a tool call takes the path it took; resources go through the path
     `tools/list` takes, which [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a
@@ -18281,7 +18295,9 @@ rules something out.
     Last checked: 2026-12-20, `specification/2026-01-26/apps.mdx` as
     `modelcontextprotocol/ext-apps@298e884ec3` wrote it, unchanged since; 2026-12-20, the
     2025-11-25 Resources page and the 2025-11-25, 2026-07-28 and draft schemas at
-    `modelcontextprotocol/modelcontextprotocol@4f01812225`.
+    `modelcontextprotocol/modelcontextprotocol@4f01812225`; 2026-12-20, the callgrind counts above
+    at `7339283315` and `d0c7cda9e3`, and the tests and doctests in `crates/corten/src/agent.rs` at
+    `d0c7cda9e3`.
 
 ## Rules
 
