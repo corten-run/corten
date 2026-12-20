@@ -22,9 +22,11 @@ for (const stall of ["go back", "Tab after Back"]) {
             calls.push("read");
             const source = String(fn);
             if (source.includes("traverseGeometry")) {
-              const settled = { focused: true, left: 10, right: 20, scroll: 1, current: "page", listLeft: 0, listRight: 30 };
+              const settled = { focused: true, inView: true, left: 10, right: 20, scroll: 1, current: "page" };
               return { finished: settled, after: settled };
             }
+            if (source.includes("smokeFrames.run")) return { view: { focused: false, inView: false, scroll: 0 }, ended: { how: "AbortError" } };
+            if (source.includes("smokeEnded")) return { how: "finished", view: { focused: true, inView: true, scroll: 1 } };
             if (source.includes('scroll === "bottom"')) return 100;
             return {};
           },

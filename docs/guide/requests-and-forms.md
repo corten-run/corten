@@ -270,13 +270,15 @@ the runtime leaves focus there. A link counts once its page's address has change
 the server sends it on (`corten-location`), and comes back once: the next return to that page
 leaves focus alone.
 
-With the Navigation API, the runtime intercepts Back and forward with manual scroll restoration.
-The intercept handler does not finish until the page draw, current-link reconciliation and its
-one layout frame have completed, then it lets the browser restore the saved scroll position and
-returns focus to the followed link. Therefore `navigation.transition.finished` and
-`navigatesuccess` observe the final DOM, scroll and focus; an app does not need a timer or an
-animation-frame loop to wait for Corten. Without the Navigation API, the browser performs the
-normal full-load restoration and this ordering guarantee does not apply.
+With the Navigation API, when the runtime draws the page that Back or forward returns to, the
+navigation ends only once the page is in, its current nav links are in view (after the next frame,
+or at once in a hidden tab, which gets no frames), the browser has restored the entry's scroll
+position and focus is back on the followed link. So `navigation.transition.finished` and
+`navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
+wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
+more is scrolled or focused for the one it replaced. When the runtime loads the page in full
+instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
+browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user

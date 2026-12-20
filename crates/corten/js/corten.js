@@ -1789,7 +1789,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     swapped = html;
     swappedWhole = "";
     shown = notice?.has("d") ? (notice.get("m") ?? "") : null;
-    const current = markCurrent(kept, settle);
+    const current = markCurrent(kept, settle ? signal : undefined);
     readAgainLater();
     readPartsAgain(main);
     return current;
@@ -2406,10 +2406,12 @@ const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
  * rows a swap that keeps the user's place found the user had scrolled sideways, back to their
  * start too (`viewOf`), so a link in one, current when first seen, is left where the user put it
  * (a new row inside one still brings its own link into view).
- * @param {Element[]} [kept] @param {boolean} [settle] wait for the current links to be in view
+ * @param {Element[]} [kept]
+ * @param {AbortSignal} [settle] a traversal's: the returned promise settles once the links are in
+ *   view, or at once when it aborts, which leaves them as they are
  * @returns {Promise<void> | undefined}
  */
-function markCurrent(kept = [], settle = false) {
+function markCurrent(kept = [], settle) {
   const here = location.pathname;
   /** Each link, group (itself when ungrouped), rank, and entry order. @type {[Element, Element | string, number, string | null][]} */
   const links = [];
@@ -2459,13 +2461,26 @@ function markCurrent(kept = [], settle = false) {
     } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
-  // In the next frame, once the page is laid out.
   if (!made.length) return;
-  if (!settle) return void requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
-  return new Promise((done) => requestAnimationFrame(() => {
-    made.forEach(([link, leave]) => inView(link, leave));
-    done();
-  }));
+  const bring = () => made.forEach(([link, leave]) => inView(link, leave));
+  // In the next frame, once the page is laid out.
+  if (!settle) return void requestAnimationFrame(bring);
+  // A hidden document gets no frame until it is shown: it is laid out as it is read, at once.
+  // A newer navigation that ends this one early brings none into view.
+  return new Promise((done) => {
+    const end = () => {
+      cancelAnimationFrame(frame);
+      settle.removeEventListener("abort", end);
+      document.removeEventListener("visibilitychange", now);
+      if (!settle.aborted) bring();
+      done();
+    };
+    const now = () => (settle.aborted || document.hidden) && end();
+    const frame = requestAnimationFrame(end);
+    settle.addEventListener("abort", end);
+    document.addEventListener("visibilitychange", now);
+    now();
+  });
 }
 
 /** @param {number} rank */
@@ -2699,6 +2714,8 @@ if (FULL && ALONE) {
  *   draws ({@link Covers})
  * @param {Precommit} [precommit] where the address waits for the answer ({@link interceptVisit})
  * @param {boolean} [settle] await current-link reconciliation for a traversal
+ * @returns {Promise<boolean | undefined>} true once it drew the page; not when it loaded it in
+ *   full instead, another navigation took its place, or it drew nothing
  */
 async function visit(url, signal, redirected, again, place, source, whole, through = writesIn, precommit, settle = false) {
   const key = pageKey(url);
@@ -2813,6 +2830,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle)
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle);
     if (swappedIn && !again) announce(notice);
+    return swappedIn;
   } finally {
     if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
@@ -3172,7 +3190,10 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
     event.intercept({ handler: async () => void (left ? followed.set(entry, left) : followed.delete(entry)) });
   }
   if (place === undefined) {
-    // Leave scroll restoration to the browser. A different result in the same slot
+    // Back or forward: once the page is drawn and its current links are in view, the browser
+    // restores the entry's scroll (`scroll()`), then the link followed from it takes focus, all
+    // before the navigation ends, so its `finished` sees the page as it stays. A page loaded in
+    // full instead is the browser's own load to restore. A different result in the same slot
     // must not receive focus, nor does one once anything took focus since back or forward began
     // (the user in the page still shown, the page's own code), even an element the swap removed.
     if (event.navigationType === "traverse") {
@@ -3183,8 +3204,8 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       event.signal.addEventListener("abort", stop);
       event.intercept({ scroll: "manual", handler: async () => {
         const back = navigation?.currentEntry;
-        await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through, undefined, true).finally(stop);
-        if (event.signal.aborted) return;
+        const drew = await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through, undefined, true).finally(stop);
+        if (!drew || event.signal.aborted) return;
         event.scroll();
         const saved = back && followed.get(back);
         if (!saved || event.signal.aborted) return;
@@ -3285,7 +3306,7 @@ const PRECOMMIT = FULL && "NavigationPrecommitController" in window;
  * never shows. `main` is busy from the click either way. Elsewhere, and for back and forward, the
  * address changes at once, as before.
  * @param {NavigateEvent} event
- * @param {(precommit: Precommit | undefined) => Promise<void>} run
+ * @param {(precommit: Precommit | undefined) => Promise<unknown>} run
  * @param {() => void} after
  * @param {NavigationInterceptOptions} options
  * @param {boolean} [early] whether the address may wait for the answer (not a page read again)
@@ -3305,7 +3326,7 @@ function interceptVisit(event, run, after, options, early = true) {
       resolve(undefined);
     };
   });
-  /** @type {Promise<void>} */
+  /** @type {Promise<unknown>} */
   let visiting = Promise.resolve();
   event.intercept({
     ...options,
@@ -3337,7 +3358,7 @@ function interceptVisit(event, run, after, options, early = true) {
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => {
+        visiting.then(() => answered(undefined), (error) => {
           committed();
           return event.signal.aborted ? answered(undefined) : failed(error);
         });
