@@ -120,18 +120,19 @@ export async function mcpAppView(browser, name, host, item, check) {
     }));
     check(`${name}: the view draws the tool's result, in the host's theme`, drawn && shown.theme === "dark", JSON.stringify(shown));
 
-    // The frame is as tall as the view says, and grew when the rows arrived.
+    // The frame is as tall as the view says: the host drew it 40px tall, and the view's first
+    // size may already have its rows, so how many sizes it sent is not checked.
     await page.waitForFunction(() => {
       const host = /** @type {any} */ (window).__host;
       const frame = document.querySelector("iframe");
-      return host.heights.length > 1 && frame?.clientHeight === host.heights.at(-1);
+      return host.heights.length > 0 && frame?.clientHeight === host.heights.at(-1);
     }, null, { timeout: 5000 }).catch(() => {});
     const heights = await state().then((s) => s.heights);
     const frameHeight = await page.evaluate(() => document.querySelector("iframe")?.clientHeight);
     const viewHeight = await view.evaluate(() => Math.ceil(document.documentElement.getBoundingClientRect().height));
     check(
       `${name}: the host's frame follows the view's size-changed`,
-      new Set(heights).size > 1 && frameHeight === heights.at(-1) && viewHeight === frameHeight,
+      heights.length > 0 && frameHeight === heights.at(-1) && viewHeight === frameHeight && viewHeight > 40,
       `heights ${heights.join(" ")}; frame ${frameHeight}; view ${viewHeight}`,
     );
 
