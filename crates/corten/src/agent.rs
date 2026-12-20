@@ -248,6 +248,42 @@
 //! protected-resource metadata (RFC 9728) and names it in every 401, so a client that is refused
 //! finds where to get a token from the refusal.
 //!
+//! A tool can have a view, which a host that renders [MCP Apps] shows for its result: a [`Ui`], an
+//! HTML document the endpoint serves as a `ui://` resource and names in the tool's
+//! `_meta.ui.resourceUri`. A host that does not render them reads the same result, as text and
+//! `structuredContent`. Several tools may show one view, and a tool only the view calls is
+//! [`Ui::owns`]'s, which hosts keep out of the agent's list:
+//!
+//! ```
+//! use corten::{agent::{Tools, Ui}, security::Sources};
+//!
+//! #[derive(corten::FromJson)]
+//! struct ItemId { id: String }
+//!
+//! #[derive(corten::ToJson)]
+//! struct Item { id: String, price: String }
+//!
+//! let card = Ui::new("item", "<!doctype html><title>Item</title><main id=item></main>")
+//!     .description("An item and its price, as a card")
+//!     .shows("items.get")
+//!     .owns("items.refresh")
+//!     .border(true)
+//!     // What the document loads from other origins: here its images.
+//!     .sources(Sources::default().img_src("https://images.cards.example"));
+//! let tools = Tools::new("card-market", "1.0")
+//!     .read_tool("items.get", "An item and its price", |(), input: ItemId| async move {
+//!         Ok(Item { id: input.id, price: "2.50".into() })
+//!     })
+//!     .read_tool("items.refresh", "The item's price now", |(), input: ItemId| async move {
+//!         Ok(Item { id: input.id, price: "2.75".into() })
+//!     })
+//!     // Served at ui://card-market/item.
+//!     .ui(card);
+//! # let _ = tools.route::<()>();
+//! ```
+//!
+//! [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
+//!
 //! A screen's data is already available to agents through [`crate::Req::screen`]; tools cover
 //! the writes. Results go back as `structuredContent` and as the same JSON in a text block, for
 //! clients that only read text. The output is written once, by its `ToJson` (a derived one
@@ -669,6 +705,212 @@ struct Protected {
     unauthorized: crate::Challenge,
 }
 
+/// The MIME type of an MCP App's document (MCP Apps 2026-01-26, "UI Resource Format").
+const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+
+/// The MCP Apps extension's identifier, under `extensions` in `initialize`'s capabilities.
+const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
+
+/// A view an agent host shows for a tool's result: an [MCP Apps] UI resource, the HTML document
+/// at `ui://{endpoint}/{name}` that a host reads with `resources/read` and renders in a sandboxed
+/// frame, for each tool that names it ([`Ui::shows`], [`Ui::owns`]). Given to [`Tools::ui`].
+///
+/// A host that renders MCP Apps reads the tool's `_meta.ui.resourceUri` in `tools/list`; one that
+/// does not still gets the call's text and `structuredContent`, as from any tool, so a view adds
+/// to a tool and never replaces its result. The host's frame loads nothing from another origin
+/// unless the resource names it ([`Ui::sources`]).
+///
+/// The name is one segment of the URI's path, checked when it is given:
+///
+/// ```should_panic
+/// corten::agent::Ui::new("items/card", "<!doctype html><title>Item</title>");
+/// ```
+///
+/// [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
+#[derive(Clone, Debug)]
+pub struct Ui {
+    name: String,
+    description: Option<String>,
+    html: String,
+    /// The tools it shows, each with whether only the view may call it (`visibility: ["app"]`).
+    shows: Vec<(String, bool)>,
+    border: Option<bool>,
+    resource: Vec<String>,
+    connect: Vec<String>,
+    frame: Vec<String>,
+    permissions: Vec<&'static str>,
+}
+
+impl Ui {
+    /// A view named `name`, one segment of a URI's path (`item`, `price-chart`), whose document is
+    /// `html`, a whole HTML document the host renders as it is.
+    pub fn new(name: &str, html: impl Into<String>) -> Self {
+        assert!(
+            path_segment(name),
+            "corten: a UI's name is one segment of its ui:// URI's path (letters, digits, -._~!$&'()*+,;=:@ or \
+             %XX, and not . or ..), not {name:?}"
+        );
+        Ui {
+            name: name.into(),
+            description: None,
+            html: html.into(),
+            shows: Vec::new(),
+            border: None,
+            resource: Vec::new(),
+            connect: Vec::new(),
+            frame: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    /// What the view is for, which `resources/list` gives hosts beside its name.
+    pub fn description(mut self, description: &str) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Shows the result of the endpoint's tool `tool`, which the agent and the view may both
+    /// call. Several tools may show one view; a tool shows one.
+    pub fn shows(mut self, tool: &str) -> Self {
+        self.shows.push((tool.into(), false));
+        self
+    }
+
+    /// Shows `tool`, which only the view calls (a refresh, a page of results): hosts keep it out
+    /// of the agent's list of tools (`visibility: ["app"]`). It is listed to every client, and a
+    /// caller that sends `tools/call` for it is answered as for any tool, so it is no more private
+    /// than the others.
+    pub fn owns(mut self, tool: &str) -> Self {
+        self.shows.push((tool.into(), true));
+        self
+    }
+
+    /// Whether the host draws a border and background around the view (`prefersBorder`);
+    /// unset, the host decides.
+    pub fn border(mut self, border: bool) -> Self {
+        self.border = Some(border);
+        self
+    }
+
+    /// What the document loads from other origins, written as a part of the app's pages declares
+    /// it ([`crate::security::Sources`]): `script_src`, `style_src`, `img_src` and `font_src` are
+    /// the resource's `resourceDomains`, `connect_src` its `connectDomains` and `frame_src` its
+    /// `frameDomains`, and `allow_feature` of a camera, a microphone or the location its
+    /// `permissions`. The host builds the frame's policy from these alone, so a setting it cannot
+    /// carry (`form_action`, `frame_ancestors`, another feature) or a source that is not an
+    /// origin (`'self'`, `data:`) panics, naming it. Given again, it adds to them.
+    pub fn sources(mut self, sources: crate::security::Sources) -> Self {
+        let declared = sources.for_app();
+        for (list, more) in
+            [(&mut self.resource, declared.resource), (&mut self.connect, declared.connect), (&mut self.frame, declared.frame)]
+        {
+            for origin in more {
+                if !list.contains(&origin) {
+                    list.push(origin);
+                }
+            }
+        }
+        for permission in declared.permissions {
+            if !self.permissions.contains(&permission) {
+                self.permissions.push(permission);
+            }
+        }
+        self
+    }
+}
+
+/// Whether `name` is one segment of a URI's path (RFC 3986 `segment-nz`, and not a dot segment).
+fn path_segment(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if bytes.len() > i + 2 && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => i += 3,
+            b if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) => i += 1,
+            _ => return false,
+        }
+    }
+    !name.is_empty() && name != "." && name != ".."
+}
+
+/// Whether the endpoint's name can be its UIs' `ui://` authority (RFC 3986 `reg-name`, without
+/// percent-encoding).
+fn authority(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b))
+}
+
+/// An endpoint's UI resources, checked and written when its route is made.
+struct Served {
+    /// `resources/list`'s result.
+    list: String,
+    /// Each resource's `resources/read` result, by its URI.
+    read: BTreeMap<String, String>,
+    /// The `_meta` of each tool a resource shows, by the tool's name.
+    meta: BTreeMap<String, Value>,
+}
+
+impl Served {
+    /// `uis` of the endpoint `name`, whose tools are `tools`: panics, naming them, for a UI that
+    /// shows a tool the endpoint lacks, two UIs at one URI, or a tool two UIs show.
+    fn new<A>(name: &str, uis: &[Ui], tools: &BTreeMap<String, Tool<A>>) -> Self {
+        assert!(
+            authority(name),
+            "corten: an MCP endpoint with a UI is named for its ui:// URIs' authority (letters, digits and \
+             -._~!$&'()*+,;=), not {name:?}"
+        );
+        let mut listed = Vec::new();
+        let mut read = BTreeMap::new();
+        let mut meta: BTreeMap<String, Value> = BTreeMap::new();
+        for ui in uis {
+            let uri = format!("ui://{name}/{}", ui.name);
+            assert!(!read.contains_key(&uri), "corten: two UIs of the MCP endpoint {name:?} are both {uri}");
+            for (tool, app_only) in &ui.shows {
+                assert!(
+                    tools.contains_key(tool),
+                    "corten: {uri} shows the tool {tool:?}, which the MCP endpoint {name:?} does not have"
+                );
+                let mut shown = json!({ "resourceUri": uri });
+                if *app_only {
+                    shown["visibility"] = json!(["app"]);
+                }
+                if let Some(first) = meta.insert(tool.clone(), json!({ "ui": shown })) {
+                    let first = first["ui"]["resourceUri"].as_str().unwrap_or_default();
+                    panic!("corten: the tool {tool:?} is shown by {first} and by {uri}; a tool has one view");
+                }
+            }
+            let mut entry = json!({ "uri": uri, "name": ui.name, "mimeType": APP_MIME_TYPE });
+            if let Some(description) = &ui.description {
+                entry["description"] = json!(description);
+            }
+            listed.push(entry);
+            // Only what is declared: an empty list says nothing a missing one does not.
+            let mut csp = serde_json::Map::new();
+            for (key, list) in [("resourceDomains", &ui.resource), ("connectDomains", &ui.connect), ("frameDomains", &ui.frame)] {
+                if !list.is_empty() {
+                    csp.insert(key.into(), json!(list));
+                }
+            }
+            let mut declared = serde_json::Map::new();
+            if !csp.is_empty() {
+                declared.insert("csp".into(), Value::Object(csp));
+            }
+            if !ui.permissions.is_empty() {
+                let permissions = ui.permissions.iter().map(|name| (name.to_string(), json!({}))).collect();
+                declared.insert("permissions".into(), Value::Object(permissions));
+            }
+            if let Some(border) = ui.border {
+                declared.insert("prefersBorder".into(), json!(border));
+            }
+            let mut content = json!({ "uri": uri, "mimeType": APP_MIME_TYPE, "text": ui.html });
+            if !declared.is_empty() {
+                content["_meta"] = json!({ "ui": declared });
+            }
+            read.insert(uri, json!({ "contents": [content] }).to_string());
+        }
+        Served { list: json!({ "resources": listed }).to_string(), read, meta }
+    }
+}
+
 struct Tool<A> {
     description: String,
     input_schema: Value,
@@ -698,6 +940,11 @@ pub struct Tools<A = ()> {
     /// The 401's challenge for a caller sent to sign in without an [`Authorization`], built once
     /// from the name.
     named: crate::Challenge,
+    /// The views its tools show ([`Tools::ui`]), in the order given.
+    uis: Vec<Ui>,
+    /// The views as the endpoint serves them, written once when the route is made; `None` for an
+    /// endpoint without one, which answers as if MCP Apps did not exist.
+    served: Option<Arc<Served>>,
 }
 
 impl<A> Clone for Tools<A> {
@@ -710,6 +957,8 @@ impl<A> Clone for Tools<A> {
             authorization: self.authorization.clone(),
             challenge: self.challenge.clone(),
             named: self.named.clone(),
+            uis: self.uis.clone(),
+            served: self.served.clone(),
         }
     }
 }
@@ -728,6 +977,8 @@ impl<A> Tools<A> {
             tools: Arc::default(),
             authorization: None,
             challenge: Arc::default(),
+            uis: Vec::new(),
+            served: None,
         }
     }
 }
@@ -804,6 +1055,18 @@ impl<A: Send + 'static> Tools<A> {
     /// ASCII), for tokens handed out by hand.
     pub fn authorization(mut self, authorization: Authorization) -> Self {
         self.authorization = Some(Arc::new(authorization));
+        self
+    }
+
+    /// A view the endpoint serves for the tools it shows ([`Ui`]), at `ui://{name}/{ui's name}`,
+    /// where `name` is the endpoint's, from [`Tools::new`]. With one, `initialize` names the
+    /// `resources` capability and the MCP Apps extension, and the endpoint answers
+    /// `resources/list` and `resources/read` as it answers `tools/list`: for the caller its tools
+    /// take, found first. The route panics when it is made, naming them, for a view that shows a
+    /// tool the endpoint lacks, two views at one URI, a tool two views show, or an endpoint name
+    /// that cannot be a URI's authority.
+    pub fn ui(mut self, ui: Ui) -> Self {
+        self.uis.push(ui);
         self
     }
 
@@ -901,6 +1164,11 @@ impl<A: Send + 'static> Tools<A> {
         // Each route has its own challenge, set when the metadata's route is placed.
         tools.challenge = Arc::default();
         tools.checked = A::ASKS;
+        // The views, checked and written once: a link that dangles is a panic here, not a host's
+        // failed read.
+        if !tools.uis.is_empty() {
+            tools.served = Some(Arc::new(Served::new(&tools.name, &std::mem::take(&mut tools.uis), &tools.tools)));
+        }
         let companion = tools.authorization.clone().map(|authorization| {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
@@ -1006,14 +1274,39 @@ impl<A: Send + 'static> Tools<A> {
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
                 let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+                let mut capabilities = json!({ "tools": { "listChanged": false } });
+                if self.served.is_some() {
+                    // MCP Apps 2026-01-26, "Client<>Server Capability Negotiation".
+                    capabilities["resources"] = json!({});
+                    capabilities["extensions"][APP_EXTENSION] = json!({});
+                }
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
+                    "capabilities": capabilities,
                     "serverInfo": { "name": self.name, "version": self.version },
                 })
             }
             "ping" => json!({}),
             "tools/list" => json!({ "tools": self.list() }),
+            "resources/list" | "resources/read" | "resources/templates/list" if self.served.is_some() => {
+                let served = self.served.as_deref().expect("an endpoint with views");
+                let result = match method {
+                    "resources/list" => served.list.as_str(),
+                    // The views are resources of fixed URIs; none is a template.
+                    "resources/templates/list" => r#"{"resourceTemplates":[]}"#,
+                    _ => {
+                        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                            return rpc_error(id, StatusCode::OK, -32602, "missing resource uri".into());
+                        };
+                        match served.read.get(uri) {
+                            Some(read) => read.as_str(),
+                            // MCP 2025-11-25, Resources, "Error Handling".
+                            None => return not_found(id, uri),
+                        }
+                    }
+                };
+                return answer(reply_raw(&id, result));
+            }
             _ => return rpc_error(id, StatusCode::OK, -32601, format!("method not found: {method}")),
         };
         answer(reply(id, Ok(result)))
@@ -1104,13 +1397,18 @@ impl<A: Send + 'static> Tools<A> {
         self.tools
             .iter()
             .map(|(name, tool)| {
-                json!({
+                let mut listed = json!({
                     "name": name,
                     "description": tool.description,
                     "inputSchema": tool.input_schema,
                     "outputSchema": tool.output_schema,
                     "annotations": { "readOnlyHint": tool.read_only, "idempotentHint": tool.idempotent },
-                })
+                });
+                // The view a host shows its result in (MCP Apps 2026-01-26, "Resource Discovery").
+                if let Some(meta) = self.served.as_ref().and_then(|served| served.meta.get(name)) {
+                    listed["_meta"] = meta.clone();
+                }
+                listed
             })
             .collect()
     }
@@ -1257,6 +1555,13 @@ fn rpc_error(id: Value, status: StatusCode, code: i64, message: String) -> Respo
     let mut res = crate::cache::unshared(reply(id, Err((code, message))));
     *res.status_mut() = status;
     res
+}
+
+/// The error for a `resources/read` of a URI the endpoint does not serve: `-32002` with the URI
+/// in `data` (MCP 2025-11-25, Resources, "Error Handling"). Corten's, as [`rpc_error`]'s are.
+fn not_found(id: Value, uri: &str) -> Response {
+    let error = json!({ "code": -32002, "message": "resource not found", "data": { "uri": uri } });
+    crate::cache::unshared(json_response(json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()))
 }
 
 fn reply(id: Value, result: Result<Value, (i64, String)>) -> Response {
@@ -2592,5 +2897,264 @@ mod tests {
         assert!(logged[0].contains("agent tool failed"), "{text}");
         assert!(logged[0].contains("error=error sending request"), "{text}");
         assert!(logged[0].contains("error.sources=[client error (SendRequest), connection reset]"), "{text}");
+    }
+
+    /// The document of the views in these tests.
+    const CARD: &str = "<!doctype html><title>Item</title><main></main>";
+
+    /// An endpoint for anyone with three tools: `item.get` and `item.refresh` share the view `item`,
+    /// which owns `item.refresh`, and `ping` has none.
+    fn with_views() -> Router {
+        let card = Ui::new("item", CARD).description("An item, as a card").shows("item.get").owns("item.refresh");
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("ping", "Answers pong", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(card)
+            .ui(Ui::new("plain", "<!doctype html><title>Plain</title>"));
+        crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router()
+    }
+
+    /// `method` with `params`, posted to `app` (with a bearer token when given): its status, the
+    /// answer's JSON, and whether it is marked personal.
+    async fn ask(app: &Router, method: &str, params: Value, token: Option<&str>) -> (StatusCode, Value, bool) {
+        let mut req = Request::post("/mcp").header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
+        let res = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+        let (status, personal) = (res.status(), res.extensions().get::<crate::cache::Personal>().is_some());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap(), personal)
+    }
+
+    /// With a view, `initialize` names the `resources` capability and the MCP Apps extension; without
+    /// one, it says only what it said before, and `resources/*` are methods the endpoint does not have.
+    #[tokio::test]
+    async fn initialize_names_resources_and_the_ui_extension_only_for_an_endpoint_with_a_view() {
+        let initialize = json!({ "protocolVersion": "2025-11-25" });
+        let (_, res, _) = ask(&with_views(), "initialize", initialize.clone(), None).await;
+        assert_eq!(
+            res["result"]["capabilities"],
+            json!({ "tools": { "listChanged": false }, "resources": {}, "extensions": { "io.modelcontextprotocol/ui": {} } })
+        );
+        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize }), true).await;
+        assert_eq!(res["result"]["capabilities"], json!({ "tools": { "listChanged": false } }));
+        for method in ["resources/list", "resources/read", "resources/templates/list"] {
+            let (_, res) =
+                rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "uri": "ui://test/item" } }), true).await;
+            assert_eq!(res["error"]["code"], -32601, "{method}");
+        }
+    }
+
+    /// A tool a view shows names it in `_meta.ui`: `resourceUri` alone for one the agent and the view
+    /// both call (the spec's default visibility), with `visibility: ["app"]` for one the view owns;
+    /// a tool without a view has no `_meta`, and nothing writes the deprecated flat key.
+    #[tokio::test]
+    async fn a_tool_names_its_view_in_its_meta() {
+        let (_, res, _) = ask(&with_views(), "tools/list", json!({}), None).await;
+        let tools = res["result"]["tools"].as_array().unwrap();
+        let meta = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap().get("_meta").cloned();
+        assert_eq!(meta("item.get"), Some(json!({ "ui": { "resourceUri": "ui://cards/item" } })));
+        assert_eq!(meta("item.refresh"), Some(json!({ "ui": { "resourceUri": "ui://cards/item", "visibility": ["app"] } })));
+        assert_eq!(meta("ping"), None);
+    }
+
+    /// `resources/list` names each view once, however many tools show it, with the MCP Apps MIME
+    /// type and the description where one was given; there are no templates.
+    #[tokio::test]
+    async fn resources_list_names_a_shared_view_once() {
+        let (status, res, _) = ask(&with_views(), "resources/list", json!({}), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res["result"],
+            json!({ "resources": [
+                { "uri": "ui://cards/item", "name": "item", "description": "An item, as a card", "mimeType": "text/html;profile=mcp-app" },
+                { "uri": "ui://cards/plain", "name": "plain", "mimeType": "text/html;profile=mcp-app" },
+            ] })
+        );
+        let (_, res, _) = ask(&with_views(), "resources/templates/list", json!({}), None).await;
+        assert_eq!(res["result"], json!({ "resourceTemplates": [] }));
+    }
+
+    /// `resources/read` answers one content item: the document, its MIME type and what it declares,
+    /// with no empty field; a view that declares nothing has no `_meta`.
+    #[tokio::test]
+    async fn resources_read_answers_the_document_with_its_mime_type_and_what_it_declares() {
+        use crate::security::{Feature, Sources};
+        let sources = Sources::default()
+            .script_src("https://cdn.example")
+            .style_src("https://cdn.example")
+            .img_src("https://*.images.example")
+            .font_src("https://fonts.example:8443")
+            .allow_feature(Feature::Camera);
+        let card = Ui::new("item", CARD).shows("item.get").border(false).sources(sources);
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(card)
+            .ui(Ui::new("plain", CARD).sources(Sources::default().connect_src("wss://live.example")));
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let (status, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res["result"],
+            json!({ "contents": [{
+                "uri": "ui://cards/item",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": CARD,
+                "_meta": { "ui": {
+                    "csp": { "resourceDomains": ["https://cdn.example", "https://*.images.example", "https://fonts.example:8443"] },
+                    "permissions": { "camera": {} },
+                    "prefersBorder": false,
+                } },
+            }] }),
+            "connectDomains, frameDomains and baseUriDomains are left out, not empty"
+        );
+        let (_, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
+        assert_eq!(
+            res["result"]["contents"][0]["_meta"],
+            json!({ "ui": { "csp": { "connectDomains": ["wss://live.example"] } } })
+        );
+        let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
+        let contents = res["result"]["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0].get("_meta"), None, "{res}");
+    }
+
+    /// A read of a URI the endpoint does not serve is `-32002` naming it (MCP 2025-11-25); one
+    /// without a URI is `-32602`.
+    #[tokio::test]
+    async fn a_read_of_an_unknown_or_missing_uri_is_a_json_rpc_error() {
+        let (status, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/lost" }), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res,
+            json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32002, "message": "resource not found", "data": { "uri": "ui://cards/lost" } } })
+        );
+        for params in [json!({}), json!({ "uri": 7 }), Value::Null] {
+            let (_, res, _) = ask(&with_views(), "resources/read", params.clone(), None).await;
+            assert_eq!(res["error"]["code"], -32602, "{params}");
+        }
+    }
+
+    /// An endpoint whose tools take a caller finds it before it lists or reads a view, as before
+    /// it lists its tools, and answers that caller alone.
+    #[tokio::test]
+    async fn a_caller_s_endpoint_identifies_reads_of_its_views_and_answers_them_personal() {
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |_: crate::Caller<Agent>, _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"));
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let read = json!({ "uri": "ui://cards/item" });
+        for (method, params) in [("resources/list", json!({})), ("resources/read", read)] {
+            let (status, res, _) = ask(&app, method, params.clone(), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}");
+            assert!(res.get("result").is_none(), "{method}: {res}");
+            let (status, res, personal) = ask(&app, method, params, Some("ada")).await;
+            assert_eq!(status, StatusCode::OK, "{method}");
+            assert!(res.get("result").is_some(), "{method}: {res}");
+            assert!(personal, "{method}: the caller's answer");
+        }
+        let (_, _, personal) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
+        assert!(!personal, "an endpoint for anyone answers anyone");
+    }
+
+    /// A client that never negotiates the extension calls a tool with a view as any other: its text
+    /// and its `structuredContent`.
+    #[tokio::test]
+    async fn a_client_that_never_negotiates_the_extension_still_gets_text_and_structured_content() {
+        let call = json!({ "name": "item.get", "arguments": {} });
+        let (status, res, _) = ask(&with_views(), "tools/call", call, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res["result"]["structuredContent"], json!({ "pong": true }));
+        assert_eq!(res["result"]["content"], json!([{ "type": "text", "text": "{\"pong\":true}" }]));
+        assert_eq!(res["result"]["isError"], false);
+    }
+
+    /// A view's sources map onto what the spec carries, each origin once in the order given.
+    #[test]
+    fn a_view_s_sources_are_the_spec_s_domains_and_permissions() {
+        use crate::security::{Feature, Sources};
+        let ui = Ui::new("map", CARD)
+            .sources(
+                Sources::default()
+                    .script_src("https://cdn.example")
+                    .connect_src("https://api.example")
+                    .frame_src("https://player.example")
+                    .allow_feature(Feature::Geolocation)
+                    .allow_feature(Feature::Microphone),
+            )
+            .sources(Sources::default().style_src("https://cdn.example").connect_src("https://api.example"));
+        assert_eq!(ui.resource, ["https://cdn.example"]);
+        assert_eq!(ui.connect, ["https://api.example"]);
+        assert_eq!(ui.frame, ["https://player.example"]);
+        assert_eq!(ui.permissions, ["geolocation", "microphone"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "ui://cards/item shows the tool \"item.gte\", which the MCP endpoint \"cards\" does not have")]
+    fn a_view_that_shows_a_tool_the_endpoint_lacks_is_refused_at_startup() {
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.gte"));
+        let _ = tools.route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "two UIs of the MCP endpoint \"cards\" are both ui://cards/item")]
+    fn two_views_at_one_uri_are_refused_at_startup() {
+        let _ = Tools::<()>::new("cards", "1.0").ui(Ui::new("item", CARD)).ui(Ui::new("item", "<!doctype html>")).route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "the tool \"item.get\" is shown by ui://cards/item and by ui://cards/chart; a tool has one view")]
+    fn a_tool_two_views_show_is_refused_at_startup() {
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .ui(Ui::new("chart", CARD).owns("item.get"));
+        let _ = tools.route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "a UI's name is one segment of its ui:// URI's path")]
+    fn a_view_name_that_is_not_one_path_segment_is_refused_at_startup() {
+        let _ = Ui::new("items/card", CARD);
+    }
+
+    #[test]
+    fn a_view_name_is_one_path_segment() {
+        for name in ["item", "price-chart", "a.b_c~d", "caf%C3%A9", "v1:card@2"] {
+            assert!(path_segment(name), "{name}");
+        }
+        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "%zz", "%2"] {
+            assert!(!path_segment(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "an MCP endpoint with a UI is named for its ui:// URIs' authority")]
+    fn an_endpoint_name_that_cannot_be_a_uri_s_authority_is_refused_with_a_view() {
+        let _ = Tools::<()>::new("card market", "1.0").ui(Ui::new("item", CARD)).route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "an MCP App's UI cannot declare Sources::form_action")]
+    fn a_source_setting_the_spec_cannot_carry_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).sources(crate::security::Sources::default().form_action("https://pay.example"));
+    }
+
+    #[test]
+    #[should_panic(expected = "Sources::img_src cannot carry \"data:\"")]
+    fn a_source_that_is_not_an_origin_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).sources(crate::security::Sources::default().img_src("data:"));
+    }
+
+    #[test]
+    #[should_panic(expected = "Sources::allow_feature cannot carry payment")]
+    fn a_feature_the_spec_cannot_ask_for_is_refused_at_startup() {
+        use crate::security::{Feature, Sources};
+        let _ = Ui::new("item", CARD).sources(Sources::default().allow_feature(Feature::Payment));
     }
 }

@@ -3389,6 +3389,52 @@ For a JSON-RPC request with an `id`, send `"jsonrpc": "2.0"`. A missing, numeric
 or different version is an invalid request (`-32600`, with the request's `id`).
 This is the message version, not the separate `MCP-Protocol-Version` header.
 
+A tool can have a view, which a host that renders
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+shows for its result in a sandboxed frame: an `agent::Ui`, a name and a whole HTML document, given
+to `Tools::ui` and served at `ui://{endpoint}/{name}`
+([design Choice 94](../design.md#choice-mcp-apps)):
+
+```rust,ignore
+let card = Ui::new("item", ITEM_CARD)
+    .description("An item and its price, as a card")
+    .shows("items.get")
+    .owns("items.refresh")
+    .border(true)
+    .sources(Sources::default().img_src("https://images.cards.example"));
+let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
+    .read_tool("items.get", "An item and its price", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .read_tool("items.refresh", "The item's price now", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .ui(card);
+```
+
+`tools/list` names the view in each tool's `_meta.ui.resourceUri`. `shows` links a tool the agent
+and the view both call; `owns` one only the view calls (a refresh, a page of results), marked
+`visibility: ["app"]`, which hosts keep out of the agent's list. It is still listed to every
+client and answered to any caller that calls it, so it is no more private than the others: its
+handler checks what any tool's does. Several tools may show one view, and a tool shows one.
+`sources` takes the `security::Sources` a part of the app's pages is declared with, and the host
+builds the frame's policy from it: `script_src`, `style_src`, `img_src` and `font_src` are the
+origins it loads from, `connect_src` those it reaches, `frame_src` those it frames, and
+`allow_feature` of a camera, a microphone or the location the permissions it asks for. The frame
+loads nothing from another origin that is not named. A setting the host has no field for
+(`form_action`, `frame_ancestors`, another feature) or a source that is not an origin (`'self'`,
+`data:`) panics when it is given, naming it. `border` asks the host to draw a border, or not;
+left out, the host decides.
+
+With a view, `initialize` names the `resources` capability and the
+`io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
+and `resources/read` (the document as `text/html;profile=mcp-app`, with what it declares), written
+once when the route is made. They go through the same path as `tools/list`: an endpoint whose
+tools take a `Caller` finds it first and answers that caller alone. A read of a URI the endpoint
+does not serve is `-32002` with the URI in `data`. An endpoint without a view answers as before,
+and `resources/*` there are methods it does not have (`-32601`). A host that does not render
+views, or a client that never names the extension, calls the tool as any other and reads its
+text and `structuredContent`, so a view adds to a tool and never replaces its result. The route
+panics when it is made, naming them, for a view that shows a tool the endpoint lacks, two views
+with one name, a tool two views show, a view name that is not one segment of a URI's path, or an
+endpoint name that cannot be the URI's authority (letters, digits and `-._~` are safe).
+
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are
 mounted:
