@@ -248,7 +248,7 @@ export function followReads(path, multiple = false, watchClose = false) {
   const log = followLines(path, line => {
     received += read(line);
     if (watchClose === "reset" && headWait && headPark < headWait &&
-        /^SYSCALL\[\d+,1\]\(\d+\) sys_epoll_wait\b.*--> \[async\] \.\.\.$/.test(line)) headPark = headWait;
+        line.includes("sys_epoll_wait") && line.includes("[async]")) headPark = headWait;
     if (watchClose === "parked") closePark(close, line);
   });
   const { advance } = log;
