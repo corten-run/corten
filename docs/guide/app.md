@@ -3453,8 +3453,10 @@ stylesheets (their `tokens!` files among them) and the values the render wrote, 
 `<script type="module">` with the view runtime, `corten/host` and the scripts the render used,
 each a function rather than a module ([Scripts](scripts.md#in-an-agents-host)). The policy is a
 `<meta http-equiv="Content-Security-Policy">` that allows those two elements by their hashes,
-images only as `data:` URLs, no `<base>`, no form posts, and Trusted Types, so the view loads
-nothing in the host's frame and needs no `loads`, `connects` or `frames`. The app's static
+images and fonts only as `data:` URLs, no `<base>`, no form posts, and Trusted Types, so the view
+loads nothing in the host's frame: `loads`, `connects`, `frames` and `base` panic on a view
+`Ui::view` wrote, since its own policy would refuse what they allow (they stay for a document
+given to `Ui::new`). The app's static
 stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
 app's origin, through the host: `http://localhost:8080` in development, the public origin in
 production.
@@ -3468,10 +3470,14 @@ that none of the listed components has; a handler that takes a format, a field o
 progress, whose modules a view does not hold; a script that imports another module than `corten`,
 `corten/host` and `corten/views`, imports from them other than by name, or exports other than
 `export function` and `export async function`; an element that loads a URL (`<link>`, `<img
-src>` other than `data:`, `<iframe>`) or has a `style` attribute; and a stylesheet or script with
-`</script`, `</style` or `<!--` in it. A script with a top-level `await` is not refused but stops
-the document's other scripts, so keep `await` inside its functions. Card-market's item view
-(`views::ITEM_APP`) is 25,724 bytes, 9,764 gzipped, as `resources/read` returned it at `298c222a49`.
+src>` other than `data:`, `<iframe>`) or has a `style` attribute; a mark only the whole runtime
+reads, however it was written; a component's stylesheet with a `url(..)` or `image-set(..)` that
+is not a `data:` URL, or an `@import`, named by its component; and a stylesheet or script with
+`</script`, `</style`, `<!--` or a NUL in it. Line ends are written as `\n`, as the HTML parser
+reads them before it checks the hashes, so a component saved with Windows line ends runs. A
+script with a top-level `await` is not refused (Corten does not parse scripts) but stops the
+document's other scripts, so keep `await` inside its functions. Card-market's item view
+(`views::ITEM_APP`) is 26,054 bytes, 9,894 gzipped, as `resources/read` returned it at `ece4daa6a0`.
 
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)

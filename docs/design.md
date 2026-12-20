@@ -18290,20 +18290,25 @@ rules something out.
     the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
     the handlers runtime with `corten/host`, then `corten/views` when a script imports it, then
     each script the render used as a function registered by name), and a
-    `<meta http-equiv="Content-Security-Policy">` that allows the two by their sha256 hashes, images
-    as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads nothing,
-    so it declares no `_meta.ui.csp`, and it holds under the sandbox's policy (the spec's default
-    when nothing is declared) and its own together. What it cannot hold panics at startup, naming
-    the view: live parts, parts to read again and `data-patch` forms (they need the app's
-    server), script forms a function body cannot be (imports other than by name from `corten`,
-    `corten/host` and `corten/views`, exports other than functions, `import.meta`, dynamic imports),
-    the format, field, upload, part, events and keys modules by name, an element that loads a URL
-    or a `style` attribute, and inline text with `</script`, `<!--` or `</style`. A script that
+    `<meta http-equiv="Content-Security-Policy">` that allows the two by their sha256 hashes
+    (of the text with its line ends as `\n`, as the HTML parser reads it before hashing), images
+    and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
+    nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
+    on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
+    and its own together. What it cannot hold panics at startup, naming the view: live parts,
+    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    `data-patch` forms (they need the app's server), script forms a function body cannot be
+    (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
+    functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
+    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
+    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
+    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
+    not parse scripts, and stops every script of the document: a documented limit. A script that
     talks to the host imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
-    promises, a link's click becomes `ui/open-link` read against the app's origin, and a submit is
-    cancelled; each tool's input and output reach scripts as the `Tools` interface `corten::types`
+    promises, a link's click (but a `#fragment`'s) becomes `ui/open-link` read against the app's
+    origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
     writes. On a page the module is served like `corten/keys` and does nothing, since only the
     embed build talks to a host: a page another site frames posts nothing to its parent.
     Not chosen either: a document that loads the app's assets from its origin (`resourceDomains`
@@ -18338,12 +18343,14 @@ rules something out.
     has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
     `04f5ef19fa` change only how views are checked and written at startup, not the path a call
     takes, so they were not counted again; card-market's item view document as `resources/read`
-    returns it at `298c222a49` is 25,724 bytes, 9,764 gzipped, and
+    returns it at `ece4daa6a0` is 26,054 bytes, 9,894 gzipped, and
     `examples/card-market/smoke.mjs` draws it in a host made with
     `@modelcontextprotocol/ext-apps` 2.2.0's `AppBridge`, behind a sandbox proxy on a second
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
-    result drawn, a second tool called, the frame's height, a link opened through the host and no
-    policy violation); reasoned (each answer is written once and its links
+    tool's input and result, a failed result and a failed call, a second tool called, a cancelled
+    and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
+    links and `openLink` through the host, a form's and a dialog's submit, no policy violation, and
+    `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
     checked against the tools when the route is made, so a read costs a map lookup and a tool
     call takes the path it took; resources go through the path `tools/list` takes, which
     [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a 2025-11-25, 2025-06-18
@@ -18372,7 +18379,7 @@ rules something out.
     `modelcontextprotocol/modelcontextprotocol@4f01812225`;
     2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
-    `corten/host` at `298c222a49` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
+    `corten/host` at `ece4daa6a0` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
     spec's sandbox proxy as its basic host writes it) in `examples/card-market/smoke.mjs`.
 
 ## Rules
