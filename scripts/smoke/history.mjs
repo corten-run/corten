@@ -278,10 +278,11 @@ const backToLinkCases = [
       const sample = () => {
         const link = document.querySelector("#stories > li:nth-child(2) p a");
         const list = document.querySelector("#stories");
+        const shell = document.querySelector("#smoke-traversal-shell");
         const rect = link?.getBoundingClientRect();
         const listRect = list?.getBoundingClientRect();
-        if (!link || !list || !rect) throw Error("the result link was not drawn after traversal");
-        return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current"), listLeft: listRect?.left, listRight: listRect?.right, clientWidth: list.clientWidth, scrollWidth: list.scrollWidth };
+        if (!link || !list || !shell || !rect) throw Error("the result link was not drawn after traversal");
+        return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, shellScroll: shell.scrollLeft, current: link.getAttribute("aria-current"), listLeft: listRect?.left, listRight: listRect?.right, clientWidth: list.clientWidth, scrollWidth: list.scrollWidth, shellWidth: shell.clientWidth, shellScrollWidth: shell.scrollWidth };
       };
       const observe = (raw) => {
         const event = /** @type {CurrentEntryChangeEvent} */ (raw);
