@@ -1447,10 +1447,10 @@ to set ([design Choice 92](../design.md#choice-handshake-turns)).
 
 The turns favor the clients a server already has. On a server whose workers are all busy, what
 that costs a burst's newcomers depends on the runtime. With `per_core()` every worker has its
-own listener and its own
-steps waiting, so the steps get their share of each worker and the newcomers get the fairer
-share under load. On the default runtime a step waits on the worker Tokio queued it on, and the
-workers with no step queued give the steps nothing, so newcomers there wait longer. Measured
+own listener and its own steps waiting, so the steps get their share of each worker and the
+newcomers get the fairer share under load. On the default runtime a step waits on the worker
+Tokio queued it on, and the workers with no step queued give the steps nothing, so newcomers
+there wait longer. Measured
 with a burst of 1,024 on 4 busy CPUs: on the default runtime the slowest newcomer finished
 about 1.34 times later than without turns (1.34, 1.44 and 1.34 times in three readings), and
 with `per_core()` when it did before (0.97 to 1.01 times). On Linux, an app that expects

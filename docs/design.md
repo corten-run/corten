@@ -17931,9 +17931,10 @@ rules something out.
     up to 1.51, and 1.60 to 1.66 under the first three rules alone: at 1.6 rule 4 gives the
     newcomers nothing back), or on `per_core` later than about 1.15 times (measured 0.97 to 1.01
     times with upper bounds up to 1.05, and `main` against itself between 0.92 and 1.02 there:
-    1.15 is past both spreads together); a like burst measures the established clients' p99 during it, or its
-    newcomers' time to a finished handshake on an idle server, outside the bounds the reading's
-    plan gated; a busy server's other requests are shown to be served at less than 0.90 times
+    1.15 is past both spreads together); a like burst measures the established clients' p99
+    during it, or its newcomers' time to a finished handshake on an idle server, outside the
+    bounds the reading's plan gated; a busy server's other requests are shown to be served at
+    less than 0.90 times
     `main`'s rate during a burst (the reading's bound); a step other than a TLS handshake (one
     whose polls are all short, or one that blocks its thread) is shown to be served worse in
     turns; a deploy shows a run of step polls
