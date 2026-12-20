@@ -43,6 +43,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   let expectedStep = "";
   let expectedResult;
   let connection = 0;
+  let interruptions = 0;
   const records = resetRecords(lines, () => expectedResult === undefined ? expectedStep :
     expectedStep === "result" ? `result ${expectedResult}` : `${expectedStep} then result ${expectedResult}`);
   /** @param {string} wanted @param {number} [result] */
@@ -68,6 +69,12 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   }
   async function result(expected) {
     const row = await next("result", expected);
+    if (row.name === "result" && row.result === -4 && expected === 1) {
+      if (++interruptions > 2) refuse("at most two interrupted dump polls", String(interruptions));
+      await clocks(3);
+      await park();
+      return result(expected);
+    }
     if (row.name !== "result" || !Number.isSafeInteger(row.result) ||
         (expected !== undefined && row.result !== expected)) refuse(`result ${expected ?? ""}`, row.name + ":" + row.result);
     return Number(row.result);
