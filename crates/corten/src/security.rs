@@ -2857,9 +2857,8 @@ fn among(host: &[u8], names: &[String]) -> Asked {
 /// Whether `name` is `localhost` in any case, as `eq_ignore_ascii_case` finds it, read as its
 /// first eight bytes in one word and its ninth. Each byte of the word is a lowercase letter, which
 /// differs from its capital in the bit 0x20 alone, so a byte with that bit set equals the letter
-/// only when it was the letter or its capital. Setting the bit in all eight bytes at once and
-/// comparing the word once takes about 60 counted instructions fewer from every request that names
-/// `localhost` to an app that names its hosts than folding and comparing a byte at a time.
+/// only when it was the letter or its capital, so the bit is set in all eight bytes at once and the
+/// word compared once, in place of folding and comparing a byte at a time.
 #[inline(always)]
 fn localhost(name: &[u8]) -> bool {
     const CASE: u64 = u64::from_ne_bytes([0x20; 8]);
