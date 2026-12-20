@@ -9,7 +9,7 @@ import { chromium, firefox, webkit } from "@playwright/test";
 import { quiet, retrying, steady } from "../../scripts/steady.mjs";
 import { stall } from "../../scripts/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
-import { mcpAppView, startHost } from "../../scripts/smoke/mcp-apps.mjs";
+import { mcpAppBridge, mcpAppView, startHost } from "../../scripts/smoke/mcp-apps.mjs";
 
 const base = process.argv[2] ?? "http://localhost:18410";
 const failures = [];
@@ -1001,6 +1001,7 @@ try {
       const own = name === "Chromium" ? null : steady(await type.launch({ headless: true }));
       try {
         await mcpAppView(own ?? browser, name, mcpHost, { id: "item_5", title: "Card Name 5" }, check);
+        await mcpAppBridge(own ?? browser, name, mcpHost, { id: "item_5", title: "Card Name 5" }, check);
       } finally {
         await own?.close();
       }

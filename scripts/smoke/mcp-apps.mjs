@@ -33,6 +33,8 @@ export async function startHost(base, token) {
   });
   const hostJs = bundled.outputFiles[0]?.text ?? "";
   const sandboxJs = readFileSync(new URL("./mcp-sandbox.js", import.meta.url), "utf8");
+  // corten/host as a page gets it: the built module, which does nothing there.
+  const pageHostJs = readFileSync(new URL("../../crates/corten/js/dist/host.js", import.meta.url), "utf8");
   const sandbox = createServer((req, res) => {
     if (req.url === "/sandbox.html") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SPEC_DEFAULT_CSP });
@@ -40,13 +42,35 @@ export async function startHost(base, token) {
     } else if (req.url === "/sandbox.js") {
       res.writeHead(200, { "content-type": "text/javascript" });
       res.end(sandboxJs);
+    } else if (req.url === "/inert.html") {
+      // An ordinary page another site frames, whose script imports corten/host and uses it.
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": SPEC_DEFAULT_CSP });
+      res.end('<!doctype html><html><head><title>Page</title></head><body><script type="module" src="/inert.js"></script></body></html>');
+    } else if (req.url === "/inert.js") {
+      res.writeHead(200, { "content-type": "text/javascript" });
+      res.end(
+        'import { call, context, openLink, shown } from "/corten-host.js";\n' +
+          "const told = [];\n" +
+          'shown("items.get", { input: () => told.push("input"), result: () => told.push("result") });\n' +
+          'context(() => told.push("context"));\n' +
+          'const refused = await Promise.all([call("items.get", { id: "item_5" }), openLink("/")].map((p) => p.then(() => "resolved", (e) => String(e))));\n' +
+          "globalThis.__inert = { told, refused };\n",
+      );
+    } else if (req.url === "/corten-host.js") {
+      res.writeHead(200, { "content-type": "text/javascript" });
+      res.end(pageHostJs);
     } else {
       res.writeHead(404).end();
     }
   });
   const host = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://host").pathname;
-    if (path === "/") {
+    if (path === "/inert") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        `<!doctype html><html><head><title>Parent</title></head><body><script>globalThis.__posted = []; addEventListener("message", (e) => __posted.push(e.data));</script><iframe src="${sandboxOrigin}/inert.html"></iframe></body></html>`,
+      );
+    } else if (path === "/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end('<!doctype html><html><head><title>Host</title></head><body><script type="module" src="/host.js"></script></body></html>');
     } else if (path === "/host.js") {
@@ -66,13 +90,17 @@ export async function startHost(base, token) {
       res.writeHead(404).end();
     }
   });
-  const [hostOrigin, sandboxOrigin] = await Promise.all([listen(host), listen(sandbox)]);
+  /** @type {string} */
+  let sandboxOrigin = "";
+  const origins = await Promise.all([listen(host), listen(sandbox)]);
+  const hostOrigin = origins[0];
+  sandboxOrigin = origins[1];
   return {
     hostOrigin,
     sandboxOrigin,
-    /** @param {string} tool @param {object} args */
-    open: (tool, args) =>
-      `${hostOrigin}/?${new URLSearchParams({ tool, arguments: JSON.stringify(args), sandbox: `${sandboxOrigin}/sandbox.html` })}`,
+    /** @param {string} tool @param {object} args @param {boolean} [expose] the view's script sets `__view` */
+    open: (tool, args, expose = false) =>
+      `${hostOrigin}/?${new URLSearchParams({ tool, arguments: JSON.stringify(args), sandbox: `${sandboxOrigin}/sandbox.html`, ...(expose ? { expose: "" } : {}) })}`,
     close: () => Promise.all([host, sandbox].map((s) => new Promise((done) => s.close(done)))),
   };
 }
@@ -120,16 +148,14 @@ export async function mcpAppView(browser, name, host, item, check) {
     }));
     check(`${name}: the view draws the tool's result, in the host's theme`, drawn && shown.theme === "dark", JSON.stringify(shown));
 
-    // The frame is as tall as the view says: the host drew it 40px tall, and the view's first
+    // The frame is as tall as the view is drawn: the host drew it 40px tall, and the view's first
     // size may already have its rows, so how many sizes it sent is not checked.
-    await page.waitForFunction(() => {
-      const host = /** @type {any} */ (window).__host;
-      const frame = document.querySelector("iframe");
-      return host.heights.length > 0 && frame?.clientHeight === host.heights.at(-1);
-    }, null, { timeout: 5000 }).catch(() => {});
+    const viewHeight = await view.evaluate(() => Math.ceil(document.documentElement.getBoundingClientRect().height));
+    await page
+      .waitForFunction((height) => document.querySelector("iframe")?.clientHeight === height, viewHeight, { timeout: 5000 })
+      .catch(() => {});
     const heights = await state().then((s) => s.heights);
     const frameHeight = await page.evaluate(() => document.querySelector("iframe")?.clientHeight);
-    const viewHeight = await view.evaluate(() => Math.ceil(document.documentElement.getBoundingClientRect().height));
     check(
       `${name}: the host's frame follows the view's size-changed`,
       heights.length > 0 && frameHeight === heights.at(-1) && viewHeight === frameHeight && viewHeight > 40,
@@ -171,5 +197,140 @@ export async function mcpAppView(browser, name, host, item, check) {
     );
   } finally {
     await context.close();
+  }
+}
+
+/**
+ * The rest of the bridge, in one browser: a failed result and a failed call, the tool's input, a
+ * context the host changes, a cancelled call and one the view aborts, the host's ping, a path given
+ * to `openLink`, a fragment link, a form's submit and a dialog's, and `corten/host` on an ordinary
+ * page another site frames. The view's script exposes what it holds of Corten's (`__view`) where
+ * the example has no case of its own.
+ * @param {import("@playwright/test").Browser} browser
+ * @param {string} name the engine, for the checks' names
+ * @param {Awaited<ReturnType<typeof startHost>>} host
+ * @param {{ id: string, title: string }} item an item the app has
+ * @param {(name: string, ok: boolean, detail?: string) => void} check
+ */
+export async function mcpAppBridge(browser, name, host, item, check) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    /** @param {object} args @param {boolean} expose */
+    const open = async (args, expose) => {
+      await page.goto(host.open("items.get", args, expose));
+      await page.waitForFunction(() => /** @type {any} */ (window).__host?.initialized, null, { timeout: 10000 }).catch(() => {});
+      const view = page.frames().find((f) => f.url().startsWith(host.sandboxOrigin))?.childFrames()[0];
+      if (!view) throw new Error(`${name}: no view frame`);
+      await view.waitForSelector("h1");
+      return view;
+    };
+    const state = () => page.evaluate(() => /** @type {any} */ (window).__host);
+
+    // An item the app does not have: the tool's result is an error, which the view shows.
+    let view = await open({ id: "item_none" }, false);
+    const failed = await view
+      .waitForFunction(() => document.querySelector("[role=status]")?.textContent || null, null, { timeout: 10000 })
+      .then((h) => h.jsonValue(), () => "");
+    check(`${name}: a result that is an error reaches shown's failed`, failed === "invalid arguments: no item item_none", String(failed));
+
+    view = await open({ id: item.id }, true);
+    await view.waitForFunction((title) => document.querySelector("h1")?.textContent === title, item.title, { timeout: 10000 });
+    // A call whose result is an error rejects with what the tool said.
+    await view.fill("input[type=email]", "nope");
+    await view.fill("input[inputmode=decimal]", "1");
+    await view.click("button");
+    const refused = await view
+      .waitForFunction(() => document.querySelector("[role=status]")?.textContent || null, null, { timeout: 10000 })
+      .then((h) => h.jsonValue(), () => "");
+    check(`${name}: call rejects with the text of a result that is an error`, refused === "invalid arguments: email: Enter a valid email address.", String(refused));
+    const input = await view.evaluate(() => new Promise((told) => /** @type {any} */ (globalThis).__view.shown("items.get", { input: told })));
+    check(`${name}: shown's input is the tool's arguments`, JSON.stringify(input) === JSON.stringify({ id: item.id }), JSON.stringify(input));
+
+    await page.evaluate(() => /** @type {any} */ (window).__bridge.sendHostContextChange({ theme: "light" }));
+    const theme = await view
+      .waitForFunction(() => document.documentElement.dataset.theme === "light", null, { timeout: 5000 })
+      .then(() => "light", () => view.evaluate(() => document.documentElement.dataset.theme));
+    check(`${name}: a context the host changes after the handshake reaches context()`, theme === "light", String(theme));
+
+    await view.evaluate(() => {
+      const g = /** @type {any} */ (globalThis);
+      g.__cancelled = new Promise((told) => g.__view.shown("items.get", { cancelled: told }));
+    });
+    await page.evaluate(() => /** @type {any} */ (window).__bridge.sendToolCancelled({ reason: "the user stopped it" }));
+    const reason = await view.evaluate(() => Promise.race([/** @type {any} */ (globalThis).__cancelled, new Promise((r) => setTimeout(() => r("none"), 3000))]));
+    check(`${name}: a cancelled tool call reaches shown's cancelled`, reason === "the user stopped it", String(reason));
+
+    const aborted = await view.evaluate(async () => {
+      const stop = new AbortController();
+      const asked = /** @type {any} */ (globalThis).__view.call("items.get", { id: "hang" }, { signal: stop.signal }).then(() => "answered", (/** @type {Error} */ e) => e.message);
+      await new Promise((r) => setTimeout(r, 200));
+      stop.abort(new Error("stopped"));
+      return asked;
+    });
+    await page.waitForFunction(() => /** @type {any} */ (window).__host.cancelled.length > 0, null, { timeout: 3000 }).catch(() => {});
+    const cancelled = await state().then((s) => s.cancelled);
+    check(`${name}: aborting a call rejects it and sends notifications/cancelled`, aborted === "stopped" && cancelled.length === 1, `${aborted}; ${JSON.stringify(cancelled)}`);
+
+    const pinged = await page.evaluate(() => /** @type {any} */ (window).__bridge.request({ method: "ping" }).then(() => true, String));
+    check(`${name}: the view answers the host's ping`, pinged === true, String(pinged));
+
+    const origin = await view.evaluate(() => document.querySelector('meta[name="corten-origin"]')?.getAttribute("content"));
+    await view.evaluate(() => /** @type {any} */ (globalThis).__view.openLink("/items/item_9"));
+    // No natural case in the example: a link to a fragment of the view, a form, and a dialog's.
+    await view.evaluate(() => {
+      const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, /** @type {Element} */ into = document.body) => {
+        const element = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) element.setAttribute(k, v);
+        into.append(element);
+        return element;
+      };
+      add("a", { href: "#smoke-top", id: "smoke-fragment" }).textContent = "Top";
+      add("button", { id: "smoke-submit" }, add("form", { id: "smoke-form" })).textContent = "Send";
+      const dialog = add("dialog", { id: "smoke-dialog" });
+      add("button", { id: "smoke-close", value: "done" }, add("form", { method: "dialog" }, dialog)).textContent = "Close";
+      /** @type {HTMLDialogElement} */ (dialog).show();
+    });
+    await view.click("#smoke-fragment");
+    await view.click("#smoke-submit");
+    await view.click("#smoke-close");
+    await page.waitForTimeout(300);
+    const links = await state().then((s) => s.links);
+    check(
+      `${name}: openLink reads a path against the app's origin, and a fragment link stays in the view`,
+      links.join() === new URL("/items/item_9", origin ?? "").href,
+      `${links.join()} (origin ${origin})`,
+    );
+    const forms = await view.evaluate(() => {
+      const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));
+      return { stayed: document.getElementById("smoke-form") !== null, open: dialog.open, value: dialog.returnValue };
+    });
+    check(`${name}: a form's submit is cancelled and a dialog's closes its dialog`, forms.stayed && !forms.open && forms.value === "done", JSON.stringify(forms));
+  } finally {
+    await context.close();
+  }
+
+  // On a page another site frames, corten/host posts nothing to its parent and does nothing.
+  const pageContext = await browser.newContext();
+  try {
+    const parent = await pageContext.newPage();
+    await parent.goto(`${host.hostOrigin}/inert`);
+    const framed = () => parent.frames().find((f) => f.url().startsWith(`${host.sandboxOrigin}/inert.html`));
+    for (let tries = 0; !framed() && tries < 100; tries += 1) await parent.waitForTimeout(100);
+    const frame = framed();
+    if (!frame) throw new Error(`${name}: the framed page did not load`);
+    const inert = await frame
+      .waitForFunction(() => /** @type {any} */ (globalThis).__inert ?? null, null, { timeout: 10000 })
+      .then((h) => h.jsonValue(), (e) => String(e));
+    await parent.waitForTimeout(300);
+    const posted = await parent.evaluate(() => /** @type {any} */ (globalThis).__posted);
+    const said = "Error: corten: not in an MCP Apps host";
+    check(
+      `${name}: corten/host on an ordinary framed page posts nothing to its parent and does nothing`,
+      posted.length === 0 && inert?.told?.length === 0 && inert?.refused?.join() === `${said},${said}`,
+      `${JSON.stringify(inert)}; posted ${JSON.stringify(posted)}`,
+    );
+  } finally {
+    await pageContext.close();
   }
 }
