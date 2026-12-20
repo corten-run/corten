@@ -954,7 +954,8 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
 {
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback)).await;
+        Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback))
+            .await;
     } else {
         serve_router(listeners, wrap, service, connections, stop).await;
     }
@@ -3020,8 +3021,7 @@ pub(crate) async fn serve_per_core_with_fallback<L, W, F, Io, E, D, S, R>(
     workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
     prepare: PrepareWorkers<L>,
     fallback: R,
-)
-where
+) where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
     W: Fn(L::Io) -> F + Send + Sync + 'static,
