@@ -278,10 +278,12 @@ const backToLinkCases = [
     await reach(page, name, "the sector's page", onSector);
     await driverStep(`${name}: go back`, page.goBack());
     await reach(page, name, "News", onNews);
-    const observed = await driverStep(`${name}: read the app's settled geometry`, page.waitForFunction(() => {
+    await driverStep(`${name}: wait for the app's settled geometry`, page.waitForFunction(() => {
       return /** @type {Window & { traverseGeometry?: unknown }} */ (window).traverseGeometry;
     }));
-    const geometry = /** @type {{ focused: boolean, top: number, bottom: number, viewport: number }} */ (observed);
+    const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
+      return /** @type {Window & { traverseGeometry: { focused: boolean, top: number, bottom: number, viewport: number } }} */ (window).traverseGeometry;
+    }));
     check(name, geometry.focused && geometry.bottom > 0 && geometry.top < geometry.viewport && before > 0 && geometry.top >= 0,
       JSON.stringify({ before, to, geometry }));
   }],
