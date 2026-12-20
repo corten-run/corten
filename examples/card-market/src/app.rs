@@ -97,7 +97,7 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     let origins = std::env::var("AGENT_ORIGINS").unwrap_or_default();
     // Partners' sites (EMBED_ORIGINS, comma separated) may frame an item's card, and no other page.
     let embedders = std::env::var("EMBED_ORIGINS").unwrap_or_default();
-    let tools = tools(source.clone(), tokens).route();
+    let tools = tools(source.clone()).route::<Agents>().with_state(Agents(tokens));
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -199,6 +199,28 @@ impl Identify<ApiState> for Partner {
             (None, Some(_)) => Refused::unauthorized(Challenge::bearer("partners").param("error", "invalid_token")),
         };
         Err(refused.message("Send a valid partner API key as a bearer token."))
+    }
+}
+
+/// The tokens agents call the tools with (`AGENT_TOKENS`): the MCP routes' state. A real app keeps
+/// a hash of each in its database, or checks a token from an authorization server.
+#[derive(Clone)]
+pub struct Agents(Arc<[String]>);
+
+/// An agent calling the tools, known by the token it sends as a bearer token, found as a route's
+/// caller is. A tool never runs without one: the request is a 401 whose `WWW-Authenticate` says to
+/// send one, and that the one sent is wrong (RFC 6750 3.1).
+#[derive(Clone, Hash)]
+pub(crate) struct Agent;
+
+impl Identify<Agents> for Agent {
+    async fn identify(parts: &Parts, agents: &Agents) -> Result<Self, Refused> {
+        let challenge = Challenge::bearer("card-market-item-page");
+        match caller::bearer(&parts.headers) {
+            Some(token) if agents.0.iter().any(|known| known == token) => Ok(Agent),
+            None => Err(Refused::unauthorized(challenge)),
+            Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
+        }
     }
 }
 
@@ -575,19 +597,15 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 }
 
 /// The same read and write the page offers, as MCP tools. Agents authenticate with a bearer
-/// token (`AGENT_TOKENS`, comma separated), never with the browser's cookies. Input and output
-/// schemas come from the structs above.
-fn tools(source: Source, tokens: Arc<[String]>) -> Tools {
+/// token (`AGENT_TOKENS`, comma separated), never with the browser's cookies: each tool takes the
+/// [`Agent`] that sent it. Input and output schemas come from the structs above.
+fn tools(source: Source) -> Tools<Caller<Agent>> {
     let read_source = source.clone();
     Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION"))
-        .auth(move |headers| match caller::bearer(headers) {
-            Some(token) if tokens.iter().any(|known| known == token) => Ok(()),
-            _ => Err(ToolError::Unauthorized),
-        })
         .read_tool(
             "items.get",
             "Item detail: title, market summary, listings sorted by price, and buy offers.",
-            move |(), input: ItemId| {
+            move |_: Caller<Agent>, input: ItemId| {
                 let source = read_source.clone();
                 async move {
                     let item = source.item(&input.id).await.map_err(ToolError::internal)?;
@@ -599,7 +617,7 @@ fn tools(source: Source, tokens: Arc<[String]>) -> Tools {
         .tool(
             "alerts.create",
             "Email the user when the item's lowest price drops below a target.",
-            move |(), input: CreateAlert| {
+            move |_: Caller<Agent>, input: CreateAlert| {
                 let source = source.clone();
                 async move {
                     let t = Msg::default();
@@ -1502,15 +1520,16 @@ mod tests {
                 "{empty:?}"
             );
         }
-        // The tools' own refusal keeps its request's id: `Api::errors` leaves a JSON body as it is.
-        // A bearer token that was sent and refused is named invalid (RFC 6750).
+        // The endpoint's own refusal, from `Agent`'s `Identify` before the body is read, so with a
+        // `null` id: `Api::errors` leaves a JSON body as it is. A bearer token that was sent and
+        // refused is named invalid (RFC 6750).
         let (status, headers, body) = send(call(Some("wrong"), alert)).await;
         assert_eq!(
             (status, &headers["www-authenticate"]),
             (StatusCode::UNAUTHORIZED, &r#"Bearer realm="card-market-item-page", error="invalid_token""#.parse().unwrap())
         );
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((res["id"].clone(), res["error"]["code"].clone()), (json!(1), json!(-32001)), "{body}");
+        assert_eq!((res["id"].clone(), res["error"]["code"].clone()), (json!(null), json!(-32001)), "{body}");
         let bad = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), bad)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true);
@@ -1528,8 +1547,11 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
+        // Listing the tools takes a token too: the endpoint finds its caller for every request.
         let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" });
-        let res: serde_json::Value = serde_json::from_str(&send(call(None, list)).await.2).unwrap();
+        let (status, ..) = send(call(None, list.clone())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), list)).await.2).unwrap();
         let create = &res["result"]["tools"][0];
         assert_eq!(create["name"], "alerts.create");
         assert_eq!(
