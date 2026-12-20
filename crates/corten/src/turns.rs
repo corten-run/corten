@@ -454,7 +454,9 @@ mod tests {
         let (polls, others) = (order.iter().filter(|&&name| name != BUSY).count(), order.len());
         let run = order.split(|&name| name == BUSY).map(<[usize]>::len).max().unwrap();
         // The first two steps are polled one after the other before any has to wait, so a run
-        // of two shows no lent turn.
+        // of two shows no lent turn. The steps are owed 10 ms at most and a poll takes 1 ms, so
+        // they are polled in runs of nine (measured), nine times over; the longest of those is
+        // under four only if the system keeps the thread off its CPU during every one of them.
         assert!(run >= 4, "the longest run of step polls was {run}, of {polls} among {others}");
         assert_eq!(polls, 80);
         assert_eq!(at_rest(&turns), (1, 0, 0, 0));
