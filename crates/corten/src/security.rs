@@ -3908,9 +3908,7 @@ mod tests {
     /// letter up to seven bytes, and for every name of one to five parts from a list near each edge.
     #[test]
     fn a_dotted_quad_is_found_as_ipv4_addr_finds_it() {
-        let same = |name: &str| {
-            assert_eq!(dotted_quad(name.as_bytes()), name.parse::<std::net::Ipv4Addr>().is_ok(), "{name:?}")
-        };
+        let same = |name: &str| assert_eq!(dotted_quad(name.as_bytes()), name.parse::<std::net::Ipv4Addr>().is_ok(), "{name:?}");
         let bytes = ["0", "1", "2", "5", "6", "9", ".", "a"];
         let mut names = vec![String::new()];
         same("");
