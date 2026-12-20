@@ -2533,6 +2533,8 @@ pub(crate) async fn serve_after_bind<M: Middleware>(
     stop: impl Future<Output = ()>,
     bind_depth: u32,
 ) -> std::io::Result<()> {
+    #[cfg(feature = "log")]
+    crate::log::init();
     if let Err(error) = raise_shared_backlog(&listeners, runtime_workers(), bind_depth) {
         tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog; keeping the bind-time depth");
     }
