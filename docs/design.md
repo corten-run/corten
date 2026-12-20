@@ -15820,7 +15820,21 @@ rules something out.
     in all three rounds. For TCP-only arrivals the
     medians were 10.98, 8.26 and 0.29 ms. Two of three pairs favored the yield and the base
     spread (7.74 to 16.48 ms) exceeded the median improvement, so a TCP-only gain is not
-    established. The candidate's TCP-only gap to the default runtime remains unexplained.
+    established. A matched run on 64 CPUs at `c628fc8d6c` (16 server and 48 client CPUs, 192
+    paced established clients whose no-burst p99 was about 0.3 ms, 1,024 TCP-only newcomers on a
+    listen depth of 1,024, three interleaved rounds) reproduced that gap over the whole admission:
+    established p99 0.11 ms on the default runtime against 2.93 ms per core. A kernel trace of
+    `accept4`, `epoll_wait`, `sock_def_readable` and `tcp_recvmsg` places it in the accept
+    itself: the 16 per-core workers' `accept4` p99 was 9.3 to 12.8 ms against 0.02 to 0.04 ms for
+    the default runtime's one accepting thread, while a ready socket reached its worker's read
+    within 1.35 ms p99. Tracing roughly doubled the per-core p99, so these durations attribute the
+    gap rather than measure it. With the depth `listeners` asks for at 16 CPUs (16,384 on the
+    shared socket), per core was not slower than the default runtime in bursts of 4,096 or 16,384
+    (whole-admission p99 10.9 and 32.1 ms against 25.7 and 36.2 ms, over 1 to 9 established
+    requests a window, four rounds), while 16 sockets of their own took about one second to admit
+    16,384 and overflowed 13 to 20 connections a trial on the hash's uneven share.
+    [#3147 A burst of new connections stalls in-flight requests on per_core() workers for 44 to 88 ms](https://github.com/corten-run/corten/issues/3147)
+    gives the runs.
     In separate three-round trials the short-lived median rose from 1,011,554 to 1,068,929
     requests/s with the yield; the candidate's default runtime served 662,438 requests/s.
     Steady JSON/TLS did not show a consistent gain. These are throughput readings, not a
@@ -15959,9 +15973,8 @@ rules something out.
     register the shared socket with `EPOLLEXCLUSIVE`, which would remove the shared socket's
     wake-ups without moving connections into per-worker queues, or if a connection limit is
     shown to need them too. Revisit the 64-accept turn if a load shows it delaying a worker's
-    open connections. Revisit the accept batch when a matched
-    comparison explains the residual TCP-only gap to the default runtime, finds that yielding
-    delays admission of a burst, or finds a different batch that improves established-request
+    open connections. Revisit the accept batch if a matched
+    comparison finds that yielding delays admission of a burst, or finds a different batch that improves established-request
     latency without worsening admission or turnover. Revisit the workers' copies of the route
     table if an answer stops writing a count on what the router holds, or a worker's copy holds
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
