@@ -998,11 +998,12 @@ establish a general ranking.
       For `body-reset-own` or `reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
       counted even when the medians are close. Keep the figures and take the measured way,
-      not another collection to find a favorable spread. Until the fix for
-      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-      and [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515),
-      measured cycles decide this inconclusive instruction row as before. This is not a waiver
-      for a decided counted miss.
+      not another collection to find a favorable spread. Measured cycles decide this
+      inconclusive instruction row; this is not a waiver for a decided counted miss. The kit
+      checks each window's serving-thread sequence
+      ([#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097),
+      [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)),
+      so a wide spread should be rare.
       Requested and usable allocator bytes and native syscall counts by name are separate,
       report-only readings after the verdict. None adds a budget or changes a retry, and the
       hosted job decides nothing from them, but the review reads the syscall totals, since the
