@@ -2999,8 +2999,11 @@ rules something out.
     explicit HEAD handler is classified separately. No second path match or author option.
     On a planned read or write the router hands `MatchedPath` to the plan beside the request,
     not in its extension map, which nothing a plan admits reads: the map comes back to the
-    connection as it came, and the matched route costs no box of its own. The method passes it
-    to each `Params` reader. The reader itself is the private proof that the argument needs only the
+    connection as it came, and the matched route costs no box of its own. The router's boxed
+    future holds both once, and the plan's future borrows them until the handler's call takes
+    them, as a stage borrows the request it hands on; a request moved into the plan's call was
+    held there again, beside that slot, for 560 bytes more in every planned box. The method
+    passes the route to each `Params` reader. The reader itself is the private proof that the argument needs only the
     URL. No middleware or earlier argument can rewrite it, so the matched query is still the
     request's. Nothing on a planned read reads the request's URI after the match, so the plan
     moves it into what a panic or deadline failure logs (`RequestTarget::taken`) rather than
@@ -4182,6 +4185,12 @@ rules something out.
     `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
     counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the
     plan-2 placement reading at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`;
+    2026-12-19, the planned answer's request held once in the router's box, at `4fb7969c53`
+    against `8f7065a4b8` on x86-64 Linux with rustc 1.100.1 and all features, in debug and
+    release builds: `planned_answer_future_sizes` read 1,176 bytes for a planned read's box and
+    1,784 for a write's, from 1,736 and 2,344, `planned_read_future_sizes` 864 for the plan's
+    stage, from 1,424, and 80 for the handler, unchanged, and `staged_page_future_sizes` the same
+    on both;
     2026-12-18, the route matched handed beside the request and the planned body
     holding the handler's bytes ([#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)),
     on x86-64 Linux with rustc 1.100.1 and all features: at `7d2bdb1f13`,
