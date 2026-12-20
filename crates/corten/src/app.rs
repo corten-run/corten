@@ -5000,9 +5000,12 @@ impl PlannedRead {
         )
     }
 
+    /// The planned answer to the request `req` holds. The router's future holds the request, once,
+    /// and this one borrows it until the handler's call takes it: a request moved in here would
+    /// be held again, beside the router's slot and the one the stages read it from.
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
-        mut req: Request,
+        mut req: Inbound<'_>,
         offer: ReadOffer,
         handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
@@ -5014,18 +5017,11 @@ impl PlannedRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage, up to a staged
         // answer's room, back to the connection in the reply instead of allocating another map.
-        let output = ReadOutput::prepare(req.headers_mut(), self.fields.clone());
+        let output = ReadOutput::prepare(req.get().headers_mut(), self.fields.clone());
         // Its URL readers read the route the router matched, never the request's URI.
-        let target = page::RequestTarget::taken(&mut req);
-        let mut held = Some(req);
-        let res = page::run(
-            Inbound(&mut held),
-            |req| page::within(move || handler(req.take(), output), deadline),
-            deadline,
-            None,
-            &target,
-        )
-        .await;
+        let target = page::RequestTarget::taken(req.get());
+        let res =
+            page::run(req, |req| page::within(move || handler(req.take(), output), deadline), deadline, None, &target).await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res, offer).await;
         }
@@ -5223,9 +5219,10 @@ impl PlannedWrite {
             && (names & VALUED == 0 || PlannedRead::accepts_valued(headers, names & VALUED))
     }
 
+    /// The planned answer to the request `req` holds, borrowed as [`PlannedRead::run`] borrows it.
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
-        req: Request,
+        mut req: Inbound<'_>,
         handler: impl FnOnce(Request, ReadFields, usize) -> F,
     ) -> Response {
         #[cfg(test)]
@@ -5240,16 +5237,10 @@ impl PlannedWrite {
         // handler and its read of the body, so a body that stops arriving is the stages' 408 and
         // one read past its limit their 413; the handler is dropped on cancellation.
         let (fields, limit) = (read.fields.clone(), read.scope.body_limit);
-        let target = page::RequestTarget::of(&req);
-        let mut held = Some(req);
-        let res = page::run(
-            Inbound(&mut held),
-            |req| page::within(move || handler(req.take(), fields, limit), deadline),
-            deadline,
-            None,
-            &target,
-        )
-        .await;
+        let target = page::RequestTarget::of(req.get());
+        let res =
+            page::run(req, |req| page::within(move || handler(req.take(), fields, limit), deadline), deadline, None, &target)
+                .await;
         if res.status() != http::StatusCode::OK {
             return (read.failure)(res, None).await;
         }
@@ -5276,11 +5267,19 @@ fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Respons
     res
 }
 
-/// A handle to the request held once in the stage future. Each stage moves it to the next,
-/// and dispatch consumes it, so neither can read the request after handing it off.
+/// A handle to the request held once in the future that answers it: the stage future, or the
+/// router's boxed future for a planned read or write, made with [`Inbound::new`]. Each stage, or
+/// the plan, moves the handle on, and dispatch or the handler's call consumes it, so neither can
+/// read the request after handing it off.
 pub(crate) struct Inbound<'a>(&'a mut Option<Request>);
 
-impl Inbound<'_> {
+impl<'a> Inbound<'a> {
+    /// The request `held` holds, in the router's boxed future for a planned answer, which holds
+    /// it once while the plan borrows it ([`PlannedRead::run`], [`PlannedWrite::run`]).
+    pub(crate) fn new(held: &'a mut Option<Request>) -> Self {
+        Self(held)
+    }
+
     pub(crate) fn get(&mut self) -> &mut Request {
         self.0.as_mut().expect("the stages have not dispatched the request yet")
     }
@@ -6193,17 +6192,16 @@ mod tests {
                 .unwrap()
         };
         let handler = || async { crate::Json(7_i64) };
-        // The route matched goes beside the request: the router's future holds it once and the
-        // plan's call borrows it until the handler's call takes it, as `router::read_method`'s.
+        // The route matched goes beside the request: the router's future holds both once and the
+        // plan's call borrows them until the handler's call takes them, as `router::read_method`'s.
         let matched = || crate::router::MatchedPath::without_params("/api/item", &"/api/item".parse().unwrap());
         let mut req = request();
         let output = ReadOutput::prepare(req.headers_mut(), plan.fields.clone());
         let handler_size = size_of_val(&handler.read(req, matched(), (), output));
-        let mut held = Some(matched());
-        let stage_size =
-            size_of_val(&plan.run(request(), Default::default(), |req, fields| {
-                handler.read(req, held.take().expect("called once"), (), fields)
-            }));
+        let (mut held, mut req) = (Some(matched()), Some(request()));
+        let stage_size = size_of_val(&plan.run(super::Inbound::new(&mut req), Default::default(), |req, fields| {
+            handler.read(req, held.take().expect("called once"), (), fields)
+        }));
         let plan_size = size_of::<PlannedRead>();
         let compiled_size = size_of::<CompiledRead>();
         let fields_size = size_of::<ReadFields>();
@@ -6216,15 +6214,16 @@ mod tests {
         assert_eq!(body_size, 40);
         assert_eq!(plan_size, 56);
         // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features:
-        // 1,424 bytes for the stage future and 80 for the handler's, in debug and release builds,
-        // with a request of 192 bytes (1,400 for the stage before the route matched went beside
-        // the request, whose plan's call borrows it from the stage future). As in
-        // `router::tests::staged_page_future_sizes`, each is held within the size of one request
-        // of that: a future that grew by a request or more holds something that size again, and
-        // one that shrank that far, or another rustc that moved the layout, needs both profiles
-        // measured again and the figures moved with them.
+        // 864 bytes for the stage future and 80 for the handler's, in debug and release builds,
+        // with a request of 192 bytes (1,424 while it took the request by value and held it twice,
+        // beside the router's own slot; it now borrows that slot, and
+        // `router::tests::planned_answer_future_sizes` holds the router's box, request and all).
+        // As in `router::tests::staged_page_future_sizes`, each is held within the size of one
+        // request of that: a future that grew by a request or more holds something that size
+        // again, and one that shrank that far, or another rustc that moved the layout, needs both
+        // profiles measured again and the figures moved with them.
         const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
-        for (name, size, measured) in [("stage", stage_size, 1424), ("handler", handler_size, 80)] {
+        for (name, size, measured) in [("stage", stage_size, 864), ("handler", handler_size, 80)] {
             assert!(
                 size < measured + REQUEST && size + REQUEST > measured,
                 "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
