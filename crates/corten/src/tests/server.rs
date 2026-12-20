@@ -119,37 +119,20 @@ async fn public_server_serves_a_plain_service() {
 }
 
 /// `Server::serve_tcp` owns supplied listeners for shutdown, but must not resize their queue.
-/// The first request holds the one connection permit, so every following connection remains in
-/// the supplied listener's kernel queue. A queue just above the shared target distinguishes the
-/// untouched supplied socket from the old preparation that lowered it to that target.
+/// The first request holds the one connection permit, so the supplied listener remains in the
+/// shared path while the test watches for an attempted resize. The old preparation called the
+/// resize helper here even though `Server` did not bind this listener.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn public_server_keeps_the_supplied_shared_listener_backlog() {
-    use crate::app::{cores, shared_backlog};
     use crate::http::{Request, Response};
     use std::convert::Infallible;
     use tokio::io::AsyncWriteExt;
 
-    const EXTRA: usize = 8;
-    let target = shared_backlog(cores()) as usize;
-    let probe = match target.checked_add(EXTRA) {
-        Some(probe) => probe,
-        None => {
-            println!("skipping supplied listener backlog probe: shared target overflows");
-            return;
-        }
-    };
-    if !backlog_probe_supported(probe, "supplied listener backlog") {
-        return;
-    }
-    let listener = match i32::try_from(probe) {
-        Ok(depth) => small_tcp_listener(depth).unwrap(),
-        Err(_) => {
-            println!("skipping supplied listener backlog probe: requested depth {probe} exceeds listen's range");
-            return;
-        }
-    };
+    const BIND_DEPTH: i32 = 1_024;
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
     let addr = listener.local_addr().unwrap();
+    crate::app::test_watch_backlog_raise(&listener);
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let service = tower::service_fn({
@@ -173,27 +156,12 @@ async fn public_server_keeps_the_supplied_shared_listener_backlog() {
     held.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
 
-    let mut queued = Vec::with_capacity(probe);
-    let mut failure = None;
-    for n in 1..=probe {
-        match tokio::time::timeout(PER_CORE_WAIT, tokio::net::TcpStream::connect(addr)).await {
-            Ok(Ok(client)) => queued.push(client),
-            Ok(Err(error)) => {
-                failure = Some(format!("connection {n}/{probe} failed: {error}"));
-                break;
-            }
-            Err(_) => {
-                failure = Some(format!("connection {n}/{probe} was not held by the supplied queue"));
-                break;
-            }
-        }
-    }
+    assert!(!crate::app::test_backlog_raise_attempted(), "Server::serve_tcp resized a supplied listener");
     stop.send(()).unwrap();
     release.notify_one();
     drop(held);
-    drop(queued);
     server.await.unwrap().unwrap();
-    assert_eq!(failure, None, "supplied listener backlog probe failed");
+    crate::app::test_clear_backlog_raise_watch();
 }
 
 /// The wait for shutdown a server is given is polled when it wakes, not at each connection the

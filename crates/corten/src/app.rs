@@ -2893,6 +2893,14 @@ pub(crate) fn raise_shared_backlog(
     workers: usize,
     bind_depth: u32,
 ) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        use std::os::fd::AsRawFd;
+        let watched = TEST_BACKLOG_RAISE_FD.load(std::sync::atomic::Ordering::Acquire);
+        if watched >= 0 && listeners.iter().any(|listener| listener.as_raw_fd() == watched) {
+            TEST_BACKLOG_RAISE_ATTEMPTED.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
     // `listeners` already asked for the CPU-sized depth at bind time. Never replace a larger
     // request made there with a smaller runtime-worker count.
     let depth = shared_backlog(workers).max(bind_depth);
@@ -2904,6 +2912,29 @@ pub(crate) fn raise_shared_backlog(
         socket2::SockRef::from(listener).listen(depth)?;
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+static TEST_BACKLOG_RAISE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(all(test, target_os = "linux"))]
+static TEST_BACKLOG_RAISE_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_watch_backlog_raise(listener: &tokio::net::TcpListener) {
+    use std::os::fd::AsRawFd;
+    TEST_BACKLOG_RAISE_ATTEMPTED.store(false, std::sync::atomic::Ordering::Release);
+    TEST_BACKLOG_RAISE_FD.store(listener.as_raw_fd(), std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_backlog_raise_attempted() -> bool {
+    TEST_BACKLOG_RAISE_ATTEMPTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_clear_backlog_raise_watch() {
+    TEST_BACKLOG_RAISE_FD.store(-1, std::sync::atomic::Ordering::Release);
 }
 
 #[cfg(target_os = "linux")]
@@ -3330,7 +3361,7 @@ type PrepareWorkers<L> =
 
 pub(crate) struct WorkerPlan<I, A> {
     pub(crate) listeners: Vec<WorkerListener<I, A>>,
-    /// Only the TCP sockets opened by `serve`, including when workers share accepts.
+    /// The TCP sockets whose descriptors this server owns, including when workers share accepts.
     pub(crate) owned: Vec<Arc<tokio::net::TcpListener>>,
     /// The listening sockets Corten opened beside each TCP socket for the other workers
     /// ([`worker_tcp`]): Corten's own whoever supplied the socket, so shutdown stops them.
@@ -3414,9 +3445,9 @@ where
     Some((local, siblings))
 }
 
-/// `Server::serve_tcp` and `serve` own the original sockets; this typed plan leaves a supplied
-/// listener's backlog untouched. `serve` uses [`prepare_owned_tcp_for_serve`] when it owns the
-/// sockets it opened itself and may raise a shared queue after binding.
+/// `Server::serve_tcp` owns the original supplied sockets; this typed plan leaves their backlog
+/// untouched. `serve` uses [`prepare_owned_tcp_for_serve`] when it owns the sockets it opened
+/// itself and may raise a shared queue after binding.
 #[cfg(target_os = "linux")]
 pub(crate) fn prepare_owned_tcp(
     listeners: Vec<tokio::net::TcpListener>,
