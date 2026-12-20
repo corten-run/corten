@@ -13,7 +13,8 @@ Use a new output directory. The runner builds the ten [registered apps](../workl
 from Git HEAD and uses a fresh container and Chromium context for each case. SvelteKit
 needs port 8080 on loopback for its configured origin. Each app gets 24 cases: fixture
 or HTTP API, en-US/fr-FR/de-DE, desktop (1440x1000) or mobile (390x844) viewport,
-and JavaScript enabled or disabled.
+and JavaScript enabled or disabled. In no-JavaScript cases, script requests blocked by the
+browser's CSP are expected and ignored; other request failures and all HTTP errors still fail.
 
 Follow a related item, filter and sort listings, show all offers, reset, submit a valid
 alert and two invalid ones, open a missing item, return to the first item and follow Home.

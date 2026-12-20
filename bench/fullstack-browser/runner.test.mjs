@@ -46,6 +46,22 @@ test("the expected missing document and rejected POST do not mask same-origin fa
   }
 });
 
+test("a JavaScript-disabled CSP script block is not a visible page failure", () => {
+  const page = new EventEmitter(), monitor = watchPage(page, base, "/missing", false);
+  const request = { url: () => base + "/assets/app.js", method: () => "GET", resourceType: () => "script",
+    isNavigationRequest: () => false, failure: () => ({ errorText: "csp" }) };
+  page.emit("requestfailed", request);
+  monitor.check();
+  page.emit("requestfailed", { ...request, failure: () => ({ errorText: "net::ERR_ABORTED" }) });
+  assert.throws(monitor.check, /Failed GET script request/);
+});
+
+test("the missing-result check accepts a visible 404 with formatting whitespace", async t => {
+  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  t.after(() => browser.close());
+  await assert.doesNotReject(fixture(browser, { transform: html => html.replace("<h1>Not found</h1>", "<h1>404 </h1>") }));
+});
+
 test("a rejected alert does not excuse another unsuccessful POST", () => {
   for (const path of ["/other", "/alert"]) {
     const page = new EventEmitter(), monitor = watchPage(page, base, "/missing");
