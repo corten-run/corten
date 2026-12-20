@@ -577,7 +577,11 @@ own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budg
 6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
 on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
 verification and reporting; the new pair's own pilot can size a different K. No previous row
-or a same-head row means no second pair. A missing exact previous commit is `not read`. Each
+or a same-head row means no second pair. Neither does a previous row whose head is the release
+tag's own commit (the full commit ids compared): the second pair would repeat the first, so the
+release pair is read under both rules, the release's +2% and the previous head's strictly above
++0.5%, and a workload it leaves unread is unread in both; the row names the previous row and
+says it was read from the release pair. A missing exact previous commit is `not read`. Each
 step is one of the commands above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
@@ -672,7 +676,8 @@ step is one of the commands above with its output in the pair's `log/`:
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
    read. Each pair keeps `expect-<workload>.txt` for a difference and `bodies-<workload>.txt`
    for the two bodies' digests, under `<run dir>/` for the release and
-   `<run dir>/previous-head/` for the previous head. If the workload is read with a difference,
+   `<run dir>/previous-head/` for the previous head (none when the previous head is the release
+   commit, whose pair is the release's). If the workload is read with a difference,
    the row says "answers differ as recorded". Nobody reviewed that difference: the run recorded it.
 3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
    part it rebuilds the expected schedule from the checked plan and, for the gated part, the
@@ -761,7 +766,9 @@ read every [trend row's](trend/README.md) previous-head reading from the last `m
 through the candidate's row, with the interval and the check of each reading's previous row
 that page gives. Each required comparison must pass for all workloads or have a recorded
 maintainer decision for each flag (with a recovery issue) or unread workload (with a reason).
-A later row never clears either.
+A later row never clears either. A row read from the release pair because the previous head is
+the release commit has its previous-head comparison: that pair under the previous head's rule,
+not figures inferred from release-relative rows.
 
 `DRYRUN=1` makes every part a dry run: the row goes to `<run dir>/row.md` alone, marked, the
 page is left as it was and no issue is drafted, whatever a report holds. It exits 0 when every
