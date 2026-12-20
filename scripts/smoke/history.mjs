@@ -394,7 +394,8 @@ const backToLinkCases = [
             document.dispatchEvent(new Event("visibilitychange"));
           }));
         }
-        await driverStep(`${name}: wait for Back to end`, page.waitForFunction(() => /** @type {any} */ (window).smokeEnded, null, { polling: 50 }));
+        // A Back that never ends is this case's failure, not a stalled step.
+        await driverStep(`${name}: wait for Back to end`, page.waitForFunction(() => /** @type {any} */ (window).smokeEnded, null, { polling: 50, timeout: 3000 }).then(() => true, () => false));
         const ended = await driverStep(`${name}: read how Back ended`, page.evaluate(() => /** @type {any} */ (window).smokeEnded));
         check(name, ended?.how === "finished" && ended.view?.inView && ended.view.focused && ended.view.scroll > 0, JSON.stringify(ended));
       });
