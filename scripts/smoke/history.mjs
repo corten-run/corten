@@ -279,8 +279,9 @@ const backToLinkCases = [
         const link = document.querySelector("#stories > li:nth-child(2) p a");
         const list = document.querySelector("#stories");
         const rect = link?.getBoundingClientRect();
+        const listRect = list?.getBoundingClientRect();
         if (!link || !list || !rect) throw Error("the result link was not drawn after traversal");
-        return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current") };
+        return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current"), listLeft: listRect?.left, listRight: listRect?.right, clientWidth: list.clientWidth, scrollWidth: list.scrollWidth };
       };
       const observe = (raw) => {
         const event = /** @type {CurrentEntryChangeEvent} */ (raw);
