@@ -241,6 +241,29 @@ impl Mode {
         }
     }
 
+    /// The mode and whether a data client's page may be drawn, reusing the `Accept` values read
+    /// to decide the mode. The handler has to make this decision from the headers it receives,
+    /// after middleware may have changed them.
+    fn for_handler(method: &http::Method, extensions: &Extensions, headers: &HeaderMap) -> ((Mode, bool), bool) {
+        if *method == http::Method::CONNECT {
+            return ((Mode::Document, false), false);
+        }
+        let accepts = headers.get_all(header::ACCEPT);
+        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+            && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
+        {
+            Mode::said(None, || None)
+        } else {
+            Mode::said(headers.get(MODE_HEADER), || accepts.iter().next())
+        };
+        let accepts_html = asked.0 == Mode::Data && admits_html(accepts.iter());
+        if asked != ((Mode::Document, false), false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            ((Mode::Document, false), false)
+        } else {
+            (asked, accepts_html)
+        }
+    }
+
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
@@ -272,11 +295,11 @@ fn accept(headers: &HeaderMap) -> &str {
 /// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
 /// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
-fn admits_html(headers: &HeaderMap) -> bool {
+fn admits_html<'a>(values: impl IntoIterator<Item = &'a HeaderValue>) -> bool {
     use crate::http::{list_items, weight};
     // (specificity, weight) of the best match so far.
     let mut best = (0u8, 0u16);
-    for value in headers.get_all(header::ACCEPT) {
+    for value in values {
         let bytes = value.as_bytes();
         // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
         // (a data client's usual `application/json`) names nothing here and is not parsed.
@@ -2555,7 +2578,7 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
+        let ((mode, fetched), accepts_html) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
@@ -2570,7 +2593,7 @@ impl Req {
             },
             plain_write: write && !shared.https_only && plain_origin(uri, headers),
             write,
-            takes_html: write || mode != Mode::Data || admits_html(headers),
+            takes_html: write || mode != Mode::Data || accepts_html,
             whole_action,
             fetched,
             fills: !shared.layout_reads.is_empty()
