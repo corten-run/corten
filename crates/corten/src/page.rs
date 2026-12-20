@@ -1499,6 +1499,15 @@ impl RequestTarget {
     pub(crate) fn of(req: &Request) -> Self {
         Self { method: req.method().clone(), uri: req.uri().clone() }
     }
+
+    /// [`Self::of`] for a request whose handler reads nothing of its URI: the URI is moved here
+    /// rather than copied, and the request keeps `/`. A planned read's
+    /// ([`crate::app::PlannedRead::run`]), whose handler reads only the route the router matched
+    /// ([`crate::router::MatchedPath`], which holds the path it matched). A copy would add a
+    /// count on the request's bytes, an atomic write and another when it is dropped.
+    pub(crate) fn taken(req: &mut Request) -> Self {
+        Self { method: req.method().clone(), uri: std::mem::take(req.uri_mut()) }
+    }
 }
 
 /// What the stages know about the page before dispatch. A handler or its extractors see the
@@ -2590,6 +2599,42 @@ impl Req {
             self.signal.mark_personal();
         }
         zone
+    }
+
+    /// The value of type `T` a middleware or an extractor provided for this request
+    /// ([`crate::Signal::provide`]): a color mode read from a cookie, which the layout draws on
+    /// `<html data-theme>`. `None` when nothing provided one, so the page draws the app's own
+    /// default: a request the middleware did not reach has none (a route that says `unstaged`,
+    /// a write another site sent, which is refused before the middleware, and, for a value an
+    /// area's or an API's middleware provides, an unknown URL outside its prefix). A value the
+    /// app's own middleware provides reaches the error page for every other request, an unknown
+    /// URL's 404 included, as the app's middleware runs for it before the error page is drawn.
+    ///
+    /// Reading it, whether or not one was provided, makes the answer private (`private, no-cache`,
+    /// no caching header a CDN reads first), as reading a [`crate::Caller`] does, and the app
+    /// does not keep it ([`crate::App::kept_answers`]): an answer drawn from it is that visitor's,
+    /// and a middleware may have provided it from a header a shared cache does not vary on. So a
+    /// layout that reads it makes every page private, an anonymous visitor's with no cookie too. A
+    /// [`crate::Public`] answer that reads it goes out private, and a debug build says so; a page
+    /// meant to be shared draws the default instead of reading it (a theme the browser picks with
+    /// `prefers-color-scheme`). A read while a live part's fragments are drawn comes after the
+    /// answer's head was sent, so it cannot make the answer private. Like the zone (`req.zone()`)
+    /// it is not part of the page's key: a navigation keeps the layout drawn with the value it had,
+    /// and a write that changes it and redirects loads its page in full (it differs around
+    /// `<main>`), as long as the layout writes the attribute for every value, the default too: one
+    /// the new page stops writing stays until a full load. The value is the request's signal's, so
+    /// a `Req` made with another signal does not see it. See [`crate::Signal::provide`] for a
+    /// middleware that provides one.
+    pub fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        #[cfg(debug_assertions)]
+        if self.signal.is_for_everyone() && !self.signal.is_error_page() {
+            tracing::warn!(
+                "corten: req.provided::<{}>() in a Public answer makes it private: a page for everyone draws the default instead",
+                std::any::type_name::<T>()
+            );
+        }
+        self.signal.mark_personal();
+        self.signal.provided()
     }
 
     /// While Corten renders this request's answer: dates in the visitor's zone.

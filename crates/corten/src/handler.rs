@@ -421,6 +421,10 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     /// Called only for a startup-proved fixed answer with URL-only arguments, with the route the
     /// router matched beside the request, not in its extensions.
+    // The plan has moved the request's URI into what its failures log (`RequestTarget::taken`),
+    // so the request forwarded here has `/` as its URI: an extractor reading `req.uri()` would
+    // not see the address. Only the two handler impls that set `URL_ONLY` reach a plan, and both
+    // override this with readers that take the matched route instead.
     fn read(
         self,
         mut req: Request,

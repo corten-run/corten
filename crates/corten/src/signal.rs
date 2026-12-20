@@ -122,6 +122,11 @@ impl Default for Signal {
 #[derive(Clone)]
 pub(crate) struct Detached(pub(crate) Signal);
 
+/// A value of the app's own provided for the request ([`Signal::provide`]), kept among the
+/// request's lookups ([`Inner::found`]) as itself, not in a lookup's cell, and under a type of
+/// Corten's own, so it is never taken for one of them.
+struct Provided<T>(std::sync::Mutex<Option<T>>);
+
 /// [`Inner::locale`]: the handler chose it.
 const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
@@ -162,8 +167,9 @@ struct Inner {
     /// found no counts (`crate::kept`).
     write: AtomicUsize,
     /// Its answer is `Public`, the same for everyone: written as for a visitor whose zone is not
-    /// known, its live part's fragments too.
-    #[cfg(feature = "zones")]
+    /// known, its live part's fragments too. A debug build keeps it without `zones` as well, to
+    /// say so when such an answer reads a value provided for the request ([`Signal::provide`]).
+    #[cfg(any(feature = "zones", debug_assertions))]
     for_everyone: AtomicBool,
     /// With [`crate::App::client_zone`]: the zone the browser reported, read from its cookie once
     /// for the request, for its page and its live part's fragments alike.
@@ -773,6 +779,100 @@ impl Signal {
         cell
     }
 
+    /// Gives the request a value of the app's own that its pages draw: a color mode a middleware
+    /// read from a cookie, for the layout's `<html data-theme>`. Every [`crate::Req`] made for the
+    /// request reads it with [`crate::Req::provided`]: the handler's, a page or layout drawn with
+    /// it, and the app's error page for the request ([`crate::App::error_page`]), which renders
+    /// after the middleware. One value of each type: providing it again replaces it. It is held by
+    /// the request, not by its extensions, so a middleware that set it before `next` does not
+    /// have to set it again for the error page. Reading it makes the answer private, as reading a
+    /// [`crate::Caller`] does; see [`crate::Req::provided`].
+    ///
+    /// A middleware takes the request's signal from its extensions, where Corten puts it before
+    /// the app's middleware runs (an extractor takes `Signal` as an argument, or reads it there
+    /// too):
+    ///
+    /// ```
+    /// use corten::{http::{Request, Response}, prelude::*, security::cookie, Signal};
+    ///
+    /// /// The color mode the visitor chose, from the `mode` cookie.
+    /// #[derive(Clone, Copy, Default)]
+    /// enum ColorMode { #[default] Light, Dark }
+    ///
+    /// impl ColorMode {
+    ///     fn name(self) -> &'static str {
+    ///         match self { ColorMode::Light => "light", ColorMode::Dark => "dark" }
+    ///     }
+    /// }
+    ///
+    /// struct Appearance;
+    ///
+    /// impl Middleware for Appearance {
+    ///     async fn call(&self, req: Request, next: impl Next) -> Response {
+    ///         let mode = match cookie::get(req.headers(), "mode") {
+    ///             Some("dark") => ColorMode::Dark,
+    ///             _ => ColorMode::Light,
+    ///         };
+    ///         if let Some(signal) = req.extensions().get::<Signal>() {
+    ///             signal.provide(mode);
+    ///         }
+    ///         next.run(req).await
+    ///     }
+    /// }
+    ///
+    /// #[component]
+    /// fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+    ///     // The request's mode, or the app's own default where no middleware provided one.
+    ///     let mode = req.provided::<ColorMode>().unwrap_or_default();
+    ///     html! {
+    ///         <!DOCTYPE html>
+    ///         <html lang={req.lang()} data-theme={mode.name()}>
+    ///             <head><title>{title}</title><Corten /></head>
+    ///             <body><main>{children}</main></body>
+    ///         </html>
+    ///     }
+    /// }
+    ///
+    /// // The error page draws the same layout, so a 404 is in the visitor's mode too.
+    /// async fn error_page(failure: Failure, req: Req) -> HtmlResult {
+    ///     req.page(html! { <Layout req={&req} title="Error">{failure.status().as_str()}</Layout> })
+    /// }
+    ///
+    /// let app = App::new(Routes::new()).middleware(Appearance).error_page(error_page, ());
+    /// # let _ = app.router();
+    /// ```
+    pub fn provide<T: Clone + Send + Sync + 'static>(&self, value: T) {
+        // The value's place is found or added under the list's lock, so two threads providing at
+        // once share one place; the value itself is written under the place's own lock, after.
+        let provided = {
+            let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match found.iter().find(|kept| kept.is::<Provided<T>>()) {
+                Some(kept) => kept.clone(),
+                None => {
+                    let place: Arc<dyn std::any::Any + Send + Sync> = Arc::new(Provided::<T>(std::sync::Mutex::new(None)));
+                    found.push(place.clone());
+                    place
+                }
+            }
+        };
+        let provided = provided.downcast::<Provided<T>>().expect("checked above");
+        // The value it replaces is dropped after the lock is let go.
+        let replaced = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(value);
+        drop(replaced);
+    }
+
+    /// The value of type `T` provided for the request ([`Signal::provide`]), if any. Looked up
+    /// without adding its place, so a request whose middleware provided nothing allocates nothing.
+    pub(crate) fn provided<T: Clone + Send + Sync + 'static>(&self) -> Option<T> {
+        let provided = {
+            let found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            found.iter().find(|kept| kept.is::<Provided<T>>())?.clone()
+        };
+        let provided = provided.downcast::<Provided<T>>().expect("checked above");
+        let value = provided.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        value
+    }
+
     /// Marks the answer as differing by something of the visitor's that does not change the page
     /// around `<main>` (their time zone): private, but not part of the page's key.
     pub(crate) fn mark_personal(&self) {
@@ -781,13 +881,13 @@ impl Signal {
     }
 
     /// The request's answer is `Public` (its route says so when the crate compiles).
-    #[cfg(feature = "zones")]
+    #[cfg(any(feature = "zones", debug_assertions))]
     pub(crate) fn mark_for_everyone(&self) {
         self.0.for_everyone.store(true, Ordering::Relaxed);
     }
 
     /// True when the request's answer is `Public`.
-    #[cfg(feature = "zones")]
+    #[cfg(any(feature = "zones", debug_assertions))]
     pub(crate) fn is_for_everyone(&self) -> bool {
         self.0.for_everyone.load(Ordering::Relaxed)
     }

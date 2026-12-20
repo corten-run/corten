@@ -277,8 +277,21 @@ std::thread_local! {
     /// How many times a connection of this thread found its client's end by a look
     /// ([`Conn::poll_left`]), for a test that waits for the server to have read it.
     pub(crate) static ENDS_SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many looks before a handler a connection of this thread made on a plain TCP socket
+    /// without leaving its waker ([`Conn::look_left`]).
+    pub(crate) static TRIED_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many looks a connection of this thread made that leave the waker with the socket
+    /// ([`Conn::poll_look_left`]), for the test of the look before the yield.
+    pub(crate) static WAKER_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread found the runtime it was on to have no clock.
     pub(crate) static CLOCKLESS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+std::thread_local! {
+    /// Set while a connection of this thread makes its look before the yield after [`TURN`]
+    /// answers, which follows a flush, so its watch may be idle ([`Conn::poll_look_left`]).
+    static AFTER_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What the client has sent and the connection has not read yet. A read appends to it
@@ -539,6 +552,38 @@ impl Inbox {
         };
         self.filled = count == offered;
         Poll::Ready(Ok(count))
+    }
+
+    /// [`Inbox::poll_look`] on a plain TCP socket, with no waker ([`Conn::look_left`]):
+    /// `WouldBlock` where tokio holds no read readiness for the socket, and then the kernel is
+    /// not asked, as a poll would not ask it, or where the kernel has nothing; in neither case is
+    /// the task's waker left with the socket. Readiness is cleared where a poll's read clears it:
+    /// where the kernel had nothing, and where it gave less than the room offered, which on
+    /// Linux's edge-triggered epoll shows the socket drained (tokio's `PollEvented::poll_read`),
+    /// so the read for the next head asks the kernel no sooner than it would have.
+    #[cfg(target_os = "linux")]
+    fn try_look(&mut self, tcp: &tokio::net::TcpStream) -> io::Result<usize> {
+        if self.buf.capacity() == self.buf.len() {
+            self.room_for_a_look();
+        }
+        let offered = self.buf.capacity() - self.buf.len();
+        let mut count = None;
+        let looked = tcp.try_io(tokio::io::Interest::READABLE, || {
+            let read = tcp.try_read_buf(&mut self.buf)?;
+            count = Some(read);
+            // `try_io` clears the readiness it read for a `WouldBlock`, and only for that.
+            if 0 < read && read < offered {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(())
+            }
+        });
+        let Some(count) = count else {
+            looked?;
+            unreachable!("a look that read nothing failed or would block")
+        };
+        self.filled = count == offered;
+        Ok(count)
     }
 
     /// A new buffer for a look that has no room ([`Inbox::poll_look`]). Out of line, and never
@@ -1477,26 +1522,108 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 return self.look_past_upload(cx);
             }
             if self.nothing_unread() {
-                if let Poll::Ready(read) = self.inbox.poll_look(&mut self.io, cx) {
-                    match read {
-                        Ok(count) => {
-                            self.eof = count == 0;
-                            #[cfg(test)]
-                            ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
-                        }
-                        // The idle watch runs from acceptance or the last reply's flush through
-                        // standalone admission. This look runs while answering or before a
-                        // flush starts that clock. A final admission 503 stops the clock too.
-                        // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
-                        Err(error) => {
-                            debug_assert!(!crate::watch::header_timed_out(&error));
-                            return Err(self.fail_read(error));
-                        }
-                    }
-                }
+                return self.poll_look_left(cx);
             }
         }
         Ok(())
+    }
+
+    /// The read of [`Conn::poll_left`] where it reads: one that leaves the waker with the socket.
+    #[inline]
+    fn poll_look_left(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if let Poll::Ready(read) = self.inbox.poll_look(&mut self.io, cx) {
+            match read {
+                Ok(count) => {
+                    self.eof = count == 0;
+                    #[cfg(test)]
+                    ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
+                }
+                // The idle watch runs from acceptance or the last reply's flush through
+                // standalone admission. This look runs while answering or before a flush starts
+                // that clock, except the look before the yield after [`TURN`] answers, which
+                // follows a flush: there the watch is idle, and a header timeout shorter than
+                // the time since that flush could have expired it; that error is latched as any
+                // other and ends the connection. A final admission 503 stops the clock too.
+                // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
+                Err(error) => {
+                    #[cfg(debug_assertions)]
+                    debug_assert!(AFTER_FLUSH.get() || !crate::watch::header_timed_out(&error));
+                    return Err(self.fail_read(error));
+                }
+            }
+        }
+        #[cfg(test)]
+        WAKER_LOOKS.set(WAKER_LOOKS.get() + 1);
+        Ok(())
+    }
+
+    /// The look before a handler is polled ([`Conn::poll_left`]), which on a plain TCP socket
+    /// leaves no waker with it; `true` where the connection owes no look that leaves one before
+    /// it waits: where none is made (its client's end seen, a body owning the reader, or bytes
+    /// unread already, behind which no read is made, before this or after), and where the look
+    /// made did leave one (an abandoned upload's, another transport's, a TLS stream's among
+    /// them). The plain look finds what a poll of the socket would: tokio polls a socket only
+    /// where it holds read readiness for it, and it clears that readiness once a read came short
+    /// or found nothing (each request's head is such a read, unless more came behind it), and
+    /// sets it again only when the kernel reports the socket readable, by an edge, since the
+    /// socket's registration is edge-triggered: so with no readiness both find nothing and ask
+    /// the kernel nothing, and with it both read once, into the same room, and take what came
+    /// (a request behind this one, the client's end, or its reset) in the same way. What the
+    /// plain look does not do is leave the waker, and the handler is polled next: where it
+    /// answers in that poll, as most do, nothing more is needed, since the connection's next
+    /// read, for the next head, leaves it; where it waits, [`Conn::poll_answer`] makes the look
+    /// that leaves it before it waits, so a client that closes or resets while the handler waits
+    /// wakes the connection as before, and the connection makes it too before it yields after
+    /// [`TURN`] answers in a row. The conditions are [`Conn::poll_left`]'s, read once.
+    #[inline]
+    fn look_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        if self.eof || self.feed.is_some() {
+            return Ok(true);
+        }
+        if self.ends {
+            self.look_past_upload(cx)?;
+            return Ok(true);
+        }
+        if !self.nothing_unread() {
+            return Ok(true);
+        }
+        self.try_left(cx)
+    }
+
+    /// Elsewhere than Linux, the look is the one that leaves a waker. That limit is this
+    /// connection's choice, not tokio's: tokio clears a socket's readiness after a short read on
+    /// kqueue as on epoll (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only
+    /// Linux was read and measured for the plain look (`docs/design.md#choice-own-http1`).
+    #[cfg(not(target_os = "linux"))]
+    fn try_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        self.poll_look_left(cx)?;
+        Ok(true)
+    }
+
+    /// [`Conn::look_left`] where only a read is needed: on a plain TCP socket, the look without
+    /// a waker, and on any other, the look that leaves one. A plain socket's watch has not
+    /// expired here: the connection is answering, its watch is busy from its head's arrival, and
+    /// the clock expires no busy watch (the look that polls assumes the same).
+    #[cfg(target_os = "linux")]
+    fn try_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        let tcp = (&self.io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net::TcpStream>>();
+        let Some(tcp) = tcp else {
+            self.poll_look_left(cx)?;
+            return Ok(true);
+        };
+        debug_assert!(!tcp.watch.as_ref().is_some_and(|watch| watch.expired()));
+        #[cfg(test)]
+        TRIED_LOOKS.set(TRIED_LOOKS.get() + 1);
+        match self.inbox.try_look(&tcp.io) {
+            Ok(count) => {
+                self.eof = count == 0;
+                #[cfg(test)]
+                ENDS_SEEN.set(ENDS_SEEN.get() + usize::from(self.eof));
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(self.fail_read(error)),
+        }
+        Ok(false)
     }
 
     /// A read failed: nothing more is read or parsed (`ends`), and every later look reports it.
@@ -2082,7 +2209,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
     {
-        self.poll_left(cx)?;
+        // Whether the connection owes no look that leaves the task's waker with the socket before it
+        // waits ([`Conn::look_left`]).
+        let mut settled = self.look_left(cx)?;
         let mut running = answering.as_mut().as_pin_mut().expect("the handler is still running");
         // Its body's read failed in this poll, and it is polled once more to see the error. That
         // read ended the body, so the loop ends at the next look at the body, and only then is
@@ -2124,6 +2253,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                             continue;
                         }
                         self.poll_left(cx)?;
+                        settled = true;
                     }
                 }
                 Fed::Released | Fed::EndedAhead => {
@@ -2137,6 +2267,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     // A dropped body no longer owns the reader, even if its framing ended
                     // normally and there is no app reader to wake.
                     self.poll_left(cx)?;
+                    settled = true;
                     break;
                 }
                 Fed::Filled | Fed::Spent => {
@@ -2149,6 +2280,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         if failed {
             return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
+        // The handler waits: a look that leaves the waker, where one is owed, so that the client's
+        // end or reset while it waits wakes the connection ([`Conn::look_left`]).
+        if !settled {
+            self.poll_left(cx)?;
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
@@ -3210,6 +3346,27 @@ where
                     return None;
                 }
                 if yielding {
+                    // Give way with the read side's waker left with the socket. The look before the
+                    // last handler may have been the plain one, which leaves none
+                    // ([`Conn::look_left`]); a task that yielded without it here made its runtime
+                    // poll the I/O driver more often (counted: about half again as many
+                    // `epoll_wait` calls, 64 connections writing 16 requests at a time). A failed
+                    // read is latched here as at every look, and ends the connection below. The
+                    // look runs on every transport and platform; where the look before the last
+                    // handler already left the waker (TLS, other transports, other platforms), it
+                    // is one more poll each [`TURN`] answers, not measured. It follows the flush
+                    // above, so the watch is idle, and `Watched::poll_read`, where the read is
+                    // pending, registers the task's waker with the watch as well.
+                    let _ = poll_fn(|cx| {
+                        #[cfg(debug_assertions)]
+                        AFTER_FLUSH.set(true);
+                        let looked = conn.poll_left(cx);
+                        #[cfg(debug_assertions)]
+                        AFTER_FLUSH.set(false);
+                        Poll::Ready(looked)
+                    })
+                    .await;
+                    last |= conn.ends;
                     tokio::task::yield_now().await;
                     conn.waits(true);
                 }
@@ -3374,6 +3531,218 @@ mod tests {
         assert!(!conn.read_failed && conn.eof);
     }
 
+    /// A connection of Corten's own on a plain TCP socket, its client's end, and a waker that
+    /// counts its wakes, for the tests of the look before a handler ([`Conn::look_left`]).
+    #[cfg(target_os = "linux")]
+    async fn plain() -> (tokio::net::TcpStream, Conn<crate::watch::Watched<tokio::net::TcpStream>>, Wakes) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (io, _) = listener.accept().await.unwrap();
+        let io = crate::watch::Watched { io, watch: None, _open: None };
+        (client, Conn::new(io, 32 * 1024, None, true), Wakes::default())
+    }
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Wakes(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl std::task::Wake for Wakes {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Wakes {
+        fn waker(&self) -> std::task::Waker {
+            std::task::Waker::from(std::sync::Arc::new(Wakes(self.0.clone())))
+        }
+
+        fn count(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// Long enough for the runtime's driver to take what the kernel reports of a socket: the
+    /// test's task waits on the clock, and the driver turns as it does.
+    #[cfg(target_os = "linux")]
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    /// The client's end of a plain socket closes: its sending side alone (`reset` false), kept
+    /// open to read, or altogether with a reset.
+    #[cfg(target_os = "linux")]
+    async fn end(mut client: tokio::net::TcpStream, reset: bool) -> Option<tokio::net::TcpStream> {
+        if reset {
+            client.set_zero_linger().unwrap();
+            return None;
+        }
+        tokio::io::AsyncWriteExt::shutdown(&mut client).await.unwrap();
+        Some(client)
+    }
+
+    /// The look before a handler on a plain TCP socket ([`Conn::look_left`]) under tokio's
+    /// readiness, on Linux's edge-triggered epoll. The head's read came short, so tokio cleared
+    /// the socket's readiness, and the look asks the kernel nothing and leaves no waker. A request
+    /// sent behind it then is an edge with no waker to wake, and is not lost: tokio holds the
+    /// readiness the edge set, and the next look reads it; that read came short as well, so it
+    /// clears the readiness as a poll's read does (`poll_read_ready` waits again), and the read
+    /// for the next head asks the kernel no sooner than it did. The look that waits for the
+    /// handler leaves the waker, and the next edge wakes it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_look_before_a_handler_on_a_plain_socket_leaves_no_waker_and_loses_no_edge() {
+        use tokio::io::AsyncWriteExt;
+        const HEAD: &[u8] = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        const NEXT: &[u8] = b"GET /next HTTP/1.1\r\nhost: a\r\n\r\n";
+        let (mut client, mut conn, wakes) = plain().await;
+        let waker = wakes.waker();
+        let mut cx = Context::from_waker(&waker);
+        let closing = AtomicBool::new(false);
+        client.write_all(HEAD).await.unwrap();
+        settle().await;
+        assert!(matches!(conn.poll_head(&mut cx, &closing, true), Poll::Ready(Ok(read)) if read == HEAD.len()));
+        let _request = conn.inbox.take_head(HEAD.len());
+        TRIED_LOOKS.set(0);
+        assert!(!conn.look_left(&mut cx).unwrap(), "the plain look leaves no waker");
+        assert_eq!((TRIED_LOOKS.get(), conn.inbox.data()), (1, &b""[..]));
+        client.write_all(NEXT).await.unwrap();
+        settle().await;
+        assert_eq!(wakes.count(), 0, "no waker was left to wake");
+        assert!(!conn.look_left(&mut cx).unwrap());
+        assert_eq!(conn.inbox.data(), NEXT, "the edge is not lost");
+        let mut noop = Context::from_waker(std::task::Waker::noop());
+        assert!(conn.io.io.poll_read_ready(&mut noop).is_pending(), "a short look clears the readiness as a poll's read does");
+        let _next = conn.inbox.take_head(NEXT.len());
+        conn.poll_left(&mut cx).unwrap();
+        client.write_all(HEAD).await.unwrap();
+        settle().await;
+        assert_eq!(wakes.count(), 1, "the look that waits leaves the waker");
+        assert!(!conn.eof && !conn.read_failed);
+    }
+
+    /// A client's end and its reset reach the look before a handler on a plain TCP socket as they
+    /// reach the look that polls: whether they came before the look, or come after it, while the
+    /// handler waits behind the look that leaves the waker.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_plain_look_finds_a_half_close_and_a_reset() {
+        for (reset, before) in [(false, true), (false, false), (true, true), (true, false)] {
+            let (client, mut conn, wakes) = plain().await;
+            let waker = wakes.waker();
+            let mut cx = Context::from_waker(&waker);
+            let kept = if before {
+                end(client, reset).await
+            } else {
+                assert!(!conn.look_left(&mut cx).unwrap(), "reset: {reset}: nothing yet, and no waker left");
+                // The handler waits: the look that leaves the waker.
+                conn.poll_left(&mut cx).unwrap();
+                end(client, reset).await
+            };
+            settle().await;
+            assert_eq!(
+                wakes.count(),
+                usize::from(!before),
+                "reset: {reset}, before: {before}: the end wakes a waiting connection"
+            );
+            let looked = conn.look_left(&mut cx);
+            assert_eq!(looked.is_err(), reset, "reset: {reset}, before: {before}: {looked:?}");
+            assert_eq!((conn.eof, conn.read_failed), (!reset, reset), "reset: {reset}, before: {before}");
+            drop(kept);
+        }
+    }
+
+    /// On a plain TCP socket, the look before a handler reads only where the look that polls would
+    /// ([`Conn::poll_left`]), each time with bytes the client sent behind the head: not ahead of a
+    /// pipeline not yet parsed, not into a body the reader belongs to, not again once the client's
+    /// end is seen, and, for an upload abandoned past the discard cap, not at all.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_plain_look_reads_only_where_the_look_that_polls_would() {
+        use tokio::io::AsyncWriteExt;
+        const HEAD: &[u8] = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        const NEXT: &[u8] = b"GET /next";
+        // A connection that has read `sent` in one read, with the head taken from it.
+        async fn read(sent: &[u8]) -> (tokio::net::TcpStream, Conn<crate::watch::Watched<tokio::net::TcpStream>>, Wakes) {
+            let (mut client, mut conn, wakes) = plain().await;
+            client.write_all(sent).await.unwrap();
+            settle().await;
+            let waker = wakes.waker();
+            let closing = AtomicBool::new(false);
+            let polled = conn.poll_head(&mut Context::from_waker(&waker), &closing, true);
+            assert!(matches!(polled, Poll::Ready(Ok(read)) if read == sent.len()), "{polled:?}");
+            let _head = conn.inbox.take_head(HEAD.len());
+            (client, conn, wakes)
+        }
+        let more = |mut client: tokio::net::TcpStream| async move {
+            client.write_all(b"more").await.unwrap();
+            settle().await;
+            client
+        };
+
+        // A pipeline: the next request is unread, and no read is made behind it.
+        let (client, mut conn, wakes) = read(&[HEAD, NEXT].concat()).await;
+        let _client = more(client).await;
+        TRIED_LOOKS.set(0);
+        assert!(conn.look_left(&mut Context::from_waker(&wakes.waker())).unwrap());
+        assert_eq!((conn.inbox.data(), TRIED_LOOKS.get()), (NEXT, 0), "no read ahead of the pipeline");
+
+        // A body being read: its feed owns the reader.
+        let (client, mut conn, wakes) = read(HEAD).await;
+        conn.feed = Some(Feed::new(body::Decoder::length(4), false, false));
+        let _client = more(client).await;
+        TRIED_LOOKS.set(0);
+        assert!(conn.look_left(&mut Context::from_waker(&wakes.waker())).unwrap());
+        assert_eq!((conn.inbox.data(), TRIED_LOOKS.get()), (&b""[..], 0), "the body's bytes are its feed's");
+        conn.feed = None;
+
+        // An upload abandoned past the discard cap: nothing more is read or parsed.
+        let (client, mut conn, wakes) = read(HEAD).await;
+        (conn.ends, conn.discard_left) = (true, 0);
+        let _client = more(client).await;
+        TRIED_LOOKS.set(0);
+        assert!(conn.look_left(&mut Context::from_waker(&wakes.waker())).unwrap());
+        assert_eq!((conn.inbox.data(), TRIED_LOOKS.get()), (&b""[..], 0), "nothing is read past the cap");
+        assert!(!conn.eof && !conn.read_failed);
+
+        // The client's end, seen once: no read is made after it.
+        let (client, mut conn, wakes) = read(HEAD).await;
+        let _client = end(client, false).await;
+        settle().await;
+        let waker = wakes.waker();
+        let mut cx = Context::from_waker(&waker);
+        TRIED_LOOKS.set(0);
+        ENDS_SEEN.set(0);
+        assert!(!conn.look_left(&mut cx).unwrap());
+        assert!(conn.eof);
+        assert!(conn.look_left(&mut cx).unwrap());
+        assert_eq!((TRIED_LOOKS.get(), ENDS_SEEN.get()), (1, 1), "the end is read once");
+    }
+
+    /// The look before a handler is the look that leaves a waker where the plain one cannot
+    /// stand for it, on any transport other than a plain TCP socket (a TLS stream, an app's own
+    /// step's); behind bytes unread already (a pipeline) no look is made and no waker is left,
+    /// as before.
+    #[tokio::test]
+    async fn the_look_before_a_handler_leaves_a_waker_on_other_transports_and_none_behind_unread_bytes() {
+        use tokio::io::AsyncWriteExt;
+        const HEAD: &[u8] = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+        let (io, mut client) = tokio::io::duplex(1024);
+        let mut conn = Conn::new(io, 32 * 1024, None, true);
+        let wakes = Wakes::default();
+        let waker = wakes.waker();
+        let mut cx = Context::from_waker(&waker);
+        TRIED_LOOKS.set(0);
+        assert!(conn.look_left(&mut cx).unwrap(), "another transport's look leaves the waker");
+        client.write_all(HEAD).await.unwrap();
+        client.write_all(b"GET /next").await.unwrap();
+        assert_eq!(wakes.count(), 1, "the waker was left with the transport");
+        assert!(conn.look_left(&mut cx).unwrap());
+        // The pipeline: the head is taken, and what follows it is unread.
+        let _head = conn.inbox.take_head(HEAD.len());
+        assert!(conn.look_left(&mut cx).unwrap());
+        assert_eq!((conn.inbox.data(), TRIED_LOOKS.get()), (&b"GET /next"[..], 0));
+    }
     #[tokio::test(start_paused = true)]
     async fn an_abandoned_upload_reschedules_after_a_turn_of_short_reads() {
         struct ShortReads(u32);
