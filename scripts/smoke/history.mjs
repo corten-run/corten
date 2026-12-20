@@ -202,9 +202,9 @@ const stories = "section[aria-labelledby] > h2";
  * the first one after that element, clicked. Returns the address it had and the scroll position it
  * was followed from.
  * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector
- * @param {{ href?: string, from?: string }} [how]
+ * @param {{ href?: string, from?: string, scroll?: number | "bottom" }} [how]
  */
-async function follow(page, name, selector, { href, from } = {}) {
+async function follow(page, name, selector, { href, from, scroll = 100 } = {}) {
   const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, [href, first]) => {
     const link = /** @type {HTMLAnchorElement} */ (el);
     if (first) link.tabIndex = 1;
@@ -213,11 +213,11 @@ async function follow(page, name, selector, { href, from } = {}) {
   }, /** @type {[string | undefined, boolean]} */ ([href, !from])));
   if (from) await driverStep(`${name}: click before the link`, page.click(from));
   await driverStep(`${name}: Tab to the link`, page.keyboard.press("Tab"));
-  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((selector) => {
+  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate(([selector, scroll]) => {
     if (document.activeElement !== document.querySelector(selector)) throw Error("Tab missed the link");
-    scrollTo(0, 100);
+    scrollTo(0, scroll === "bottom" ? document.scrollingElement?.scrollHeight ?? 0 : scroll);
     return scrollY;
-  }, selector));
+  }, [selector, scroll]));
   await driverStep(`${name}: follow the link`, page.keyboard.press("Enter"));
   return { to, before };
 }
@@ -252,6 +252,39 @@ function holdNews(routes, name, wait) {
 
 /** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
 const backToLinkCases = [
+  ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
+    await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
+      const w = /** @type {Window & { traverseGeometry?: { focused: boolean, top: number, bottom: number, viewport: number } }} */ (window);
+      navigation.addEventListener("navigate", (raw) => {
+        const event = /** @type {NavigateEvent} */ (raw);
+        if (event.navigationType !== "traverse") return;
+        const finished = navigation.transition?.finished;
+        if (!finished) return;
+        finished.then(() => {
+          const link = document.querySelector("#stories > li:nth-child(2) p a");
+          const rect = link?.getBoundingClientRect();
+          if (!link || !rect) throw Error("the result link was not drawn after traversal");
+          w.traverseGeometry = {
+            focused: document.activeElement === link,
+            top: rect.top,
+            bottom: rect.bottom,
+            viewport: innerHeight,
+          };
+        });
+      });
+    }));
+    const link = story(2, "p");
+    const { to, before } = await follow(page, name, link, { scroll: "bottom" });
+    await reach(page, name, "the sector's page", onSector);
+    await driverStep(`${name}: go back`, page.goBack());
+    await reach(page, name, "News", onNews);
+    const observed = await driverStep(`${name}: read the app's settled geometry`, page.waitForFunction(() => {
+      return /** @type {Window & { traverseGeometry?: unknown }} */ (window).traverseGeometry;
+    }));
+    const geometry = /** @type {{ focused: boolean, top: number, bottom: number, viewport: number }} */ (observed);
+    check(name, geometry.focused && geometry.bottom > 0 && geometry.top < geometry.viewport && before > 0 && geometry.top >= 0,
+      JSON.stringify({ before, to, geometry }));
+  }],
   ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
     const link = story(2, "p");
     const { to, before } = await follow(page, name, link);
