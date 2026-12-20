@@ -194,9 +194,12 @@ struct Inner {
     /// The first callers marked, so one marked again (a rule that holds only the caller it is
     /// over, the error page's [`crate::ClientIp`] looked up again) is not mixed in twice.
     marked: [AtomicU64; 4],
+    /// The first lookup cell, kept inline so the usual one-cell request does not allocate a list.
+    /// The list below holds later cells (and the app's other per-request values).
+    first_found: std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>,
     /// Each caller type's lookup ([`crate::Caller`]), kept for the request: its handler, its
     /// middleware, a caller type that is a rule over another and its error page share one.
-    /// One entry per caller type read; a request reads one or two, so a list beats a map.
+    /// One entry per caller type read; a request reads one or two, so a list beats a map after the first.
     found: std::sync::Mutex<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
     /// The app's, for a request it serves: carried here rather than as a request extension of
     /// its own, so the request's extensions stay within their first allocation.
@@ -770,11 +773,21 @@ impl Signal {
 
     /// The request's one cell for a lookup of its type, made the first time it is asked for.
     pub(crate) fn found<T: Send + Sync + 'static>(&self) -> Arc<tokio::sync::OnceCell<T>> {
-        let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
+        if let Some(kept) = self.0.first_found.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
             return kept.clone().downcast().expect("checked above");
         }
         let cell = Arc::new(tokio::sync::OnceCell::new());
+        let erased: Arc<dyn std::any::Any + Send + Sync> = cell.clone();
+        if self.0.first_found.set(erased).is_ok() {
+            return cell;
+        }
+        let mut found = self.0.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = self.0.first_found.get().filter(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
+            return kept.clone().downcast().expect("checked above");
+        }
+        if let Some(kept) = found.iter().find(|kept| kept.is::<tokio::sync::OnceCell<T>>()) {
+            return kept.clone().downcast().expect("checked above");
+        }
         found.push(cell.clone());
         cell
     }
