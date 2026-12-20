@@ -2558,8 +2558,8 @@ rules something out.
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
     refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
     to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. The first
-    the first value a request keeps on its `Signal` is inline (in practice, a route's one caller
+    or middleware reads it, once per request, and reading it makes the answer private. The first value
+    a request keeps on its `Signal` is inline (in practice, a route's one caller
     lookup); a second value moves both into a list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
@@ -2655,12 +2655,12 @@ rules something out.
     IANA's HTTP Authentication Scheme Registry, which has no scheme for a session cookie); measured
     (refusing a second `Authorization` line costs `caller::bearer` 17 instructions a call, 466
     against 449 for reading the first alone, by callgrind over 1,200 and 200 calls in a scratch
-    harness, three runs that gave the same counts); measured (the inline caller cell makes a route
-    without a caller cost 3.2 more instructions per request,
-    with allocations unchanged, and a route with `Caller<T>` cost 82.1 fewer instructions and one
-    fewer allocation, measured against `c628fc8d6c` at `e109a3c896` by callgrind 3.26.0 with
-    jemalloc preloaded, 1,200 requests and 200 requests, two runs a side; `Inner` stays 240 bytes
-    at the base and head, keeping jemalloc's 256-byte size class); value
+    harness, three runs that gave the same counts); measured (callgrind 3.26.0, release, jemalloc
+    preloaded, 1,200 requests less 200, two runs a side, against `c628fc8d6c`: the plain route
+    costs 10,150.9 instructions a request against 10,163.2, 12.4 fewer, with 17 allocations in
+    both; the `Caller<T>` route costs 11,845.5 against 11,961.0, 115.5 fewer, with 20 against
+    21 allocations; at `c582ca4e3c`; `Inner` is 240 bytes at both, keeping its jemalloc 256-byte
+    size class); value
     (mistakes fail at compile time, Value 4: a
     route's caller, and a challenge's scheme in a `const`; a challenge's realm and parameters are
     the bet above).
@@ -2673,9 +2673,9 @@ rules something out.
     credentials (a value outside visible ASCII, two `Authorization` lines) from none, which
     `caller::bearer` answers alike.
 
-    Last checked: 2026-12-20, the inline caller-cell concurrency test, the `Inner` size measurement
-    (240 bytes at `c628fc8d6c` and at the final head, jemalloc's 256-byte class), and the
-    route callgrind comparison; 2026-11-06, the `compile_fail` doctests that hold `caller = T`
+    Last checked: 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
+    (240 bytes at `c628fc8d6c` and `c582ca4e3c`, jemalloc's 256-byte class), and the two-run
+    callgrind and allocation comparison at `c582ca4e3c`; 2026-11-06, the `compile_fail` doctests that hold `caller = T`
     (`crates/corten/src/route.rs`) and the caller's own (`crates/corten/src/caller.rs`) at
     `bcd31ffe`; 2026-11-09, the `unstaged` `compile_fail` doctests in
     `crates/corten/src/route.rs` (a stage's input, a header reader, a body reader, a
