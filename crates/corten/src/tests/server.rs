@@ -2128,6 +2128,17 @@ async fn the_runtime_worker_count_matches_a_current_thread_runtime() {
 async fn a_framework_listener_raises_its_shared_queue() {
     const PROBE: usize = 2_048;
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
+    let open_files = std::fs::read_to_string("/proc/self/limits").ok().and_then(|limits| {
+        limits
+            .lines()
+            .find(|line| line.starts_with("Max open files"))
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|limit| limit.parse::<usize>().ok())
+    });
+    if open_files.is_some_and(|limit| limit < PROBE + 64) {
+        println!("skipping raised backlog probe: process open-file limit is below the {PROBE}-connection probe");
+        return;
+    }
     let initial = crate::app::backlog(crate::app::cores()) as usize;
     if somaxconn < PROBE {
         println!("skipping raised backlog probe: somaxconn {somaxconn} is below the {PROBE}-connection probe");
