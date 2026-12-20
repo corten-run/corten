@@ -290,6 +290,10 @@ const off = {
   // `unstaged` to an app that names its hosts, with a name under `localhost`: the part before
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
+  // `get` to the same app with `Host: 127.0.0.1` and the port, as a load generator on the same
+  // host names it (HttpArena's connection profiles send this host): an IPv4 address, which the
+  // app answers to as it is written.
+  "get-ip": { configuration: "api", request: hosted("/baseline11?a=1&b=2", "127.0.0.1"), body: "3" },
   // `unstaged` with two fields a traced service client adds, names the connection leaves to
   // `http` to read and then classes for a planned read on every request.
   "unstaged-fields": { configuration: "api", request: get("/unstaged11?a=1&b=2", FIELDS), body: "3" },
