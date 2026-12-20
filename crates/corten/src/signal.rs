@@ -1338,7 +1338,9 @@ mod tests {
                     let barrier = barrier.clone();
                     tokio::spawn(async move {
                         barrier.wait();
-                        signal.found_caller::<u8>()
+                        let cell = signal.found_caller::<u8>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
                     })
                 },
                 {
@@ -1346,7 +1348,9 @@ mod tests {
                     let barrier = barrier.clone();
                     tokio::spawn(async move {
                         barrier.wait();
-                        signal.found_caller::<u8>()
+                        let cell = signal.found_caller::<u8>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
                     })
                 },
                 {
@@ -1354,7 +1358,9 @@ mod tests {
                     let barrier = barrier.clone();
                     tokio::spawn(async move {
                         barrier.wait();
-                        signal.found_caller::<u16>()
+                        let cell = signal.found_caller::<u16>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
                     })
                 },
                 {
@@ -1362,7 +1368,9 @@ mod tests {
                     let barrier = barrier.clone();
                     tokio::spawn(async move {
                         barrier.wait();
-                        signal.found_caller::<u16>()
+                        let cell = signal.found_caller::<u16>();
+                        let cell: Arc<dyn std::any::Any + Send + Sync> = cell;
+                        cell
                     })
                 },
             ];
@@ -1371,8 +1379,6 @@ mod tests {
             let (a, b, c, d) = (a.unwrap(), b.unwrap(), c.unwrap(), d.unwrap());
             assert!(Arc::ptr_eq(&a, &b), "same caller type has one cell");
             assert!(Arc::ptr_eq(&c, &d), "same caller type has one cell");
-            let a: Arc<dyn std::any::Any + Send + Sync> = a;
-            let c: Arc<dyn std::any::Any + Send + Sync> = c;
             assert!(!Arc::ptr_eq(&a, &c), "different caller types have distinct cells");
 
             let first = signal.0.first_caller.get().expect("one caller cell is inline");
