@@ -2823,12 +2823,12 @@ fn among(host: &[u8], names: &[String]) -> Asked {
     }
     let name = without_port(host);
     let bare = name.strip_suffix(b".").unwrap_or(name);
-    if localhost(bare) {
+    if localhost(bare) || loopback_word(bare) {
         return Asked::Here;
     }
     // An IPv4 address: digits and dots, which no DNS name a browser resolves is.
     if !bare.is_empty() && bare.iter().all(|&b| b.is_ascii_digit() || b == b'.') {
-        if std::str::from_utf8(bare).is_ok_and(|n| n.parse::<std::net::Ipv4Addr>().is_ok()) {
+        if dotted_quad(bare) {
             return Asked::Here;
         }
         refused_host(host);
@@ -2866,6 +2866,18 @@ fn localhost(name: &[u8]) -> bool {
         Some((first, [last])) => (u64::from_ne_bytes(*first) | CASE) == u64::from_ne_bytes(*b"localhos") && (last | 0x20) == b't',
         _ => false,
     }
+}
+
+/// Whether `name` is `127.0.0.1`.
+#[inline(always)]
+fn loopback_word(name: &[u8]) -> bool {
+    name == b"127.0.0.1"
+}
+
+/// Whether `name` is an IPv4 address as [`std::net::Ipv4Addr`]'s parser reads one.
+#[inline(always)]
+fn dotted_quad(name: &[u8]) -> bool {
+    std::str::from_utf8(name).is_ok_and(|n| n.parse::<std::net::Ipv4Addr>().is_ok())
 }
 
 fn ends_with(name: &[u8], suffix: &[u8]) -> bool {
@@ -3743,7 +3755,8 @@ mod tests {
 
     /// Every verdict near `localhost`, in an app that names its hosts and in one that answers to
     /// any: `localhost` in any case, with and without a port or the root's dot, names one byte
-    /// from it, names under it, addresses and hosts that are none.
+    /// from it, names under it, `127.0.0.1` and addresses and names one part or byte from it,
+    /// other addresses and hosts that are none.
     #[test]
     fn a_host_near_localhost_gets_the_verdict_it_always_had() {
         use Asked::{Elsewhere, Here, Malformed};
@@ -3777,9 +3790,29 @@ mod tests {
             (".localhost", Elsewhere, Here),
             ("127.0.0.1", Here, Here),
             ("127.0.0.1:3000", Here, Here),
+            ("127.0.0.1:", Here, Here),
+            ("127.0.0.1.", Here, Here),
+            ("127.0.0.1.:3000", Here, Here),
+            ("127.0.0.1..", Elsewhere, Here),
+            ("127.0.0.0", Here, Here),
+            ("127.0.0.2", Here, Here),
+            ("127.0.0.10", Here, Here),
+            ("127.0.0.11:3000", Here, Here),
+            ("127.0.0.01", Elsewhere, Here),
+            ("0127.0.0.1", Elsewhere, Here),
+            ("127.0.0.", Elsewhere, Here),
+            ("127.0.0", Elsewhere, Here),
+            ("127.0.0.1.1", Elsewhere, Here),
+            ("127.0.0.1x", Elsewhere, Here),
+            ("x127.0.0.1", Elsewhere, Here),
+            ("127.0.0.1:abc", Malformed, Malformed),
             ("10.0.0.7.", Here, Here),
+            ("0.0.0.0", Here, Here),
+            ("255.255.255.255", Here, Here),
+            ("256.0.0.1", Elsewhere, Here),
             ("999.1.1.1", Elsewhere, Here),
             ("1.2.3", Elsewhere, Here),
+            ("1.2.3.4.5", Elsewhere, Here),
             ("[::1]", Here, Here),
             ("[::1]:3000", Here, Here),
             ("[2001:db8::7]:443", Here, Here),
@@ -3815,6 +3848,55 @@ mod tests {
             same(&word[..len]);
             same(&word[word.len() - len..]);
         }
+    }
+
+    /// [`loopback_word`] finds what a comparison a byte at a time finds: for every byte in every
+    /// place of `127.0.0.1`, and for every length near its own.
+    #[test]
+    fn loopback_word_is_found_as_a_byte_at_a_time_comparison_finds_it() {
+        let word = *b"127.0.0.1";
+        let same = |name: &[u8]| assert_eq!(loopback_word(name), name == word, "{name:?}");
+        for at in 0..word.len() {
+            for byte in 0..=u8::MAX {
+                let mut name = word;
+                name[at] = byte;
+                same(&name);
+            }
+        }
+        for name in ["", "1", "127.0.0.", "127.0.0.10", "127.0.0.1.", "127.0.0.1:3000", "127.0.0.1\0", "0127.0.0.1"] {
+            same(name.as_bytes());
+        }
+        for len in 0..=word.len() {
+            same(&word[..len]);
+            same(&word[word.len() - len..]);
+        }
+    }
+
+    /// [`dotted_quad`] finds what `Ipv4Addr`'s parser finds: for every name of digits, dots and a
+    /// letter up to seven bytes, and for every name of one to five parts from a list near each edge.
+    #[test]
+    fn a_dotted_quad_is_found_as_ipv4_addr_finds_it() {
+        let same = |name: &str| {
+            assert_eq!(dotted_quad(name.as_bytes()), name.parse::<std::net::Ipv4Addr>().is_ok(), "{name:?}")
+        };
+        let bytes = ["0", "1", "2", "5", "6", "9", ".", "a"];
+        let mut names = vec![String::new()];
+        same("");
+        for _ in 0..7 {
+            names = names.iter().flat_map(|name| bytes.iter().map(move |byte| format!("{name}{byte}"))).collect();
+            names.iter().for_each(|name| same(name));
+        }
+        let parts = [
+            "", "0", "00", "000", "1", "01", "001", "9", "10", "99", "100", "199", "200", "249", "250", "255", "256", "260",
+            "299", "300", "999", "0255", "1000", "2555", "1a", "a",
+        ];
+        let mut names: Vec<String> = parts.iter().map(|part| part.to_string()).collect();
+        for _ in 1..4 {
+            names.iter().for_each(|name| same(name));
+            names = names.iter().flat_map(|name| parts.iter().map(move |part| format!("{name}.{part}"))).collect();
+        }
+        names.iter().for_each(|name| same(name));
+        names.iter().for_each(|name| ["", "0", "1", "255"].iter().for_each(|part| same(&format!("{name}.{part}"))));
     }
 
     /// RFC 9110 7.2's `uri-host [ ":" port ]` with RFC 3986 3.2.2's host and Corten's two
