@@ -1,0 +1,79 @@
+A: synchronized TLS bursts on an idle server; trials 1 not finished []
+per      1024 s n= 1 errors 0 overflows 0 | established p50 0.51 [0.51-0.51] p99 6.4 [6.4-6.4] max 12.3 [12.3-12.3] requests/1s 6139 [6139-6139] | newcomers ready mean 394.0 [394.0-394.0] p50 376.1 [376.1-376.1] max 575.7 [575.7-575.7] | peak MiB 25.3 [25.3-25.3] cpu-s 2.54 [2.54-2.54] lag99 1.17 [1.17-1.17]
+
+lone newcomer (400 TLS connections one at a time; ms; server CPU us a connection)
+default m n= 1 handshake p50 1.498 [1.498-1.498] p99 1.683 [1.683-1.683] first request p50 0.071 [0.071-0.071] cpu 988 [988-988]
+
+C: 1,024 newcomers while plain HTTP load keeps the server busy; ms
+default y n=1 load outlasted 1 errors 0 server CPUs busy 4.00 [4.00-4.00] load 2xx/s 146433 [146433-146433] | established before p99 17.8 [17.8-17.8] | burst p50 8.69 [8.69-8.69] p99 21.5 [21.5-21.5] max 28.5 [28.5-28.5] | newcomers ready mean 1655.1 [1655.1-1655.1] p50 1624.6 [1624.6-1624.6] max 2575.3 [2575.3-2575.3]
+
+gates: head/base (s/m) and the A/A (n/m): median of the rounds' ratios [one-sided 95% bounds]
+A    default 1024  est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 1024  rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 1024  readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 1024  readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 1024  cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 1024  peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 2048  peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    default 4096  peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 1024      peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 2048      peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      est99_1s   upper <= 0.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      rps_1s     lower >= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      readymax   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      cpu_s      upper <= 1.20: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+A    per 4096      peak_mib   upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+lone default       shake50    upper <= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+lone default       cpu_us     upper <= 1.10: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+lone per           shake50    upper <= 1.05: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+lone per           cpu_us     upper <= 1.10: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    default       est99_1s   upper <= 1.00: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    default       readymean  upper <= 1.75: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    default       readymax   upper <= 2.50: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    default       load_rps   lower >= 0.90: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    per           est99_1s   upper <= 1.00: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    per           readymean  upper <= 1.25: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    per           readymax   upper <= 1.75: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+C    per           load_rps   lower >= 0.90: change no reading (n=0); A/A no reading (n=0): not decided (no reading)
+
+reported, no gate: C with rules 1 to 3 alone (y), against the base and the head against it
+C    default       est99_1s   y/m no reading (n=0); s/y no reading (n=0)
+C    default       readymean  y/m no reading (n=0); s/y no reading (n=0)
+C    default       readymax   y/m no reading (n=0); s/y no reading (n=0)
+C    default       load_rps   y/m no reading (n=0); s/y no reading (n=0)
+C    per           est99_1s   y/m no reading (n=0); s/y no reading (n=0)
+C    per           readymean  y/m no reading (n=0); s/y no reading (n=0)
+C    per           readymax   y/m no reading (n=0); s/y no reading (n=0)
+C    per           load_rps   y/m no reading (n=0); s/y no reading (n=0)
+A    default 1024  newcomers that did not finish: head 0, base 0: pass
+A    default 2048  newcomers that did not finish: head 0, base 0: pass
+A    default 4096  newcomers that did not finish: head 0, base 0: pass
+A    per 1024      newcomers that did not finish: head 0, base 0: pass
+A    per 2048      newcomers that did not finish: head 0, base 0: pass
+A    per 4096      newcomers that did not finish: head 0, base 0: pass
+C    default       newcomers that did not finish: head 0, base 0: pass
+C    per           newcomers that did not finish: head 0, base 0: pass
+
+not usable: []
+verdict: not decided {'not decided': 48, 'pass': 8}

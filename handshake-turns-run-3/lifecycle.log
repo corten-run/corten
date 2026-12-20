@@ -1,0 +1,29 @@
+Created 631831037
+Inputs staged after 37 s
+0.03h running | summarize.py: OK
+0.06h running | built handshake-turns:base in 160s: server af2fd9ef1a6adb40bbbd8bf38c317e6415c9ca85465e6785b2a63b7288a4706a
+0.11h running | built handshake-turns:head in 136s: server 2cff9857fc83e7b32290b43bf9d4ad3a004d793af257b01545bcb54e09c8e6a2
+0.15h running | built handshake-turns:alone in 137s: server 669266b3555ba9b05f911e6d66aea0462d1461259dfaa27f16120c2e487a96cd
+0.16h running | preflight done 2026-12-19T23:33:09+00:00
+0.20h running | round A1 done 2026-12-19T23:35:14+00:00
+0.23h running | round C1 done 2026-12-19T23:37:17+00:00
+0.27h running | round A2 done 2026-12-19T23:39:23+00:00
+0.30h running | round C2 done 2026-12-19T23:41:26+00:00
+0.33h running | round A3 done 2026-12-19T23:43:32+00:00
+0.37h running | round C3 done 2026-12-19T23:45:35+00:00
+0.40h running | round A4 done 2026-12-19T23:47:40+00:00
+0.44h running | round C4 done 2026-12-19T23:49:43+00:00
+0.47h running | round A5 done 2026-12-19T23:51:49+00:00
+0.50h running | round C5 done 2026-12-19T23:53:52+00:00
+0.54h running | round A6 done 2026-12-19T23:55:57+00:00
+0.57h running | round C6 done 2026-12-19T23:58:01+00:00
+0.61h running | round A7 done 2026-12-20T00:00:06+00:00
+0.64h running | round C7 done 2026-12-20T00:02:10+00:00
+0.67h running | round A8 done 2026-12-20T00:04:16+00:00
+0.71h running | round C8 done 2026-12-20T00:06:19+00:00
+0.74h running | round A9 done 2026-12-20T00:08:25+00:00
+0.79h running | round A10 done 2026-12-20T00:10:31+00:00
+0.83h running | round A11 done 2026-12-20T00:12:36+00:00
+0.86h done | guest exit 0 2026-12-20T00:14:42+00:00
+Verified evidence: 3552 files
+Absent from doctl compute droplet list 631831037 droplet-hours 1.213

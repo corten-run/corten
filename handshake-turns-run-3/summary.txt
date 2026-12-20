@@ -1,0 +1,108 @@
+A: synchronized TLS bursts on an idle server; trials 216 not finished []
+default  1024 m n=12 errors 0 overflows 0 | established p50 0.43 [0.36-0.47] p99 176.6 [135.6-202.3] max 244.9 [191.3-286.9] requests/1s 4778 [4405-4977] | newcomers ready mean 402.3 [376.4-446.5] p50 399.9 [369.3-440.8] max 501.5 [472.1-552.7] | peak MiB 24.6 [24.2-26.0] cpu-s 2.36 [2.31-2.69] lag99 1.17 [1.12-1.54]
+default  1024 n n=12 errors 0 overflows 0 | established p50 0.40 [0.38-0.48] p99 184.6 [133.1-209.2] max 251.9 [199.1-282.7] requests/1s 4685 [4434-5038] | newcomers ready mean 401.5 [375.5-443.6] p50 394.1 [355.2-417.6] max 496.4 [484.8-547.2] | peak MiB 24.9 [23.8-25.6] cpu-s 2.45 [2.30-2.58] lag99 1.16 [1.11-1.30]
+default  1024 s n=12 errors 0 overflows 0 | established p50 0.53 [0.48-0.87] p99 1.9 [1.8-10.9] max 3.4 [2.3-12.9] requests/1s 6162 [5641-6181] | newcomers ready mean 396.6 [375.3-443.0] p50 396.7 [367.6-445.4] max 512.9 [468.6-619.7] | peak MiB 25.5 [24.9-25.8] cpu-s 2.56 [2.45-2.64] lag99 1.16 [1.09-7.42]
+default  2048 m n=12 errors 0 overflows 0 | established p50 0.82 [0.56-1.05] p99 367.0 [304.7-419.4] max 438.2 [346.5-516.2] requests/1s 2679 [2424-3218] | newcomers ready mean 791.1 [754.4-892.2] p50 786.5 [726.5-832.1] max 1009.3 [934.7-1067.2] | peak MiB 42.3 [40.7-43.4] cpu-s 3.92 [3.59-4.17] lag99 1.26 [1.10-1.40]
+default  2048 n n=12 errors 0 overflows 0 | established p50 0.79 [0.59-1.34] p99 380.0 [268.3-438.6] max 445.9 [343.9-508.0] requests/1s 2526 [2235-3378] | newcomers ready mean 784.0 [706.9-886.5] p50 764.0 [704.0-836.6] max 1001.3 [948.0-1074.3] | peak MiB 42.1 [40.6-43.5] cpu-s 3.95 [3.69-4.22] lag99 1.18 [1.12-3.41]
+default  2048 s n=12 errors 0 overflows 0 | established p50 1.03 [0.91-1.17] p99 2.1 [1.9-7.7] max 3.9 [2.5-13.4] requests/1s 6078 [6008-6131] | newcomers ready mean 795.2 [755.0-849.0] p50 790.7 [753.3-841.7] max 991.7 [944.4-1049.5] | peak MiB 43.3 [42.8-43.5] cpu-s 4.05 [3.93-4.30] lag99 1.21 [1.15-1.54]
+default  4096 m n=12 errors 0 overflows 0 | established p50 0.75 [0.57-0.89] p99 483.1 [336.2-740.9] max 679.8 [528.0-909.4] requests/1s 3732 [3472-4428] | newcomers ready mean 1641.4 [1490.1-1796.7] p50 1532.3 [1412.3-1698.7] max 1969.2 [1893.5-2130.4] | peak MiB 72.3 [69.4-75.2] cpu-s 6.67 [6.20-7.09] lag99 1.37 [1.17-1.66]
+default  4096 n n=12 errors 0 overflows 0 | established p50 0.81 [0.48-1.07] p99 680.1 [361.8-764.3] max 923.7 [610.0-1023.9] requests/1s 3592 [3431-4415] | newcomers ready mean 1510.5 [1471.5-1804.7] p50 1446.3 [1410.1-1662.8] max 1960.7 [1875.4-2136.1] | peak MiB 73.2 [70.0-75.1] cpu-s 6.89 [6.23-7.56] lag99 1.37 [1.17-7.98]
+default  4096 s n=12 errors 0 overflows 0 | established p50 0.87 [0.59-1.03] p99 2.1 [1.8-12.5] max 3.7 [2.2-15.3] requests/1s 6110 [5837-6163] | newcomers ready mean 1641.1 [1526.6-1849.9] p50 1652.0 [1538.4-1764.1] max 2042.6 [1884.1-2218.5] | peak MiB 78.0 [74.4-79.2] cpu-s 7.10 [6.94-7.29] lag99 1.36 [1.13-9.83]
+per      1024 m n=12 errors 0 overflows 0 | established p50 0.40 [0.36-0.44] p99 171.6 [40.5-225.9] max 258.3 [149.2-309.1] requests/1s 4838 [4340-5871] | newcomers ready mean 428.7 [379.3-447.7] p50 406.8 [359.4-418.6] max 575.1 [501.6-699.9] | peak MiB 25.7 [24.7-26.9] cpu-s 2.54 [2.25-2.64] lag99 1.17 [1.12-1.41]
+per      1024 n n=12 errors 0 overflows 0 | established p50 0.42 [0.38-0.43] p99 155.8 [120.0-255.9] max 234.6 [173.6-355.6] requests/1s 4847 [4292-5309] | newcomers ready mean 419.7 [386.0-447.6] p50 407.7 [361.6-442.5] max 548.1 [520.3-675.9] | peak MiB 25.6 [25.1-27.1] cpu-s 2.55 [2.34-2.62] lag99 1.20 [1.10-3.08]
+per      1024 s n=12 errors 0 overflows 0 | established p50 0.53 [0.48-0.63] p99 7.5 [5.9-11.5] max 14.7 [9.5-21.9] requests/1s 6124 [6078-6144] | newcomers ready mean 406.9 [397.4-436.6] p50 402.4 [388.8-438.7] max 544.7 [505.7-607.0] | peak MiB 25.7 [25.1-26.4] cpu-s 2.67 [2.54-2.73] lag99 1.22 [1.14-1.62]
+per      2048 m n=12 errors 0 overflows 0 | established p50 1.00 [0.56-1.45] p99 381.5 [298.2-605.4] max 431.7 [351.6-751.2] requests/1s 2808 [2325-3602] | newcomers ready mean 773.6 [728.1-882.9] p50 731.0 [693.4-852.9] max 1039.0 [951.0-1342.2] | peak MiB 43.6 [40.9-44.9] cpu-s 4.02 [3.84-4.14] lag99 1.28 [1.14-1.78]
+per      2048 n n=12 errors 0 overflows 0 | established p50 0.88 [0.53-1.65] p99 344.0 [195.4-429.3] max 435.2 [293.9-546.9] requests/1s 2892 [2451-4226] | newcomers ready mean 791.1 [747.8-875.4] p50 743.7 [704.1-824.4] max 1050.1 [959.3-1100.7] | peak MiB 43.6 [41.0-45.0] cpu-s 4.02 [3.66-4.13] lag99 1.30 [1.15-1.66]
+per      2048 s n=12 errors 0 overflows 0 | established p50 1.07 [0.89-1.29] p99 11.0 [7.1-25.6] max 19.1 [11.6-30.9] requests/1s 6027 [5927-6096] | newcomers ready mean 841.6 [773.1-871.4] p50 825.6 [727.2-873.5] max 1073.5 [1024.7-1193.5] | peak MiB 42.7 [41.3-44.1] cpu-s 4.14 [3.94-4.26] lag99 1.28 [1.09-1.97]
+per      4096 m n=12 errors 0 overflows 0 | established p50 0.65 [0.55-0.97] p99 521.4 [307.7-775.3] max 760.5 [525.8-1021.9] requests/1s 3827 [3433-4409] | newcomers ready mean 1574.5 [1446.2-1803.5] p50 1505.7 [1372.4-1678.9] max 2001.8 [1902.7-2212.6] | peak MiB 75.8 [73.0-80.1] cpu-s 6.70 [6.29-7.04] lag99 1.51 [1.30-4.19]
+per      4096 n n=12 errors 0 overflows 0 | established p50 0.85 [0.56-0.99] p99 551.5 [355.0-695.3] max 818.9 [503.1-1106.8] requests/1s 3654 [3380-4378] | newcomers ready mean 1523.6 [1454.7-1751.7] p50 1455.4 [1381.1-1652.8] max 2009.7 [1938.3-2243.4] | peak MiB 78.5 [72.2-80.0] cpu-s 6.93 [6.35-7.15] lag99 1.67 [1.29-8.42]
+per      4096 s n=12 errors 0 overflows 0 | established p50 0.93 [0.75-1.14] p99 15.0 [8.7-19.2] max 20.8 [12.7-36.4] requests/1s 5999 [5461-6092] | newcomers ready mean 1651.8 [1563.8-1772.5] p50 1641.5 [1540.8-1767.4] max 2109.9 [1957.6-2387.9] | peak MiB 77.8 [73.7-79.5] cpu-s 7.20 [6.50-7.55] lag99 1.54 [1.12-45.14]
+
+lone newcomer (400 TLS connections one at a time; ms; server CPU us a connection)
+default m n=12 handshake p50 1.503 [1.484-1.520] p99 1.708 [1.614-1.846] first request p50 0.070 [0.067-0.072] cpu 983 [973-1004]
+default n n=12 handshake p50 1.502 [1.479-1.526] p99 1.737 [1.649-1.813] first request p50 0.070 [0.068-0.072] cpu 992 [975-1016]
+default s n=12 handshake p50 1.506 [1.479-1.527] p99 1.675 [1.601-1.887] first request p50 0.070 [0.068-0.071] cpu 987 [974-1006]
+per     m n=12 handshake p50 1.519 [1.492-1.546] p99 1.702 [1.633-1.929] first request p50 0.071 [0.068-0.073] cpu 989 [963-1001]
+per     n n=12 handshake p50 1.513 [1.490-1.554] p99 1.702 [1.604-1.895] first request p50 0.070 [0.068-0.075] cpu 976 [962-1014]
+per     s n=12 handshake p50 1.513 [1.490-1.535] p99 1.685 [1.615-1.863] first request p50 0.070 [0.069-0.071] cpu 979 [960-998]
+
+C: 1,024 newcomers while plain HTTP load keeps the server busy; ms
+default m n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.97-4.00] load 2xx/s 140969 [128732-151046] | established before p99 16.9 [14.6-19.7] | burst p50 10.95 [10.46-11.69] p99 59.1 [45.4-117.2] max 73.4 [52.2-183.2] | newcomers ready mean 1467.9 [1322.8-1539.6] p50 1460.4 [1293.7-1535.5] max 1565.4 [1437.1-1626.5]
+default n n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.96-4.00] load 2xx/s 142547 [138022-149735] | established before p99 17.4 [14.6-18.6] | burst p50 10.86 [10.63-11.65] p99 62.3 [45.7-65.8] max 74.2 [53.3-90.3] | newcomers ready mean 1401.1 [1376.8-1515.0] p50 1391.5 [1364.3-1511.3] max 1500.0 [1472.4-1601.1]
+default s n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.95-4.00] load 2xx/s 138149 [123362-139952] | established before p99 16.0 [14.0-19.6] | burst p50 9.14 [8.98-9.61] p99 23.4 [22.0-25.6] max 30.1 [27.0-31.6] | newcomers ready mean 1471.0 [1417.8-1577.6] p50 1344.0 [1250.3-1486.8] max 2222.3 [2030.3-2416.6]
+default y n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.98-4.00] load 2xx/s 141088 [134137-144918] | established before p99 16.6 [15.2-19.4] | burst p50 8.69 [8.53-9.06] p99 20.3 [18.7-21.4] max 24.3 [22.5-30.5] | newcomers ready mean 1679.7 [1449.2-1750.3] p50 1649.5 [1400.0-1728.2] max 2592.7 [2179.7-2714.5]
+per     m n=8 load outlasted 8 errors 0 server CPUs busy 3.99 [3.97-4.00] load 2xx/s 137019 [124677-142400] | established before p99 10.7 [9.9-10.9] | burst p50 9.92 [9.30-10.38] p99 41.5 [33.6-63.5] max 44.5 [35.9-67.6] | newcomers ready mean 1489.0 [1342.9-1514.7] p50 1483.1 [1331.8-1509.2] max 1581.7 [1443.0-1608.3]
+per     n n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.99-4.00] load 2xx/s 131832 [116259-140343] | established before p99 10.7 [10.2-11.4] | burst p50 9.84 [9.04-10.24] p99 67.2 [39.4-81.0] max 75.1 [42.7-90.5] | newcomers ready mean 1388.7 [1302.4-1505.4] p50 1369.6 [1274.1-1498.9] max 1506.4 [1425.6-1600.9]
+per     s n=8 load outlasted 8 errors 0 server CPUs busy 3.98 [3.95-4.00] load 2xx/s 132336 [120121-144170] | established before p99 10.8 [9.2-11.8] | burst p50 10.65 [10.32-11.44] p99 22.5 [21.3-24.5] max 28.2 [26.6-29.3] | newcomers ready mean 1311.5 [1254.8-1453.4] p50 1220.4 [1148.6-1384.7] max 1508.9 [1465.8-1612.6]
+per     y n=8 load outlasted 8 errors 0 server CPUs busy 4.00 [3.99-4.00] load 2xx/s 134744 [126804-139580] | established before p99 10.7 [10.0-11.7] | burst p50 9.11 [7.79-9.29] p99 13.1 [12.3-15.5] max 16.9 [13.6-21.5] | newcomers ready mean 1695.5 [1473.3-1726.3] p50 1656.6 [1283.6-1698.2] max 2761.8 [2463.4-2797.5]
+
+gates: head/base (s/m) and the A/A (n/m): median of the rounds' ratios [one-sided 95% bounds]
+A    default 1024  est99_1s   upper <= 0.25: change 0.011 [0.010-0.012] n=12; A/A 1.009 [0.876-1.189] n=12: pass
+A    default 1024  rps_1s     lower >= 1.05: change 1.287 [1.257-1.295] n=12; A/A 0.987 [0.950-1.040] n=12: pass
+A    default 1024  readymean  upper <= 1.25: change 1.002 [0.915-1.078] n=12; A/A 1.013 [0.933-1.072] n=12: pass
+A    default 1024  readymax   upper <= 1.25: change 1.023 [0.947-1.113] n=12; A/A 1.014 [0.930-1.054] n=12: pass
+A    default 1024  cpu_s      upper <= 1.20: change 1.080 [1.016-1.102] n=12; A/A 1.012 [0.954-1.076] n=12: pass
+A    default 1024  peak_mib   upper <= 1.25: change 1.031 [1.001-1.048] n=12; A/A 0.998 [0.978-1.034] n=12: pass
+A    default 2048  est99_1s   upper <= 0.25: change 0.006 [0.006-0.007] n=12; A/A 0.985 [0.881-1.165] n=12: pass
+A    default 2048  rps_1s     lower >= 1.05: change 2.253 [1.945-2.443] n=12; A/A 0.951 [0.837-1.078] n=12: pass
+A    default 2048  readymean  upper <= 1.25: change 1.003 [0.950-1.035] n=12; A/A 0.973 [0.931-1.064] n=12: pass
+A    default 2048  readymax   upper <= 1.25: change 0.989 [0.957-1.036] n=12; A/A 0.999 [0.940-1.087] n=12: pass
+A    default 2048  cpu_s      upper <= 1.20: change 1.051 [1.020-1.095] n=12; A/A 1.010 [1.003-1.019] n=12: pass
+A    default 2048  peak_mib   upper <= 1.25: change 1.024 [1.006-1.047] n=12; A/A 0.998 [0.988-1.007] n=12: pass
+A    default 4096  est99_1s   upper <= 0.25: change 0.004 [0.003-0.005] n=12; A/A 1.306 [0.924-1.833] n=12: pass
+A    default 4096  rps_1s     lower >= 1.05: change 1.645 [1.409-1.718] n=12; A/A 0.968 [0.830-1.009] n=12: pass
+A    default 4096  readymean  upper <= 1.25: change 1.010 [0.949-1.074] n=12; A/A 0.925 [0.908-1.003] n=12: pass
+A    default 4096  readymax   upper <= 1.25: change 1.033 [0.985-1.064] n=12; A/A 0.985 [0.953-1.013] n=12: pass
+A    default 4096  cpu_s      upper <= 1.20: change 1.073 [1.015-1.119] n=12; A/A 0.994 [0.981-1.102] n=12: pass
+A    default 4096  peak_mib   upper <= 1.25: change 1.074 [1.047-1.087] n=12; A/A 1.009 [0.984-1.034] n=12: pass
+A    per 1024      est99_1s   upper <= 0.25: change 0.045 [0.032-0.053] n=12; A/A 0.877 [0.758-1.352] n=12: pass
+A    per 1024      rps_1s     lower >= 1.05: change 1.263 [1.195-1.292] n=12; A/A 0.983 [0.928-1.059] n=12: pass
+A    per 1024      readymean  upper <= 1.25: change 1.011 [0.904-1.032] n=12; A/A 1.005 [0.957-1.081] n=12: pass
+A    per 1024      readymax   upper <= 1.25: change 0.935 [0.865-1.020] n=12; A/A 0.980 [0.891-1.050] n=12: pass
+A    per 1024      cpu_s      upper <= 1.20: change 1.058 [1.024-1.105] n=12; A/A 1.011 [0.971-1.051] n=12: pass
+A    per 1024      peak_mib   upper <= 1.25: change 1.007 [0.979-1.024] n=12; A/A 1.003 [0.987-1.033] n=12: pass
+A    per 2048      est99_1s   upper <= 0.25: change 0.028 [0.021-0.037] n=12; A/A 0.898 [0.726-1.155] n=12: pass
+A    per 2048      rps_1s     lower >= 1.05: change 2.128 [1.790-2.408] n=12; A/A 1.007 [0.855-1.174] n=12: pass
+A    per 2048      readymean  upper <= 1.25: change 1.028 [0.989-1.113] n=12; A/A 0.983 [0.912-1.078] n=12: pass
+A    per 2048      readymax   upper <= 1.25: change 1.077 [0.993-1.125] n=12; A/A 0.990 [0.930-1.075] n=12: pass
+A    per 2048      cpu_s      upper <= 1.20: change 1.024 [1.016-1.052] n=12; A/A 0.998 [0.974-1.020] n=12: pass
+A    per 2048      peak_mib   upper <= 1.25: change 0.999 [0.961-1.025] n=12; A/A 1.012 [0.972-1.022] n=12: pass
+A    per 4096      est99_1s   upper <= 0.25: change 0.023 [0.019-0.042] n=12; A/A 1.090 [0.731-1.397] n=12: pass
+A    per 4096      rps_1s     lower >= 1.05: change 1.586 [1.470-1.699] n=12; A/A 0.971 [0.905-1.107] n=12: pass
+A    per 4096      readymean  upper <= 1.25: change 1.059 [0.970-1.093] n=12; A/A 0.963 [0.917-1.091] n=12: pass
+A    per 4096      readymax   upper <= 1.25: change 1.052 [0.967-1.093] n=12; A/A 1.000 [0.948-1.021] n=12: pass
+A    per 4096      cpu_s      upper <= 1.20: change 1.076 [1.033-1.123] n=12; A/A 1.019 [0.981-1.071] n=12: pass
+A    per 4096      peak_mib   upper <= 1.25: change 1.015 [1.003-1.036] n=12; A/A 1.009 [0.963-1.055] n=12: pass
+lone default       shake50    upper <= 1.05: change 1.000 [0.992-1.014] n=12; A/A 1.004 [0.988-1.010] n=12: pass
+lone default       cpu_us     upper <= 1.10: change 1.004 [0.990-1.019] n=12; A/A 1.010 [0.992-1.026] n=12: pass
+lone per           shake50    upper <= 1.05: change 0.996 [0.992-1.004] n=12; A/A 0.993 [0.991-1.008] n=12: pass
+lone per           cpu_us     upper <= 1.10: change 0.993 [0.988-0.998] n=12; A/A 0.996 [0.980-1.005] n=12: pass
+C    default       est99_1s   upper <= 1.00: change 0.420 [0.334-0.474] n=8; A/A 1.108 [0.802-1.233] n=8: pass
+C    default       readymean  upper <= 1.75: change 1.013 [0.968-1.074] n=8; A/A 0.952 [0.907-1.035] n=8: pass
+C    default       readymax   upper <= 2.50: change 1.442 [1.343-1.508] n=8; A/A 0.953 [0.925-1.036] n=8: pass
+C    default       load_rps   lower >= 0.90: change 0.935 [0.920-0.999] n=8; A/A 1.007 [0.949-1.041] n=8: pass
+C    per           est99_1s   upper <= 1.00: change 0.539 [0.442-0.618] n=8; A/A 1.407 [0.947-2.039] n=8: pass
+C    per           readymean  upper <= 1.25: change 0.913 [0.866-0.982] n=8; A/A 0.957 [0.884-1.019] n=8: pass
+C    per           readymax   upper <= 1.75: change 0.971 [0.945-1.019] n=8; A/A 0.966 [0.917-1.015] n=8: pass
+C    per           load_rps   lower >= 0.90: change 0.955 [0.916-1.052] n=8; A/A 0.966 [0.862-1.019] n=8: not decided (A/A outside a factor 1.15 of 1)
+
+reported, no gate: C with rules 1 to 3 alone (y), against the base and the head against it
+C    default       est99_1s   y/m 0.356 [0.261-0.400] n=8; s/y 1.156 [1.121-1.243] n=8
+C    default       readymean  y/m 1.125 [1.094-1.246] n=8; s/y 0.879 [0.846-0.942] n=8
+C    default       readymax   y/m 1.635 [1.592-1.792] n=8; s/y 0.852 [0.834-0.931] n=8
+C    default       load_rps   y/m 0.976 [0.953-1.039] n=8; s/y 0.968 [0.945-0.980] n=8
+C    per           est99_1s   y/m 0.325 [0.240-0.373] n=8; s/y 1.754 [1.600-1.844] n=8
+C    per           readymean  y/m 1.132 [1.095-1.212] n=8; s/y 0.774 [0.754-0.854] n=8
+C    per           readymax   y/m 1.738 [1.684-1.811] n=8; s/y 0.548 [0.529-0.583] n=8
+C    per           load_rps   y/m 0.995 [0.933-1.060] n=8; s/y 0.984 [0.901-1.033] n=8
+A    default 1024  newcomers that did not finish: head 0, base 0: pass
+A    default 2048  newcomers that did not finish: head 0, base 0: pass
+A    default 4096  newcomers that did not finish: head 0, base 0: pass
+A    per 1024      newcomers that did not finish: head 0, base 0: pass
+A    per 2048      newcomers that did not finish: head 0, base 0: pass
+A    per 4096      newcomers that did not finish: head 0, base 0: pass
+C    default       newcomers that did not finish: head 0, base 0: pass
+C    per           newcomers that did not finish: head 0, base 0: pass
+
+not usable: []
+verdict: not decided {'not decided': 1, 'pass': 55}
