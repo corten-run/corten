@@ -2823,7 +2823,7 @@ fn among(host: &[u8], names: &[String]) -> Asked {
     }
     let name = without_port(host);
     let bare = name.strip_suffix(b".").unwrap_or(name);
-    if bare.eq_ignore_ascii_case(b"localhost") {
+    if localhost(bare) {
         return Asked::Here;
     }
     // An IPv4 address: digits and dots, which no DNS name a browser resolves is.
@@ -2852,6 +2852,12 @@ fn among(host: &[u8], names: &[String]) -> Asked {
         }
         _ => Asked::Malformed,
     }
+}
+
+/// Whether `name` is `localhost` in any case.
+#[inline(always)]
+fn localhost(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"localhost")
 }
 
 fn ends_with(name: &[u8], suffix: &[u8]) -> bool {
@@ -3724,6 +3730,82 @@ mod tests {
         ] {
             assert_eq!(named(host.as_bytes(), Some(&names)), Asked::Malformed, "{host}");
             assert_eq!(named(host.as_bytes(), None), Asked::Malformed, "{host}, in an app that answers to any host");
+        }
+    }
+
+    /// Every verdict near `localhost`, in an app that names its hosts and in one that answers to
+    /// any: `localhost` in any case, with and without a port or the root's dot, names one byte
+    /// from it, names under it, addresses and hosts that are none.
+    #[test]
+    fn a_host_near_localhost_gets_the_verdict_it_always_had() {
+        use Asked::{Elsewhere, Here, Malformed};
+        let names = ["shop.example".to_string()];
+        for (host, among_names, any_host) in [
+            ("localhost", Here, Here),
+            ("LOCALHOST", Here, Here),
+            ("lOcAlHoSt", Here, Here),
+            ("localhosT", Here, Here),
+            ("Localhost", Here, Here),
+            ("localhost:3000", Here, Here),
+            ("LOCALHOST:65535", Here, Here),
+            ("localhost:", Here, Here),
+            ("localhost.", Here, Here),
+            ("localhost.:3000", Here, Here),
+            ("localhost..", Elsewhere, Here),
+            ("localhostx", Elsewhere, Here),
+            ("localhostx:3000", Elsewhere, Here),
+            ("xlocalhost", Elsewhere, Here),
+            ("localhos", Elsewhere, Here),
+            ("localhos:3000", Elsewhere, Here),
+            ("localhoss", Elsewhere, Here),
+            ("localhosu", Elsewhere, Here),
+            ("kocalhost", Elsewhere, Here),
+            ("localhost-", Elsewhere, Here),
+            ("local-host", Elsewhere, Here),
+            ("l", Elsewhere, Here),
+            ("lo:80", Elsewhere, Here),
+            ("app.localhost", Here, Here),
+            ("APP.LOCALHOST:8080", Here, Here),
+            (".localhost", Elsewhere, Here),
+            ("127.0.0.1", Here, Here),
+            ("127.0.0.1:3000", Here, Here),
+            ("10.0.0.7.", Here, Here),
+            ("999.1.1.1", Elsewhere, Here),
+            ("1.2.3", Elsewhere, Here),
+            ("[::1]", Here, Here),
+            ("[::1]:3000", Here, Here),
+            ("[2001:db8::7]:443", Here, Here),
+            ("[localhost]", Malformed, Malformed),
+            ("", Malformed, Malformed),
+            (":3000", Malformed, Malformed),
+            ("localhost:abc", Malformed, Malformed),
+            ("localhost:3000:1", Malformed, Malformed),
+            ("local host", Malformed, Malformed),
+        ] {
+            assert_eq!(named(host.as_bytes(), Some(&names)), among_names, "{host:?} in an app that names its hosts");
+            assert_eq!(named(host.as_bytes(), None), any_host, "{host:?} in an app that answers to any host");
+        }
+    }
+
+    /// [`localhost`] reads the name a word at a time and finds what `eq_ignore_ascii_case`
+    /// finds: for every byte in every place of the word, and for every length near its own.
+    #[test]
+    fn localhost_is_found_as_a_byte_at_a_time_comparison_finds_it() {
+        let word = *b"localhost";
+        let same = |name: &[u8]| assert_eq!(localhost(name), name.eq_ignore_ascii_case(&word), "{name:?}");
+        for at in 0..word.len() {
+            for byte in 0..=u8::MAX {
+                let mut name = word;
+                name[at] = byte;
+                same(&name);
+            }
+        }
+        for name in ["", "l", "localhos", "LOCALHOS", "localhostt", "localhost.", "localhost:3000", "localhost\0", "xlocalhost"] {
+            same(name.as_bytes());
+        }
+        for len in 0..=word.len() {
+            same(&word[..len]);
+            same(&word[word.len() - len..]);
         }
     }
 
