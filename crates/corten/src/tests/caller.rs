@@ -417,6 +417,32 @@ impl<S: Sync + Send> crate::extract::FromRequestParts<S> for TwoAtOnce {
     }
 }
 
+/// Reads two caller types at once, with one of them read twice.
+struct TwoTypesAtOnce;
+
+impl<S: Sync + Send> crate::extract::FromRequestParts<S> for TwoTypesAtOnce {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> std::result::Result<Self, Response> {
+        let (viewer, again, slow) = tokio::join!(
+            Caller::<Viewer>::find(parts, state),
+            Caller::<Viewer>::find(parts, state),
+            Caller::<Slow>::find(parts, state),
+        );
+        viewer.and(again).and(slow).map(|_| TwoTypesAtOnce).map_err(IntoResponse::into_response)
+    }
+}
+
+/// Different caller types have one lookup cell each, while repeated readers of one type share it.
+#[tokio::test]
+async fn two_caller_types_and_a_repeated_reader_each_lookup_once() {
+    let routes = Table::new().route("/", get(|_: TwoTypesAtOnce| async { "ok" }));
+    let router = app(routes, Some("ada"));
+    LOOKUPS.with(|n| n.set(0));
+    let (_, _, body) = call_with(router, "GET", "/", None, None).await;
+    assert_eq!((body.as_str(), LOOKUPS.with(|n| n.get())), ("ok", 2));
+}
+
 /// Readers of one caller type at the same time wait for the one lookup, and the page's key has
 /// the caller in it as when it is read once (two marks would take it out again).
 #[tokio::test]
