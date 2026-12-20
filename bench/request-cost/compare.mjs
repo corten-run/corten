@@ -604,7 +604,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     };
     if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
-    if (cases[name]?.bodyReset) {
+    if (cases[name]?.bodyReset || cases[name]?.turnover === "reset") {
       const wide = SIDES.flatMap((side) => {
         const counts = (side === "base" ? b : h).counts;
         const span = Math.max(...counts) - Math.min(...counts);

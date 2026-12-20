@@ -84,7 +84,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
     await result(expected);
     return args;
   }
-  async function clocks(count, id = "1") {
+  async function clocks(count, id = /^[16]$/) {
     for (let i = 0; i < count; i++) await call("clock_gettime", [id, ptr], 0);
   }
   let reactor, registry, listener;
