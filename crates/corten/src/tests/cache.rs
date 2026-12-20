@@ -11513,7 +11513,8 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         }
         Ok(McpFound { id: item.id })
     };
-    let checked = Tools::new("test", "1.0").read_tool("find", "Finds an item", move |_: Caller<McpBearer>, item: McpItem| find((), item));
+    let checked =
+        Tools::new("test", "1.0").read_tool("find", "Finds an item", move |_: Caller<McpBearer>, item: McpItem| find((), item));
     let checked = App::new(Routes::new())
         .api::<McpAt>(|api| api.route::<McpAt>(checked.route()))
         .middleware(CdnRecaches(Some("public, max-age=60")))

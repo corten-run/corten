@@ -1304,12 +1304,16 @@ mod tests {
     async fn every_refusal_is_marked_as_corten_s() {
         let tools = Tools::new("test", "1.0")
             .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
-            .tool("inventory.adjust", "Adjust quantity", |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
-                if agent.0 == "narrow" {
-                    return Err(ToolError::InsufficientScope("inventory:write".into()));
-                }
-                Ok(Adjusted { id: input.id, quantity: input.delta })
-            });
+            .tool(
+                "inventory.adjust",
+                "Adjust quantity",
+                |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
+                    if agent.0 == "narrow" {
+                        return Err(ToolError::InsufficientScope("inventory:write".into()));
+                    }
+                    Ok(Adjusted { id: input.id, quantity: input.delta })
+                },
+            );
         let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
         let listed = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
         // A request in a revision the endpoint does not speak is refused with a 400; without the
@@ -1526,7 +1530,10 @@ mod tests {
         let (_, res) =
             rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "missing" } }), true).await;
         assert_eq!(res["error"]["code"], -32602);
-        let res = app().oneshot(Request::post("/mcp").header("authorization", "Bearer ada").body(Body::from("{")).unwrap()).await.unwrap();
+        let res = app()
+            .oneshot(Request::post("/mcp").header("authorization", "Bearer ada").body(Body::from("{")).unwrap())
+            .await
+            .unwrap();
         let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body["error"]["code"], -32700);
         let (status, res) = rpc(json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }]), true).await;
@@ -1925,13 +1932,16 @@ mod tests {
             Some(authorization) => tools.authorization(authorization),
             None => tools,
         };
-        let tools =
-            tools.tool("inventory.adjust", "Adjust quantity", |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
+        let tools = tools.tool(
+            "inventory.adjust",
+            "Adjust quantity",
+            |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
                 if agent.0 != "writer" {
                     return Err(ToolError::InsufficientScope("inventory:read inventory:write".into()));
                 }
                 Ok(Adjusted { id: input.id, quantity: input.delta })
-            });
+            },
+        );
         crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router()
     }
 
@@ -2000,9 +2010,13 @@ mod tests {
         let lookups = Lookups(Arc::default());
         let tools = Tools::new("test", "1.0")
             .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
-            .tool("inventory.adjust", "Adjust quantity", |crate::Caller(Counted(agent)): crate::Caller<Counted>, input: Adjust| async move {
-                Ok(Adjusted { id: format!("{}:{}", agent.0, input.id), quantity: input.delta })
-            });
+            .tool(
+                "inventory.adjust",
+                "Adjust quantity",
+                |crate::Caller(Counted(agent)): crate::Caller<Counted>, input: Adjust| async move {
+                    Ok(Adjusted { id: format!("{}:{}", agent.0, input.id), quantity: input.delta })
+                },
+            );
         let route = tools.route::<Lookups>().with_state(lookups.clone());
         let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(route)).router();
         let rpc = |token: &str, method: &str| {
@@ -2023,7 +2037,11 @@ mod tests {
                 assert_eq!(headers.get("www-authenticate"), None, "{token} {method}: no challenge");
                 assert_eq!(headers.get("retry-after").map(|v| v.to_str().unwrap()), retry_after, "{token} {method}");
                 let body: Value = serde_json::from_str(&body).unwrap();
-                assert_eq!((&body["error"]["code"], &body["error"]["message"]), (&json!(code), &json!(message)), "{token} {method}");
+                assert_eq!(
+                    (&body["error"]["code"], &body["error"]["message"]),
+                    (&json!(code), &json!(message)),
+                    "{token} {method}"
+                );
                 assert!(body.get("result").is_none(), "{token} {method}: no tools listed");
                 let logged = log.contains("the identity provider timed out");
                 assert_eq!(logged, token == "idp-down", "{token} {method}: {log}");
@@ -2154,7 +2172,11 @@ mod tests {
         assert_eq!(headers["www-authenticate"], r#"Bearer realm="test", error="invalid_token""#);
         let list = Request::post("/mcp").header("content-type", "application/json");
         let list = list.body(Body::from(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()));
-        assert_eq!(send(&app, list.unwrap()).await.0, StatusCode::UNAUTHORIZED, "every request finds its caller, as a route's does");
+        assert_eq!(
+            send(&app, list.unwrap()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "every request finds its caller, as a route's does"
+        );
         let (status, headers, _) = send(&app, adjust(Some("reader"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(headers["www-authenticate"], r#"Bearer error="insufficient_scope", scope="inventory:read inventory:write""#);
@@ -2296,8 +2318,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "but its Authorization was made for the route at \"/agents\"")]
     fn an_endpoint_mounted_at_another_route_is_refused_at_startup() {
-        let tools =
-            Tools::<()>::new("t", "1").authorization(Authorization::new::<Agents>("https://cards.example", "https://auth.example"));
+        let tools = Tools::<()>::new("t", "1")
+            .authorization(Authorization::new::<Agents>("https://cards.example", "https://auth.example"));
         let _ = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route()));
     }
 
