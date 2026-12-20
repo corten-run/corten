@@ -4,7 +4,8 @@
 //
 // What it does, and nothing else:
 // 1. Same-origin navigations: fetch the next page with `corten: nav` and swap it into <main>; a
-//    redirect's notice the page did not draw is `corten:notice` on the document.
+//    redirect's notice the page did not draw is `corten:notice` on the document. The browser's
+//    HTTP cache answers the fetch; after a write, each page's first fetch asks the server.
 // 2. <form data-patch>: submit with `corten: action` and apply the returned fragments by id (a
 //    `<template id data-remove>` removes its element, `<template id data-append>` adds to it). A newer
 //    submit of a form replaces a pending read and waits for a pending write; a navigation abandons
@@ -2639,7 +2640,7 @@ function prefetch(target) {
   // not handed to the click, which fetches the page again rather than load the document in full;
   // its body is not read, so the request is aborted. The entry stays until it is stale, so a
   // hover does not ask a refusing proxy again sooner.
-  const response = fetch(key, { headers: { corten: "nav", purpose: "prefetch" }, priority: "low", signal: stop.signal }).then(
+  const response = fetchPage(key, { corten: "nav", purpose: "prefetch" }, { priority: "low", signal: stop.signal }).then(
     (res) => (res.headers.has("corten-page") || res.headers.has("corten-location") ? res : Promise.reject(res)),
   );
   response.catch(() => stop.abort());
@@ -2731,10 +2732,10 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       res = redirected
         ? redirected
         : hit && fresh
-          ? await hit.response.catch(() => fetch(url, { headers: { corten: "nav" }, signal }))
+          ? await hit.response.catch(() => fetchPage(url, { corten: "nav" }, { signal }))
           : // After a write, the whole document, as a full load reads it. A read again sends back
             // the notice the page drew, which it draws the same.
-            await fetch(url, { headers: readHeaders(!!whole, again), signal });
+            await fetchPage(url, readHeaders(!!whole, again), { signal });
     } catch (error) {
       if (signal.aborted) throw error;
       if (deferWholeRead(whole && again)) return;
@@ -2982,6 +2983,47 @@ function drew({ through, write }) {
 const askedAfter = new WeakMap();
 
 /**
+ * How many times a write this document sent went out or had its answer, which can change any page
+ * (`forget` in {@link send}). It starts at 1 when the document before this one sent a write and
+ * loaded this one in full ({@link reload}), since the HTTP cache outlives a document.
+ */
+let written = 0;
+/** The session storage key {@link reload} leaves for that. */
+const WROTE = "corten-wrote";
+/**
+ * The pages the server answered since `written` was `readFor` (the `corten` header each was asked
+ * with, and its URL). At most 64: past that it starts again, which only asks the server again.
+ * @type {Set<string>}
+ */
+const readSince = new Set();
+let readFor = 0;
+/**
+ * Fetches a page, for a navigation or a prefetch, through the browser's HTTP cache, which keeps a
+ * `Public` page for its lifetime (docs/design.md#choice-no-page-snapshot). Once this document has
+ * sent a write, a page's first read after it asks the server (`no-cache`: a 304 when the page is
+ * unchanged), so the user who wrote is not shown a copy kept from before the write; a later read
+ * takes the copy that read refreshed. A read counts only when it is a page's answer (not a proxy's
+ * 204 to a prefetch), and not while a write's change may still be on its way (one a navigation cut
+ * off, one that failed on its way, one whose page is not drawn yet: none read before counts then
+ * either), or when another write goes out or is answered before it is.
+ * @param {URL | string} url @param {Record<string, string>} headers @param {RequestInit} init
+ */
+function fetchPage(url, headers, init) {
+  const n = written;
+  const settled = !undrawn.size;
+  if (readFor !== n || !settled) (readFor = n), readSince.clear();
+  const page = `${headers.corten} ${pageKey(new URL(url, location.href))}`;
+  return fetch(url, { ...init, headers, cache: n && !readSince.has(page) ? "no-cache" : "default" }).then((res) => {
+    const ofPage = res.headers.has("corten-page") || res.headers.has("corten-shell") || res.headers.has("corten-location");
+    if (n && res.ok && ofPage && settled && !undrawn.size && written === n) {
+      if (readSince.size >= 64) readSince.clear();
+      readSince.add(page);
+    }
+    return res;
+  });
+}
+
+/**
  * Whether the first document has fired `load`. Before it, a navigation is the browser's own (a
  * full load): a script's form submit (one made from on:connect) makes Chromium stop loading the
  * document before `navigate` fires, so `readyState` reads "complete" but `load` never comes, and
@@ -3098,7 +3140,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
   }
   // A whole draw can replace the layout's failure UI. Leave it to another page, even if another
   // write is undrawn or the last whole page asked to be read again while its write lands.
-  const written = !!event.info?.[WRITTEN] ||
+  const wrote = !!event.info?.[WRITTEN] ||
     ((undrawn.size > 0 || cut || (!!again && swappedWhole !== "")) &&
       !((again || pageKey(url) === pageKey(new URL(location.href))) && failedUndrawn()));
   // The same page read again, or a form or link marked `data-keep-place` (filters applied as they
@@ -3128,7 +3170,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       event.signal.addEventListener("abort", stop);
       event.intercept({ handler: async () => {
         const back = navigation?.currentEntry;
-        await visit(url, event.signal, redirected, false, undefined, undefined, written, through).finally(stop);
+        await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through).finally(stop);
         const saved = back && followed.get(back);
         if (!saved || event.signal.aborted) return;
         followed.delete(back);
@@ -3169,7 +3211,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       const at = fragmentOf(fragment);
       if (at && (at === was || document.querySelector(":target") !== at)) elementOwn.scrollIntoView.call(at);
     };
-    interceptVisit(event, (precommit) => visit(url, event.signal, redirected, false, undefined, startedBy(event), written, through, precommit), after, { scroll: "manual" });
+    interceptVisit(event, (precommit) => visit(url, event.signal, redirected, false, undefined, startedBy(event), wrote, through, precommit), after, { scroll: "manual" });
     return;
   }
   const after = () => {
@@ -3185,7 +3227,7 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       if (start !== null && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) el.setSelectionRange(start, end, direction);
     } catch {}
   };
-  const visiting = (/** @type {Precommit | undefined} */ precommit) => visit(url, event.signal, redirected, again, place, startedBy(event), written, through, precommit);
+  const visiting = (/** @type {Precommit | undefined} */ precommit) => visit(url, event.signal, redirected, again, place, startedBy(event), wrote, through, precommit);
   // A page reading itself again keeps its address: nothing to wait for.
   interceptVisit(event, visiting, after, { scroll: "manual", focusReset: "manual" }, !again);
 });
@@ -3538,12 +3580,11 @@ let left = 0;
  */
 function reload(notice = null) {
   left += 1;
-  if (notice && !notice.has("r")) {
-    try {
-      sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
-    } catch {
-      // No session storage (a sandboxed frame): the page loads without it.
-    }
+  try {
+    if (FULL && written) sessionStorage.setItem(WROTE, "");
+    if (notice && !notice.has("r")) sessionStorage.setItem(NOTICE, JSON.stringify([location.pathname, notice.get("m"), Date.now() + 60000]));
+  } catch {
+    // No session storage (a sandboxed frame): the page loads without them.
   }
   location.reload();
 }
@@ -3689,6 +3730,7 @@ async function send(form, submitter, sends, within = asking(form, submitter)) {
   // while it was on its way (which may predate it, or use up a notice it sets).
   const forget = () => {
     if (method === "GET") return;
+    written += 1;
     for (const entry of prefetched.values()) discard(entry);
     prefetched.clear();
   };
@@ -4013,6 +4055,8 @@ else ready.catch(() => {});
 // A navigation's notice whose page loaded in full instead (`reload`): announced once the page's
 // modules are in and their `on:connect` handlers ran (a task later), if this is still that page.
 if (ALONE) try {
+  // A write the document before this one sent ({@link fetchPage}).
+  if (FULL && sessionStorage.getItem(WROTE) !== null) sessionStorage.removeItem(WROTE), (written = 1);
   const kept = sessionStorage.getItem(NOTICE);
   if (kept !== null) {
     sessionStorage.removeItem(NOTICE);
