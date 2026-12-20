@@ -3436,13 +3436,9 @@ pub(crate) fn prepare_owned_tcp_for_serve(
     watch: ClosingWatch,
     queues: bool,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
-    prepare_owned_tcp_with_backlog(
-        listeners,
-        workers,
-        watch,
-        Some(backlog(cores())),
-        |sockets, workers| worker_tcp(sockets.iter(), workers, queues),
-    )
+    prepare_owned_tcp_with_backlog(listeners, workers, watch, Some(backlog(cores())), |sockets, workers| {
+        worker_tcp(sockets.iter(), workers, queues)
+    })
 }
 
 #[cfg(target_os = "linux")]
