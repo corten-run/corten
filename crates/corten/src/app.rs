@@ -5169,13 +5169,15 @@ fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Respons
     res
 }
 
-/// A handle to the request held once in the stage future. Each stage moves it to the next,
-/// and dispatch consumes it, so neither can read the request after handing it off.
+/// A handle to the request held once in the future that answers it: the stage future, or the
+/// router's boxed future for a planned read or write, made with [`Inbound::new`]. Each stage, or
+/// the plan, moves the handle on, and dispatch or the handler's call consumes it, so neither can
+/// read the request after handing it off.
 pub(crate) struct Inbound<'a>(&'a mut Option<Request>);
 
 impl<'a> Inbound<'a> {
-    /// The request `held` holds, which a planned answer's future holds once and its plan borrows
-    /// ([`PlannedRead::run`]).
+    /// The request `held` holds, in the router's boxed future for a planned answer, which holds
+    /// it once while the plan borrows it ([`PlannedRead::run`], [`PlannedWrite::run`]).
     pub(crate) fn new(held: &'a mut Option<Request>) -> Self {
         Self(held)
     }
