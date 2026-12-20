@@ -4251,9 +4251,9 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 
 1. Only a handler that takes a `Caller` pays for the lookup: a public landing page, static
    files and the health checks never touch the session store. Several readers in one request
-   (a middleware, the handler and the error page) share one lookup. The first caller type's
-   lookup cell stays inline on the request's `Signal`; a second caller type allocates the list
-   that keeps later cells.
+   (a middleware, the handler and the error page) share one lookup. The first value a request
+   keeps on its `Signal` is inline (in practice, a route's one caller lookup); a second value
+   moves both into the list that keeps later cells.
 2. Reading one makes the answer private (`Cache-Control: private`) and puts the caller in the
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
