@@ -978,6 +978,8 @@ mod tests {
         };
         let one = |value: &str| (Some(Some(value.to_string())), Some(vec![value.to_string()]));
         let none = (Some(None), Some(vec![]));
+        // An empty value is no value to an `Option`, and one empty text to a list.
+        let empty = (Some(None), Some(vec![String::new()]));
         let twice = |values: &[&str]| (None, Some(values.iter().map(|v| v.to_string()).collect()));
         let cases: [(&str, &str, Read); 27] = [
             ("", "a", none.clone()),
@@ -998,8 +1000,8 @@ mod tests {
             ("b=1&a=2&c=3&a=4", "a", twice(&["2", "4"])),
             ("a=1&b=2&c=3&d=4&e=5&a=6", "a", twice(&["1", "6"])),
             ("=1&a", "", one("1")),
-            ("=1&a", "a", one("")),
-            ("a=&b=", "b", one("")),
+            ("=1&a", "a", empty.clone()),
+            ("a=&b=", "b", empty.clone()),
             ("%61=1&b=2", "a", one("1")),
             ("%61=1&b=2&c=3&d=4&e=5", "a", one("1")),
             ("a%62=1&b=2", "ab", one("1")),
