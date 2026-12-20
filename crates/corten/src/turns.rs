@@ -175,6 +175,12 @@ impl Turns {
 
     /// Takes back the turns lent that no step was in line to take (one handed a turn of the
     /// listener's own is in line until it is polled, and was counted as waiting for one).
+    ///
+    /// Known, and left as measured: a turn free here may be one of the listener's own (another
+    /// worker's, on a runtime with several) while a lent one has been handed to a step that is
+    /// not polled yet. The own one is then taken back in the lent one's place, and that step
+    /// takes its turn as one of the listener's own, so it may yield first (rule 3). The turns
+    /// still add up, and a run of step polls is then shorter than rule 4 describes.
     fn take_back(&self) {
         let lent = self.lent.load(Relaxed);
         if lent > 0 {
@@ -285,6 +291,12 @@ struct Asked {
     /// What `at` counts nanoseconds from: the turns' own start.
     since: Instant,
     /// When the next poll was first asked for, or 0 when it has not been since the last.
+    ///
+    /// Known, and left as measured: a poll of the step alone (rule 1) neither reads nor clears
+    /// this, so a wake noted before it stays until the step's next poll in a turn. That poll
+    /// then counts its thread's time since the wake (or since the thread's last step poll, if
+    /// that was later) as owed: once each time a step goes from turns to alone and back, and
+    /// [`OWED_AT_MOST`] at most.
     at: AtomicU64,
 }
 
@@ -363,10 +375,16 @@ mod tests {
         (turns.free.available_permits(), turns.lent.load(Relaxed), turns.waiting.load(Relaxed), turns.stepping.load(Relaxed))
     }
 
+    /// Whether a listener whose step is `step` takes turns.
+    fn takes_turns<Raw: 'static, F: 'static>(_step: impl Fn(Raw) -> F) -> bool {
+        taken::<Raw, F>()
+    }
+
+    /// The plain step's type is read from `app::plain` itself: were its signature to change,
+    /// `taken` would no longer know it and plain connections would start to take turns.
     #[test]
     fn a_plain_listener_takes_no_turns() {
-        type Plain = std::future::Ready<Result<(tokio::net::TcpStream, ()), std::convert::Infallible>>;
-        assert!(!taken::<tokio::net::TcpStream, Plain>());
+        assert!(!takes_turns(crate::app::plain::<tokio::net::TcpStream>));
         assert!(taken::<tokio::net::TcpStream, std::future::Ready<Result<(tokio::net::TcpStream, u8), std::io::Error>>>());
     }
 
@@ -383,6 +401,11 @@ mod tests {
 
     /// While steps follow one another on a worker, a task that becomes ready runs after at most
     /// the step poll under way and one more, not behind every step that was ready before it.
+    ///
+    /// What is asserted is a count of polls, and it holds whatever the clock reads: there is one
+    /// turn, so one step at most is runnable, and the step handed the turn after it is queued
+    /// behind the task. A step whose thread the system kept off its CPU, so that it does not
+    /// yield (rule 3), changes neither.
     #[tokio::test]
     async fn a_ready_task_runs_between_contending_steps() {
         // With nothing owed, which a test thread the system leaves off its CPU would earn.
@@ -490,23 +513,29 @@ mod tests {
     /// lapses when no poll in a turn has ended for as long as the most that is owed.
     #[tokio::test]
     async fn what_is_owed_is_used_by_polls_and_lapses() {
-        let turns = Turns { owes_at_most: 50_000_000, ..Turns::with(1) };
+        // Seconds are owed, so a thread the system keeps off its CPU for less than 8 s during
+        // the poll leaves some of it owed.
+        let mut turns = Turns { owes_at_most: 10_000_000_000, ..Turns::with(1) };
         turns.stepping.fetch_add(1, Relaxed);
-        turns.owe(40_000_000);
+        turns.owe(8_000_000_000);
         turns.stepped(std::pin::pin!(async { hold(Duration::from_millis(5)) })).await;
         let owed = turns.owed.load(Relaxed);
-        assert!((1..=35_000_000).contains(&owed), "{owed} ns are owed after a poll of 5 ms took its length off 40 ms");
-        hold(Duration::from_millis(60));
+        assert!((1..=7_995_000_000).contains(&owed), "{owed} ns are owed after a poll of 5 ms took its length off 8 s");
+        // What is owed now lapses after 20 ms, and the thread is held for more than that.
+        turns.owes_at_most = 20_000_000;
+        hold(Duration::from_millis(30));
         turns.stepped(std::pin::pin!(std::future::ready(()))).await;
         assert_eq!(turns.owed.load(Relaxed), 0);
     }
 
-    /// A step that polls once, keeping the thread for 4 ms, and notes in `owed` what the steps
-    /// were owed when its poll began.
+    /// A step that polls once, keeping the thread for 50 ms, and notes in `owed` what the steps
+    /// were owed when its poll began. The two tests below hold a thread for tens of milliseconds
+    /// at a time and tell their outcomes apart by 25 ms or more, so a thread the system keeps
+    /// off its CPU for less than that changes neither.
     async fn owed_at_its_poll(turns: Arc<Turns>, owed: Arc<std::sync::Mutex<Vec<u64>>>) {
         let step = async {
             owed.lock().unwrap().push(turns.owed.load(Relaxed));
-            hold(Duration::from_millis(4));
+            hold(Duration::from_millis(50));
         };
         turns.stepped(std::pin::pin!(step)).await;
     }
@@ -515,7 +544,7 @@ mod tests {
     /// nothing for the first's poll: it was not the others' time.
     #[tokio::test]
     async fn a_yield_is_owed_once_and_not_for_another_steps_poll() {
-        let turns = Arc::new(Turns { owes_at_most: 100_000_000, ..Turns::with(2) });
+        let turns = Arc::new(Turns { owes_at_most: 2_000_000_000, ..Turns::with(2) });
         turns.stepping.fetch_add(1, Relaxed);
         let owed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut tasks = tokio::task::JoinSet::new();
@@ -525,13 +554,13 @@ mod tests {
             tasks.spawn(owed_at_its_poll(turns.clone(), owed.clone()));
         }
         // Ready while the two yield, so the runtime polls it before it comes back to them.
-        tasks.spawn(async { hold(Duration::from_millis(8)) });
+        tasks.spawn(async { hold(Duration::from_millis(100)) });
         while tasks.join_next().await.is_some() {}
         let owed = owed.lock().unwrap();
         assert_eq!(owed[0], 0);
-        assert!(owed[1] >= 7_000_000, "{owed:?}: the second waited through 8 ms of another task");
-        // Those 8 ms less the second's poll of 4 ms, with nothing more for the third's wait.
-        assert!(owed[2] < 6_000_000, "{owed:?}: 4 ms, or more with the 8 ms or the second's poll owed again");
+        assert!(owed[1] >= 90_000_000, "{owed:?}: the second waited through 100 ms of another task");
+        // Those 100 ms less the second's poll of 50 ms, with nothing more for the third's wait.
+        assert!(owed[2] < 75_000_000, "{owed:?}: 50 ms, or 100 ms and more with the 100 ms or the second's poll owed again");
         assert_eq!(at_rest(&turns), (2, 0, 0, 1));
     }
 
@@ -539,7 +568,7 @@ mod tests {
     /// step that yielded through it.
     #[tokio::test]
     async fn a_wait_in_the_queue_and_a_yield_through_it_are_owed_once() {
-        let turns = Arc::new(Turns { owes_at_most: 100_000_000, ..Turns::with(1) });
+        let turns = Arc::new(Turns { owes_at_most: 2_000_000_000, ..Turns::with(1) });
         turns.stepping.fetch_add(1, Relaxed);
         let owed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut tasks = tokio::task::JoinSet::new();
@@ -548,30 +577,33 @@ mod tests {
         for _ in 0..3 {
             tasks.spawn(owed_at_its_poll(turns.clone(), owed.clone()));
         }
-        // The third is lent a turn, and waits in the runtime's queue behind 6 ms of this task.
+        // The third is lent a turn, and waits in the runtime's queue behind 75 ms of this task.
         let lender = turns.clone();
         tasks.spawn(async move {
             lender.lent.fetch_add(1, Relaxed);
             lender.free.add_permits(1);
-            hold(Duration::from_millis(6));
+            hold(Duration::from_millis(75));
         });
         while tasks.join_next().await.is_some() {}
         let owed = owed.lock().unwrap();
         assert_eq!(owed[0], 0);
-        assert!(owed[1] >= 5_000_000, "{owed:?}: the third waited behind 6 ms of another task");
-        // Those 6 ms less the third's poll of 4 ms, and nothing more for the second's yield.
-        assert!(owed[2] < 5_000_000, "{owed:?}: 2 ms, or 8 ms with the 6 ms owed again");
+        assert!(owed[1] >= 65_000_000, "{owed:?}: the third waited behind 75 ms of another task");
+        // Those 75 ms less the third's poll of 50 ms, and nothing more for the second's yield.
+        assert!(owed[2] < 60_000_000, "{owed:?}: 25 ms, or 100 ms with the 75 ms owed again");
         assert_eq!(at_rest(&turns), (1, 0, 0, 1));
     }
-    /// A step whose thread had nothing to run while the step waited is owed nothing for it.
+
+    /// A step whose thread had nothing to run while the step waited is owed nothing for it. The
+    /// timer's 200 ms would all be owed otherwise, and half of it is allowed for a thread the
+    /// system is slow to run once the timer has fired.
     #[tokio::test]
     async fn a_step_is_owed_nothing_for_the_time_its_thread_was_idle() {
-        let turns = Turns { owes_at_most: 100_000_000, ..Turns::with(1) };
+        let turns = Turns { owes_at_most: 2_000_000_000, ..Turns::with(1) };
         turns.stepping.fetch_add(1, Relaxed);
         turns.stepped(std::pin::pin!(std::future::ready(()))).await;
-        turns.stepped(std::pin::pin!(tokio::time::sleep(Duration::from_millis(20)))).await;
+        turns.stepped(std::pin::pin!(tokio::time::sleep(Duration::from_millis(200)))).await;
         let owed = turns.owed.load(Relaxed);
-        assert!(owed < 10_000_000, "{owed} ns are owed after a step waited 20 ms for a timer");
+        assert!(owed < 100_000_000, "{owed} ns are owed after a step waited 200 ms for a timer");
     }
 
     /// A step dropped while it waits in line, or in the yield it holds its turn through, gives
@@ -582,12 +614,14 @@ mod tests {
         let mut steps = tokio::task::JoinSet::new();
         for name in 0..6 {
             let turns = turns.clone();
-            steps.spawn(
-                async move { turns.stepped(std::pin::pin!(step(name, 2, Duration::from_millis(1), Order::default()))).await },
-            );
+            steps.spawn(async move {
+                turns.stepped(std::pin::pin!(step(name, 2, Duration::from_millis(10), Order::default()))).await
+            });
         }
         // One pass: the first is polled alone, the second in a turn, the third yields holding
-        // its turn and the others wait in line behind it.
+        // its turn and the others wait in line behind it. A step yields when it follows the
+        // last poll sooner than that poll's 10 ms, and for no step to be left holding the turn
+        // the system would have to keep the thread off its CPU that long four times running.
         tokio::task::yield_now().await;
         assert!(turns.waiting.load(Relaxed) > 0 && turns.free.available_permits() == 0, "{:?}", at_rest(&turns));
         steps.shutdown().await;

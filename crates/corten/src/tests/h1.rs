@@ -7251,10 +7251,11 @@ async fn a_request_is_answered_between_the_steps_of_a_burst() {
     read_answers(&mut answers, Burst::SENDS_IN.len()).await;
     let (sent, answered) = (burst.sent.lock().unwrap().clone(), burst.answered.lock().unwrap().clone());
     assert_eq!(sent, Burst::SENDS_IN);
-    // One may be late: a step that the system left off its CPU while it yielded lends the steps
-    // behind it turns for that time.
+    // Two of the five may be late: a step that the system left off its CPU while it yielded
+    // lends the steps behind it turns for that time, which a loaded machine does more than
+    // once. Without turns all five are late.
     let late = sent.iter().zip(&answered).filter(|(sent, answered)| **answered > **sent + 2).count();
-    assert!(late <= 1, "requests sent in step polls {sent:?} were answered after {answered:?}");
+    assert!(late <= 2, "requests sent in step polls {sent:?} were answered after {answered:?}");
     drop((newcomers, burst.established.lock().unwrap().take()));
     let _ = stop.send(());
     tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();

@@ -17844,15 +17844,19 @@ rules something out.
     0.971 [0.945-1.019] on `per_core`. A build with nothing owed, so the first three rules
     alone, read that p99 at 0.356 and 0.325 times `main`'s and the slowest newcomer at 1.635 and
     1.738 times: rule 4 gives the newcomers that time back (the slowest 0.852 and 0.548 times
-    the three rules') for 1.156 and 1.754 times the three rules' p99. That reading did not
-    decide what the turns cost the plain load's own rate: it read 0.935 [0.920-0.999] times
-    `main`'s on the default runtime, within the plan's bound of 0.90, and 0.955 [0.916-1.052] on
-    `per_core`, where `main` against itself read 0.966 [0.862-1.019], outside the factor of 1.15
-    the plan allowed an A/A. A reading declared for that rate alone (2026-12-20, sixteen rounds,
-    this change with `main` merged against that `main`, tag `evidence/handshake-turns-run-4`)
-    read 1.013 [0.973-1.057] times on the default runtime and 1.004 [0.993-1.028] on `per_core`,
-    with `main` against itself at 0.972 [0.927-1.024] and 1.007 [0.970-1.054]: the load lost no
-    rate that was measured, against a bound of 0.90.
+    the three rules') for 1.156 and 1.754 times the three rules' p99.
+
+    On what the turns cost the plain load's own rate, two declared readings disagree. This one
+    read 0.935 [0.920-0.999] times `main`'s on the default runtime, a decided drop of up to 8%
+    (and rule 4 against the three rules alone 0.968 [0.945-0.980]), and decided nothing on
+    `per_core`: 0.955 [0.916-1.052], where `main` against itself read 0.966 [0.862-1.019],
+    outside the factor of 1.15 the plan allowed an A/A. A reading of that rate alone
+    (2026-12-20, sixteen rounds, this change with `main` merged against that `main`, tag
+    `evidence/handshake-turns-run-4`) read no change: 1.013 [0.973-1.057] times on the default
+    runtime and 1.004 [0.993-1.028] on `per_core`, with `main` against itself at 0.972
+    [0.927-1.024] and 1.007 [0.970-1.054]. Both clear the bound of 0.90 the plans gave that
+    rate. Their intervals overlap only between 0.973 and 0.999, on different builds of `main`,
+    so the default runtime's cost to the load is not settled between none and 8%.
 
     The same plan on the head before a fix that changed no rule (`ae5f0c8fe9`, on a Xeon
     Platinum 8168, tag `evidence/handshake-turns-run-2`) passed every one of those bounds too,
@@ -17869,10 +17873,11 @@ rules something out.
     time back there (the slowest at 1.008, 0.971 and 0.996 times `main`'s), and the established
     clients' p99 during the burst is then 1.57 to 1.78 times what the first three rules alone
     gave them (1.574, 1.754 and 1.783 times), still about half `main`'s (0.503, 0.539 and
-    0.548 times). The server's other requests kept their rate in the reading declared for it
-    (1.013 and 1.004 times), though in the reading before it the default runtime's read a median
-    6.5% lower (0.935 [0.920-0.999], within its bound). And a burst on an idle server took 2% to
-    8% more of the server's CPU time.
+    0.548 times). On the rate of the server's other requests two readings disagree: a decided
+    drop of up to 8% on the default runtime in one (0.935 [0.920-0.999]) and no change in the
+    other (1.013 [0.973-1.057], and 1.004 [0.993-1.028] on `per_core`), both above the bound of
+    0.90. And a burst on an idle server took 2% to 8% more of the server's CPU time and up to
+    1.074 times its peak memory (the table above: the third reading's, of the code as it is).
 
     Limit. On the default runtime a step waits on the worker Tokio queued it on, and Tokio
     moves a queued task to another worker only when that one has nothing to run. On a server
@@ -17922,8 +17927,11 @@ rules something out.
     (then the limit above may go); Tokio's default of 61 tasks between two driver polls changes,
     or Corten sets it (what a step that yields waits for, and what rule 4 makes up); on a busy
     server on the default runtime the slowest newcomer of a like burst is shown to finish its
-    handshake later than 2.5 times `main`'s, or on `per_core` later than 1.75 times (the
-    reading's gates); a like burst measures the established clients' p99 during it, or its
+    handshake later than about 1.6 times `main`'s (measured 1.34 to 1.44 times with upper bounds
+    up to 1.51, and 1.60 to 1.66 under the first three rules alone: at 1.6 rule 4 gives the
+    newcomers nothing back), or on `per_core` later than about 1.15 times (measured 0.97 to 1.01
+    times with upper bounds up to 1.05, and `main` against itself between 0.92 and 1.02 there:
+    1.15 is past both spreads together); a like burst measures the established clients' p99 during it, or its
     newcomers' time to a finished handshake on an idle server, outside the bounds the reading's
     plan gated; a busy server's other requests are shown to be served at less than 0.90 times
     `main`'s rate during a burst (the reading's bound); a step other than a TLS handshake (one

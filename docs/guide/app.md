@@ -1453,16 +1453,22 @@ share under load. On the default runtime a step waits on the worker Tokio queued
 workers with no step queued give the steps nothing, so newcomers there wait longer. Measured
 with a burst of 1,024 on 4 busy CPUs: on the default runtime the slowest newcomer finished
 about 1.34 times later than without turns (1.34, 1.44 and 1.34 times in three readings), and
-with `per_core()` when it did before (0.97 to 1.01 times). An app that expects bursts of new
-TLS connections while it is busy should serve with `per_core()`.
+with `per_core()` when it did before (0.97 to 1.01 times). On Linux, an app that expects
+bursts of new TLS connections while it is busy should serve with `per_core()`
+([One event loop per core](#one-event-loop-per-core)). That has costs of its own: a handler
+that blocks stops its worker's other connections and accepts, a busy worker's connections are
+not moved to an idle one, `block_in_place` panics, and a pool opened in `main` keeps its I/O on
+that runtime. Off Linux the option does nothing, so the default runtime's cost is the one an
+app has there.
 
 That is the trade, and its other sides were measured on the same busy server. The requests of
 clients already connected had about half the p99 during the burst that they had without turns
 (0.42 to 0.55 times). With `per_core()` that p99 is 1.6 to 1.8 times what it would be if the
-newcomers were given no time back, which is what their finishing on time costs. The server's
-other requests kept their rate in the reading taken for it (1.01 and 1.00 times), though an
-earlier reading had the default runtime's 6.5% lower. On an idle server a burst took 2% to 8%
-more of the server's CPU time, and one new connection at a time cost what it did.
+newcomers were given no time back, which is what their finishing on time costs. On the rate
+of the server's other requests two readings disagree: one had the default runtime's lower by
+up to 8% (0.935 times, between 0.920 and 0.999), the other read no change on either runtime
+(1.01 and 1.00 times). On an idle server a burst took 2% to 8% more of the server's CPU time,
+and one new connection at a time cost what it did.
 
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
