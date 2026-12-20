@@ -32,6 +32,9 @@ const HOST = EMBED && window.parent !== window ? window.parent : null;
  * @typedef {import("corten/tools").Tools} Tools
  */
 
+/** What a call or a link outside a host rejects with. */
+const OUTSIDE = "corten: not in an MCP Apps host";
+
 /** Requests the host has not answered, by id. @type {Map<number, [(result: unknown) => void, (error: Error) => void]>} */
 const waiting = new Map();
 let last = 0;
@@ -46,19 +49,21 @@ const send = (message) => HOST?.postMessage({ jsonrpc: "2.0", ...message }, "*")
  */
 function request(method, params, signal) {
   return new Promise((resolve, reject) => {
-    if (!HOST) return reject(new Error("corten: not in an MCP Apps host"));
+    if (!HOST) return reject(new Error(OUTSIDE));
     if (signal?.aborted) return reject(signal.reason);
     const id = ++last;
-    waiting.set(id, [resolve, reject]);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        if (!waiting.delete(id)) return;
-        send({ method: "notifications/cancelled", params: { requestId: id } });
-        reject(signal.reason);
-      },
-      { once: true },
-    );
+    const abort = () => {
+      if (!waiting.delete(id)) return;
+      send({ method: "notifications/cancelled", params: { requestId: id } });
+      reject(signal?.reason);
+    };
+    // A signal may outlive many calls: each answered one stops listening to it.
+    const settled = () => signal?.removeEventListener("abort", abort);
+    waiting.set(id, [
+      (result) => (settled(), resolve(result)),
+      (error) => (settled(), reject(error)),
+    ]);
+    signal?.addEventListener("abort", abort, { once: true });
     send({ id, method, params });
   });
 }
@@ -144,19 +149,21 @@ export async function call(tool, args, { signal } = {}) {
 }
 
 /**
- * Asks the host to open `url` in the user's browser: a link in the view cannot be followed in its
- * frame. Rejects when the host refuses.
- * @param {string | URL} url @returns {Promise<void>}
- */
-export async function openLink(url) {
-  await request("ui/open-link", { url: String(url) });
-}
-
-/**
  * The app's own origin, which the document names (`<meta name="corten-origin">`): its links are
  * written as paths, and the frame's base is the host's sandbox.
  */
-const origin = () => document.querySelector('meta[name="corten-origin"]')?.getAttribute("content");
+const origin = () => document.querySelector('meta[name="corten-origin"]')?.getAttribute("content") ?? undefined;
+
+/**
+ * Asks the host to open `url` in the user's browser: a link in the view cannot be followed in its
+ * frame. A path is the app's, read against its origin as a link's is. Rejects when the host
+ * refuses.
+ * @param {string | URL} url @returns {Promise<void>}
+ */
+export async function openLink(url) {
+  if (!HOST) throw new Error(OUTSIDE);
+  await request("ui/open-link", { url: new URL(String(url), origin()).href });
+}
 
 if (HOST) {
   addEventListener("message", (event) => {
@@ -194,16 +201,22 @@ if (HOST) {
   // `frame-src`) or open a window (no `allow-popups`), and its base is the sandbox's, not the app's.
   addEventListener("click", (event) => {
     const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-    const base = origin();
-    if (!link || event.defaultPrevented || !base) return;
+    const href = link?.getAttribute("href") ?? "";
+    // A fragment of this document scrolls the view, as on a page.
+    if (!link || event.defaultPrevented || !origin() || href.startsWith("#")) return;
     event.preventDefault();
-    openLink(new URL(link.getAttribute("href") ?? "", base)).catch((error) => console.error("corten: the host did not open the link", error));
+    openLink(href).catch((error) => console.error("corten: the host did not open the link", error));
   });
 
   // A form no handler took is not sent: its submit would navigate the frame to the sandbox's
   // origin, which the sandbox refuses, and the host would be left showing an error in place of
-  // the view. A write goes through a tool (`call`).
-  addEventListener("submit", (event) => event.preventDefault());
+  // the view. A write goes through a tool (`call`). A `method="dialog"` form only closes its
+  // dialog, in the document, so it is left alone.
+  addEventListener("submit", (event) => {
+    const form = event.target instanceof HTMLFormElement ? event.target : null;
+    const method = event.submitter?.getAttribute("formmethod") ?? form?.getAttribute("method") ?? "";
+    if (method.toLowerCase() !== "dialog") event.preventDefault();
+  });
 
   // The view's name, which the document gives (`<meta name="corten-app">`); the spec asks a version
   // too, and a view has none of its own.
@@ -215,12 +228,13 @@ if (HOST) {
       for (const each of following) each(now);
       // The document's size, whenever its content's changes: the host sizes the frame from it. The
       // height is the content's, not the frame's (the root is as tall as what it holds unless a
-      // stylesheet says otherwise); the width is the frame's, which the host decides.
+      // stylesheet says otherwise). apps.mdx lists `width` as a number the message has, so it is
+      // the content's too (`scrollWidth`, the frame's width unless something overflows it).
       let width = 0;
       let height = 0;
       const root = document.documentElement;
       new ResizeObserver(() => {
-        const w = Math.ceil(innerWidth);
+        const w = Math.ceil(root.scrollWidth);
         const h = Math.ceil(root.getBoundingClientRect().height);
         if (w === width && h === height) return;
         send({ method: "ui/notifications/size-changed", params: { width: (width = w), height: (height = h) } });

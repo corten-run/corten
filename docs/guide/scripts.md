@@ -1606,7 +1606,7 @@ not download it and the runtime is unchanged
 
 A tool's view (`agent::Ui::view`, [App](app.md)) runs in a host that renders MCP Apps, in a frame
 on another origin, and talks to the host rather than to the app's server. Its scripts import
-`corten/host` (534 bytes, 346 gzipped), which does nothing on a page, for that:
+`corten/host` (511 bytes, 333 gzipped), which does nothing on a page, for that:
 
 ```js
 import { call, context, shown } from "corten/host";
@@ -1634,18 +1634,20 @@ is given at once, so `on:connect` is never too late. `context(each, { signal })`
 the host's context (its theme, locale and display mode) and each change. Both start lasting work,
 so they take a `signal` and return nothing. `call(tool, args, { signal })` calls another of the
 app's tools through the host and resolves to its output, or rejects with the text of a result that
-failed; `openLink(url)` asks the host to open a URL. A link's click does that by itself, the link
-read against the app's origin, and a form's submit is cancelled, since the view's frame may not
-leave. Tool names, arguments and outputs are checked against the server's types: `corten::types`
+failed; `openLink(url)` asks the host to open a URL, a path read against the app's origin. A
+link's click does that by itself, but for a `#fragment` of the view, which scrolls it, and a
+form's submit is cancelled, since the view's frame may not leave, but for `method="dialog"`,
+which closes its dialog. Tool names, arguments and outputs are checked against the server's types: `corten::types`
 writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
 
 The view's document holds its scripts inline, each a function rather than a module, after a
-runtime of its own, `embed.js` (13,668 bytes, 5,556 gzipped): the runtime of
+runtime of its own, `embed.js` (13,982 bytes, 5,682 gzipped): the runtime of
 [pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
 after it when a script imports that.
 `corten/host` does the handshake as the document loads (`ui/initialize`, then
 `ui/notifications/initialized`), answers the host's `ping` and `ui/resource-teardown`, and tells
-the host the document's size when it changes, so the host sizes the frame. On a page the module is
+the host the document's size when it changes (its content's height and width), so the host sizes
+the frame. On a page the module is
 the same functions doing nothing: `shown` and `context` never call back, and `call` and `openLink`
 reject, so a component a page and a view share needs no branch. A view does not send the host
 messages for the agent (`ui/message`, `ui/update-model-context`) or ask for another display mode.
