@@ -104,10 +104,10 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
       await call("accept4", [listener, ptr, ptr, "526336"], -11);
       await receive(socket, -11);
 
-      // The first counted socket starts at the dump boundary. Later sockets first
-      // consume the deterministic extra poll used to finish the previous turn.
-      await clocks(1); await park(); await result(1); await clocks(n === 1 ? 2 : 3);
-      if (n > 1) { await park(); await result(1); await clocks(2); }
+      // Two blocked polls are fixed before the request is released. The first
+      // absorbs the prior close turn; the second is the request's own turn.
+      await clocks(1); await park(); await result(1); await clocks(3);
+      await park(); await result(1); await clocks(2);
       await receive(socket, requestBytes);
       await clocks(n === 1 ? 2 : 1, "0");
       await call("sendto", [socket, ptr, String(REPLY_BYTES), "16384", "0x0", "0"], REPLY_BYTES);

@@ -224,6 +224,7 @@ export function followReads(path, multiple = false, watchClose = false) {
   let reset = false;
   let headWait = 0;
   let headPark = 0;
+  let headPolls = 0;
   const read = socketReads(multiple ? () => {
     if ((watchClose === "parked" || watchClose === "reset") && accepted && !close.closed) throw new Error(`${watchClose === "reset" ? "reset" : "refusal"} trace overlaps accepted sockets`);
     accepted++;
@@ -248,7 +249,10 @@ export function followReads(path, multiple = false, watchClose = false) {
   const log = followLines(path, line => {
     received += read(line);
     if (watchClose === "reset" && headWait && headPark < headWait &&
-        line.includes("sys_epoll_wait") && line.includes("[async]")) headPark = headWait;
+        line.includes("sys_epoll_wait") && line.includes("[async]")) {
+      headPolls++;
+      if (headPolls >= headWait * 2) headPark = headWait;
+    }
     if (watchClose === "parked") closePark(close, line);
   });
   const { advance } = log;
