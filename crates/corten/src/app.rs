@@ -757,6 +757,8 @@ impl Server {
     /// Separately spawned work is not cancelled or waited for by `Server`; give it its own
     /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
     /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
+    /// `Server::serve_tcp` keeps the backlog already chosen on each supplied TCP listener; it
+    /// does not apply `serve`'s shared-listener sizing to an app-owned socket.
     ///
     /// ```compile_fail
     /// use corten::{Server, http::{Request, Response}};
@@ -780,7 +782,9 @@ impl Server {
 
     /// Like [`Server::serve_on`], but takes sole ownership of the TCP sockets (for example,
     /// [`listeners`]' sockets). On Linux shutdown also stops listening if a blocked per-core
-    /// worker still holds a copy. Do not use this with sockets another server or supervisor shares.
+    /// worker still holds a copy. It keeps the backlog already chosen on each supplied listener;
+    /// only [`serve`] may raise the shared backlog of sockets it opened itself. Do not use this
+    /// with sockets another server or supervisor shares.
     pub async fn serve_tcp<S>(
         self,
         listeners: Vec<tokio::net::TcpListener>,
@@ -930,9 +934,32 @@ async fn serve_service<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
+    serve_service_with_fallback(listeners, wrap, service, connections, stop, prepare, |_, _| {}).await;
+}
+
+async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
+    listeners: Vec<L>,
+    wrap: W,
+    service: S,
+    connections: Connections,
+    stop: impl Future<Output = ()>,
+    prepare: PrepareWorkers<L>,
+    fallback: R,
+) where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
+    R: FnOnce(&[L], usize),
+{
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core(listeners, wrap, service, connections, stop, |_| workers(), prepare)).await;
+        Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback))
+            .await;
     } else {
         serve_router(listeners, wrap, service, connections, stop).await;
     }
@@ -1905,9 +1932,15 @@ impl<M: Middleware> App<M> {
     /// IPv6-only setting and its bound device (`SO_BINDTODEVICE`), and Corten's backlog (1,024,
     /// capped by `net.core.somaxconn`); not the listener's backlog, `TCP_DEFER_ACCEPT` or
     /// `TCP_FASTOPEN`. A listener [`listeners`] opened keeps the depth it asked for by the number
-    /// of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way this is set:
-    /// [`listeners`] takes only a port, and sizing the socket [`serve`] binds by the app's
-    /// runtime is left to a later change.
+    /// of CPUs alone (1,024 for each below 32, 1,024 from 32) when passed to [`serve_on`],
+    /// [`serve_wrapped`] or [`Server::serve_tcp`]. [`listeners`] takes only a port. [`serve`]
+    /// owns the sockets it opens:
+    /// on Linux it raises a shared socket to 1,024 per worker, using the calling Tokio runtime's
+    /// worker count for the default and connection-limited modes, the started worker count for
+    /// `per_core`, and the calling runtime's count when `per_core` falls back. A raise never
+    /// lowers the depth chosen at bind time; sockets of their own stay at 1,024 each.
+    /// The accepted backlog trades were measured with four server CPUs and TLS, and with 32
+    /// workers and plain HTTP (`docs/design.md#choice-listen-backlog`).
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -2482,9 +2515,35 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
         #[cfg(feature = "log")]
         crate::log::init();
         // These are the only listeners for which we own the sockets, not just their descriptors.
-        return Box::pin(run_with(listeners, plain, app, crate::shutdown_signal(), prepare_owned_tcp)).await;
+        return Box::pin(run_with_fallback(
+            listeners,
+            plain,
+            app,
+            crate::shutdown_signal(),
+            prepare_owned_tcp_for_serve,
+            |listeners, workers| raise_shared_backlog_after_per_core_fallback(listeners, workers, backlog(cores())),
+        ))
+        .await;
     }
+    #[cfg(target_os = "linux")]
+    return serve_after_bind(listeners, app, crate::shutdown_signal(), backlog(cores())).await;
+    #[cfg(not(target_os = "linux"))]
     serve_on(listeners, app).await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn serve_after_bind<M: Middleware>(
+    listeners: Vec<tokio::net::TcpListener>,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+    bind_depth: u32,
+) -> std::io::Result<()> {
+    #[cfg(feature = "log")]
+    crate::log::init();
+    if let Err(error) = raise_shared_backlog(&listeners, runtime_workers(), bind_depth) {
+        tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog; keeping the bind-time depth");
+    }
+    run(listeners, plain, app, stop).await
 }
 
 /// The listeners [`serve`] uses: `HOST`:`PORT`, or without `HOST` both loopback addresses
@@ -2499,7 +2558,10 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// Linux it asks for 1,024, sized for `per_core`, which gives each worker a queue of its own
 /// there ([`App::per_core_sockets`]); the default runtime, `max_connections` and
 /// `per_core_sockets(false)` share that one queue of 1,024 among every worker, since this takes
-/// only a port and not the app (sizing [`serve`]'s socket by its app is deferred). Off Linux it is
+/// only a port and not the app. `serve` then raises the shared socket on Linux after it has the
+/// app, while a socket with one queue per worker stays at 1,024 per worker. `serve_on`,
+/// `serve_wrapped` and `Server::serve_tcp` leave listeners supplied by the app at their chosen
+/// depth. Off Linux it is
 /// 1,024 for each CPU at any number. The system may hold fewer: Linux caps it at
 /// `net.core.somaxconn` (4,096 by default), and macOS at `kern.ipc.somaxconn` (128 by default).
 /// Windows 11 held 200 in an earlier loopback test that asked for 511.
@@ -2675,7 +2737,7 @@ where
 async fn run_with<L, W, F, Io, E, D, M>(
     listeners: Vec<L>,
     wrap: W,
-    mut app: App<M>,
+    app: App<M>,
     stop: impl Future<Output = ()>,
     prepare: PrepareWorkers<L>,
 ) -> std::io::Result<()>
@@ -2687,6 +2749,27 @@ where
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
     M: Middleware,
+{
+    run_with_fallback(listeners, wrap, app, stop, prepare, |_, _| {}).await
+}
+
+async fn run_with_fallback<L, W, F, Io, E, D, M, R>(
+    listeners: Vec<L>,
+    wrap: W,
+    mut app: App<M>,
+    stop: impl Future<Output = ()>,
+    prepare: PrepareWorkers<L>,
+    fallback: R,
+) -> std::io::Result<()>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    M: Middleware,
+    R: FnOnce(&[L], usize),
 {
     let (tasks, grace) = (std::mem::take(&mut app.tasks), app.grace);
     let connections = Connections { drain: app.drain(), ..app.connections };
@@ -2706,7 +2789,7 @@ where
         running.stop();
     };
     // App's router already validates the target alongside its policy, and is always ready.
-    serve_service(listeners, wrap, router, connections, stop, prepare).await;
+    serve_service_with_fallback(listeners, wrap, router, connections, stop, prepare, fallback).await;
     let began = *stopped.get().expect("serving ends only after shutdown begins");
     running.finish(began + grace, grace).await;
     finishing.wait(began + grace, grace).await;
@@ -2764,9 +2847,8 @@ const BACKLOG: u32 = 1024;
 /// `per_core` gives each worker a socket of its own there, and this one is the first worker's.
 /// [`listeners`] takes only a port, so from [`OWN_SOCKETS_FROM`] the default runtime,
 /// [`App::max_connections`] and `per_core_sockets(false)`, which share this socket among every
-/// worker, have [`BACKLOG`] in all. [`serve`] holds the app when it binds and could size that
-/// shared socket by its workers; that is deferred to a change measured on such a host
-/// (`docs/design.md#choice-listen-backlog`).
+/// worker, initially have [`BACKLOG`] in all. [`serve`] raises that shared socket using the
+/// workers that actually drain it, without lowering the bind-time depth.
 /// The system lowers it to its cap without an error (Linux to `net.core.somaxconn`).
 pub(crate) fn backlog(workers: usize) -> u32 {
     if cfg!(target_os = "linux") && workers >= OWN_SOCKETS_FROM {
@@ -2775,8 +2857,99 @@ pub(crate) fn backlog(workers: usize) -> u32 {
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
 }
 
-/// The CPUs this process may use: how many per-core workers it starts ([`workers`]), and how
-/// many threads Tokio's default runtime starts unless told otherwise.
+/// Requested depth for workers that share one listening queue, including on Linux from
+/// [`OWN_SOCKETS_FROM`] where [`backlog`] describes a socket of a worker's own instead.
+pub(crate) fn shared_backlog(workers: usize) -> u32 {
+    BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
+}
+
+/// The number of Tokio workers that drain the listener on the calling runtime. A current-thread
+/// runtime reports one, including when an app calls [`serve`] from a custom runtime.
+pub(crate) fn runtime_workers() -> usize {
+    tokio::runtime::Handle::current().metrics().num_workers()
+}
+
+/// The depth [`serve`] needs after it knows whether its app will share the listener. `listeners`
+/// cannot make this choice because it takes only a port; Linux can raise an already-listening
+/// socket with another `listen(2)` call without disturbing its address or accepted connections.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
+    if cfg!(target_os = "linux")
+        && workers >= OWN_SOCKETS_FROM
+        && (!connections.per_core || !own_sockets(connections.sockets, workers, connections.max.is_some()))
+    {
+        shared_backlog(workers)
+    } else {
+        backlog(workers)
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// Raise a framework-owned shared listener for the workers that drain it. `bind_depth` is the
+/// depth requested by the original bind; passing it prevents a custom runtime with fewer workers
+/// from lowering a queue that was already larger.
+pub(crate) fn raise_shared_backlog(
+    listeners: &[tokio::net::TcpListener],
+    workers: usize,
+    bind_depth: u32,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    {
+        use std::os::fd::AsRawFd;
+        let watched = TEST_BACKLOG_RAISE_FD.load(std::sync::atomic::Ordering::Acquire);
+        if watched >= 0 && listeners.iter().any(|listener| listener.as_raw_fd() == watched) {
+            TEST_BACKLOG_RAISE_ATTEMPTED.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    // `listeners` already asked for the CPU-sized depth at bind time. Never replace a larger
+    // request made there with a smaller runtime-worker count.
+    let depth = shared_backlog(workers).max(bind_depth);
+    if depth <= bind_depth {
+        return Ok(());
+    }
+    let depth = i32::try_from(depth).unwrap_or(i32::MAX);
+    for listener in listeners {
+        socket2::SockRef::from(listener).listen(depth)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+static TEST_BACKLOG_RAISE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+#[cfg(all(test, target_os = "linux"))]
+static TEST_BACKLOG_RAISE_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_watch_backlog_raise(listener: &tokio::net::TcpListener) {
+    use std::os::fd::AsRawFd;
+    TEST_BACKLOG_RAISE_ATTEMPTED.store(false, std::sync::atomic::Ordering::Release);
+    TEST_BACKLOG_RAISE_FD.store(listener.as_raw_fd(), std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_backlog_raise_attempted() -> bool {
+    TEST_BACKLOG_RAISE_ATTEMPTED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn test_clear_backlog_raise_watch() {
+    TEST_BACKLOG_RAISE_FD.store(-1, std::sync::atomic::Ordering::Release);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_shared_backlog_after_per_core_fallback(
+    listeners: &[tokio::net::TcpListener],
+    workers: usize,
+    bind_depth: u32,
+) {
+    if let Err(error) = raise_shared_backlog(listeners, workers, bind_depth) {
+        tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog after per-core workers failed; keeping the bind-time depth");
+    }
+}
+
+/// The CPUs this process may use: how many per-core workers it starts ([`workers`]). The default
+/// runtime's worker count comes from [`runtime_workers`] instead.
 pub(crate) fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |count| count.get())
 }
@@ -2886,6 +3059,7 @@ impl Connections {
 }
 
 /// The alternate serving future: only a server opting in creates it or polls its join set.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
@@ -2904,6 +3078,30 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
+    serve_per_core_with_fallback(listeners, wrap, service, connections, stop, workers, prepare, |_, _| {}).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_per_core_with_fallback<L, W, F, Io, E, D, S, R>(
+    listeners: Vec<L>,
+    wrap: W,
+    service: S,
+    connections: Connections,
+    stop: impl Future<Output = ()>,
+    workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
+    prepare: PrepareWorkers<L>,
+    fallback: R,
+) where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
+    R: FnOnce(&[L], usize),
+{
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
     match workers(limits.clock.as_deref()) {
@@ -2913,6 +3111,7 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
         }
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
+            fallback(&listeners, runtime_workers());
             limits.http.clock = crate::h1::has_clock();
             serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
         }
@@ -3162,7 +3361,7 @@ type PrepareWorkers<L> =
 
 pub(crate) struct WorkerPlan<I, A> {
     pub(crate) listeners: Vec<WorkerListener<I, A>>,
-    /// Only the TCP sockets opened by `serve`, including when workers share accepts.
+    /// The TCP sockets whose descriptors this server owns, including when workers share accepts.
     pub(crate) owned: Vec<Arc<tokio::net::TcpListener>>,
     /// The listening sockets Corten opened beside each TCP socket for the other workers
     /// ([`worker_tcp`]): Corten's own whoever supplied the socket, so shutdown stops them.
@@ -3246,7 +3445,9 @@ where
     Some((local, siblings))
 }
 
-/// Only `serve` can stop the original sockets; it supplies this typed plan on Linux.
+/// `Server::serve_tcp` owns the original supplied sockets; this typed plan leaves their backlog
+/// untouched. `serve` uses [`prepare_owned_tcp_for_serve`] when it owns the sockets it opened
+/// itself and may raise a shared queue after binding.
 #[cfg(target_os = "linux")]
 pub(crate) fn prepare_owned_tcp(
     listeners: Vec<tokio::net::TcpListener>,
@@ -3257,6 +3458,20 @@ pub(crate) fn prepare_owned_tcp(
     prepare_owned_tcp_with(listeners, workers, watch, |sockets, workers| worker_tcp(sockets.iter(), workers, queues))
 }
 
+/// The Linux preparation used by [`serve`], whose listeners were opened by the framework and
+/// therefore may have their shared backlog raised after the app's worker mode is known.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_owned_tcp_for_serve(
+    listeners: Vec<tokio::net::TcpListener>,
+    workers: &[tokio::runtime::Handle],
+    watch: ClosingWatch,
+    queues: bool,
+) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
+    prepare_owned_tcp_with_backlog(listeners, workers, watch, Some(backlog(cores())), |sockets, workers| {
+        worker_tcp(sockets.iter(), workers, queues)
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn prepare_owned_tcp_with(
     listeners: Vec<tokio::net::TcpListener>,
@@ -3264,8 +3479,25 @@ pub(crate) fn prepare_owned_tcp_with(
     watch: ClosingWatch,
     duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<WorkerTcp<tokio::net::TcpListener>>,
 ) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
+    prepare_owned_tcp_with_backlog(listeners, workers, watch, None, duplicate)
+}
+
+/// Prepare owned TCP listeners, optionally raising a shared queue when the caller opened them.
+#[cfg(target_os = "linux")]
+fn prepare_owned_tcp_with_backlog(
+    listeners: Vec<tokio::net::TcpListener>,
+    workers: &[tokio::runtime::Handle],
+    watch: ClosingWatch,
+    bind_depth: Option<u32>,
+    duplicate: impl FnOnce(&[tokio::net::TcpListener], &[tokio::runtime::Handle]) -> Option<WorkerTcp<tokio::net::TcpListener>>,
+) -> WorkerPlan<tokio::net::TcpStream, std::net::SocketAddr> {
     let local = duplicate(&listeners, workers);
     let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
+    if !own {
+        if let Some(bind_depth) = bind_depth {
+            raise_shared_backlog_after_per_core_fallback(&listeners, workers.len(), bind_depth);
+        }
+    }
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
     let (listeners, siblings) = match local {
         Some((local, siblings)) => (

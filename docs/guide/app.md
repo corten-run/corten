@@ -1381,16 +1381,16 @@ socket, or a socket a supervisor hands over, is a listener of the app's own.
 Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
 TCP handshake but have not been accepted for each CPU the process may use, rather than the
 standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
-so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
-runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
-sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
-`listeners` takes only a port, not the app, so from 32 the default runtime,
-`App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
-worker. `serve` holds the app and could size that socket by its workers; that is deferred to a
-later change measured on such a host. Until then, an app on such a host that sees bursts
-overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
-at any count. A burst that fits can wait in the queue rather than about a second for a TCP
-retry. The newcomers that would have retried are let in at once, and when they come over TLS
+so 4 CPUs ask for 4,096. `serve` then sizes its framework-owned shared listener by the workers
+that drain it on Linux: the default runtime and `App::max_connections` use Tokio's actual
+calling-runtime worker count, a successful `App::per_core` uses its started worker count, and a
+per-core startup fallback uses the calling runtime's count. It raises only, so a bind-time depth
+larger than that count stays. From 32 on Linux `listeners` initially asks for 1,024, sized for
+`per_core`, which gives each worker a socket of its own there, each asking for 1,024;
+`per_core_sockets(true)` keeps one queue of 1,024 per worker. `serve_on`, `serve_wrapped` and
+`Server::serve_tcp` leave an app-supplied listener at its own depth. Off Linux it is 1,024 for
+each CPU at any count. A burst that fits can wait in the queue rather than about a second for a
+TCP retry. The newcomers that would have retried are let in at once, and when they come over TLS
 their handshakes fill the server's CPUs. The handshakes take turns
 ([Your own listeners](#your-own-listeners)), so the requests of clients already connected are
 answered between them: in the measured bursts of 2,048 and 4,096 on 4 CPUs, the established
@@ -1402,6 +1402,10 @@ deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`,
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
 Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
 depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
+The maintainer accepted that earlier 4-CPU TLS trade, and the 32-worker plain-HTTP trade measured
+in [Choice 34](../design.md#choice-listen-backlog): at 16,384 newcomers the shared queue ends the
+drops and retries, and established clients' p99 in the burst's first second rises from about 0.6
+to about 3 ms.
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
@@ -1541,7 +1545,8 @@ rely on the same-origin check.
 
 `Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
 an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
-close their copies of supplied listeners. The wrapped variants run a handshake under the same
+close their copies of supplied listeners, and none of these APIs resizes a supplied listener's
+backlog. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.
@@ -1735,9 +1740,12 @@ their own cost:
 The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
 is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
 backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
-`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened keeps the depth it
-asked for by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way
-`per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened asks for the depth
+determined by the number of CPUs alone, but `serve` raises its framework-owned shared listener
+on Linux to 1,024 per actual draining worker, and never lowers the bind-time depth.
+`per_core_sockets(true)` keeps a 1,024 queue on each worker's socket, while
+`App::max_connections` and `per_core_sockets(false)` share the deeper queue. With
+`App::max_connections`, every worker accepts from the
 one socket, because a worker takes its permit before it accepts. Where Linux refuses the
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
