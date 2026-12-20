@@ -5198,6 +5198,22 @@ rules something out.
     It does not cover the shared socket from 32 CPUs on Linux (below), which stays a separate
     change.
 
+    Revisited 2026-12-19, on that cost (measured; tag `evidence/handshake-turns-run-3`): it came
+    from the order Corten's tasks ran in, not from the depth. With connections taking turns at
+    their handshakes ([Choice 91](#choice-handshake-turns)) and this rule's depth on both sides,
+    the same bursts on a c-8 with 4 server CPUs (a Xeon Platinum 8280, twelve interleaved
+    rounds) left the established clients' p99 in the first second at 1.9, 2.1 and 2.1 ms with
+    1,024, 2,048 and 4,096 newcomers on the default runtime, where it was 176.6, 367.0 and 483.1
+    ms without turns (0.011 [0.010-0.012], 0.006 [0.006-0.007] and 0.004 [0.003-0.005] times,
+    the median of the rounds' ratios [one-sided 95% bounds]), and at 7.5, 11.0 and 15.0 ms on
+    `per_core`, where it was 171.6, 381.5 and 521.4 ms (0.045 [0.032-0.053], 0.028 [0.021-0.037]
+    and 0.023 [0.019-0.042] times). Neither side overflowed its queue, every newcomer finished,
+    and the newcomers' mean and slowest times to a finished handshake stayed within 0.865 to
+    1.125 times. That is under what the shallower queue read above (186.4 to 230.8 ms), though
+    on another host and not beside it. So for a listener whose step takes turns, the depth
+    stands without the cost accepted for it; the acceptance above stays as the record of what
+    was measured before the turns.
+
     The premises of the depth, for the shared queue:
     - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
       by default since 5.4), so on a default kernel the shared queue stops growing at 4 CPUs.
@@ -5241,7 +5257,9 @@ rules something out.
     rounds of four builds on one c-8 with a Xeon Platinum 8168 with the connects together, two of
     them (`main` and #3458's head) also with the connects spread over 2 s, two 10 ms time-series
     trials of those two, and an earlier twelve rounds on a Xeon Platinum 8358, tags
-    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`); platform (Linux admits backlog plus one in these tests; the caps above;
+    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`; for the established clients'
+    cost once handshakes take turns, twelve interleaved rounds of the synchronized burst on one
+    c-8 with a Xeon Platinum 8280, tag `evidence/handshake-turns-run-3`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
     2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
@@ -5266,7 +5284,9 @@ rules something out.
     threads share without making them wait; or a
     platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Last checked: 2026-12-19, the established clients' cost with handshakes taking turns, as
+    [Choice 91](#choice-handshake-turns) records it (`7e8e34301b` against `main` `076bcf5b5a`,
+    tag `evidence/handshake-turns-run-3`); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
     Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
     65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
     at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
@@ -17319,6 +17339,54 @@ rules something out.
     app knows better than the server's own clock, and the two bounds (10 ms, 64 turns) only limit
     how long one run of step polls holds a worker that was busy that long with other tasks.
 
+    Measured (2026-12-19, tag `evidence/handshake-turns-run-3`). On a c-8 with the server on 4
+    CPUs, 192 established HTTPS clients requested JSON while 1,024, 2,048 or 4,096 newcomers
+    dialed over TLS at once (the burst of [Choice 34](#choice-listen-backlog)): twelve
+    interleaved rounds against `main`, with `main`'s image a second time as an A/A and a fresh
+    server each trial. This over `main`, as the median of the rounds' ratios [one-sided 95%
+    bounds]; the p99 counts the requests begun in the first second after the release:
+
+    | Runtime, newcomers | Established p99 ms, `main` | this | ratio | Established requests begun | Newcomers' mean time to a finished handshake | Slowest newcomer | Server CPU time | Peak memory |
+    |---|---|---|---|---|---|---|---|---|
+    | default, 1,024 | 176.6 | 1.9 | 0.011 [0.010-0.012] | 1.287 [1.257-1.295] | 1.002 [0.915-1.078] | 1.023 [0.947-1.113] | 1.080 [1.016-1.102] | 1.031 [1.001-1.048] |
+    | default, 2,048 | 367.0 | 2.1 | 0.006 [0.006-0.007] | 2.253 [1.945-2.443] | 1.003 [0.950-1.035] | 0.989 [0.957-1.036] | 1.051 [1.020-1.095] | 1.024 [1.006-1.047] |
+    | default, 4,096 | 483.1 | 2.1 | 0.004 [0.003-0.005] | 1.645 [1.409-1.718] | 1.010 [0.949-1.074] | 1.033 [0.985-1.064] | 1.073 [1.015-1.119] | 1.074 [1.047-1.087] |
+    | `per_core`, 1,024 | 171.6 | 7.5 | 0.045 [0.032-0.053] | 1.263 [1.195-1.292] | 1.011 [0.904-1.032] | 0.935 [0.865-1.020] | 1.058 [1.024-1.105] | 1.007 [0.979-1.024] |
+    | `per_core`, 2,048 | 381.5 | 11.0 | 0.028 [0.021-0.037] | 2.128 [1.790-2.408] | 1.028 [0.989-1.113] | 1.077 [0.993-1.125] | 1.024 [1.016-1.052] | 0.999 [0.961-1.025] |
+    | `per_core`, 4,096 | 521.4 | 15.0 | 0.023 [0.019-0.042] | 1.586 [1.470-1.699] | 1.059 [0.970-1.093] | 1.052 [0.967-1.093] | 1.076 [1.033-1.123] | 1.015 [1.003-1.036] |
+
+    Every newcomer finished on both sides. `main` against itself read 0.877 to 1.306 times on
+    that p99 (the medians of the six cells) and 0.925 to 1.019 on the other columns. So the
+    newcomers' times held (every bound between 0.865 and 1.125), and the turns cost the server
+    1.02 to 1.08 times the CPU time of a trial (every lower bound above 1) and up to 1.074 times
+    its peak memory (72.3 to 78.0 MiB at 4,096 on the default runtime). One newcomer at a time
+    (400 connections, the step alone) cost what it did: the handshake's p50 was 1.000
+    [0.992-1.014] and 0.996 [0.992-1.004] times, and the server's CPU time for a connection
+    1.004 [0.990-1.019] and 0.993 [0.988-0.998], on the default runtime and `per_core`.
+
+    On a server whose 4 CPUs plain HTTP load kept busy (gcannon, 256 connections), over eight
+    rounds of the 1,024 burst, the established clients' p99 in the first second was 0.420
+    [0.334-0.474] times `main`'s on the default runtime (59.1 to 23.4 ms) and 0.539
+    [0.442-0.618] on `per_core` (41.5 to 22.5 ms). The newcomers' mean time to a finished
+    handshake was 1.013 [0.968-1.074] and 0.913 [0.866-0.982] times, and the slowest newcomer's
+    1.442 [1.343-1.508] times on the default runtime (1,565 to 2,222 ms: the limit below) and
+    0.971 [0.945-1.019] on `per_core`. A build with nothing owed, so the first three rules
+    alone, read that p99 at 0.356 and 0.325 times `main`'s and the slowest newcomer at 1.635 and
+    1.738 times: rule 4 gives the newcomers that time back (the slowest 0.852 and 0.548 times
+    the three rules') for 1.156 and 1.754 times the three rules' p99. What the turns cost the
+    plain load's own rate is not decided. It read 0.935 [0.920-0.999] times `main`'s on the
+    default runtime, within the plan's bound of 0.90, and 0.955 [0.916-1.052] on `per_core`,
+    where `main` against itself read 0.966 [0.862-1.019], outside the factor of 1.15 the plan
+    allowed an A/A; a reading of that rate alone is declared under the tag
+    `evidence/handshake-turns-plans-4`.
+
+    The same plan on the head before a fix that changed no rule (`ae5f0c8fe9`, on a Xeon
+    Platinum 8168, tag `evidence/handshake-turns-run-2`) passed every one of those bounds too,
+    and decided the load's rate in neither cell (lower bounds 0.927 and 0.809, beside A/A lower
+    bounds of 0.840 and 0.814). Not measured: more than 4 server CPUs, a step other than a
+    rustls handshake with an RSA-2048 certificate, resumed sessions, and a server kept busy by
+    TLS requests rather than plain HTTP.
+
     Limit. On the default runtime a step waits on the worker Tokio queued it on, and Tokio
     moves a queued task to another worker only when that one has nothing to run. On a server
     whose workers are all busy, the workers with no step in their queue owe the steps nothing, so
@@ -17341,9 +17409,14 @@ rules something out.
     task woken by the one it just ran next, three in a row at most, wakes a task that called
     `yield_now` after its next poll of the I/O driver, polls the driver every 61 tasks while it
     has tasks to run, and moves a queued task to another worker only when that one has nothing
-    to run); measured (not yet taken: the burst reading this Choice's pull request declared
-    under the tag `evidence/handshake-turns-plans`, on an idle and on a busy server, both
-    runtimes); reasoned (a step alone in its step takes no turn, so one connection at a time
+    to run); measured (Linux 7.0.0, one c-8 with a Xeon Platinum 8280, the server on 4 CPUs:
+    twelve interleaved rounds of the synchronized burst at 1,024, 2,048 and 4,096 newcomers and
+    of one newcomer at a time, and eight of the 1,024 burst on a server kept busy by plain HTTP
+    load, each on the default runtime and `per_core`, against `main` with an A/A, by a plan
+    whose gates were declared before the run, tags `evidence/handshake-turns-plans-3` and
+    `evidence/handshake-turns-run-3`; the same plan on the head before the fix, on a Xeon
+    Platinum 8168, tag `evidence/handshake-turns-run-2`; the plain load's rate under the turns
+    is not decided); reasoned (a step alone in its step takes no turn, so one connection at a time
     pays nothing; a turn is never held while a step waits for its client, so no client can
     hold one; what is owed is bounded, lapses and is only what a step's poll waited while its
     thread ran something else, so an idle server never owes); bet (an app's step before HTTP is
@@ -17363,14 +17436,26 @@ rules something out.
     handshake later than 2.5 times `main`'s, or on `per_core` later than 1.75 times (the
     reading's gates); a like burst measures the established clients' p99 during it, or its
     newcomers' time to a finished handshake on an idle server, outside the bounds the reading's
-    plan gated; a step other than a TLS handshake (one whose polls are all short, or one that
+    plan gated; a busy server's other requests are shown to be served at less than 0.90 times
+    `main`'s rate during a burst (the reading's bound, not decided so far); a step other than a
+    TLS handshake (one whose polls are all short, or one that
     blocks its thread) is shown to be served worse in turns; a deploy shows a run of step polls
     holding its requests longer than the 10 ms bound allows for; or the step is given a place
     of its own to run (then the turns are that place's).
 
     Last checked: 2026-12-19, Tokio 1.54.2 (`Cargo.lock`) read for the order of ready tasks, the
     task run next, `yield_now`, the 61 tasks between two driver polls and when a worker takes
-    another's task.
+    another's task; 2026-12-19, the bursts on Linux 7.0.0 (a c-8, Xeon Platinum 8280, the server
+    in the host's network on 4 CPUs, `net.core.somaxconn` raised to 65,535), the arena entry
+    without PGO serving TLS on `corten::listeners(8081)` through `corten::serve_wrapped` with
+    rustls 0.23.48 and HttpArena's RSA-2048 test certificate, at `7e8e34301b` against `main`
+    `076bcf5b5a`, the plain load from gcannon 0.16.1 and the bursts from Python 3.14 `asyncio`
+    scripts kept under the tag, receipts sha256
+    468228396bd136243abf92c06d6801ed3949dc8181637ace8b65fa6a8df8d26f, tag
+    `evidence/handshake-turns-run-3`; 2026-12-19, the same bursts at `ae5f0c8fe9` on a Xeon
+    Platinum 8168, receipts sha256
+    8d799b27ab27db0b2450c6ef1f0d6dc4e174fd6f878da12b9e065b1ebbb9d928, tag
+    `evidence/handshake-turns-run-2`.
 
 ## Rules
 
