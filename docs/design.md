@@ -18025,8 +18025,12 @@ rules something out.
     `Signal`, which keep it for the request's other readers (`Caller::find`, the error page), and
     the copy the tool takes while the cell keeps its own. So the endpoint pays about what a route
     pays to read a caller, and 1,641.3 instructions and 3 allocations a call more than the closure
-    it replaces; whether that cost is accepted for one way to find a caller awaits the
-    maintainer's decision recorded in the pull request); platform (RFC 9728 5.1 for
+    it replaces, a cost the maintainer accepted for one way to find a caller on 2026-12-20
+    ([decision](https://github.com/corten-run/corten/pull/3499#issuecomment-7887349576)). These
+    counts were read before
+    [#3502 Keep the first value a request stores on its Signal inline](https://github.com/corten-run/corten/pull/3502),
+    which keeps a request's first kept value inline and so removes the list's allocation for a
+    request that keeps one; the endpoint was not measured again with it); platform (RFC 9728 5.1 for
     `resource_metadata` in `WWW-Authenticate`, RFC 6750 3 and 3.1, JSON-RPC 2.0 5 for a `null` id
     when the request's cannot be read, and the MCP 2025-11-25 authorization spec, whose server
     answers a request without a valid token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
