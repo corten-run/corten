@@ -250,6 +250,13 @@ allocation more. The seven breaking notes come first, and each says what to chan
   [Your own listeners](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#your-own-listeners),
   [#3449 Size the shared listener's backlog by the workers that drain it (Choice 34)](https://github.com/corten-run/corten/pull/3449)
 
+- On Linux, `corten::serve` asks for 1,024 queued connections for each worker that drains its
+  shared listening socket (capped by `net.core.somaxconn`), so a burst on a host with 32 or
+  more CPUs can wait in the queue instead of being dropped; while a large burst is queued,
+  connected clients wait longer in its first second. A listener the app binds keeps its own
+  depth.
+  [#3455 From 32 CPUs on Linux, size the shared listening socket by the workers that drain it](https://github.com/corten-run/corten/issues/3455)
+
 - The guide waits only with `corten::time`: its CONNECT proxy times the upstream dial with
   `corten::time::timeout`, and `tokio::time` is left for what that lacks, such as a paused
   test clock.
