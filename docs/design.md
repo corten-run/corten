@@ -15980,7 +15980,9 @@ rules something out.
     more than 1,000 bytes a planned route that shares its scope's plan (503 measured), 2,500 bytes
     a planned route alone in its scope (1,762 measured), or 1 MiB for an app's whole table.
 
-    Last checked: 2026-12-16, at `bc8818d14f`, Tokio 1.54.2's current-thread
+    Last checked: 2026-12-19, at `c628fc8d6c`, the per-core TCP-only gap traced to `accept4` on
+    the shared socket, and 16 sockets of their own against it, on 64 CPUs (above);
+    2026-12-16, at `bc8818d14f`, Tokio 1.54.2's current-thread
     scheduler against 1.54.1: a guard restores the driver if parking unwinds. It
     adds no worker, changes no socket registration and leaves the shared runtime's
     timer lock in place ([Choice 77](#choice-deadline-timer));
