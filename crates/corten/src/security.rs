@@ -2826,9 +2826,14 @@ fn among(host: &[u8], names: &[String]) -> Asked {
     if localhost(bare) || loopback_word(bare) {
         return Asked::Here;
     }
-    // An IPv4 address: digits and dots, which no DNS name a browser resolves is.
+    // An IPv4 address: digits and dots, which no DNS name a browser resolves is. One is read in
+    // line, and digits and dots it does not find one are read again by the standard library's
+    // parser below, so an address that parser takes is never refused.
+    if dotted_quad(bare) {
+        return Asked::Here;
+    }
     if !bare.is_empty() && bare.iter().all(|&b| b.is_ascii_digit() || b == b'.') {
-        if dotted_quad(bare) {
+        if std::str::from_utf8(bare).is_ok_and(|n| n.parse::<std::net::Ipv4Addr>().is_ok()) {
             return Asked::Here;
         }
         refused_host(host);
@@ -2868,16 +2873,43 @@ fn localhost(name: &[u8]) -> bool {
     }
 }
 
-/// Whether `name` is `127.0.0.1`.
+/// Whether `name` is `127.0.0.1`, the loopback address a local client names most, read as
+/// [`localhost`] reads its name: the first eight bytes in one word, and the ninth.
 #[inline(always)]
 fn loopback_word(name: &[u8]) -> bool {
-    name == b"127.0.0.1"
+    match name.split_first_chunk::<8>() {
+        Some((first, [b'1'])) => u64::from_ne_bytes(*first) == u64::from_ne_bytes(*b"127.0.0."),
+        _ => false,
+    }
 }
 
-/// Whether `name` is an IPv4 address as [`std::net::Ipv4Addr`]'s parser reads one.
+/// Whether `name` is an IPv4 address as [`std::net::Ipv4Addr`]'s parser reads one: four parts
+/// split by dots, each a number of one to three digits no larger than 255 and with no leading
+/// zero (`0` itself is one). Read a part at a time, each by its first three bytes, and given up at
+/// the first byte that is none of an address's, which in a name is most often the first.
 #[inline(always)]
 fn dotted_quad(name: &[u8]) -> bool {
-    std::str::from_utf8(name).is_ok_and(|n| n.parse::<std::net::Ipv4Addr>().is_ok())
+    let digit = |byte: u8| u32::from(byte - b'0');
+    let mut rest = name;
+    for part in 0..4 {
+        let (value, tail) = match rest {
+            [a @ b'1'..=b'9', b @ b'0'..=b'9', c @ b'0'..=b'9', tail @ ..] => {
+                (digit(*a) * 100 + digit(*b) * 10 + digit(*c), tail)
+            }
+            [a @ b'1'..=b'9', b @ b'0'..=b'9', tail @ ..] => (digit(*a) * 10 + digit(*b), tail),
+            [a @ b'0'..=b'9', tail @ ..] => (digit(*a), tail),
+            _ => return false,
+        };
+        if value > 255 {
+            return false;
+        }
+        rest = match tail {
+            [] if part == 3 => return true,
+            [b'.', tail @ ..] if part < 3 => tail,
+            _ => return false,
+        };
+    }
+    false
 }
 
 fn ends_with(name: &[u8], suffix: &[u8]) -> bool {
