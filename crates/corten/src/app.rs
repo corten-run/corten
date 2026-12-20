@@ -3020,7 +3020,7 @@ pub(crate) async fn serve_per_core_with_fallback<L, W, F, Io, E, D, S, R>(
     workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
     prepare: PrepareWorkers<L>,
     fallback: R,
-) -> std::io::Result<()>
+)
 where
     L: Listener,
     L::Addr: std::fmt::Debug + 'static,
@@ -3046,7 +3046,6 @@ where
             serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
         }
     }
-    Ok(())
 }
 
 /// The number of per-core workers from which each accepts from a socket of its own unless the app
