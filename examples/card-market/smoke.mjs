@@ -9,6 +9,7 @@ import { chromium, firefox, webkit } from "@playwright/test";
 import { quiet, retrying, steady } from "../../scripts/steady.mjs";
 import { stall } from "../../scripts/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
+import { mcpAppView, startHost } from "../../scripts/smoke/mcp-apps.mjs";
 
 const base = process.argv[2] ?? "http://localhost:18410";
 const failures = [];
@@ -992,6 +993,21 @@ try {
   const stranger = await callFrom(base, otherOrigin);
   check("any other origin is blocked by the browser", stranger === "blocked", stranger);
   await agents.close();
+
+  // An agent's host draws items.get's view (scripts/smoke/mcp-apps.mjs), in each engine.
+  const mcpHost = await startHost(base, "dev-token");
+  try {
+    for (const [name, type] of /** @type {const} */ ([["Chromium", chromium], ["Firefox", firefox], ["WebKit", webkit]])) {
+      const own = name === "Chromium" ? null : steady(await type.launch({ headless: true }));
+      try {
+        await mcpAppView(own ?? browser, name, mcpHost, { id: "item_5", title: "Card Name 5" }, check);
+      } finally {
+        await own?.close();
+      }
+    }
+  } finally {
+    await mcpHost.close();
+  }
 
   // A partner's page frames an item's card: the origin EMBED_ORIGINS names may (the other loopback
   // name, as for agents), any other may not, and the item's own page may be framed by no one. Each

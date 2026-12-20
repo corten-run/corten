@@ -1,0 +1,9 @@
+.card { max-width: 40rem; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-ink); font: 1rem/1.4 system-ui, sans-serif; }
+.card h1 { margin: 0 0 var(--space-2); font-size: 1.25rem; }
+.card table { width: 100%; border-collapse: collapse; }
+.card th, .card td { padding: var(--space-1) var(--space-2); text-align: left; border-bottom: 1px solid var(--color-line); }
+.amount { font-variant-numeric: tabular-nums; }
+.alert { display: flex; gap: var(--space-3); align-items: end; flex-wrap: wrap; }
+.alert label { display: grid; gap: var(--space-1); font-size: var(--font-size-sm); color: var(--color-muted); }
+/* Room for one line kept, so the view's height changes only when rows arrive. */
+.message { min-height: 1.2em; color: var(--color-accent); }

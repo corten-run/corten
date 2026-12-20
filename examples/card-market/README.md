@@ -36,6 +36,7 @@ docker run --rm -p 3000:8080 -e API_KEYS=dev=dev-key -e AGENT_TOKENS=dev-token c
 | `AGENT_TOKENS` | tokens for the MCP endpoint `/mcp`, sent as `Authorization: Bearer <token>`, comma separated | no agent may |
 | `AGENT_ORIGINS` | origins whose pages may call `/mcp` from the browser (CORS), comma separated | none |
 | `EMBED_ORIGINS` | origins whose pages may frame an item's card (`/embed/items/{id}`), comma separated; no other page may be framed | none |
+| `PUBLIC_ORIGIN` | the origin visitors reach the app at: a link in the item view an agent's host shows (`items.get`'s MCP App) opens there | `http://localhost:8080` |
 | `WRITES_PER_MINUTE` | writes one client address may make a minute | 20 |
 | `MAX_CONNECTIONS` | the most connections held open at once; past it, new ones wait until one closes | no limit |
 | `PROXIES` | the load balancers whose `X-Forwarded-For` is trusted: addresses or CIDRs, comma separated | the connection's address |
