@@ -147,11 +147,14 @@ with a test that drives an example through it (surface rule 6, below).
    `error="insufficient_scope"`, and `Forbidden` and `Invalid` are tool results with `isError`.
    `Tools::authorization` names the authorization server: Corten serves the endpoint's RFC 9728
    metadata next to it and names it in every 401.
-3. Agent UIs (the endpoint built): a tool can have a view, an `agent::Ui` the endpoint serves as an
+3. Agent UIs (the endpoint built, no example app yet): a tool can have a view, an `agent::Ui` the
+   endpoint serves as an
    [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
    `ui://` resource and names in the tool's `_meta.ui`, which a host that renders MCP Apps shows
    in a sandboxed frame; a host that does not still reads the
-   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)).
+   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)). The
+   endpoint is built and tested in the crate, and the example app serves a view: card-market
+   shows `items.get`'s result in one, checked through the app and in a browser host.
    `Ui::view` writes the document from an `html!` document and its components as the app starts:
    one file holding its stylesheet, its scripts and a policy that lets it load nothing, with a
    runtime of its own (`embed.js`). Its scripts reach the host through `corten/host`: the tool's

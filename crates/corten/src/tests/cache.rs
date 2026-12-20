@@ -11550,19 +11550,20 @@ struct McpFound {
 /// The MCP endpoint's own answers to a message it cannot serve are Corten's, not a tool's, at the
 /// status and in the envelope the protocol gives them: a JSON-RPC error at `200` for a message
 /// that is not JSON or not one request, an invalid request, a method it does not have, or a tool
-/// call without a tool, with an unknown one or arguments that are not an object, a result with
-/// `isError` for arguments that do not fit the tool's input, and the `403` for a caller its
+/// call without a tool, with an unknown one or arguments that are not an object, a read of a view
+/// it does not serve, a result with `isError` for arguments that do not fit the tool's input, and
+/// the `403` for a caller its
 /// [`crate::Identify`] turned away before the body was read. Behind a staged middleware that marks
 /// every answer for a CDN, each goes out `private, no-cache` with none of the caching headers a CDN
 /// reads first, on the endpoint for anyone and, for a caller its `Identify` found, on the one
 /// whose tools take a caller (a message that is not JSON, an unknown tool, arguments that do not
 /// fit). What a tool of an endpoint for anyone answers, its own `isError` result included, and
-/// what the endpoint answers to a message it serves keep what the middleware wrote (the
-/// controls).
+/// what the endpoint answers to a message it serves (its tools, its views and a view) keep what
+/// the middleware wrote (the controls).
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
-    use crate::agent::{ToolError, Tools};
+    use crate::agent::{ToolError, Tools, Ui};
     let find = |(), item: McpItem| async move {
         if item.id == "locked" {
             return Err(ToolError::Forbidden("that item is locked".into()));
@@ -11577,7 +11578,14 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         .router();
     // For anyone, a tool's answer is for anyone (for a caller it found, the caller's: the next test).
     let open = App::new(Routes::new())
-        .api::<McpAt>(|api| api.route::<McpAt>(Tools::new("test", "1.0").read_tool("find", "Finds an item", find).route()))
+        .api::<McpAt>(|api| {
+            let tools = Tools::new("test", "1.0").read_tool("find", "Finds an item", find).ui(Ui::new(
+                "item",
+                "<!doctype html><title>Item</title>",
+            )
+            .shows("find"));
+            api.route::<McpAt>(tools.route())
+        })
         .middleware(CdnRecaches(Some("public, max-age=60")))
         .router();
     let call = |arguments: &str| {
@@ -11616,6 +11624,13 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
             true,
         ),
         ("arguments that are not an object", call("[]"), json, serde_json::json!(-32602), true),
+        (
+            "a view it does not serve",
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/lost"}}"#.into(),
+            json,
+            serde_json::json!(-32002),
+            true,
+        ),
         ("arguments that do not fit", call("{}"), json, serde_json::json!(true), true),
         ("a caller its Identify turned away", call(r#"{"id":"7"}"#), banned, serde_json::json!(-32001), true),
         ("not JSON, from a caller it found", "{".into(), found, serde_json::json!(-32700), true),
@@ -11630,6 +11645,14 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         ("the tool's own refusal", call(r#"{"id":"locked"}"#), json, serde_json::json!(true), false),
         ("the tool's answer", call(r#"{"id":"7"}"#), json, serde_json::json!(false), false),
         ("the tools' list", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(), json, serde_json::Value::Null, false),
+        ("the views' list", r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#.into(), json, serde_json::Value::Null, false),
+        (
+            "a view",
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/item"}}"#.into(),
+            json,
+            serde_json::Value::Null,
+            false,
+        ),
     ];
     let mut wrong = Vec::new();
     for (item, message, asked, says, corten) in cases {
@@ -11680,7 +11703,8 @@ impl crate::Middleware for RelaysTheWholeRequest {
 /// Every answer of an endpoint whose tools take a [`Caller`] is that caller's, as an answer that
 /// reads one is (a shared copy would also answer a request its `Identify` turns away): behind a
 /// staged middleware that marks every answer for a CDN, the tool's result (naming its caller here),
-/// its own `isError` refusal, the list of tools, `initialize` and `ping` go out `private, no-cache`
+/// its own `isError` refusal, the list of tools, the list of views and a view, `initialize` and
+/// `ping` go out `private, no-cache`
 /// with none of the caching headers a CDN reads first, and so they do when another Corten app's
 /// staged middleware relays the endpoint's answer inline, with a [`Tools::authorization`] or
 /// without. The same tool on an endpoint for anyone keeps what the middleware wrote (the control).
@@ -11689,23 +11713,27 @@ impl crate::Middleware for RelaysTheWholeRequest {
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
-    use crate::agent::{Authorization, ToolError, Tools};
+    use crate::agent::{Authorization, ToolError, Tools, Ui};
+    let view = || Ui::new("card", "<!doctype html><title>Card</title>").shows("whoami");
     let whoami = |Caller(McpBearer(caller)): Caller<McpBearer>, item: McpItem| async move {
         if item.id == "locked" {
             return Err(ToolError::Forbidden("that item is locked".into()));
         }
         Ok(McpFound { id: format!("{caller}:{}", item.id) })
     };
-    let checked = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", whoami);
+    let checked = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", whoami).ui(view());
     let protected = Tools::new("test", "1.0")
         .authorization(Authorization::new::<McpAt>("https://cards.example", "https://auth.example"))
-        .read_tool("whoami", "Says who asks", whoami);
-    let open = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", |(), item: McpItem| async move {
-        if item.id == "locked" {
-            return Err(ToolError::Forbidden("that item is locked".into()));
-        }
-        Ok(McpFound { id: format!("anyone:{}", item.id) })
-    });
+        .read_tool("whoami", "Says who asks", whoami)
+        .ui(view());
+    let open = Tools::new("test", "1.0")
+        .read_tool("whoami", "Says who asks", |(), item: McpItem| async move {
+            if item.id == "locked" {
+                return Err(ToolError::Forbidden("that item is locked".into()));
+            }
+            Ok(McpFound { id: format!("anyone:{}", item.id) })
+        })
+        .ui(view());
     let cdn = || CdnRecaches(Some("public, max-age=60"));
     let checked_app =
         App::new(Routes::new()).api::<McpAt>(|api| api.route::<McpAt>(checked.clone().route())).middleware(cdn()).router();
@@ -11727,6 +11755,8 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
     let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.to_string();
     let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.to_string();
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.to_string();
+    let views = r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#.to_string();
+    let read = r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://test/card"}}"#.to_string();
     let asked = &[("content-type", "application/json"), ("authorization", "Bearer ann")][..];
     let mut wrong = Vec::new();
     // What each is, the app, the message, what its result must say, and whether it is the caller's.
@@ -11745,6 +11775,11 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
         ("initialize", &checked_app, initialize.clone(), None, true),
         ("ping", &checked_app, ping.clone(), None, true),
         ("the tools' list relayed inline", &relaying_checked, list.clone(), None, true),
+        ("the views' list", &checked_app, views.clone(), None, true),
+        ("a view", &checked_app, read.clone(), None, true),
+        ("a view relayed inline", &relaying_checked, read.clone(), None, true),
+        ("a protected endpoint's view", &protected_app, read.clone(), None, true),
+        ("an open endpoint's view", &open_app, read.clone(), None, false),
         ("an open endpoint's answer", &open_app, call("7"), Some("anyone:7"), false),
         ("an open endpoint's tool's refusal", &open_app, call("locked"), None, false),
     ] {
@@ -11755,6 +11790,8 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
             None if message == list => body["result"]["tools"].is_array(),
             None if message == initialize => body["result"]["protocolVersion"] == "2025-06-18",
             None if message == ping => body["result"] == serde_json::json!({}),
+            None if message == views => body["result"]["resources"][0]["uri"] == "ui://test/card",
+            None if message == read => body["result"]["contents"][0]["uri"] == "ui://test/card",
             None => body["result"]["isError"] == true,
         };
         if status != StatusCode::OK || !answered {
