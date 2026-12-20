@@ -1604,22 +1604,35 @@ each time it wakes; while it is idle, a kernel timer (`timerfd`) ends the wait f
 earliest deadline, no sooner than 0.1 ms ahead and on a 0.05 ms step every worker shares, so the
 waits due within one step end in one wake. On an idle worker the timer goes off at most 0.15 ms
 after a deadline, the bound the 0.1 ms floor and 0.05 ms step imply (not a reading), and a wait
-never ends early. A busy worker seldom runs out of tasks, so its due waits end when its timer
-wakes a task of the worker's own, which runs after the tasks already queued; there a wait can
-end later, by as long as those tasks take.
+never ends early. A busy worker seldom runs out of tasks, so it seldom looks at its waits that
+way: once it has not for a millisecond, the next wait made there has it end the due ones, and
+while none is made its timer wakes a task of the worker's own, which runs after the tasks already
+queued. So there a wait ends up to about a millisecond late, or by as long as those tasks take,
+and its task then waits its turn. A wait made for a duration reads the clock once, and a wait
+already past its deadline when it is first polled ends at that poll or at the worker's next look:
+within one 0.05 ms step on an idle worker, and on a busy one as late as any other wait there.
 
 The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
 On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
 14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
-Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. At 4,000 and 8,000
-connections, where the workers were saturated, answers a second moved -1.2% and -0.3%, CPU a request
-+1.9% and +2.2%, and the p99 at 8,000 rose 18% (17% to 23% in three such screens), since a wait
-due on a saturated worker ends after the tasks queued ahead of it. At 16,000 connections one
-screen saw p99 rise 8% with answers a second and mean unchanged, and another saw p99 rise 31%,
-8.3% fewer answers a second and a mean 10.7% longer. If a saturated worker's tail or throughput
-matters more to an app than the gain where workers have CPU to spare, wait with `tokio::time`
-there. Routes that do not wait (the arena's baseline, limited-conn and json profiles) moved 1% or
-less, within the measurement's spread (measured on Linux, ten rounds). Counted in the server's own
+Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. Where the workers
+were saturated, a later screen of the worker's queue as it is now read, against Tokio's timer:
+at 4,000 connections no change in answers a second, p99 or CPU a request; at 8,000, 0.96 of
+Tokio's answers a second at a p99 1.12 of Tokio's, each interval spanning no change, since a
+round's p99 there was either about 39 ms or about 53 ms and the higher came in 6 rounds of 10
+against 3 with Tokio's timer, and 10% more CPU a request (1.10 of Tokio's, 1.01 to 1.20), a
+rise the interval shows; at 16,000, 3.7% more answers a second, each slower: a mean response
+4.3% longer (1.043, 1.015 to 1.073; 93.5 ms against 89.7 ms), a p90 1.8% higher (1.018, 1.004 to
+1.033) and a p99 1.4% higher (1.014, 1.006 to 1.023), with no change shown in CPU a request.
+Against the worker's queue as it was before, every wait in one heap, that mean fell (0.966, 0.951
+to 0.981). So at 8,000 it costs more CPU than Tokio's timer and is not shown to match its
+answers a second or its tail, and at 16,000 its answers are a little slower. A wait due on a
+saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
+made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
+or CPU matters more to an app than the gain where workers have CPU to spare, wait with
+`tokio::time` there. Routes that do not wait (the arena's baseline,
+limited-conn and json profiles) moved 1% or less, within the measurement's spread (measured on
+Linux, ten rounds). Counted in the server's own
 cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
 margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
 [design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake. A worker

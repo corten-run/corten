@@ -3395,6 +3395,49 @@ async fn http_1_final_informational_answer_logs_its_wire_status() {
     }
 }
 
+/// A planned read that panics or passes its deadline is logged with its method and path, as the
+/// same read through hyper's connection is: the plan moves the request's URI into the log's
+/// target rather than copying it.
+#[cfg(all(feature = "json", feature = "log"))]
+#[tokio::test]
+async fn a_planned_read_s_panic_and_deadline_are_logged_with_its_path() {
+    use crate::h1::head::PLANNED_WRITES;
+    #[derive(crate::Route)]
+    #[route("/api/logged/{id}")]
+    struct Logged {
+        id: u32,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.deadline(Duration::from_millis(50)).route::<Logged>(crate::route::get(
+                |crate::Params(at): crate::Params<Logged>| async move {
+                    match at.id {
+                        0 => std::future::pending().await,
+                        1 => panic!("a logged read failed"),
+                        id => crate::Json(id),
+                    }
+                },
+            ))
+        })
+    };
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for own in BOTH {
+        let served = Served::start(app(), own).await;
+        let before = PLANNED_WRITES.get();
+        let ok = served.closed(format!("GET /api/logged/7?x=1 HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+        assert_eq!(statuses(&ok), [200], "own: {own}: {ok}");
+        assert_eq!(PLANNED_WRITES.get() - before, usize::from(own), "own: {own}: the read is planned on Corten's connection");
+        for (id, status, says) in [(1, 500, "panicked: a logged read failed"), (0, 503, "passed its 50ms deadline")] {
+            let got = served.closed(format!("GET /api/logged/{id}?x=1 HTTP/1.1\r\n{HOST}connection: close\r\n\r\n")).await;
+            assert_eq!(statuses(&got), [status], "own: {own}, {id}: {got}");
+            let logs = String::from_utf8(std::mem::take(&mut *lines.0.lock().unwrap())).unwrap();
+            assert!(logs.contains(&format!("corten: GET /api/logged/{id} {says}")), "own: {own}, {id}: {logs}");
+        }
+        served.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn http_1_0_does_not_send_a_switch_or_an_interim_answer() {
     let (own, hyper) = (Served::start(App::new(routes()), true).await, Served::start(App::new(routes()), false).await);
@@ -9137,6 +9180,73 @@ async fn a_client_that_closes_while_its_handler_waits_drops_the_handler_at_once(
         assert_eq!(statuses(&got), [200], "behind: {behind}: the handler no longer holds the only connection");
         served.stop().await;
     }
+}
+
+/// On a plain TCP socket, Corten's own connection looks for its client's end before each handler
+/// without leaving its waker with the socket (`crate::h1::TRIED_LOOKS`), and a handler that waits
+/// still has its client's going wake the connection: requests answered at once on a connection
+/// kept alive, then one whose handler waits and whose client goes, with a reset or with a FIN
+/// (which the probe's reset follows). The waiting handler is dropped a round trip after it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_plain_connection_looks_before_each_handler_without_a_waker_and_still_hears_its_client_go() {
+    use std::sync::Mutex;
+    use tokio::sync::oneshot;
+    for reset in [false, true] {
+        let (started, waiting) = oneshot::channel();
+        let started = Arc::new(Mutex::new(Some(started)));
+        let upstream = move |signal: crate::Signal| {
+            started.lock().unwrap().take().unwrap().send(signal).unwrap();
+            std::future::pending::<&'static str>()
+        };
+        let table = Table::new().route("/", get(|| async { "hi" })).route("/upstream", get(upstream));
+        let app = App::new(Routes::from(table)).deadline(None).send_timeout(Duration::from_secs(30));
+        let served = Served::start(app, true).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        crate::h1::TRIED_LOOKS.set(0);
+        for _ in 0..3 {
+            client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+            assert_eq!(statuses(&one(&mut client).await), [200], "reset: {reset}");
+        }
+        client.write_all(format!("GET /upstream HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+        let signal = tokio::time::timeout(SOON, waiting).await.unwrap().unwrap();
+        assert_eq!(crate::h1::TRIED_LOOKS.get(), 4, "reset: {reset}: each look before a handler leaves no waker");
+        if reset {
+            client.set_zero_linger().unwrap();
+        }
+        drop(client);
+        let reason = tokio::time::timeout(Duration::from_secs(2), signal.aborted())
+            .await
+            .unwrap_or_else(|_| panic!("reset: {reset}: the waiting handler is dropped within 2 s of its client's going"));
+        assert_eq!(reason, crate::Abort::Disconnected, "reset: {reset}");
+        served.stop().await;
+    }
+}
+
+/// Before it yields after 16 answers in a row, Corten's own connection on a plain TCP socket makes
+/// the look that leaves its waker with the socket (`crate::h1::WAKER_LOOKS`), where the look
+/// before the last handler was the plain one, which leaves none (`crate::h1::TRIED_LOOKS`):
+/// without it, 64 connections writing 16 requests at a time made about half again as many
+/// `epoll_wait` calls. Of 16 requests written together, the first 15 have the next unread behind
+/// them and make no look; the last makes the plain one, and the yield after its answer the one
+/// that leaves the waker; twice.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_plain_connection_leaves_its_waker_with_the_socket_before_it_yields() {
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))))
+        .deadline(None)
+        .send_timeout(Duration::from_secs(30));
+    let served = Served::start(app, true).await;
+    let mut client = TcpStream::connect(served.addr).await.unwrap();
+    crate::h1::TRIED_LOOKS.set(0);
+    crate::h1::WAKER_LOOKS.set(0);
+    for round in 1..=2 {
+        client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").repeat(16).as_bytes()).await.unwrap();
+        assert_eq!(statuses(&several(&mut client, 16).await), [200; 16], "round {round}");
+        let looks = (crate::h1::TRIED_LOOKS.get(), crate::h1::WAKER_LOOKS.get());
+        assert_eq!(looks, (round, round), "round {round}: (plain looks, looks that leave the waker)");
+    }
+    served.stop().await;
 }
 
 /// A client that closes only its sending side still reads its answer, behind the probe on
