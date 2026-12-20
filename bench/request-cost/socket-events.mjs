@@ -32,8 +32,9 @@ function resetArgShape(fields) {
 // Valgrind syscall log. Start at the first accept entry; never resynchronize after it.
 /** @param {Iterable<string | DumpCut> | AsyncIterable<string | DumpCut>} lines
  * @param {() => string} expectedStep the reader's current step, without trace values
+ * @param {{rejectOffThread?: boolean}} [options]
  * @returns {AsyncGenerator<ResetRecord>} */
-export async function* resetRecords(lines, expectedStep) {
+export async function* resetRecords(lines, expectedStep, { rejectOffThread = true } = {}) {
   let pid, pending;
   let window = "warmup", index = 0;
   for await (const line of lines) {
@@ -58,7 +59,7 @@ export async function* resetRecords(lines, expectedStep) {
       // on a lock is extra work even if the serving thread never blocks.
       // By number, or by name on an entry whose number disagrees: a result row has no name.
       const call = row[3] === "28" || /^sys_madvise\b/.test(row[4]) ? "madvise" : row[3] === "202" || /^sys_futex\b/.test(row[4]) ? "futex" : undefined;
-      if (call) throw new Error(`body reset trace has an off-thread ${call} during ${window}`);
+      if (call && rejectOffThread) throw new Error(`body reset trace has an off-thread ${call} during ${window}`);
       continue;
     }
     const [, , , nr, body] = row;
