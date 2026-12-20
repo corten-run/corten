@@ -1968,9 +1968,15 @@ impl<'de> SeqAccess<'de> for Values<'_> {
         let at = self.at;
         self.at += 1;
         let raw = &self.path[start as usize..end as usize];
-        let text = percent_encoding::percent_decode_str(raw)
-            .decode_utf8()
-            .map_err(|_| FormError::in_path(format!("Invalid UTF-8 in `{}`", self.matched.name(at))))?;
+        // A value with no `%` decodes to itself, and it is already UTF-8: skip the decoder's walk
+        // and its second UTF-8 check, as the query's fields do (`crate::form::de`).
+        let text = if raw.contains('%') {
+            percent_encoding::percent_decode_str(raw)
+                .decode_utf8()
+                .map_err(|_| FormError::in_path(format!("Invalid UTF-8 in `{}`", self.matched.name(at))))?
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
         let ty = std::any::type_name::<T::Value>();
         crate::form::de::path_value(seed, &text).map(Some).map_err(|error| crate::form::de::not_in_path(&text, ty, error))
     }

@@ -4942,7 +4942,8 @@ impl PlannedRead {
         // A URL-only reader needs none of the admitted fields. Give their storage, up to a staged
         // answer's room, back to the connection in the reply instead of allocating another map.
         let output = ReadOutput::prepare(req.headers_mut(), self.fields.clone());
-        let target = page::RequestTarget::of(&req);
+        // Its URL readers read the route the router matched, never the request's URI.
+        let target = page::RequestTarget::taken(&mut req);
         let mut held = Some(req);
         let res = page::run(
             Inbound(&mut held),

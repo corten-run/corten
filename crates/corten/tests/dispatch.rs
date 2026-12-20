@@ -322,11 +322,27 @@ async fn a_parameter_that_does_not_parse_is_a_400() {
 #[tokio::test]
 async fn a_parameter_is_percent_decoded_after_the_path_is_matched() {
     assert_eq!(get("/names/caf%C3%A9").await.body, "caf\u{e9}");
+    // A value with no `%` reads as written, and one whose `%` is no escape keeps it.
+    assert_eq!(get("/names/plain").await.body, "plain");
+    assert_eq!(get("/names/a%zz").await.body, "a%zz");
     // An encoded slash stays inside its segment.
     assert_eq!(get("/names/a%2Fb").await.body, "a/b");
     assert_eq!(get("/names/a%20b").await.body, "a b");
     // Bytes that are not UTF-8 are refused.
     assert_eq!(get("/names/%FF").await.status, 400);
+}
+
+/// A value with characters outside ASCII and no `%` never reaches a route's reader, so a path
+/// value read without the decoder is always ASCII: a target that is not ASCII is refused as
+/// malformed before routing, whether the request was built in the app (the `http` crate's URI
+/// holds it) or sent on the wire. The same characters percent-encoded are read decoded.
+#[tokio::test]
+async fn a_raw_value_outside_ascii_is_refused_and_its_encoded_form_is_read() {
+    let built = expected_answer("localhost", "GET", "/names/caf\u{e9}", &[]).await;
+    assert_eq!(built.status, 400);
+    let wire = "GET /names/caf\u{e9} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    assert_eq!(read_answer(server().await, wire).await.status, 400);
+    assert_eq!(get("/names/caf%C3%A9").await.body, "caf\u{e9}");
 }
 
 #[tokio::test]
