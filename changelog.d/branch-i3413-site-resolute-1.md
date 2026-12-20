@@ -1,1 +1,0 @@
-- The example Site deployment now uses Ubuntu 26.04 for its droplet, build container and machine checks; existing deployed machines and benchmark guests are unchanged. [#3413 The Site droplet and the remote benchmark guests are created from Ubuntu 24.04 while DigitalOcean offers Ubuntu 26.04 LTS](https://github.com/corten-run/corten/issues/3413)
