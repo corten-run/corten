@@ -146,7 +146,7 @@ async function journey(page, base, profile, records) {
 
     step = "Missing item";
     await visit("item_missing", 404);
-    const missing = /^\s*(?:(?:page |item |record )?not found|404(?::?\s*not found)?|this page could not be found\.)\s*$/i;
+    const missing = /^\s*(?:(?:page |item |record )?not found|404(?::?\s+not found)?|this page could not be found\.)\s*$/i;
     const error = page.getByText(missing).filter({ visible: true }).first();
     await checkLanding(page, error);
     monitor.check();

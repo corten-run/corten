@@ -60,6 +60,7 @@ test("the missing-result check accepts a visible 404 with formatting whitespace"
   const browser = await chromium.launch({ executablePath: chromium.executablePath() });
   t.after(() => browser.close());
   await assert.doesNotReject(fixture(browser, { transform: html => html.replace("<h1>Not found</h1>", "<h1>404 </h1>") }));
+  await assert.rejects(fixture(browser, { transform: html => html.replace("<h1>Not found</h1>", "<h1>404not found</h1>") }), /Missing item/);
 });
 
 test("a rejected alert does not excuse another unsuccessful POST", () => {
