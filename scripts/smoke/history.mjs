@@ -260,7 +260,8 @@ const backToLinkCases = [
         const headers = { ...response.headers() };
         delete headers["content-encoding"];
         delete headers["content-length"];
-        const body = await response.text();
+        let body = await response.text();
+        body = body.replace(/(<body[^>]*>)/, '$1<div id="smoke-traversal-shell">').replace("</body>", "</div></body>");
         await route.fulfill({
           status: response.status(),
           headers,
@@ -269,7 +270,7 @@ const backToLinkCases = [
       });
       await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
         const style = document.createElement("style");
-        style.textContent = "#stories { width: 12rem !important; overflow-x: auto !important; } #stories > li { min-width: 50rem !important; } #stories > li p:last-child a { margin-left: 40rem !important; }";
+        style.textContent = "#smoke-traversal-shell { width: 12rem !important; overflow-x: auto !important; } #sector-nav { width: 50rem !important; margin-left: 40rem !important; white-space: nowrap !important; } #stories > li { min-width: 50rem !important; }";
         document.head.append(style);
       }));
       await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
@@ -305,7 +306,7 @@ const backToLinkCases = [
       const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
         return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number }, after: { focused: boolean, left: number, right: number } } }} */ (window).traverseGeometry;
       }));
-      check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left === geometry.after.left && before > 0,
+    check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left !== geometry.after.left && before > 0,
         JSON.stringify({ before, to, geometry }));
     });
   }],
