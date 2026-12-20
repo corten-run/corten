@@ -2612,8 +2612,8 @@ the next: `CDN-Cache-Control` (RFC 9213), `Cloudflare-CDN-Cache-Control`,
 `Vercel-CDN-Cache-Control`, `Surrogate-Control`, Akamai's `Edge-Control` and nginx's
 `X-Accel-Expires`. Such an answer read a caller, sets a cookie (an unstaged route's too), has the
 request's nonce or draws a submit key, or is a `Public` answer to a request with credentials, or
-is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (with
-`Tools::authorization` too, any answer that check let through, the list of tools included). The
+is any answer from an MCP endpoint whose tools take a `Caller` (the list of tools and
+`initialize` included). The
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
@@ -3246,43 +3246,75 @@ An endpoint built from a value rather than a function, the MCP endpoint (`agent:
 added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`.
 Corten's `get` and the others check its handlers as a routes module does.
 
+A tool finds who is calling the way a route's handler does: it takes a `Caller<T>` as its first
+argument, found by `T`'s `Identify` with the state of the routes the endpoint is mounted with
+([Who is asking](#who-is-asking)), so a session or key looked up in a store serves the tools as it
+serves the routes. The endpoint looks the caller up once for each request, from its head and
+before its body is read, and a refusal is answered from that one `Refused`, in JSON-RPC's
+envelope with a `null` id (the table under [Who is asking](#who-is-asking) has its column). Every
+tool of an endpoint takes the same first argument, `()` for anyone or one `Caller<T>`, so mixing
+them does not compile, and an endpoint whose tools take a `Caller` identifies every request to it,
+`initialize` and `tools/list` included, and answers each privately:
+
+```rust,ignore
+impl Identify<Agents> for Agent {
+    async fn identify(parts: &Parts, agents: &Agents) -> Result<Self, Refused> {
+        let challenge = Challenge::bearer("card-market");
+        match caller::bearer(&parts.headers) {
+            Some(token) => agents.find(token).await.map_err(Refused::unavailable)?
+                .ok_or_else(|| Refused::unauthorized(challenge.param("error", "invalid_token"))),
+            None => Err(Refused::unauthorized(challenge)),
+        }
+    }
+}
+
+let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
+    .tool("alerts.create", "Set a price alert", |Caller(agent): Caller<Agent>, input: CreateAlert| async move { .. });
+let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agents>().with_state(agents)));
+```
+
 When the endpoint's tokens come from an OAuth authorization server, `Tools::authorization` says
 which one, as the MCP authorization spec asks of a server that checks tokens:
 
 ```rust,ignore
 let authorization = Authorization::new::<mcp::Mcp>(&origin, "https://auth.example").scopes(&["inventory:read"]);
-let audience = authorization.resource().to_string(); // https://cards.example/mcp
+// https://cards.example/mcp: the audience the caller's `Identify` takes a token for.
+let audience = Audience(authorization.resource().to_string());
 let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
     .authorization(authorization)
-    .auth(move |headers| caller::bearer(headers).and_then(|token| check_token(token, &audience)).ok_or(ToolError::Unauthorized));
+    .read_tool("inventory.get", "An item's stock", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. });
+let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Audience>().with_state(audience)));
 ```
 
 Corten then serves the endpoint's protected-resource metadata (RFC 9728) at
 `/.well-known/oauth-protected-resource/mcp`, the path RFC 9728 makes from the route's, and
-every 401 from the endpoint names it:
-`WWW-Authenticate: Bearer resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp", scope="inventory:read"`.
+every 401 from the endpoint names it: the challenge the caller's `Identify` refused with gets
+`resource_metadata` and the scopes, unless it names them itself, as in
+`WWW-Authenticate: Bearer realm="card-market", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp", scope="inventory:read"`.
 A client that is refused reads the authorization server from there, gets a token for the
-resource `https://cards.example/mcp`, and calls again. The token check takes only tokens
-issued for that resource, as the spec requires: `Authorization::resource` is the one Corten
-publishes, so the check and the document cannot disagree. With an `Authorization`, the check
-runs once on every request to the endpoint, so a client without a token is refused at
-`initialize` and learns where to get one before its session starts; any other failure of the
-check answers too (400 for `Invalid`, a malformed token, 403 for `Forbidden`, 503 for `Upstream`
-when the identity provider is down, 500 for `Internal`), so no method answers past it. An endpoint in an area (`Area::route`, behind
-the area's middleware) has its metadata served the same way, outside the area. A call whose token lacks a scope answers
-`Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`: a 403 with
-`error="insufficient_scope"` and those scopes, so the client asks for them. The origin is the
-one clients reach (from the environment, since it differs in each deployment); the path comes
-from the route type, and one with a parameter or a trailing slash does not compile; mounting the
-endpoint at another route panics at startup. The origin and each issuer must be `https` (or
-`http` on `localhost` or a loopback address), checked when given. Without `authorization`, a
-401 names `Bearer` and the endpoint's name as its realm (`mcp` when the name is empty or not
-printable ASCII), for tokens handed out by hand, and tokens are checked per tool call as
-before. Either way a 401 for a request that sent a token adds `error="invalid_token"`: one with an
+resource `https://cards.example/mcp`, and calls again. The `Identify` takes only tokens issued
+for that resource, as the spec requires: `Authorization::resource` is the one Corten publishes,
+so the check and the document cannot disagree. Since the caller is found for every request, a
+client without a token is refused at `initialize` and learns where to get one before its session
+starts. A caller sent to sign in (`Refused::sign_in`, from an `Identify` a page route shares) is
+a 401 with the endpoint's own challenge, since an agent has no page to sign in on; `forbidden` is
+a 403, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error is logged and
+not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
+area's middleware) has its metadata served the same way, outside the area. A call whose token
+lacks a scope answers `Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`:
+a 403 with `error="insufficient_scope"` and those scopes, so the client asks for them. The origin
+is the one clients reach (from the environment, since it differs in each deployment); the path
+comes from the route type, and one with a parameter or a trailing slash does not compile;
+mounting the endpoint at another route panics at startup. The origin and each issuer must be
+`https` (or `http` on `localhost` or a loopback address), checked when given. Without
+`authorization`, a 401 carries the challenge the `Identify` gave, and a caller sent to sign in is
+told `Bearer` and the endpoint's name as its realm (`mcp` when the name is empty or not printable
+ASCII), for tokens handed out by hand. Either way a 401 with a `Bearer` challenge for a request
+that sent a token adds `error="invalid_token"` unless the challenge names an error: one with an
 `Authorization` line that is `Bearer ` and something other than whitespace, whether or not
 `corten::caller::bearer` can read it (RFC 6750 3.1 leaves the error out only for a request without
 bearer credentials); `Bearer` with nothing after it counts as no token, so the client is told
-where to get one. The check reads the token with `caller::bearer(headers)`.
+where to get one. The `Identify` reads the token with `caller::bearer(&parts.headers)`.
 
 The endpoint speaks the MCP revisions in `agent::PROTOCOL_VERSIONS` (`2025-11-25`, `2025-06-18`
 and `2025-03-26`). A request whose `MCP-Protocol-Version` header names another, or that sends the
@@ -3293,9 +3325,10 @@ request without the header is read as `2025-03-26`, which they say to assume. An
 request is not checked: a client sends it before a revision is agreed, and the header is for the
 requests after it (an `initialize` without an `id` is a notification, and is checked). A body that
 is not JSON, or a batch, gets its usual JSON-RPC error (`-32700` or `-32600`), with a 400 rather
-than a 200 when the header names a revision the endpoint does not speak. The header is checked
-before the token: a request in a revision the endpoint does not speak cannot be served whoever
-sends it, and an `initialize` is still told where to get a token. The code is JSON-RPC's
+than a 200 when the header names a revision the endpoint does not speak. The caller is found
+before the header is checked, from the request's head as a route's is: a request without a token
+is told where to get one whatever revision it names, an `initialize` included, and one whose
+caller is found is then refused a revision the endpoint does not speak. The code is JSON-RPC's
 own rather than one a later revision defines (`-32022` in `2026-07-28`), so a client that tries a
 later revision first reads the 400 as an earlier server's, as that revision says, and falls back
 to `initialize`.
@@ -4240,14 +4273,14 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 # let _ = App::new(url::router()).router();
 ```
 
-| `identify` says | Page, or a form post without JavaScript | Form patch | Data client, JSON route |
-|---|---|---|---|
-| `Ok(caller)` | the handler runs | the handler runs | the handler runs |
-| `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` |
-| `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` |
-| `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 |
-| `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` |
-| `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 |
+| `identify` says | Page, or a form post without JavaScript | Form patch | Data client, JSON route | MCP tool (JSON-RPC, `null` id) |
+|---|---|---|---|---|
+| `Ok(caller)` | the handler runs | the handler runs | the handler runs | the tool runs |
+| `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` | 401, with the endpoint's own `WWW-Authenticate` |
+| `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` | 401, with `WWW-Authenticate` (and `resource_metadata` with `Tools::authorization`) |
+| `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 | 403 |
+| `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` | 429, with `Retry-After` |
+| `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 | 503, the error logged |
 
 1. Only a handler that takes a `Caller` pays for the lookup: a public landing page, static
    files and the health checks never touch the session store. Several readers in one request

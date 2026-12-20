@@ -2570,13 +2570,15 @@ rules something out.
     refused request, which an app's tests send; [Rule 8](#rule-compile-errors) gives way here
     because Corten has no startup point for an app's challenges, and a `const` form would be a
     second way to write one: an app whose realm comes from configuration builds its `Challenge`
-    once at startup and clones it, which fails at startup). The MCP endpoint builds its own from
-    its origin and scopes when it is mounted, and without an `Authorization` names itself as the
-    realm, or `mcp` when its name, which is also its `serverInfo` and may be any text, is empty
-    or not printable ASCII. It takes `Bearer` with no token after it as no token, so the client is
-    told where to get one (RFC 6750 2.1 does not allow an empty token, and 3.1 would let it be
-    `invalid_request`; with an `Authorization`, a check that wants that 400 returns
-    `ToolError::Invalid`, and without one a check's `Invalid` is the tool call's result). A 401
+    once at startup and clones it, which fails at startup). The MCP endpoint answers with the
+    challenge its caller's `Identify` refused with, adding its `Authorization`'s
+    `resource_metadata` and scopes ([Choice 92](#choice-tool-caller)); for a caller sent to sign
+    in, which an agent cannot follow, it builds its own from its origin and scopes when it is
+    mounted, and without an `Authorization` names itself as the realm, or `mcp` when its name,
+    which is also its `serverInfo` and may be any text, is empty or not printable ASCII.
+    `caller::bearer` takes `Bearer` with no token after it as no token, so an `Identify` that
+    asks for one tells the client where to get one (RFC 6750 2.1 does not allow an empty token,
+    and 3.1 would let it be `invalid_request`, a 400 no `Refused` makes). A 401
     sends one challenge, with parameters and no token68 (`Negotiate <data>`); a client offered two
     schemes at once (RFC 9110 11.6.1 allows a list) is not one an app has needed.
     Of the 401s `Refused` makes, `sign_in`'s to a data client is the one that falls short of
@@ -2587,10 +2589,11 @@ rules something out.
     challenges `Bearer`. Corten reads the credentials it tells every API to take, with
     `caller::bearer` (the scheme in any case, RFC 9110 11.1; an empty token, a value outside
     visible ASCII or two `Authorization` lines, which RFC 9110 5.3 does not let a client send,
-    none), so no app parses `Authorization` by hand; the MCP endpoint's check reads the token with
-    it, and the endpoint's 401 names a token invalid whenever the request used the bearer method
-    (an `Authorization` line that is `Bearer` and something other than whitespace), readable or
-    not, since RFC 6750 3.1 leaves the error out only for a request without bearer credentials.
+    none), so no app parses `Authorization` by hand; an MCP tool's `Identify` reads the token with
+    it as a route's does, and the endpoint's 401 with a `Bearer` challenge that names no error
+    names a token invalid whenever the request used the bearer method (an `Authorization` line
+    that is `Bearer` and something other than whitespace), readable or not, since RFC 6750 3.1
+    leaves the error out only for a request without bearer credentials.
     Not chosen for the type: `unauthorized()` sending `Bearer` by default, which would have
     kept every caller compiling but named a scheme for an app that takes another; a `BEARER`
     constant with no parameter, which RFC 6750 (3) does not allow; a method per RFC 6750 error
@@ -3042,8 +3045,8 @@ rules something out.
     from another app whose answer a middleware relays inline, under any status a middleware gives
     it, in place or by moving the answer's parts. An answer the cache rule finds to be one visitor's
     (it sets a cookie, read a caller, has the request's nonce, is a `Cache` answer to a request with
-    credentials, or is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller, or
-    with `Tools::authorization` too any answer that check let through) carries a second mark
+    credentials, or is any answer from an MCP endpoint whose tools take a `Caller`, which found
+    one for the request, [Choice 92](#choice-tool-caller)) carries a second mark
     (`cache::Personal`), so another app that relays it inline, as it is or changed in place (its
     cookie taken off included), settles it as personal too, and a middleware there cannot give it a
     CDN's lifetime, though that app's own request read no caller. The full stages keep a caller
@@ -17742,6 +17745,68 @@ rules something out.
     Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the table against card-market at `6249a56f60`, the tap at `a0e252592b`, and the
     write, the `204` write and the write before a full load at `389cfbc10d`.
+
+92. <a id="choice-tool-caller"></a>**An MCP tool finds who is calling as a route's handler does: it takes a `Caller<T>`, found by the app's `Identify` once for every request to the endpoint, and the refusal is that `Refused`.**
+    `Tools<A>` is typed by the first argument every tool takes, `()` for anyone or one
+    `Caller<T>` (sealed in `agent::ToolCaller<S>`), and `Tools::route::<S>()` takes it only where
+    `T: Identify<S>` for the state `S` of the routes the endpoint is mounted with. So a session or
+    key looked up in a store, async and with the routes' state, serves the tools as it serves the
+    routes ([Choice 27](#choice-caller-types)), and an `Identify` for another state, or tools of
+    one endpoint taking different callers, does not compile (the `compile_fail` doctests in
+    `crates/corten/src/agent.rs`). The endpoint finds the caller from the request's head before it
+    reads the body, as a route's `Caller` is found, on every request (`initialize`, `tools/list`
+    and `ping` too), and every answer it then gives is that caller's (`cache::personal`). A
+    refusal is answered in JSON-RPC's envelope with a `null` id, since the body that holds the id
+    was not read (JSON-RPC 2.0, 5): the refusal's status and message (or the status's), its
+    `Retry-After`, and its challenge, to which an `Authorization` adds RFC 9728's
+    `resource_metadata` and its scopes unless the challenge names them, and to a `Bearer` 401 for
+    a request that sent bearer credentials `error="invalid_token"` unless it names an error (RFC 6750
+    3.1). A caller sent to sign in, which an agent cannot follow, gets the endpoint's own challenge,
+    and one that cannot be looked up now a 503 whose error is logged and not sent, as a route's is.
+    The mismatch the issue names, a header closure next to the route's `Identify`, ends: the
+    refusal comes from one place for both surfaces.
+    Not chosen: keeping `Tools::auth(|headers| ..)` beside it, a second way to find a caller
+    (Value 5) that is synchronous and sees only the headers, not the routes' state, so a key in a
+    store is a blocking call or a cache of the app's own, and whose refusal was a 401 with no
+    message (`ToolError::Unauthorized`) or a tool result, never a 429 or a 503; a deprecation
+    period for it, which Corten has not kept before 1.0 (a breaking change ships with its changelog
+    note); finding the caller per tool call rather than per request, which leaves `initialize` and
+    `tools/list` open (the old `Authorization` path already checked every request) and reads the
+    body before a refusal a route would give unread; a caller per tool (`Option<Caller<T>>`, or two
+    types on one endpoint), which would look up per tool and is not one an app has needed: tools
+    open to anyone go on an endpoint of their own; and reading the id from the body to put on the
+    refusal. What an app sees change: `tools/list` and `initialize` without credentials are a 401
+    on an endpoint whose tools take a caller, a refusal's id is `null`, and a request is refused
+    for its caller before its `MCP-Protocol-Version` is read. Deriving the tool from the route
+    (`#[route(.., tool = "..")]`, so each action is written once) is the rest of
+    [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
+    not this Choice.
+
+    Stands on: measured (an MCP tool call in `tests::cache::what_an_mcp_call_costs` under callgrind with
+    jemalloc preloaded, 1,200 calls less 200 over 1,000, one run of each at `c628fc8d6c` and at
+    `416687f463`: a call to an endpoint whose tool takes the caller is 27,543.3 instructions and 58
+    allocations against 25,967.1 and 55 with `Tools::auth`'s closure, the three more attributed by
+    callgrind to the endpoint's handler and to the lookup `Caller::find` keeps on the request's
+    `Signal` for its other readers, as it does for a route (a cost accepted for one way to find a
+    caller, not measured further); a call to an endpoint for anyone is 24,263.4 and 51 against
+    24,198.7 and 51); platform (RFC 9728 5.1 for `resource_metadata` in
+    `WWW-Authenticate`, RFC 6750 3.1, JSON-RPC 2.0 5 for a `null` id when the request's cannot be
+    read, and the MCP 2025-11-25 authorization spec, whose server answers a request without a valid
+    token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
+    as a route's `Caller` is, is the same `Identify` and `Caller::find` a route runs, so a route
+    and a tool cannot disagree on who is asking or how a refusal reads); bet (an app's tools share
+    one caller type, as a routes module's `caller = T` does); value (one way to find a caller, Value
+    5, ahead of keeping the closure for convenience; security first in the order: every request to
+    a checked endpoint is identified, and its answers are never shared).
+
+    Revisit when: an app needs tools for anyone and tools for a caller on one endpoint, or a caller
+    per tool; MCP specifies an error id or envelope for a request refused before its body is read;
+    an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or the
+    lookup's cost per call, above, grows past what a route's `Caller` costs.
+
+    Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
+    the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test, and the
+    callgrind counts above, at `416687f463`.
 
 ## Rules
 
