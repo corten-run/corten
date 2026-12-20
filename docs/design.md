@@ -18307,8 +18307,8 @@ rules something out.
     first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
     against 23,724.9 and 51 before, and to one whose tool takes the caller 26,909.7 and 57 against
     26,916.6 and 57, so a tool call pays nothing measurable for views; the endpoint in that test
-    has none, and a call to one with a view, or a read, was not counted; the commits after
-    `d0c7cda9e3` change only how views are checked and written at startup, not the path a call
+    has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
+    `04f5ef19fa` change only how views are checked and written at startup, not the path a call
     takes, so they were not counted again); reasoned (each answer is written once and its links
     checked against the tools when the route is made, so a read costs a map lookup and a tool
     call takes the path it took; resources go through the path `tools/list` takes, which
@@ -18334,7 +18334,7 @@ rules something out.
     2025-06-18, 2025-11-25, 2026-07-28 and draft schemas at
     `modelcontextprotocol/modelcontextprotocol@4f01812225`;
     2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
-    tests and doctests in `crates/corten/src/agent.rs` at `46a8cf52c9`.
+    tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`.
 
 ## Rules
 
