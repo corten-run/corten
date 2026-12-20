@@ -3397,11 +3397,13 @@ to `Tools::ui` and served at `ui://{endpoint}/{name}`
 
 ```rust,ignore
 let card = Ui::new("item", ITEM_CARD)
+    .title("Item card")
     .description("An item and its price, as a card")
     .shows("items.get")
     .owns("items.refresh")
     .border(true)
-    .sources(Sources::default().img_src("https://images.cards.example"));
+    .loads("https://cdn.cards.example")
+    .connects("https://api.cards.example");
 let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
     .read_tool("items.get", "An item and its price", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
     .read_tool("items.refresh", "The item's price now", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
@@ -3413,14 +3415,19 @@ and the view both call; `owns` one only the view calls (a refresh, a page of res
 `visibility: ["app"]`, which hosts keep out of the agent's list. It is still listed to every
 client and answered to any caller that calls it, so it is no more private than the others: its
 handler checks what any tool's does. Several tools may show one view, and a tool shows one.
-`sources` takes the `security::Sources` a part of the app's pages is declared with, and the host
-builds the frame's policy from it: `script_src`, `style_src`, `img_src` and `font_src` are the
-origins it loads from, `connect_src` those it reaches, `frame_src` those it frames, and
-`allow_feature` of a camera, a microphone or the location the permissions it asks for. The frame
-loads nothing from another origin that is not named. A setting the host has no field for
-(`form_action`, `frame_ancestors`, another feature) or a source that is not an origin (`'self'`,
-`data:`) panics when it is given, naming it. `border` asks the host to draw a border, or not;
-left out, the host decides.
+
+The host builds the frame's policy from what the view declares, in the spec's three lists, and
+the frame loads nothing from another origin that is not named. `loads` names an origin for static
+resources (`resourceDomains`), which hosts allow for scripts, stylesheets, images, fonts and media
+alike: the spec has one list for all of them, so an origin named for its images may also run
+scripts in the view, and only an origin the app trusts with its scripts goes there. `connects`
+names one the view's `fetch` and `WebSocket` reach (`connectDomains`), `frames` one it shows in an
+`<iframe>` (`frameDomains`). An origin is `http`, `https`, `ws` or `wss`, a host (its first label
+`*` for its subdomains) and perhaps a port; a path, a keyword (`'self'`) or a scheme alone
+(`data:`) panics when it is given, naming the method. `allow` asks for `Feature::Camera`,
+`Feature::Microphone` or `Feature::Geolocation` (`permissions`), which a host may refuse; another
+feature panics. `border` asks the host to draw a border, or not; left out, the host decides.
+`title` is a name for people, beside the view's `name`.
 
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
@@ -3431,9 +3438,10 @@ does not serve is `-32002` with the URI in `data`. An endpoint without a view an
 and `resources/*` there are methods it does not have (`-32601`). A host that does not render
 views, or a client that never names the extension, calls the tool as any other and reads its
 text and `structuredContent`, so a view adds to a tool and never replaces its result. The route
-panics when it is made, naming them, for a view that shows a tool the endpoint lacks, two views
-with one name, a tool two views show, a view name that is not one segment of a URI's path, or an
-endpoint name that cannot be the URI's authority (letters, digits and `-._~` are safe).
+panics when it is made, naming them, for a view that shows a tool the endpoint lacks or names one
+twice, two views with one name, a tool two views show, a view name that is not one segment of a
+URI's path (letters, digits and `-._~!$&'()*+,;=:@`, no `%`), or an endpoint name that cannot be
+the URI's authority (letters, digits and `-._~` are safe).
 
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are

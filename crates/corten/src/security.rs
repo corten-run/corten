@@ -1045,86 +1045,6 @@ impl Sources {
             && !self.trusted_types.iter().any(|n| n == "default")
     }
 
-    /// These sources as an MCP App's UI resource declares them ([`crate::agent::Ui::sources`]).
-    /// The host builds the document's policy from origins and permissions alone (MCP Apps
-    /// 2026-01-26, `UIResourceMeta`), so any other setting, or a source that is not an origin (a
-    /// keyword, a scheme alone, a hash), panics naming it.
-    #[cfg(feature = "agent")]
-    pub(crate) fn for_app(&self) -> AppSources {
-        // Every field named, so a setting added later is placed here or refused.
-        let Sources {
-            script,
-            style,
-            img,
-            connect,
-            frame,
-            font,
-            form_action,
-            ancestors,
-            trusted_types,
-            features,
-            style_attributes,
-            opener,
-            referrer,
-        } = self;
-        fn refused(setting: &str) -> ! {
-            panic!(
-                "corten: an MCP App's UI cannot declare Sources::{setting}: its host builds the document's policy from the \
-                 origins it loads from, connects to and frames, and the permissions it asks for, alone (MCP Apps 2026-01-26)"
-            )
-        }
-        for (setting, list) in
-            [("form_action", form_action), ("frame_ancestors", ancestors), ("trusted_types_policy", trusted_types)]
-        {
-            if !list.is_empty() {
-                refused(setting);
-            }
-        }
-        if *style_attributes {
-            refused("allow_style_attributes");
-        }
-        match opener {
-            Opener::SameOrigin => {}
-            Opener::AllowPopups => refused("allow_popups"),
-            Opener::Unsafe => refused("allow_cross_origin_opener"),
-        }
-        if *referrer != Sent::default() {
-            refused("referrer");
-        }
-        let origins = |lists: &[(&str, &Vec<String>)]| {
-            let mut out: Vec<String> = Vec::new();
-            for (setting, source) in lists.iter().flat_map(|(setting, list)| list.iter().map(move |source| (setting, source))) {
-                assert!(
-                    app_origin(source),
-                    "corten: an MCP App's UI declares origins, like https://cdn.example or https://*.example.com, so \
-                     Sources::{setting} cannot carry {source:?}"
-                );
-                if !out.contains(source) {
-                    out.push(source.clone());
-                }
-            }
-            out
-        };
-        let mut permissions = Vec::new();
-        for feature in Feature::ALL.iter().filter(|feature| features & feature.bit() != 0) {
-            match feature {
-                // The spec's names for them are the Permissions Policy's.
-                Feature::Camera | Feature::Microphone | Feature::Geolocation => permissions.push(feature.name()),
-                other => panic!(
-                    "corten: an MCP App's UI asks only for camera, microphone, geolocation or clipboard-write \
-                     (MCP Apps 2026-01-26), so Sources::allow_feature cannot carry {}",
-                    other.name()
-                ),
-            }
-        }
-        AppSources {
-            resource: origins(&[("script_src", script), ("style_src", style), ("img_src", img), ("font_src", font)]),
-            connect: origins(&[("connect_src", connect)]),
-            frame: origins(&[("frame_src", frame)]),
-            permissions,
-        }
-    }
-
     /// Adds `more`'s sources, each once.
     fn add(&mut self, more: &Sources) {
         let pairs = [
@@ -3510,33 +3430,6 @@ fn checked(source: &str) -> String {
         "a CSP source is visible ASCII; write an internationalized host in punycode, such as xn--bcher-kva.example: {source:?}"
     );
     source.to_string()
-}
-
-/// What an MCP App's UI resource declares ([`Sources::for_app`]), each list in the order given
-/// and each entry once.
-#[cfg(feature = "agent")]
-pub(crate) struct AppSources {
-    /// `resourceDomains`: where scripts, stylesheets, images and fonts load from.
-    pub(crate) resource: Vec<String>,
-    /// `connectDomains`: what `fetch`, `XMLHttpRequest` and `WebSocket` may reach.
-    pub(crate) connect: Vec<String>,
-    /// `frameDomains`: what the document may show in an `<iframe>`.
-    pub(crate) frame: Vec<String>,
-    /// `permissions`: the Permissions Policy features it asks for, by the names the spec shares.
-    pub(crate) permissions: Vec<&'static str>,
-}
-
-/// An origin an MCP App's UI can declare: `scheme://host[:port]`, the host perhaps starting with
-/// `*.` for its subdomains, and no path; not a keyword, a scheme alone, a hash or a nonce.
-#[cfg(feature = "agent")]
-fn app_origin(source: &str) -> bool {
-    let Some((scheme, at)) = source.split_once("://") else { return false };
-    let host = at.strip_prefix("*.").unwrap_or(at);
-    scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
-        && !host.is_empty()
-        && !host.starts_with(['.', ':'])
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
 }
 
 /// Cookie helpers. Sessions belong to the app; these make the safe flags the default.

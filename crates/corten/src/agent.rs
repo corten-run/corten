@@ -255,7 +255,7 @@
 //! [`Ui::owns`]'s, which hosts keep out of the agent's list:
 //!
 //! ```
-//! use corten::{agent::{Tools, Ui}, security::Sources};
+//! use corten::agent::{Tools, Ui};
 //!
 //! #[derive(corten::FromJson)]
 //! struct ItemId { id: String }
@@ -264,12 +264,13 @@
 //! struct Item { id: String, price: String }
 //!
 //! let card = Ui::new("item", "<!doctype html><title>Item</title><main id=item></main>")
+//!     .title("Item card")
 //!     .description("An item and its price, as a card")
 //!     .shows("items.get")
 //!     .owns("items.refresh")
 //!     .border(true)
-//!     // What the document loads from other origins: here its images.
-//!     .sources(Sources::default().img_src("https://images.cards.example"));
+//!     // An origin it loads scripts, stylesheets, images and fonts from: one list for all of them.
+//!     .loads("https://cdn.cards.example");
 //! let tools = Tools::new("card-market", "1.0")
 //!     .read_tool("items.get", "An item and its price", |(), input: ItemId| async move {
 //!         Ok(Item { id: input.id, price: "2.50".into() })
@@ -718,7 +719,8 @@ const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
 /// A host that renders MCP Apps reads the tool's `_meta.ui.resourceUri` in `tools/list`; one that
 /// does not still gets the call's text and `structuredContent`, as from any tool, so a view adds
 /// to a tool and never replaces its result. The host's frame loads nothing from another origin
-/// unless the resource names it ([`Ui::sources`]).
+/// unless the resource names it, in the spec's own three lists ([`Ui::loads`], [`Ui::connects`],
+/// [`Ui::frames`]).
 ///
 /// The name is one segment of the URI's path, checked when it is given:
 ///
@@ -726,41 +728,59 @@ const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
 /// corten::agent::Ui::new("items/card", "<!doctype html><title>Item</title>");
 /// ```
 ///
+/// An origin is a scheme (`http`, `https`, `ws` or `wss`), a host and perhaps a port, checked when
+/// it is given, so a source a page's policy takes but the spec's lists do not panics:
+///
+/// ```should_panic
+/// corten::agent::Ui::new("item", "<!doctype html><title>Item</title>").loads("'self'");
+/// ```
+///
 /// [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
 #[derive(Clone, Debug)]
 pub struct Ui {
     name: String,
+    title: Option<String>,
     description: Option<String>,
     html: String,
     /// The tools it shows, each with whether only the view may call it (`visibility: ["app"]`).
     shows: Vec<(String, bool)>,
     border: Option<bool>,
-    resource: Vec<String>,
-    connect: Vec<String>,
-    frame: Vec<String>,
+    /// `resourceDomains`, `connectDomains` and `frameDomains`, each origin once.
+    loads: Vec<String>,
+    connects: Vec<String>,
+    frames: Vec<String>,
+    /// The `permissions` it asks for, by the spec's names.
     permissions: Vec<&'static str>,
 }
 
 impl Ui {
     /// A view named `name`, one segment of a URI's path (`item`, `price-chart`), whose document is
-    /// `html`, a whole HTML document the host renders as it is.
+    /// `html`, a whole HTML document the host renders as it is. The name is the resource's `name`
+    /// in `resources/list`, the identifier MCP gives programs; [`Ui::title`] is the one for people.
     pub fn new(name: &str, html: impl Into<String>) -> Self {
         assert!(
             path_segment(name),
-            "corten: a UI's name is one segment of its ui:// URI's path (letters, digits, -._~!$&'()*+,;=:@ or \
-             %XX, and not . or ..), not {name:?}"
+            "corten: a UI's name is one segment of its ui:// URI's path (letters, digits and -._~!$&'()*+,;=:@, \
+             and not . or ..), not {name:?}"
         );
         Ui {
             name: name.into(),
+            title: None,
             description: None,
             html: html.into(),
             shows: Vec::new(),
             border: None,
-            resource: Vec::new(),
-            connect: Vec::new(),
-            frame: Vec::new(),
+            loads: Vec::new(),
+            connects: Vec::new(),
+            frames: Vec::new(),
             permissions: Vec::new(),
         }
+    }
+
+    /// The view's name for people (`title` in `resources/list`), which a host may show.
+    pub fn title(mut self, title: &str) -> Self {
+        self.title = Some(title.into());
+        self
     }
 
     /// What the view is for, which `resources/list` gives hosts beside its name.
@@ -792,45 +812,98 @@ impl Ui {
         self
     }
 
-    /// What the document loads from other origins, written as a part of the app's pages declares
-    /// it ([`crate::security::Sources`]): `script_src`, `style_src`, `img_src` and `font_src` are
-    /// the resource's `resourceDomains`, `connect_src` its `connectDomains` and `frame_src` its
-    /// `frameDomains`, and `allow_feature` of a camera, a microphone or the location its
-    /// `permissions`. The host builds the frame's policy from these alone, so a setting it cannot
-    /// carry (`form_action`, `frame_ancestors`, another feature) or a source that is not an
-    /// origin (`'self'`, `data:`) panics, naming it. Given again, it adds to them.
-    pub fn sources(mut self, sources: crate::security::Sources) -> Self {
-        let declared = sources.for_app();
-        for (list, more) in
-            [(&mut self.resource, declared.resource), (&mut self.connect, declared.connect), (&mut self.frame, declared.frame)]
-        {
-            for origin in more {
-                if !list.contains(&origin) {
-                    list.push(origin);
-                }
-            }
-        }
-        for permission in declared.permissions {
-            if !self.permissions.contains(&permission) {
-                self.permissions.push(permission);
-            }
+    /// An origin the document loads static resources from (`resourceDomains`): like
+    /// `https://cdn.example`, or `https://*.example.com` for its subdomains. Hosts allow it for
+    /// scripts, stylesheets, images, fonts and media alike (the spec has one list for all of
+    /// them), so an origin named here for its images may also run scripts in the view: name only
+    /// one the app trusts with its scripts.
+    pub fn loads(mut self, origin: &str) -> Self {
+        add_origin(&mut self.loads, "loads", origin);
+        self
+    }
+
+    /// An origin the document's `fetch`, `XMLHttpRequest`, `EventSource` and `WebSocket` may reach
+    /// (`connectDomains`).
+    pub fn connects(mut self, origin: &str) -> Self {
+        add_origin(&mut self.connects, "connects", origin);
+        self
+    }
+
+    /// An origin the document may show in an `<iframe>` (`frameDomains`).
+    pub fn frames(mut self, origin: &str) -> Self {
+        add_origin(&mut self.frames, "frames", origin);
+        self
+    }
+
+    /// A powerful feature the view asks the host for (`permissions`): [`Feature::Camera`],
+    /// [`Feature::Microphone`] or [`Feature::Geolocation`], the ones the spec names that Corten's
+    /// `Feature` has; another panics, naming it. A host may refuse it, so the view checks for it.
+    ///
+    /// [`Feature::Camera`]: crate::security::Feature::Camera
+    /// [`Feature::Microphone`]: crate::security::Feature::Microphone
+    /// [`Feature::Geolocation`]: crate::security::Feature::Geolocation
+    pub fn allow(mut self, feature: crate::security::Feature) -> Self {
+        use crate::security::Feature;
+        let name = match feature {
+            Feature::Camera => "camera",
+            Feature::Microphone => "microphone",
+            Feature::Geolocation => "geolocation",
+            other => panic!(
+                "corten: Ui::allow takes Feature::Camera, Feature::Microphone or Feature::Geolocation, the \
+                 permissions an MCP App can ask for, not Feature::{other:?}"
+            ),
+        };
+        if !self.permissions.contains(&name) {
+            self.permissions.push(name);
         }
         self
     }
 }
 
-/// Whether `name` is one segment of a URI's path (RFC 3986 `segment-nz`, and not a dot segment).
-fn path_segment(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if bytes.len() > i + 2 && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => i += 3,
-            b if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) => i += 1,
-            _ => return false,
-        }
+/// Adds `origin` to `list` once, given to `Ui::{method}`: panics, naming both, for one that is not
+/// an origin a view can declare ([`view_origin`]).
+fn add_origin(list: &mut Vec<String>, method: &str, origin: &str) {
+    assert!(
+        view_origin(origin),
+        "corten: Ui::{method} takes an origin, a scheme (http, https, ws or wss), a host and perhaps a port, like \
+         https://cdn.example or https://*.example.com, not {origin:?}"
+    );
+    if !list.iter().any(|known| known == origin) {
+        list.push(origin.into());
     }
-    !name.is_empty() && name != "." && name != ".."
+}
+
+/// Whether `origin` is `scheme://host[:port]` with the scheme `http`, `https`, `ws` or `wss`, a
+/// host of letters, digits and hyphens in dot-separated labels (the first may be `*`, for the
+/// subdomains the spec lets `resourceDomains` name), and a port of digits; nothing else, so no
+/// path, keyword (`'self'`) or scheme alone (`data:`).
+fn view_origin(origin: &str) -> bool {
+    let Some((scheme, at)) = origin.split_once("://") else { return false };
+    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+        return false;
+    }
+    let (host, port) = match at.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (at, None),
+    };
+    let port = port.is_none_or(|port| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()));
+    let host = host.strip_prefix("*.").unwrap_or(host);
+    let label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    port && host.split('.').all(label)
+}
+
+/// Whether `name` is one segment of a URI's path (RFC 3986 `segment-nz` without percent-encoding,
+/// so the URI a host reads is the one written, and not a dot segment).
+fn path_segment(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b))
 }
 
 /// Whether the endpoint's name can be its UIs' `ui://` authority (RFC 3986 `reg-name`, without
@@ -851,7 +924,8 @@ struct Served {
 
 impl Served {
     /// `uis` of the endpoint `name`, whose tools are `tools`: panics, naming them, for a UI that
-    /// shows a tool the endpoint lacks, two UIs at one URI, or a tool two UIs show.
+    /// shows a tool the endpoint lacks, two UIs at one URI, a tool two UIs show, or a tool one UI
+    /// names twice.
     fn new<A>(name: &str, uis: &[Ui], tools: &BTreeMap<String, Tool<A>>) -> Self {
         assert!(
             authority(name),
@@ -864,10 +938,14 @@ impl Served {
         for ui in uis {
             let uri = format!("ui://{name}/{}", ui.name);
             assert!(!read.contains_key(&uri), "corten: two UIs of the MCP endpoint {name:?} are both {uri}");
-            for (tool, app_only) in &ui.shows {
+            for (at, (tool, app_only)) in ui.shows.iter().enumerate() {
                 assert!(
                     tools.contains_key(tool),
                     "corten: {uri} shows the tool {tool:?}, which the MCP endpoint {name:?} does not have"
+                );
+                assert!(
+                    !ui.shows[..at].iter().any(|(named, _)| named == tool),
+                    "corten: {uri} names the tool {tool:?} twice; a tool is shown (Ui::shows) or owned (Ui::owns) once"
                 );
                 let mut shown = json!({ "resourceUri": uri });
                 if *app_only {
@@ -878,14 +956,19 @@ impl Served {
                     panic!("corten: the tool {tool:?} is shown by {first} and by {uri}; a tool has one view");
                 }
             }
+            // `name` is the identifier MCP gives programs, `title` the one for people (MCP
+            // 2025-11-25, Resources).
             let mut entry = json!({ "uri": uri, "name": ui.name, "mimeType": APP_MIME_TYPE });
+            if let Some(title) = &ui.title {
+                entry["title"] = json!(title);
+            }
             if let Some(description) = &ui.description {
                 entry["description"] = json!(description);
             }
             listed.push(entry);
             // Only what is declared: an empty list says nothing a missing one does not.
             let mut csp = serde_json::Map::new();
-            for (key, list) in [("resourceDomains", &ui.resource), ("connectDomains", &ui.connect), ("frameDomains", &ui.frame)] {
+            for (key, list) in [("resourceDomains", &ui.loads), ("connectDomains", &ui.connects), ("frameDomains", &ui.frames)] {
                 if !list.is_empty() {
                     csp.insert(key.into(), json!(list));
                 }
@@ -1276,7 +1359,9 @@ impl<A: Send + 'static> Tools<A> {
                 let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
                 let mut capabilities = json!({ "tools": { "listChanged": false } });
                 if self.served.is_some() {
-                    // MCP Apps 2026-01-26, "Client<>Server Capability Negotiation".
+                    // The `resources` capability (MCP 2025-11-25, Resources), and the extension
+                    // as SEP-1724 lists a server's, a field MCP 2026-07-28 defines; MCP Apps
+                    // 2026-01-26 names only the client's entry.
                     capabilities["resources"] = json!({});
                     capabilities["extensions"][APP_EXTENSION] = json!({});
                 }
@@ -2982,18 +3067,19 @@ mod tests {
     /// with no empty field; a view that declares nothing has no `_meta`.
     #[tokio::test]
     async fn resources_read_answers_the_document_with_its_mime_type_and_what_it_declares() {
-        use crate::security::{Feature, Sources};
-        let sources = Sources::default()
-            .script_src("https://cdn.example")
-            .style_src("https://cdn.example")
-            .img_src("https://*.images.example")
-            .font_src("https://fonts.example:8443")
-            .allow_feature(Feature::Camera);
-        let card = Ui::new("item", CARD).shows("item.get").border(false).sources(sources);
+        use crate::security::Feature;
+        let card = Ui::new("item", CARD)
+            .shows("item.get")
+            .border(false)
+            .loads("https://cdn.example")
+            .loads("https://*.images.example")
+            .loads("https://cdn.example")
+            .loads("https://fonts.example:8443")
+            .allow(Feature::Camera);
         let tools = Tools::new("cards", "1.0")
             .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
             .ui(card)
-            .ui(Ui::new("plain", CARD).sources(Sources::default().connect_src("wss://live.example")));
+            .ui(Ui::new("plain", CARD).connects("wss://live.example").frames("https://player.example"));
         let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
         let (status, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -3009,12 +3095,12 @@ mod tests {
                     "prefersBorder": false,
                 } },
             }] }),
-            "connectDomains, frameDomains and baseUriDomains are left out, not empty"
+            "each origin once; connectDomains, frameDomains and baseUriDomains are left out, not empty"
         );
         let (_, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
         assert_eq!(
             res["result"]["contents"][0]["_meta"],
-            json!({ "ui": { "csp": { "connectDomains": ["wss://live.example"] } } })
+            json!({ "ui": { "csp": { "connectDomains": ["wss://live.example"], "frameDomains": ["https://player.example"] } } })
         );
         let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
         let contents = res["result"]["contents"].as_array().unwrap();
@@ -3072,23 +3158,11 @@ mod tests {
         assert_eq!(res["result"]["isError"], false);
     }
 
-    /// A view's sources map onto what the spec carries, each origin once in the order given.
+    /// The permissions a view asks for are the spec's names for the features, each once.
     #[test]
-    fn a_view_s_sources_are_the_spec_s_domains_and_permissions() {
-        use crate::security::{Feature, Sources};
-        let ui = Ui::new("map", CARD)
-            .sources(
-                Sources::default()
-                    .script_src("https://cdn.example")
-                    .connect_src("https://api.example")
-                    .frame_src("https://player.example")
-                    .allow_feature(Feature::Geolocation)
-                    .allow_feature(Feature::Microphone),
-            )
-            .sources(Sources::default().style_src("https://cdn.example").connect_src("https://api.example"));
-        assert_eq!(ui.resource, ["https://cdn.example"]);
-        assert_eq!(ui.connect, ["https://api.example"]);
-        assert_eq!(ui.frame, ["https://player.example"]);
+    fn a_view_asks_for_the_spec_s_permissions() {
+        use crate::security::Feature;
+        let ui = Ui::new("map", CARD).allow(Feature::Geolocation).allow(Feature::Microphone).allow(Feature::Geolocation);
         assert_eq!(ui.permissions, ["geolocation", "microphone"]);
     }
 
@@ -3117,6 +3191,26 @@ mod tests {
         let _ = tools.route::<()>();
     }
 
+    /// A view that names one tool twice is told so, not that two views show it.
+    fn one_view_naming_a_tool_twice(ui: Ui) {
+        let _ = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(ui)
+            .route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "ui://cards/item names the tool \"item.get\" twice")]
+    fn a_tool_one_view_shows_and_owns_is_refused_at_startup() {
+        one_view_naming_a_tool_twice(Ui::new("item", CARD).shows("item.get").owns("item.get"));
+    }
+
+    #[test]
+    #[should_panic(expected = "ui://cards/item names the tool \"item.get\" twice")]
+    fn a_tool_one_view_shows_twice_is_refused_at_startup() {
+        one_view_naming_a_tool_twice(Ui::new("item", CARD).shows("item.get").shows("item.get"));
+    }
+
     #[test]
     #[should_panic(expected = "a UI's name is one segment of its ui:// URI's path")]
     fn a_view_name_that_is_not_one_path_segment_is_refused_at_startup() {
@@ -3124,11 +3218,11 @@ mod tests {
     }
 
     #[test]
-    fn a_view_name_is_one_path_segment() {
-        for name in ["item", "price-chart", "a.b_c~d", "caf%C3%A9", "v1:card@2"] {
+    fn a_view_name_is_one_path_segment_without_percent_encoding() {
+        for name in ["item", "price-chart", "a.b_c~d", "v1:card@2"] {
             assert!(path_segment(name), "{name}");
         }
-        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "%zz", "%2"] {
+        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "caf%C3%A9", "%2F"] {
             assert!(!path_segment(name), "{name:?}");
         }
     }
@@ -3139,22 +3233,67 @@ mod tests {
         let _ = Tools::<()>::new("card market", "1.0").ui(Ui::new("item", CARD)).route::<()>();
     }
 
+    /// An origin is `http`, `https`, `ws` or `wss`, a host (its first label `*` for subdomains)
+    /// and perhaps a port of digits, and nothing else.
     #[test]
-    #[should_panic(expected = "an MCP App's UI cannot declare Sources::form_action")]
-    fn a_source_setting_the_spec_cannot_carry_is_refused_at_startup() {
-        let _ = Ui::new("item", CARD).sources(crate::security::Sources::default().form_action("https://pay.example"));
+    fn a_view_declares_origins_alone() {
+        for origin in
+            ["https://cdn.example", "http://localhost:3000", "wss://live.example:8443", "ws://127.0.0.1", "https://*.example.com"]
+        {
+            assert!(view_origin(origin), "{origin}");
+        }
+        for origin in [
+            "'self'",
+            "data:",
+            "https:",
+            "blob:https://cdn.example",
+            "ftp://cdn.example",
+            "HTTPS://cdn.example",
+            "https://cdn.example/",
+            "https://cdn.example/js",
+            "https://cdn.example?x",
+            "https://cdn.example:",
+            "https://cdn.example:80a",
+            "https://cdn.example:123456",
+            "https://user@cdn.example",
+            "https://",
+            "https://.example",
+            "https://cdn..example",
+            "https://-cdn.example",
+            "https://cdn.*.example",
+            "https://[::1]",
+            "'nonce-abc'",
+            "'sha256-abc'",
+        ] {
+            assert!(!view_origin(origin), "{origin}");
+        }
     }
 
     #[test]
-    #[should_panic(expected = "Sources::img_src cannot carry \"data:\"")]
-    fn a_source_that_is_not_an_origin_is_refused_at_startup() {
-        let _ = Ui::new("item", CARD).sources(crate::security::Sources::default().img_src("data:"));
+    #[should_panic(expected = "Ui::loads takes an origin")]
+    fn a_keyword_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("'self'");
     }
 
     #[test]
-    #[should_panic(expected = "Sources::allow_feature cannot carry payment")]
+    #[should_panic(
+        expected = "Ui::connects takes an origin, a scheme (http, https, ws or wss), a host and perhaps a port, like https://cdn.example or https://*.example.com, not \"https://api.example/v1\""
+    )]
+    fn a_path_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).connects("https://api.example/v1");
+    }
+
+    #[test]
+    #[should_panic(expected = "Ui::frames takes an origin")]
+    fn a_scheme_alone_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).frames("data:");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "Ui::allow takes Feature::Camera, Feature::Microphone or Feature::Geolocation, the permissions an MCP App can ask for, not Feature::Payment"
+    )]
     fn a_feature_the_spec_cannot_ask_for_is_refused_at_startup() {
-        use crate::security::{Feature, Sources};
-        let _ = Ui::new("item", CARD).sources(Sources::default().allow_feature(Feature::Payment));
+        let _ = Ui::new("item", CARD).allow(crate::security::Feature::Payment);
     }
 }
