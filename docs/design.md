@@ -8902,6 +8902,33 @@ rules something out.
     their own, and keeps the drain's deadline in a scope that ends before a cut connection is
     counted, so a plain connection's task is smaller than it was. What a held TLS 1.3 connection
     over tokio-rustls takes is measured below.
+    The task is boxed before it is spawned, where the box takes less room. The runtime moves the
+    future it is handed into the task's cell and, as a task nobody joins ends, writes a stage as
+    large as that future over it three times; handed the task itself, every connection paid for
+    those copies at the task's whole size, which a connection opened for one request paid in
+    full for that one request. Handed a pointer, the cell holds the pointer and the box the
+    task: one allocation and one free more for each connection, none for a request on a
+    connection already open, which this Choice accepts for the copies it ends. Two blocks take
+    more room than one unless the task lies just under one of the allocator's size classes: the
+    runtime's cell is aligned to 128 bytes and holds 104 around the future, so a boxed task has
+    a cell of 128 bytes and a block of its own, and with jemalloc's classes a task of 1,144
+    bytes, as it was, took 1,408 boxed where its cell took 1,280. So whether to box is decided
+    from the task's size when the task's type is compiled (`less_room_boxed`, a constant: no
+    branch runs), with jemalloc's classes, which the idle readings are taken with: a task is
+    boxed only where the two blocks take less than its cell, and is spawned as it was anywhere
+    else, so no connection holds more for the box. The same change brought the task of a
+    connection with no step under the 1,024 class, from 1,144 bytes to 992 (1,160 to 1,024 in
+    an app with Tokio's multi-thread runtime compiled in, whose handles are 16 bytes), so that
+    cell and box take 1,152: the wait for shutdown is one closure over the two pinned futures
+    and its waker's flag, with the waker made when the wait is polled; what ends the
+    connection (the shutdown, the request's deadline, where a cut is counted) is lent to
+    `until_done` as one value; and the connection's future no longer keeps across a wait the
+    body's read-ahead, what `parse` gave, or a second pointer to the handler's future. A test
+    holds that task at 1,024 bytes, with nothing to spare where the multi-thread runtime is
+    compiled in: a byte over, it is spawned as it was, and each connection pays for the copies
+    again. A connection whose step gives a tokio-rustls stream has a task of 2,208 bytes (2,344
+    before), whose cell takes the 2,560 that a box for it would take beside the 128, so it is
+    not boxed and holds what it held; under 2,048 bytes it would be, by the same rule.
     No TLS library or new dependency belongs to Corten.
 
     Changing `serve_wrapped`'s return shape would break existing apps for a feature they do not
@@ -8944,7 +8971,11 @@ rules something out.
     connection and header limits and shutdown, and a documented API's handler takes the value,
     required or optional, with its operation in the document unchanged); measured (a held
     connection's memory with the step in a scope of its own, two runs a build, in Last
-    checked under 2026-12-12); value (correctness
+    checked under 2026-12-12; the boxed task's counts, allocations, idle readings and sizes, in
+    Last checked under 2026-12-19); platform (Tokio 1.54.2 aligns a task's cell to 128 bytes on
+    x86-64 and aarch64, keeps 104 bytes in it around the future and writes a task's stage by
+    value each time it changes, `runtime/task/core.rs`; jemalloc 5.3.0 has four size classes
+    to each doubling, 1,024 then 1,280, 2,048 then 2,560); value (correctness
     before speed, one way to do each thing and a small default surface, README Values).
 
     Revisit when: a change to the connection task, whichever way it is declared, raises a plain
@@ -8978,8 +9009,16 @@ rules something out.
     change lets the one loop poll the plain task at what it cost before the metadata path, which
     removes the residual (the rerun of Last checked counts the two the same and cannot say whether
     the later compiler or the rebuilt harness is why, so this may already hold); an app needs a
-    connection value that cannot be cheaply cloned or shared; or the framework changes its
-    connection service or request-extension ownership model.
+    connection value that cannot be cheaply cloned or shared; the framework changes its
+    connection service or request-extension ownership model; the task of a connection with no
+    step passes 1,024 bytes where it is optimized, which the test
+    `a_connection_task_fits_a_block_of_1024_bytes` fails at, since it is then spawned as it was
+    and each connection pays for the copies again; the task of a connection with a TLS step can
+    be brought to 2,048 bytes, where it would be boxed and take 384 bytes less; an allocator
+    with other size classes is what most apps run, for which `less_room_boxed` decides by
+    classes they do not have; or the runtime stops writing a task's stage by value as it ends,
+    or lays out its cell otherwise (it is read again at each Tokio release that changes
+    `runtime/task/core.rs`), which takes away what the box is for or what it is decided by.
 
     Last checked: 2026-12-16, at `bc8818d14f`, the connection value against
     `http` 1.6.0's `Extensions::insert`: the bounds and storage are unchanged from 1.5.0;
