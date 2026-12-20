@@ -17397,7 +17397,7 @@ rules something out.
     page shown until its `max-age` ends, as the route said it may (in WebKit a sign-in that is
     not a `data-patch` form too). So does a full load the runtime does not start after a write
     (the browser's reload, a `data-reload` link, Back to a page the runtime replaced in full): it
-    starts without the session mark, so its first read takes the kept copy; keeping the mark for
+    starts without the session mark, so its reads take the kept copy; keeping the mark for
     the whole tab would close it at the cost of one revalidation per page in every later
     document. So, too, does a revalidation the browser began before a write and
     stores after it. The runtime has a race of the same kind: a read of a page it sent before a
