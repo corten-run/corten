@@ -16,7 +16,7 @@ import { sha256 } from "./answers.mjs";
 import { dryRun, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
 import { answerProof } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
-import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
+import { ANSWERS, bodies, history, insert, issue, latest, merged, PAGE, PLAN, problems, reading, resolved, REUSED, row, rows, run, seed, stray, TABLE, verdict } from "./trend.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), root = path(here, "..", "..");
 const TREND = JSON.parse(readFileSync(PLAN, "utf8"));
@@ -646,6 +646,62 @@ test("the run compares the newest previous row's exact head with the same plan a
   assert.equal(current.reading, result(PASSES, "release-readiness flag (above +0.50%): `unstaged`"));
   assert.deepEqual([r.exit, r.issue, existsSync(join(r.dir, "issue.md"))], [1, null, false]);
   assert.ok(r.file("row.md").includes(r.line));
+  // A previous head other than the release's commit is its own pair, never the release pair reused.
+  assert.ok(!current.workloads.includes(REUSED) && !r.previous.reused);
+});
+
+test("a previous head that is the release's commit is measured once, and that pair is read under both rules", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: BASE }));
+  const reused = `<br>Previous head (2026-11-25, ${L(BASE)}): ${REUSED}`;
+  const calls = [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")];
+  // +0.60% on plain passes against the release and flags against the previous head; +0.50%
+  // exactly does not flag, since a flag is a lower bound strictly above it.
+  for (const [lower, previousReading, exit] of [[0.006, "release-readiness flag (above +0.50%): `plain`", 1], [0.005, "no rise above +0.50% shown", 0]]) {
+    const r = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", lower, 0.011, { K: K_MIN }) } });
+    assert.equal(r.exit, exit, r.line);
+    assert.deepEqual(r.calls, calls);
+    assert.ok(!existsSync(join(r.dir, "previous-head")));
+    assert.ok(r.said.includes(`previous head ${BASE} (the 2026-11-25 row) is v0.2.0's commit`));
+    assert.deepEqual([r.readings.map((w) => w.state), r.previous.readings.map((w) => w.state)], [["pass", "pass"], [lower > 0.005 ? "past" : "pass", "pass"]]);
+    // The same figures, from the same report, and the release pair's recorded difference.
+    assert.deepEqual(r.previous.readings.map((w) => w.text), r.readings.map((w) => w.text));
+    assert.deepEqual([r.previous.reused, r.previous.differ], [true, ["plain"]]);
+    const [current] = rows(r.page);
+    assert.ok(current.workloads.endsWith(`, A/A resolved${reused}`), current.workloads);
+    assert.match(current.workloads, /^`plain` [^;]+, answers differ as recorded; `unstaged` /);
+    assert.equal(current.reading, result(PASSES, previousReading));
+    assert.equal(r.issue, null);
+  }
+  // Unread in the reused pair, for any reason, is unread in both comparisons.
+  for (const [reports, written, why] of [
+    [{ ...COMPACT_PASS, plain: report("plain", 0, 0.01, { K: K_MIN, resolution: "unresolved" }) }, {}, /`plain` not read: the A\/A did not resolve/],
+    [COMPACT_PASS, { "gated unstaged": "{" }, /`unstaged` not read: the report could not be read/],
+    [{ ...COMPACT_PASS, plain: report("plain", null, null, { K: K_MIN }) }, {}, /`plain` not read: main against the release has no bound/],
+  ]) {
+    const r = compactCommand({ before, reports, written });
+    const unread = r.readings.filter((w) => w.state === "not read").map((w) => `\`${w.workload}\``).join(", ");
+    assert.equal(r.exit, 3, r.line);
+    assert.ok(unread, r.line);
+    assert.deepEqual(r.previous.readings.map((w) => w.state), r.readings.map((w) => w.state));
+    assert.equal(rows(r.page)[0].reading, result(`not read: ${unread}`, `not read: ${unread}`));
+    assert.match(r.line, why);
+    assert.ok(rows(r.page)[0].workloads.endsWith(reused) && !r.calls.some((c) => c.startsWith("previous ")));
+  }
+  // Past +2% against the release is a flag against the previous head as well; the issue is the release's.
+  const past = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", 0.03, 0.04, { K: K_MIN }) } });
+  assert.equal(rows(past.page)[0].reading, result("past +2.00%: `plain`", "release-readiness flag (above +0.50%): `plain`"));
+  assert.deepEqual([past.exit, Boolean(past.issue)], [1, true]);
+  // A dry run reads the one pair for nothing under both rules, and ends 0 when it ran to its end.
+  const dryReports = { plain: report("plain", 0.03, 0.04, { dry: true, K: 6, sized: null }), unstaged: report("unstaged", 0, 0.001, { dry: true, K: 6, sized: null }) };
+  const dry = command({ reports: dryReports, dry: true, before });
+  assert.equal(dry.exit, 0, dry.line);
+  assert.ok(!dry.calls.some((c) => c.startsWith("previous ")) && dry.line.includes(reused));
+  // A head that is the release's commit as well as the previous row's: the same head, and no comparison.
+  const same = compactCommand({ before, commits: { "refs/remotes/origin/main": BASE }, reports: {
+    plain: report("plain", 0.004, 0.011, { K: K_MIN, head: BASE }), unstaged: report("unstaged", -0.002, 0.003, { K: K_MIN + 1, head: BASE }),
+  } });
+  assert.equal(rows(same.page)[0].reading, result(PASSES, "same head as the 2026-11-25 row; no previous-head comparison"));
+  assert.ok(!same.line.includes(REUSED) && same.previous.readings === undefined);
 });
 
 test("at the same head there is no previous-head comparison, and only the release pair determines exit", () => {

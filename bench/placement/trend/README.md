@@ -22,7 +22,7 @@ after the release.
 | run | The date the run started, in UTC. One run a date: each workload's seed is that date and the workload's place in the plan, and the command refuses a date that is not later than the table's newest row, as the run's checkout has the table. |
 | base | The last release: the highest tag `vX.Y.Z` when the run started, and its commit, linked by its full id. |
 | head | The commit the run's checkout has as `origin/main` when the run starts, linked by its full id. It can trail the remote: the run of 2026-12-10 kept the commit chosen before its host was prepared, though `main` had moved on by the start, as its evidence tag records. |
-| workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. |
+| workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. When the previous head is the release's commit, its part still links that row and says "previous head is the release commit; read from the release pair": its figures are the release pair's. |
 | reading | `Release`: `pass` means every release comparison was read and no lower bound reached +2%; `past` names workloads whose lower bounds met or exceeded it. A +1.9% lower bound and +5% upper bound pass against the release, but do not establish that the cost is below +2%. `Previous head`: a lower bound strictly above +0.5% is a release-readiness flag. `not read` names unread workloads for either pair; the workloads cell says why. A pass against the release does not clear an unread or flagged comparison with the previous head. |
 
 "answers differ as recorded" applies to either pair: its base and `main` answer the workload's request
@@ -72,9 +72,14 @@ since the row before it, or since the release when the draft says so, and opens 
 The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
 pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
 second pair is `not compared`. When the newest row has the same head, the run names that row
-by date and records no previous-head comparison. A missing previous commit, missing K,
-unresolved A/A, unreadable report or placement that differs from what the pair recorded
-leaves the affected workload `not read`. Thresholds use the unrounded lower bound.
+by date and records no previous-head comparison. When the newest row's head is the release's
+own commit (the full commit ids are compared, not the names), the second pair would compare the
+same two commits as the first, so the run measures one pair and reads it under both rules: +2%
+on the lower bound against the release, and a lower bound strictly above +0.5% against the
+previous head. A workload that pair leaves unread is unread in both comparisons. The 2026-12-15
+row, made before this rule, measured both pairs on the same two commits. A missing previous
+commit, missing K, unresolved A/A, unreadable report or placement that differs from what the
+pair recorded leaves the affected workload `not read`. Thresholds use the unrounded lower bound.
 
 The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
 the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the

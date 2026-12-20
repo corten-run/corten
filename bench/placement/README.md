@@ -577,7 +577,11 @@ own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budg
 6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
 on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
 verification and reporting; the new pair's own pilot can size a different K. No previous row
-or a same-head row means no second pair. A missing exact previous commit is `not read`. Each
+or a same-head row means no second pair. Neither does a previous row whose head is the release
+tag's own commit (the full commit ids compared): the second pair would repeat the first, so the
+release pair is read under both rules, the release's +2% and the previous head's strictly above
++0.5%, and a workload it leaves unread is unread in both; the row names the previous row and
+says it was read from the release pair. A missing exact previous commit is `not read`. Each
 step is one of the commands above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
