@@ -188,10 +188,13 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                 // Held once, by this future: the plan's nested futures each keep their call, which
                 // borrows it until the handler's call takes it, not a copy of it.
                 let mut matched = Some(matched);
+                // The request too, which the plan borrows: moved into its call, it would be held
+                // again there, beside this future's slot.
+                let mut held = Some(req);
                 Box::pin(async move {
                     bound
                         .1
-                        .run(req, offer, |req, fields| {
+                        .run(crate::app::Inbound::new(&mut held), offer, |req, fields| {
                             let matched = matched.take().expect("a planned handler is called once");
                             bound.0.handler.clone().read(req, matched, bound.0.state.clone(), fields)
                         })
@@ -231,12 +234,13 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                     crate::h1::fill_type(req.headers_mut());
                 }
                 let bound = bound.clone();
-                // Held once, as a planned read's is.
+                // Held once, with the request, as a planned read's are.
                 let mut matched = Some(matched);
+                let mut held = Some(req);
                 Box::pin(async move {
                     bound
                         .1
-                        .run(req, |req, fields, limit| {
+                        .run(crate::app::Inbound::new(&mut held), |req, fields, limit| {
                             let matched = matched.take().expect("a planned handler is called once");
                             bound.0.handler.clone().write(req, matched, bound.0.state.clone(), fields, limit)
                         })
@@ -2056,6 +2060,56 @@ mod tests {
             let Ok(answer) = answering.await;
             assert_eq!(Arc::strong_count(stages), counted);
             assert_eq!(answer.body().read_fields().is_some(), planned);
+        }
+    }
+
+    /// The box a planned read and a planned write answer from, which the router allocates for
+    /// every such request: the request is held in it once.
+    #[cfg(all(feature = "json", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn planned_answer_future_sizes() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| {
+                api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) }).post(|body: String| async move { body }))
+            })
+            .build_router(true);
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
+        let stages = entry.stages.as_ref().unwrap();
+        let mut sizes = [0; 2];
+        for (size, method) in sizes.iter_mut().zip([Method::GET, Method::POST]) {
+            let req = http::Request::builder().method(method.clone()).uri("/api/item").header("host", "localhost");
+            let req = if method == Method::POST { req.header("content-length", "2") } else { req };
+            let req = req.body(Body::from("20")).unwrap();
+            let route = entry.pick(&method, dispatch);
+            let Ok((answer, offer)) = stages.planned(&req, route) else { panic!("{method} was not planned") };
+            let answering = answer(req, MatchedPath::without_params("/api/item", &"/api/item".parse().unwrap()), offer);
+            *size = std::mem::size_of_val(answering.as_ref().get_ref());
+        }
+        const REQUEST: usize = std::mem::size_of::<http::Request<Body>>();
+        eprintln!("planned answer futures: read {} bytes, write {} bytes; request: {REQUEST} bytes", sizes[0], sizes[1]);
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1 and http 1.6.0, all features,
+        // in debug and release builds: 1,176 bytes for the read and 1,784 for the write, with a
+        // request of 192 bytes (1,736 and 2,344 while the plan's call took the request by value,
+        // which held it again beside this box's slot and the one the stages read it from). Each
+        // is held within a request's size, above and below, as `staged_page_future_sizes` holds
+        // its own: one that grew by a request or more holds the request again, and one that shrank
+        // that far, or another rustc that moved the layout, needs both profiles measured again and
+        // the figures moved with them.
+        const MEASURED: [usize; 2] = [1176, 1784];
+        for ((name, size), measured) in ["read", "write"].into_iter().zip(sizes).zip(MEASURED) {
+            assert!(
+                size < measured + REQUEST && size + REQUEST > measured,
+                "planned {name} answer future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
+                 measured. See this test's comment before moving a measurement"
+            );
         }
     }
 

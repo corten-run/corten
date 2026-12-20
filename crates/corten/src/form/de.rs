@@ -181,9 +181,7 @@ fn unescaped(text: &str, plus: bool, percent: bool) -> Cow<'_, str> {
 /// `None` for an `Option`, empty for a list, and `default` (`#[serde(default)]`) or an
 /// error for anything else, the way a link leaves those out.
 pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Option<fn() -> T>) -> Result<T, FormError> {
-    let start = pairs.partition_point(|(k, _)| k.as_ref() < key);
-    let end = start + pairs[start..].iter().take_while(|(k, _)| k == key).count();
-    match (&pairs[start..end], default) {
+    match (keyed(pairs, key), default) {
         ([], Some(default)) => Ok(default()),
         ([], None) => T::deserialize(Missing(key)),
         (values, default) => T::deserialize(Values(values)).or_else(|e| {
@@ -199,6 +197,31 @@ pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Op
         }),
     }
 }
+
+/// The pairs of `pairs` (sorted by key, as [`with_sorted_pairs`] gives them) whose key is `key`,
+/// which sort together in the order they were sent. A query of up to [`WALKED`] pairs is walked
+/// from its first pair, each key compared for equality, which looks at a key's length before its
+/// bytes; a longer one is searched, whose ordered comparisons read the bytes of every key they
+/// meet. Either finds the first pair with the key, or none.
+#[inline]
+fn keyed<'p, 'a>(pairs: &'p [Pair<'a>], key: &str) -> &'p [Pair<'a>] {
+    let start = if pairs.len() <= WALKED {
+        pairs.iter().position(|(k, _)| k == key).unwrap_or(pairs.len())
+    } else {
+        pairs.partition_point(|(k, _)| k.as_ref() < key)
+    };
+    let end = start + pairs[start..].iter().take_while(|(k, _)| k == key).count();
+    &pairs[start..end]
+}
+
+/// The most pairs [`keyed`] walks rather than searches, chosen short of where the walk stops
+/// paying. A walk reads every pair before the key, and every pair for a key the query lacks, where
+/// a search reads about `log2(len) + 1`. Counted a call at a time, the walk was the cheaper at
+/// every length up to 6, for a key found or not and for keys of one length or of several, but its
+/// worst case, a key the query lacks among keys of its own length, gained on the search with each
+/// pair (16 fewer at 4, 7 fewer at 6) and cost more at 8. Four keeps a margin on that case, and
+/// `bench/request-cost`, whose queries have two pairs, counts none of the lengths past it.
+const WALKED: usize = 4;
 
 /// A key read as missing in place of a word the app does not know: `None` for an `Option`, and
 /// an error for anything else.
@@ -954,6 +977,89 @@ mod tests {
             sort: Option<Sort>,
         }
         assert!(from_bytes::<Filter>(b"sort=due_now").is_err());
+    }
+
+    /// A field is read by its key the same however many pairs the query has: none, one, the few
+    /// that are walked and the more that are searched; a key sent twice (its values in the order
+    /// sent, which one value refuses), an empty key or value, a key sent percent-encoded (read
+    /// decoded), keys that differ only in case (different keys), empty fields, a second `=` (part
+    /// of the value) and a `%` that is no escape (kept as written).
+    #[test]
+    fn a_field_is_read_by_its_key_however_many_pairs_the_query_has() {
+        // What `Option<String>` reads (`None` inside: refused) and what `Vec<String>` reads.
+        type Read = (Option<Option<String>>, Option<Vec<String>>);
+        let read = |query: &str, key: &str| -> Read {
+            with_sorted_pairs(query, |pairs| {
+                (field::<Option<String>>(pairs, key, None).ok(), field::<Vec<String>>(pairs, key, Some(Vec::new)).ok())
+            })
+        };
+        let one = |value: &str| (Some(Some(value.to_string())), Some(vec![value.to_string()]));
+        let none = (Some(None), Some(vec![]));
+        // An empty value is no value to an `Option`, and one empty text to a list.
+        let empty = (Some(None), Some(vec![String::new()]));
+        let twice = |values: &[&str]| (None, Some(values.iter().map(|v| v.to_string()).collect()));
+        let cases: [(&str, &str, Read); 30] = [
+            ("", "a", none.clone()),
+            ("a=1", "a", one("1")),
+            ("a=1", "b", none.clone()),
+            ("b=2&a=1", "a", one("1")),
+            ("b=2&a=1", "b", one("2")),
+            ("c=3&b=2&a=1", "b", one("2")),
+            ("d=4&c=3&b=2&a=1", "a", one("1")),
+            ("d=4&c=3&b=2&a=1", "d", one("4")),
+            ("d=4&c=3&b=2&a=1", "e", none.clone()),
+            ("e=5&d=4&c=3&b=2&a=1", "a", one("1")),
+            ("e=5&d=4&c=3&b=2&a=1", "e", one("5")),
+            ("e=5&d=4&c=3&b=2&a=1", "f", none.clone()),
+            ("h=8&g=7&f=6&e=5&d=4&c=3&b=2&a=1", "f", one("6")),
+            ("h=8&g=7&f=6&e=5&d=4&c=3&b=2&a=1", "", none.clone()),
+            ("a=1&a=2", "a", twice(&["1", "2"])),
+            ("b=1&a=2&c=3&a=4", "a", twice(&["2", "4"])),
+            ("a=1&b=2&c=3&d=4&e=5&a=6", "a", twice(&["1", "6"])),
+            ("=1&a", "", one("1")),
+            ("=1&a", "a", empty.clone()),
+            ("a=&b=", "b", empty.clone()),
+            ("%61=1&b=2", "a", one("1")),
+            ("%61=1&b=2&c=3&d=4&e=5", "a", one("1")),
+            ("a%62=1&b=2", "ab", one("1")),
+            ("A=1&a=2", "a", one("2")),
+            ("A=1&a=2", "A", one("1")),
+            ("a=1&A=2&b=3&B=4&c=5", "B", one("4")),
+            ("A=1&b=2", "a", none.clone()),
+            ("&&a=1&&b=2&&", "a", one("1")),
+            ("a=1=2", "a", one("1=2")),
+            ("%zz=1&b=2", "%zz", one("1")),
+        ];
+        for (query, key, expected) in cases {
+            assert_eq!(read(query, key), expected, "{key:?} in {query:?}");
+        }
+    }
+
+    /// [`keyed`] finds each key's pairs, in the order sent, and none for a key the query lacks, as
+    /// a binary search for the first does: in every query of up to six pairs from keys that repeat,
+    /// differ in case, are empty, are percent-encoded or are a prefix of another.
+    #[test]
+    fn keyed_finds_the_pairs_a_search_finds() {
+        let keys = ["", "a", "A", "ab", "%61"];
+        let looked = ["", "a", "A", "ab", "b", "aa"];
+        let mut query = Vec::new();
+        for len in 0..=6u32 {
+            for mut n in 0..keys.len().pow(len) {
+                query.clear();
+                for at in 0..len {
+                    query.push(format!("{}={at}", keys[n % keys.len()]));
+                    n /= keys.len();
+                }
+                let query = query.join("&");
+                with_sorted_pairs(&query, |pairs| {
+                    for key in looked {
+                        let start = pairs.partition_point(|(k, _)| k.as_ref() < key);
+                        let end = start + pairs[start..].iter().take_while(|(k, _)| k == key).count();
+                        assert_eq!(keyed(pairs, key), &pairs[start..end], "{key:?} in {query:?}");
+                    }
+                });
+            }
+        }
     }
 
     fn sorted_pairs(query: &str) -> Vec<Pair<'_>> {

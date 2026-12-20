@@ -9750,6 +9750,44 @@ fn what_an_mcp_call_costs() {
     });
 }
 
+/// What a plain route costs a request: `ROUTE_REQUESTS` (200) `GET`s in process, one at a time.
+/// `ROUTE_CASE` is `plain` (the default), a route that reads no caller, or `caller`, a route that
+/// reads one `Caller`. Counted like [`what_an_mcp_call_costs`].
+#[test]
+#[ignore]
+fn what_a_route_call_costs() {
+    #[derive(Clone, Hash)]
+    struct CostCaller;
+
+    impl<S: Sync> crate::Identify<S> for CostCaller {
+        async fn identify(_: &http::request::Parts, _: &S) -> std::result::Result<Self, crate::Refused> {
+            Ok(Self)
+        }
+    }
+
+    let requests: usize = std::env::var("ROUTE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let case = std::env::var("ROUTE_CASE").unwrap_or_else(|_| "plain".to_string());
+    let routes = if case == "caller" {
+        Table::new().route("/", get(|_: Caller<CostCaller>| async { "ok" }))
+    } else {
+        assert_eq!(case, "plain", "ROUTE_CASE is plain or caller");
+        Table::new().route("/", get(|| async { "ok" }))
+    };
+    let router = App::new(Routes::from(routes)).kept_answers(0).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for _ in 0..requests {
+            let response = router
+                .clone()
+                .oneshot(Request::get("/").header(header::ACCEPT, "text/plain").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ok");
+        }
+    });
+}
+
 /// The error page of its own an app has in [`what_settling_a_page_costs`]'s `custom` case.
 async fn settle_error_page(_: Failure, req: Req) -> HtmlResult {
     req.test_page("Missing", html! { <p>"Nothing here."</p> })
