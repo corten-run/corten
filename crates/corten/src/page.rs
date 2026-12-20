@@ -3772,7 +3772,8 @@ impl Req {
     /// Answers a `data-patch` form (a write, Load more) both ways: with JavaScript
     /// ([`Mode::Action`]) `view` as a patch; otherwise `page()`, the whole page or a redirect, so
     /// the form works without JavaScript too. `page` only runs then, so an action never loads
-    /// data for a page it does not send. A data client ([`Mode::Data`]) gets `page()` as well. A
+    /// data for a page it does not send. A data client ([`Mode::Data`]) gets `page()` as well, which
+    /// for its `GET` or `HEAD` is the document only if its `Accept` admits HTML ([`Req::page`]). A
     /// submit refused for its input is [`Req::invalid`] (or [`Req::invalid_with`] when the form needs
     /// a read); a patch that needs a read, a status or headers of its own is
     /// [`Req::patch_or_with`], whose part side builds it only for the runtime's request.

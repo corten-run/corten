@@ -89,7 +89,7 @@ For a page request without a recognized `corten` mode, put `application/json` fi
 `Accept` to ask for data. The media type ignores ASCII case: `Application/JSON` asks for the
 same data, but `text/html, application/json` still asks for the document.
 A data client's success and failures share one form: a page without data does not answer its
-`GET` with HTML it did not ask for, and when `req.page_with_status` answers at a 4xx or 5xx,
+`GET` or `HEAD` with HTML it did not ask for, and when `req.page_with_status` answers at a 4xx or 5xx,
 the data client gets that status as Problem Details instead of the page.
 A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 

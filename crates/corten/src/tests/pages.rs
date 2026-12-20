@@ -755,10 +755,9 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
             let (status, headers, body) = call_with(router.clone(), method, "/", None, Some(accept)).await;
             assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{method} {accept}: {body}");
             assert_eq!(headers["content-type"], "application/problem+json", "{method} {accept}");
-            assert!(
-                headers.get_all("vary").iter().any(|v| v.to_str().unwrap().contains("accept")),
-                "{method} {accept}: {headers:?}"
-            );
+            let vary: Vec<_> =
+                headers.get_all("vary").iter().flat_map(|v| v.to_str().unwrap().split(", ")).collect();
+            assert!(vary.contains(&"accept"), "{method} {accept}: {vary:?}");
             if method == "GET" {
                 assert!(body.contains(r#""status":406"#), "{accept}: {body}");
                 assert!(body.contains("text/html"), "the detail says what to ask for: {body}");
@@ -789,6 +788,10 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
         assert_eq!(status, StatusCode::OK, "{accept}: {body}");
         assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{accept}");
         assert!(body.starts_with("<!DOCTYPE html>"), "{accept}: {body}");
+        let (status, headers, body) = call_with(router.clone(), "HEAD", "/", None, Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "HEAD {accept}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "HEAD {accept}");
+        assert!(body.is_empty(), "HEAD {accept}: {body}");
     }
     // A browser's request is unchanged.
     let (status, _, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
@@ -831,20 +834,34 @@ async fn a_handler_that_sets_the_mode_itself_gets_the_document() {
 #[tokio::test]
 async fn a_data_client_gets_a_failure_page_as_its_failure_and_a_writes_page_as_the_document() {
     let router = app(
-        Table::new().route(
-            "/",
-            get(|req: Req| async move {
-                req.page_with_status::<ForOne>(
-                    StatusCode::NOT_FOUND,
-                    Shell { req: &req, title: "Gone", head: "", children: demo("") },
-                )
-            })
-            .post(|req: Req| async move {
-                req.page::<ForOne>(Shell { req: &req, title: "Saved", head: "", children: demo("") })
-            }),
-        ),
+        Table::new()
+            .route(
+                "/",
+                get(|req: Req| async move {
+                    req.page_with_status::<ForOne>(
+                        StatusCode::NOT_FOUND,
+                        Shell { req: &req, title: "Gone", head: "", children: demo("") },
+                    )
+                })
+                .post(|req: Req| async move {
+                    req.page::<ForOne>(Shell { req: &req, title: "Saved", head: "", children: demo("") })
+                }),
+            )
+            .route(
+                "/down",
+                get(|req: Req| async move {
+                    req.page_with_status::<ForOne>(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Shell { req: &req, title: "Down", head: "", children: demo("") },
+                    )
+                }),
+            ),
         None,
     );
+    let (status, headers, body) = call_with(router.clone(), "GET", "/down", None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert!(body.contains(r#""status":503"#), "{body}");
     let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some("application/json")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(headers["content-type"], "application/problem+json");
