@@ -270,16 +270,17 @@ const backToLinkCases = [
       });
       await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
         const style = document.createElement("style");
-        style.textContent = "#smoke-traversal-shell { width: 12rem !important; overflow-x: auto !important; } #sector-nav { width: 50rem !important; margin-left: 40rem !important; white-space: nowrap !important; } #stories > li { min-width: 50rem !important; }";
+        style.textContent = "#smoke-traversal-shell { width: 12rem !important; overflow-x: auto !important; } #sector-nav { width: 50rem !important; margin-left: 40rem !important; white-space: nowrap !important; } #stories { width: 12rem !important; overflow-x: auto !important; } #stories > li { min-width: 50rem !important; } #stories > li p:last-child a { margin-left: 40rem !important; }";
         document.head.append(style);
       }));
       await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
-      const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number }, after: { focused: boolean, left: number, right: number } } }} */ (window);
+      const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window);
       const sample = () => {
         const link = document.querySelector("#stories > li:nth-child(2) p a");
+        const list = document.querySelector("#stories");
         const rect = link?.getBoundingClientRect();
-        if (!link || !rect) throw Error("the result link was not drawn after traversal");
-        return { focused: document.activeElement === link, left: rect.left, right: rect.right };
+        if (!link || !list || !rect) throw Error("the result link was not drawn after traversal");
+        return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current") };
       };
       navigation.addEventListener("currententrychange", (raw) => {
         const event = /** @type {CurrentEntryChangeEvent} */ (raw);
@@ -304,7 +305,7 @@ const backToLinkCases = [
         return /** @type {Window & { traverseGeometry?: unknown }} */ (window).traverseGeometry;
       }));
       const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
-        return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number }, after: { focused: boolean, left: number, right: number } } }} */ (window).traverseGeometry;
+      return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window).traverseGeometry;
       }));
     check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left !== geometry.after.left && before > 0,
         JSON.stringify({ before, to, geometry }));
