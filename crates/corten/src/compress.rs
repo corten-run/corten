@@ -2578,7 +2578,10 @@ mod tests {
                 let tagged = crate::cache::tag(answer(), &[HeaderValue::from_static("*")], None, crate::stage::Words::NONE).await;
                 assert_eq!(tagged.status(), StatusCode::NOT_MODIFIED);
                 let tagged = finish(tagged, negotiate(&asked), None, None);
-                assert!(tagged.headers().get_all(header::VARY).iter().eq(res.headers().get_all(header::VARY).iter()), "304: {len} {page} {offer:?}");
+                assert!(
+                    tagged.headers().get_all(header::VARY).iter().eq(res.headers().get_all(header::VARY).iter()),
+                    "304: {len} {page} {offer:?}"
+                );
                 if !varies {
                     let (parts, body) = res.into_parts();
                     sent.push((parts.headers, body.collect().await.unwrap().to_bytes()));

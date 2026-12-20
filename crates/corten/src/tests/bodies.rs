@@ -233,11 +233,13 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
             let (_, headers, body) = get_with("/empty-sized", Some(coding)).await;
             assert!(!headers.contains_key(header::CONTENT_ENCODING) && body.is_empty(), "{headers:?}");
             assert_eq!(headers[header::CONTENT_LENGTH], "0");
-            // One whose length is too small to be worth compressing keeps it, as a buffered body does.
+            // One whose length is too small to be worth compressing keeps it, as a buffered body
+            // does, and goes to every client as it is, so it names no coding in `Vary`
+            // (docs/design.md#choice-short-answer-vary).
             let (_, headers, body) = get_with("/small", Some(coding)).await;
             assert!(!headers.contains_key(header::CONTENT_ENCODING), "{headers:?}");
             assert_eq!((headers[header::CONTENT_LENGTH].to_str().unwrap(), &body[..]), ("8", &b"a,1\nb,2\n"[..]));
-            assert_eq!(headers[header::VARY], "accept-encoding");
+            assert!(!headers.contains_key(header::VARY), "{headers:?}");
         }
         // A client that takes brotli and gzip, as WebKit asks, gets gzip at any length: a stream's
         // own coding, where a buffered body is gzip only up to 16 KiB and brotli past it.

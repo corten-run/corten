@@ -740,7 +740,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     // A short answer goes out as the same bytes whatever the request offers, from the stages
     // (`eager`) and from the plan, so it names no coding in `Vary`; one at the size varies, coded
     // or not (docs/design.md#choice-short-answer-vary).
-    let offers = ["", "Accept-Encoding: gzip, deflate, br, zstd\r\n", "Accept-Encoding: identity\r\n", "Accept-Encoding: gzip;q=0\r\n"];
+    let offers =
+        ["", "Accept-Encoding: gzip, deflate, br, zstd\r\n", "Accept-Encoding: identity\r\n", "Accept-Encoding: gzip;q=0\r\n"];
     for (server, planned) in [(&native, 1), (&eager, 0)] {
         for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
             for size in [2, MIN_SIZE - 1, MIN_SIZE] {

@@ -52,7 +52,9 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         }
         assert_eq!(Some(&expected), anonymous.as_ref(), "{credential:?}: the stages answer every caller alike");
         let native = router.clone().oneshot(make()).await.unwrap();
-        assert_eq!(native.body().read_fields().expect("planned").bytes(), expected, "{method} {credential:?}");
+        // The lines this two-byte answer is written with: compression's `Vary` is left out of an
+        // answer too short to code, as the stages leave it out.
+        assert_eq!(native.body().read_fields().expect("planned").fixed(true), expected, "{method} {credential:?}");
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }

@@ -1339,16 +1339,18 @@ impl Output<'_> {
 
     #[cold]
     fn ordinary(self, fields: &crate::app::ReadFields, length: u64) -> Written {
-        // As `planned` decides it: uncoded content under the size compression starts at, a
-        // `HEAD`'s length as the router wrote it.
+        // As `planned` decides it: uncoded content under the size compression starts at. A
+        // `HEAD`'s content is gone, so its length is the one the router wrote; one with no length
+        // that reads as a number keeps the line, as an answer that may be coded does.
         #[cfg(feature = "compress-rust")]
         let short = {
             let headers = &self.parts.headers;
-            let length = match headers.get(header::CONTENT_LENGTH).and_then(|value| digits(value.as_bytes())) {
-                Some(stated) if self.asked.head => stated,
-                _ => length,
+            let identity = if self.asked.head {
+                headers.get(header::CONTENT_LENGTH).and_then(|value| digits(value.as_bytes()))
+            } else {
+                Some(length)
             };
-            !headers.contains_key(header::CONTENT_ENCODING) && !crate::compress::buffered_size(length)
+            !headers.contains_key(header::CONTENT_ENCODING) && identity.is_some_and(|length| !crate::compress::buffered_size(length))
         };
         #[cfg(not(feature = "compress-rust"))]
         let short = false;

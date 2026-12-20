@@ -10503,7 +10503,9 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
         let answer = finish(res, accepts, None, None);
         assert_eq!(answer.status(), StatusCode::OK);
-        assert_eq!(answer.headers()[header::VARY], "accept-encoding");
+        // Empty, so sent as it is to every client: no coding in `Vary`
+        // (docs/design.md#choice-short-answer-vary).
+        assert!(!answer.headers().contains_key(header::VARY));
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
         assert!(answer.body().is_end_stream());
         assert_eq!(answer.body().size_hint().exact(), Some(0));

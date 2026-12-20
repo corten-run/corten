@@ -3175,7 +3175,9 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
     let coded = [("accept-encoding", coding)];
     let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
     assert!(values(&small, "content-encoding").is_empty());
-    assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
+    // Too short to code, so sent as it is to every client: no coding in `Vary`
+    // (docs/design.md#choice-short-answer-vary).
+    assert!(values(&small, "vary").is_empty());
     assert_eq!(small.2, b"ok");
 
     let identity = lines_sent(&app, "GET", "/open/long", &[("origin", "https://partner.example")]).await;
