@@ -1387,7 +1387,8 @@ calling-runtime worker count, a successful `App::per_core` uses its started work
 per-core startup fallback uses the calling runtime's count. It raises only, so a bind-time depth
 larger than that count stays. From 32 on Linux `listeners` initially asks for 1,024, sized for
 `per_core`, which gives each worker a socket of its own there, each asking for 1,024;
-`per_core_sockets(true)` keeps one queue of 1,024 per worker. `serve_on` and `serve_wrapped` leave
+`per_core_sockets(true)` keeps one queue of 1,024 per worker. `serve_on`, `serve_wrapped` and
+`Server::serve_tcp` leave
 an app-supplied listener at its own depth. Off Linux it is 1,024 for each CPU at any count. A
 burst that fits can wait in the queue rather than about a second for a TCP
 retry. The cost falls on clients already
@@ -1507,7 +1508,8 @@ rely on the same-origin check.
 
 `Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
 an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
-close their copies of supplied listeners. The wrapped variants run a handshake under the same
+close their copies of supplied listeners, and none of these APIs resizes a supplied listener's
+backlog. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.

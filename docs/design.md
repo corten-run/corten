@@ -5048,7 +5048,9 @@ rules something out.
     128 before), macOS at `kern.ipc.somaxconn` (128 by default, so a larger queue needs a raised
     setting). Windows 11 held 200 and refused the next connection in one loopback run asking for
     511; Windows with a requested depth of 1,024 was not tested. A listener of the app's own
-    (`serve_on`) sets its own backlog.
+    (`serve_on`) sets its own backlog. `Server::serve_tcp` also leaves each supplied listener at
+    the depth chosen by its owner; Corten only resizes the framework-owned sockets opened by
+    `serve`.
     Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 for one
     queue (neither held a measured burst that 1,024 did not, but full-queue memory was about twice
     and four times as high, respectively; the 2026-12-18 revisit below sizes the shared queue by

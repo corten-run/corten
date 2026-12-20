@@ -118,6 +118,84 @@ async fn public_server_serves_a_plain_service() {
     tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
 }
 
+/// `Server::serve_tcp` owns supplied listeners for shutdown, but must not resize their queue.
+/// The first request holds the one connection permit, so every following connection remains in
+/// the supplied listener's kernel queue. A queue just above the shared target distinguishes the
+/// untouched supplied socket from the old preparation that lowered it to that target.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn public_server_keeps_the_supplied_shared_listener_backlog() {
+    use crate::app::{cores, shared_backlog};
+    use crate::http::{Request, Response};
+    use std::convert::Infallible;
+    use tokio::io::AsyncWriteExt;
+
+    const EXTRA: usize = 8;
+    let target = shared_backlog(cores()) as usize;
+    let probe = match target.checked_add(EXTRA) {
+        Some(probe) => probe,
+        None => {
+            println!("skipping supplied listener backlog probe: shared target overflows");
+            return;
+        }
+    };
+    if !backlog_probe_supported(probe, "supplied listener backlog") {
+        return;
+    }
+    let listener = match i32::try_from(probe) {
+        Ok(depth) => small_tcp_listener(depth).unwrap(),
+        Err(_) => {
+            println!("skipping supplied listener backlog probe: requested depth {probe} exceeds listen's range");
+            return;
+        }
+    };
+    let addr = listener.local_addr().unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let service = tower::service_fn({
+        let started = started.clone();
+        let release = release.clone();
+        move |_request: Request| {
+            started.notify_one();
+            let release = release.clone();
+            async move {
+                release.notified().await;
+                Ok::<_, Infallible>(Response::new("ok".into()))
+            }
+        }
+    });
+    let service = tower::util::BoxCloneService::new(service);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::Server::default().per_core().max_connections(1).serve_tcp(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+    held.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+
+    let mut queued = Vec::with_capacity(probe);
+    let mut failure = None;
+    for n in 1..=probe {
+        match tokio::time::timeout(PER_CORE_WAIT, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(client)) => queued.push(client),
+            Ok(Err(error)) => {
+                failure = Some(format!("connection {n}/{probe} failed: {error}"));
+                break;
+            }
+            Err(_) => {
+                failure = Some(format!("connection {n}/{probe} was not held by the supplied queue"));
+                break;
+            }
+        }
+    }
+    stop.send(()).unwrap();
+    release.notify_one();
+    drop(held);
+    drop(queued);
+    server.await.unwrap().unwrap();
+    assert_eq!(failure, None, "supplied listener backlog probe failed");
+}
+
 /// The wait for shutdown a server is given is polled when it wakes, not at each connection the
 /// listener accepts on the same task, and the server still stops as soon as it ends, with an
 /// idle connection open.
@@ -2018,7 +2096,7 @@ async fn per_core_sockets_stops_its_own_sockets_beside_a_supplied_listener() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_shares_one_queue_unless_asked_and_under_a_connection_limit() {
-    use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerListener, WorkerPool};
+    use crate::app::{bind, plain, prepare_owned_tcp_for_serve, serve_per_core, Connections, Drain, WorkerListener, WorkerPool};
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
     let grace = Duration::from_millis(50);
@@ -2044,7 +2122,7 @@ async fn per_core_shares_one_queue_unless_asked_and_under_a_connection_limit() {
             |_| Ok(handles),
             |listeners, workers, watch, queues| {
                 assert!(!queues, "one queue");
-                let plan = prepare_owned_tcp(listeners, workers, watch, queues);
+                let plan = prepare_owned_tcp_for_serve(listeners, workers, watch, queues);
                 assert!(plan.siblings.is_empty(), "no socket beside the listener");
                 assert!(plan.listeners.iter().all(|listener| matches!(listener, WorkerListener::Local(_))));
                 plan
@@ -2353,7 +2431,7 @@ async fn per_core_owned_tcp_shared_preparation_raises_the_listener() {
     let listener = small_tcp_listener(BIND_DEPTH).unwrap();
     let workers = vec![tokio::runtime::Handle::current(); crate::app::cores().min(31).saturating_add(1)];
     let (_, stopped) = tokio::sync::watch::channel(None);
-    let mut plan = crate::app::prepare_owned_tcp_with(vec![listener], &workers, stopped, |_, _| None);
+    let mut plan = crate::app::prepare_owned_tcp_for_serve(vec![listener], &workers, stopped, false);
     assert!(!plan.own);
     assert!(plan.siblings.is_empty());
     let addr = plan.owned[0].local_addr().unwrap();
