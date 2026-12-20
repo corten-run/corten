@@ -1,0 +1,2 @@
+- Future Live Leptos and Topcoat builds use hyper 1.13.1 and tokio 1.54.2, and five Fullstack Rust challenger locks take compatible releases past the three-day wait; earlier results keep their inputs.
+  [#3506 Live Leptos and Topcoat still lock hyper 1.12.0 and tokio 1.54.1, and five Fullstack Rust locks trail crates past the 3-day age, with no open issue since the workspace lock refresh](https://github.com/corten-run/corten/issues/3506)
