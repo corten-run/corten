@@ -744,6 +744,11 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
         "application/json, text/html;charset=iso-8859-1",
         "application/json, text/html;level=1, text/*;q=0",
         "application/json, text/html, text/html;charset=utf-8;q=0",
+        "application/json, text/*;charset=iso-8859-1, */*;q=0",
+        "application/json, */*;level=1",
+        "application/json, text/html; charset = utf-8",
+        "application/json, text/html;charset=\"utf-8",
+        "application/json, text/html;charset=utf-8 x",
     ];
     for accept in refused {
         for method in ["GET", "HEAD"] {
@@ -774,6 +779,10 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
         "application/json, text/html;level=1, text/*",
         "application/json, text/html;q=0, text/html;charset=utf-8",
         "application/json, text/html;charset=utf-8;q=0.5, */*;q=0",
+        "application/json, text/html;",
+        "application/json, text/html; charset=\"utf\\-8\"",
+        "application/json, text/*;charset=utf-8, text/*;q=0",
+        "application/json, */*;charset=utf-8;q=0.2, */*;q=0",
     ];
     for accept in admitted {
         let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some(accept)).await;
@@ -785,6 +794,35 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
     let (status, _, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.starts_with("<!DOCTYPE html>"));
+}
+
+/// The refusal follows the client's own `Accept`: a handler that sets `req.mode` itself, to data
+/// or away from it, gets the document (#3525).
+#[tokio::test]
+async fn a_handler_that_sets_the_mode_itself_gets_the_document() {
+    let router = app(
+        Table::new()
+            .route(
+                "/to-data",
+                get(|mut req: Req| async move {
+                    req.mode = crate::Mode::Data;
+                    req.page::<ForOne>(Shell { req: &req, title: "Data", head: "", children: demo("") })
+                }),
+            )
+            .route(
+                "/to-document",
+                get(|mut req: Req| async move {
+                    req.mode = crate::Mode::Document;
+                    req.page::<ForOne>(Shell { req: &req, title: "Doc", head: "", children: demo("") })
+                }),
+            ),
+        None,
+    );
+    for (path, accept) in [("/to-data", "text/plain"), ("/to-document", "application/json")] {
+        let (status, headers, body) = call_with(router.clone(), "GET", path, None, Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "{path} {accept}: {body}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+    }
 }
 
 /// A page answered at a failure's status gives a data client that takes no HTML that failure, at

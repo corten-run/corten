@@ -267,10 +267,10 @@ fn accept(headers: &HeaderMap) -> &str {
 }
 
 /// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
-/// 12.5.1): the most specific range that matches it decides, `text/html` with matching parameters
-/// over bare `text/html` over `text/*` over `*/*`, and of equally specific ones the highest
-/// weight. A range with a parameter the page does not have (`level=1`, another charset) does not
-/// match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
+/// 12.5.1): the most specific range that matches it decides, `text/html` over `text/*` over
+/// `*/*`, each with a matching `charset=utf-8` over without, and of equally specific ones the
+/// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
+/// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
 fn admits_html(headers: &HeaderMap) -> bool {
     use crate::http::{list_items, weight};
@@ -285,11 +285,8 @@ fn admits_html(headers: &HeaderMap) -> bool {
                 None => (item, None),
             };
             let name = name.trim_ascii();
-            let specific = if name.eq_ignore_ascii_case(b"text/html") {
-                match params.map_or(Some(0), html_parameters) {
-                    Some(matched) => 3 + matched,
-                    None => continue,
-                }
+            let range = if name.eq_ignore_ascii_case(b"text/html") {
+                3
             } else if name.eq_ignore_ascii_case(b"text/*") {
                 2
             } else if name == b"*/*" {
@@ -297,6 +294,8 @@ fn admits_html(headers: &HeaderMap) -> bool {
             } else {
                 continue;
             };
+            let Some(matched) = params.map_or(Some(0), html_parameters) else { continue };
+            let specific = range * 2 + matched;
             let Some(weight) = params.map_or(Some(1000), weight) else { continue };
             if specific > best.0 || (specific == best.0 && weight > best.1) {
                 best = (specific, weight);
@@ -306,24 +305,52 @@ fn admits_html(headers: &HeaderMap) -> bool {
     best.1 > 0
 }
 
-/// How many of a `text/html` range's media-type parameters (those before its weight) the page's
-/// `text/html; charset=utf-8` has, or `None` if it lacks one: only `charset=utf-8` matches.
+/// Whether a media range's parameters (those before its weight) all hold for the page's
+/// `text/html; charset=utf-8`: `Some(1)` when they name `charset=utf-8`, `Some(0)` when there
+/// are none, `None` when one names anything else or does not parse (RFC 9110 5.6.6: no whitespace
+/// around `=`; an empty parameter, as in `text/html;`, is allowed and names nothing).
 fn html_parameters(params: &[u8]) -> Option<u8> {
     let mut matched = 0;
-    for param in params.split(|&b| b == b';') {
-        let param = param.trim_ascii();
-        if param.is_empty() {
+    let mut rest = params;
+    while !rest.is_empty() {
+        let at = rest.iter().position(|&b| !matches!(b, b' ' | b'\t')).unwrap_or(rest.len());
+        rest = &rest[at..];
+        if let [b';', tail @ ..] = rest {
+            rest = tail;
             continue;
         }
-        let (name, value) = match param.iter().position(|&b| b == b'=') {
-            Some(at) => (param[..at].trim_ascii(), param[at + 1..].trim_ascii()),
-            None => (param, &b""[..]),
-        };
+        if rest.is_empty() {
+            break;
+        }
+        let eq = rest.iter().position(|&b| matches!(b, b'=' | b';' | b' ' | b'\t'))?;
+        let name = &rest[..eq];
+        if rest[eq] != b'=' || name.is_empty() {
+            return None;
+        }
         if name.eq_ignore_ascii_case(b"q") {
             break;
         }
-        let value = value.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\"")).unwrap_or(value);
-        if !name.eq_ignore_ascii_case(b"charset") || !value.eq_ignore_ascii_case(b"utf-8") {
+        rest = &rest[eq + 1..];
+        let mut value = Vec::new();
+        if let [b'"', tail @ ..] = rest {
+            let mut bytes = tail.iter().enumerate();
+            let end = loop {
+                match bytes.next()? {
+                    (at, b'"') => break at + 1,
+                    (_, b'\\') => value.push(*bytes.next()?.1),
+                    (_, &byte) => value.push(byte),
+                }
+            };
+            rest = &tail[end..];
+        } else {
+            let end = rest.iter().position(|&b| matches!(b, b';' | b' ' | b'\t')).unwrap_or(rest.len());
+            value.extend_from_slice(&rest[..end]);
+            rest = &rest[end..];
+        }
+        if !matches!(rest.first(), None | Some(b';' | b' ' | b'\t'))
+            || !name.eq_ignore_ascii_case(b"charset")
+            || !value.eq_ignore_ascii_case(b"utf-8")
+        {
             return None;
         }
         matched = 1;
@@ -2274,7 +2301,8 @@ pub struct Req {
     /// The request is a write (not `GET` or `HEAD`), which [`Req::resend_to`] needs.
     write: bool,
     /// [`Req::page`] may answer with the HTML document: false only for a data client's `GET` or
-    /// `HEAD` whose `Accept` does not admit `text/html` ([`admits_html`]).
+    /// `HEAD` whose `Accept` does not admit `text/html` ([`admits_html`]). Set from what the
+    /// client sent, so a handler that changes `mode` chooses the answer itself.
     takes_html: bool,
     /// This action write asks for a whole page, as read from the request this `Req` was taken with.
     pub(crate) whole_action: bool,
@@ -2756,7 +2784,8 @@ impl Req {
     /// drawn: it gets `406 Not Acceptable` as Problem Details, the form its failures take, or the
     /// failure at the page's own status when [`Req::page_with_status`] gives a 4xx or 5xx. A page
     /// with data for such clients is [`Req::screen`]. A write's own page is sent whatever the
-    /// client accepts: the write has happened, and a failure would tell it otherwise.
+    /// client accepts: the write has happened, and a failure would tell it otherwise. This follows
+    /// what the client sent: a handler that sets `req.mode` itself gets the document.
     pub fn page<For>(&self, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
         self.page_with_status(StatusCode::OK, doc)
     }
