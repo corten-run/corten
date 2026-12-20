@@ -55,8 +55,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   [App settings](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching),
   [#3363](https://github.com/corten-run/corten/pull/3363)
 
-- Fullstack Browser no-JavaScript cases now ignore browser CSP blocks for script resources while still checking other request failures and HTTP errors.
-
 - Corten's HTTP/1.1 connection reads each request's head where it built it and moves only its
   parts into the request, instead of moving the whole head first, so a request costs a few
   instructions less. Every request is answered as before.
@@ -75,41 +73,17 @@ the same answers. The six breaking notes come first, and each says what to chang
   comma-separated names across all lines, not one name per line.
   [#3401 Under http 1.6.0 a page answer allocates once more, and range, switch and JSON answers cost up to 1.3% more instructions](https://github.com/corten-run/corten/issues/3401)
 
-- Fullstack JavaScript builds now use eligible Astro 7.5.2, `@astrojs/node` 11.2.1, Vite
-  8.4.4, SvelteKit 3.5.3, `isbot` 5.2.6 and `@types/react` 19.3.4 pins; React Router 8.5.5
-  waits for the three-day period. [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
-- Future Fullstack and Live Laravel builds use `laravel/framework` 13.48.0; earlier results keep their measured inputs.
-  [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
-- Future Fullstack and Live Rails builds use `debug` 1.12.0; earlier results keep their measured inputs.
-  [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
-- Refresh the React Router benchmark app to 8.5.5 for future builds; earlier results keep their measured inputs. [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
-- Future Fullstack benchmark builds use Svelte 5.61.0 in SvelteKit and ntex 4.12.4 with Hyper 1.13.1 in the Rust JSON adapter. Earlier results keep their measured inputs.
-  [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
-- New benchmark builds use Phoenix LiveView 1.2.18 with Phoenix 1.8.19 and
-  FastAPI 0.168.1; earlier results keep their recorded dependencies. See
-  [#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)
-
 - Corten now checks strings of 128 bytes or more for HTML and JSON escapes sixteen bytes at a time instead of eight. The output is unchanged.
   [#1809 Text is tested for a byte to escape eight bytes at a time: sixteen at a time, as two word tests joined, takes 5 to 20% fewer instructions a request for the catalog page and its JSON](https://github.com/corten-run/corten/issues/1809)
 
 - Derived `ToJson` responses now check short strings for escapes and copy unescaped strings at the field, without a separate call. The JSON bytes are unchanged.
   [#1974 A JSON answer writes each number by a call of 49 instructions and tests each string by a call of 66: the writer is 52% of the 54,400 instructions a marketplace record takes, on the row where Corten leads by least](https://github.com/corten-run/corten/issues/1974)
 
-- The Client Heavy benchmark now builds Svelte 5.61.0. See [#2092 bench/browser builds the Solid 2 candidate on solid-js and @solidjs/web 2.0.3 and @solidjs/compiler 2.0.2 while 2.0.4 and 2.0.3 are out, and holds @babel/core 7 for the Solid 1 build with no open issue](https://github.com/corten-run/corten/issues/2092).
-
-- Refresh the Client Heavy browser install to Svelte `5.61.1` after its three-day publish wait. [#2092 bench/browser builds the Solid 2 candidate on solid-js and @solidjs/web 2.0.3 and @solidjs/compiler 2.0.2 while 2.0.4 and 2.0.3 are out, and holds @babel/core 7 for the Solid 1 build with no open issue](https://github.com/corten-run/corten/issues/2092)
-
 - Watchlist argument, module retry, history, navigation, upload and failed Alerts read smokes name stalled steps and wait for cleanup before passing. History also waits for the Alerts form before reading it. [#2094 Smoke cases outside the Firefox fixes still make and close contexts, routes and init scripts with no bound, so a stuck call hangs the suite with no step named](https://github.com/corten-run/corten/issues/2094)
 
-- Corten's locked builds now use rustls 0.23.49, which `corten-cluster` reaches through async-nats for TLS connections to NATS. The minimum versions your app can use have not changed.
-  [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554)
-
-- Compatible lock refreshes update Corten's workspace and matching benchmark builds to current `autocfg`, `httpdate` and tracing releases.
+- Corten's locked builds now use rustls 0.23.49, which `corten-cluster` reaches through async-nats for TLS connections to NATS, and
+  current `autocfg`, `httpdate` and tracing releases. The minimum versions your app can use
+  have not changed.
   [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554)
 
 - The design notes now say why `App::per_core()` answers open connections later than the
@@ -129,9 +103,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   Both starts show their output. The command runs at most once, and `--port` disables the retry.
   [#3373 corten build --profile-from frees the port it picked before the copy binds it, so a race fails the build (and the CLI tests)](https://github.com/corten-run/corten/issues/3373)
 
-- Both Phoenix benchmark apps take Phoenix LiveView 1.2.17 for three published security fixes. Earlier results keep their measured inputs.
-  [#3383 Both Phoenix benchmark apps lock phoenix_live_view 1.2.16 while 1.2.17 fixes three CVEs published 2026-12-15 and 2026-12-16](https://github.com/corten-run/corten/issues/3383)
-
 - `corten-cluster` takes only the async-nats features it uses. Declare async-nats as the live data guide shows to keep NKeys, WebSockets and the rest out of your build.
   [#3384 corten-cluster takes async-nats's default features, so every cluster app builds nkeys, curve25519-dalek 4.1.3 (RUSTSEC-2026-0620), tokio-websockets and a second syn it never uses](https://github.com/corten-run/corten/issues/3384)
 
@@ -143,13 +114,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   moved meanwhile, the runtime leaves focus alone.
   [#3408 Back restores scroll but loses keyboard focus on the link that opened an item](https://github.com/corten-run/corten/issues/3408)
 
-- The Next.js benchmark app takes Next.js 16.5.2 for its eight security fixes, and @types/react 19.3.4. Earlier results keep their measured inputs.
-  [#3412 The Next.js benchmark app pins next 16.5.1, missing the 16.5.2 security release that fixes five high and three moderate advisories](https://github.com/corten-run/corten/issues/3412)
-
-- The example Site deployment now uses Ubuntu 26.04 for its droplet, build container and machine checks; existing deployed machines and benchmark guests are unchanged. [#3413 The Site droplet and the remote benchmark guests are created from Ubuntu 24.04 while DigitalOcean offers Ubuntu 26.04 LTS](https://github.com/corten-run/corten/issues/3413)
-
-- The example Site deployment's droplet is now `s-1vcpu-1gb-intel` in `sfo3`, since DigitalOcean no longer offers the 512 MB size there. [#3413 The Site droplet and the remote benchmark guests are created from Ubuntu 24.04 while DigitalOcean offers Ubuntu 26.04 LTS](https://github.com/corten-run/corten/issues/3413)
-
 - `App::compressed_streams(bytes)` sets how much memory the coders of compressed streams may hold
   at once, 256 MiB unless set.
   [#3436 The compressed-stream budget is a fixed 256 MiB with no App setting, so a 128 MiB app runs out of memory before the budget refuses a gzip stream, and the live examples strip Accept-Encoding from streams to stay inside it](https://github.com/corten-run/corten/issues/3436)
@@ -157,8 +121,6 @@ the same answers. The six breaking notes come first, and each says what to chang
 - `MenuButton` and `ComboBox` now use the opener as the popup's implicit anchor. App authors
   styling against `--<id>` anchor names should switch to the implicit anchor.
   [#3437 MenuButton and ComboBox write a named anchor-name and position-anchor from script, while Tooltip and Popover use the implicit anchor popovertarget and showPopover({ source }) give: two ways to anchor a popup](https://github.com/corten-run/corten/issues/3437)
-
-- The example site's machine workflow uses OpenTofu 1.13.12, a security patch release, for configuration checks and deploys, with the same provider lock. See [#3439 The Site machine workflow installs OpenTofu 1.13.11 while 1.13.12 fixes a module-installation file disclosure advisory and three CVEs](https://github.com/corten-run/corten/issues/3439).
 
 - `corten new` now has a documented production app layout, including the API-only path and the boundaries Corten leaves to the app ([#3475 Define Corten's canonical production app architecture and make it the corten new path](https://github.com/corten-run/corten/issues/3475)).
 
@@ -241,9 +203,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   A wait already past its deadline when first polled may now end at the worker's next look, not at that poll.
   [#3460 File a per-core worker's waits by timer step](https://github.com/corten-run/corten/pull/3460)
 
-- The placement kit checks that both GET starts return identical bodies. Replay checks A against A-again for new comparisons.
-  [#3354 The placement kit's GET starts compare headers only, and replay trusts capture for A and A-again being equal](https://github.com/corten-run/corten/issues/3354)
-
 - A planned API read or write holds its request once while it answers, so the box it is answered
   from is smaller.
   [#3497 Hold a planned answer's request once in its future](https://github.com/corten-run/corten/pull/3497)
@@ -274,12 +233,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   array argument is still parsed for each element.
   ([#3369 Share a data-on text's parse among the elements that carry it](https://github.com/corten-run/corten/pull/3369))
 
-- New Corten Marketplace benchmark builds parse the fixture as text, like Topcoat and Leptos. Earlier results keep their original inputs.
-  [#3371 Parse the Corten Marketplace fixture as text, like Topcoat and Leptos](https://github.com/corten-run/corten/pull/3371).
-
-- New Laravel benchmark builds install PEAR from a pinned, checksummed installer and pin `uv` at 0.3.1. Earlier results keep their original inputs.
-  [#3393 Install a pinned PEAR before the Laravel images build uv](https://github.com/corten-run/corten/pull/3393)
-
 - An API `POST` whose handler reads the body as `String` or `Bytes` (after `Params` or nothing) and answers with text or `Json<T>` now takes the planned write on a native HTTP/1.1 connection, with the same limits, deadline and origin checks; a text answer needs no feature. A `Json<T>` reader answering text takes it too.
   [#3404 Plan a POST that reads its body as String or Bytes](https://github.com/corten-run/corten/pull/3404)
 
@@ -301,9 +254,6 @@ the same answers. The six breaking notes come first, and each says what to chang
   test clock.
   [#3463 The guide's CONNECT proxy waits with tokio::time::timeout and its waits section says either timer will do, while Choice 88 rests on the guide showing only corten::time](https://github.com/corten-run/corten/issues/3463)
 
-- New Laravel benchmark builds copy Composer 2.11.4, a security release, into both images. Earlier results keep their original inputs.
-  [#3471 Copy Composer 2.11.4, a security release, into both Laravel benchmark images](https://github.com/corten-run/corten/pull/3471)
-
 - Connections of a listener with a step before HTTP (`serve_wrapped`: a TLS handshake) now take
   turns at it, so a burst of them no longer holds up connected clients. On a busy server the
   burst's slowest newcomers finish 1.3 to 1.4 times as late; on Linux `per_core()` avoids that
@@ -314,6 +264,9 @@ the same answers. The six breaking notes come first, and each says what to chang
   step it does: a connection opened for one request costs about 1,200 fewer instructions and makes
   one allocation more, and a held one takes 128 bytes less with jemalloc. A TLS connection is as before.
   [#3495 Box a connection's task before spawning it](https://github.com/corten-run/corten/pull/3495)
+
+- The benchmark comparison apps and the example Site's deployment took dependency and security
+  refreshes; earlier benchmark results keep their measured inputs.
 
 ## Release archive
 
