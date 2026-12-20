@@ -7,67 +7,277 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.5.0 (2026-12-15)
+## 0.6.0 (2026-12-20)
 
-- **Breaking:** Handlers no longer add roots. Add `root` to the script owner's existing attribute, for example `#[component(js, root)]`. Give it one HTML element. For a shared script, the caller supplying `scope` owns the root. Top-level `refs()` or importing `keep` still works.
-  In component bodies, rename imports that bind `corten` and local types or modules named `corten`. For custom scope-free element or `unknown` arguments, [implement NonScope](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#components-and-their-roots).
-  [#3300 Declare component roots and check scope at the handler call](https://github.com/corten-run/corten/pull/3300).
+0.6.0 gives a page that uses only handlers a smaller runtime, serves scripts by URL with no
+import map, lets an MCP tool find its caller through the app's `Identify`, and gives `per_core()`
+workers a listening socket each from 32 workers and a timer of their own. Corten's HTTP/1.1
+connection takes fewer instructions for reads, planned API calls and connection turnover; an
+ordinary page's `Vary` names now share one line, and a connection whose task is boxed makes one
+allocation more. The seven breaking notes come first, and each says what to change.
 
-- Navigating to a new build reloads the whole page even if only Rust markup changed. Make the executable readable when the first `App` starts. Otherwise Corten warns once and leaves the build out of the layout key.
-  [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
+- **Breaking:** An MCP tool takes `Caller<T>`, not `Tools::auth`
+  ([App guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#json-only-routes)):
+  `Tools::auth`, `Auth<A>` and `ToolError::Unauthorized` are removed. Move the closure's check
+  into an `Identify` for the caller type that reads the request's token (`caller::bearer`), not a
+  session cookie, take `Caller<T>` as each tool's first argument, and route the endpoint with
+  `tools.route::<S>().with_state(state)`. A caller endpoint checks every message first, so
+  `initialize` and `tools/list` without credentials are a 401; a token check that answered
+  `ToolError::Invalid` (400) is now its `Refused` 401; without `Tools::authorization` a 403, 429
+  or 503 is that status, not `isError`
+  ([Choice 93](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-tool-caller)).
+  [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692)
 
-- New Gin benchmark builds use x/net 0.65.0. The standalone Catalog, Marketplace and Live Corten apps now lock socket2 0.6.7. Earlier results keep their original inputs.
-  [#3351 Move Gin to x/net 0.65.0 and the standalone Corten benchmark locks to socket2 0.6.7](https://github.com/corten-run/corten/pull/3351).
+- **Breaking:** Pages have no import map, and the CSP's `script-src` loses its hash: each script
+  Corten serves names `corten` and its modules by URL. A test or console probe that runs code in
+  the page imports the runtime by its URL, the `src` of the page's `corten.js` module script
+  ([Scripts](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#testing-scripts)).
+  ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
-- To tell whether a page shows a write, read `Feed::seq()` **before** `Feed::read()`. A write can land between the two reads. Compare sequences only within one feed generation.
-  [#3302 Read a feed's sequence before its rows when a page decides it shows a write](https://github.com/corten-run/corten/pull/3302).
+- **Breaking:** Script Corten does not serve (inline, or a handler's answer) imports the runtime
+  by `corten::runtime_path()`, and `corten/keys` or `corten/read`, which have no public URL,
+  through a served script. An app building its own files links them with `corten::script::link`
+  and the now public `corten::script::served`.
+  ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
-- A write to one URL can now invalidate a kept page at another. Use `App::with_kept_invalidation` and call `kept.changed(&items::List)` once readers can see the change. This clears all queries for that path in this process, not in other processes, browsers or CDNs.
-  [#2713 Let route state and app tasks invalidate kept answers](https://github.com/corten-run/corten/pull/2713).
+- **Breaking:** A static file under `corten-handlers/` is a startup error: Corten serves its handlers-only runtime's modules there, so move or rename such a file. A page that says `<Corten handlers />` loads that smaller runtime, with handlers, `keep()` and views alone (4.3 KB Brotli, not 16.2 KB); its links and forms work as plain HTML, and one needing more gets the whole runtime ([Scripts](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#pages-that-use-only-handlers)). `<Corten />` loads the whole runtime as before.
+  [#3361 Load a handlers-only runtime on pages that say `<Corten handlers />`](https://github.com/corten-run/corten/pull/3361)
 
-- Mixed Production now warms each app for 30 seconds by default, up from 15. This matches Catalog, Marketplace and JSON API.
-  [#3353 Warm Mixed Production apps for 30 s like the other timed groups](https://github.com/corten-run/corten/pull/3353).
+- **Breaking:** With 32 or more workers, `per_core()` gives each worker a listening socket of its own (`SO_REUSEPORT`); at shutdown it answers the connections waiting there instead of leaving them for a supervisor. To keep them in a supplied listener for a supervisor, call `per_core_sockets(false)`; `per_core_sockets(bool)` chooses at any number of workers.
+  [#2835 Corten serves HttpArena's baseline at 72% of hyper's rate and limited-conn at 62%, at about 1.6 times its CPU a request](https://github.com/corten-run/corten/issues/2835)
 
-- Localized Marketplace now offers `Accept-Encoding: gzip, deflate, br, zstd` during load. Do not compare these rates with earlier runs that requested uncompressed responses.
-  [#3341 Offer a browser's Accept-Encoding in Localized Marketplace load](https://github.com/corten-run/corten/pull/3341).
+- **Breaking:** `FromRequestParts` no longer has the hidden `__from_planned_url` method, which
+  Corten stopped calling: a planned write reads its URL readers from the route it matched, as a
+  planned read does. An extractor that defined it removes that method.
+  [#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)
 
-- Corten does less work to set `Cache-Control` on personal responses and partial page navigations. The cache policies are unchanged.
-  [#3342 Settle personal and partial answers with one policy lookup and one allocation](https://github.com/corten-run/corten/pull/3342).
+- **Breaking:** `MenuButton` and `ComboBox` now use the opener as the popup's implicit anchor.
+  App authors styling against `--<id>` anchor names should switch to the implicit anchor.
+  [#3448 Anchor corten-ui popups to their opener the platform's way](https://github.com/corten-run/corten/pull/3448),
+  [#3437 MenuButton and ComboBox write a named anchor-name and position-anchor from script, while Tooltip and Popover use the implicit anchor popovertarget and showPopover({ source }) give: two ways to anchor a popup](https://github.com/corten-run/corten/issues/3437)
 
-- The workspace locks the `zstd` crate at 0.14.5 (`zstd-sys` 2.2.0 bundles libzstd 1.6.0), Brotli 9.1.5, crc32fast 1.5.6, getrandom 0.4.4, tracing-core 0.1.37, tracing-attributes 0.1.32, socket2 0.6.7 and Mio 1.2.6. Apps keep their own lockfiles. System libzstd is unchanged.
-  [#3345 Refresh the compression crates in the workspace and Fullstack locks](https://github.com/corten-run/corten/pull/3345) and [#3344 Refresh Mio for Unix listener accepts in the workspace and nodelay locks](https://github.com/corten-run/corten/pull/3344).
+- A deploy that changes the runtime changes its URL, so a page left open that imports a script late
+  loads the new runtime beside its own. That one adds no listener and hands its calls to the page's
+  runtime; beside one from before this release, a call asks for a reload. A navigation loads the
+  page whole ([App](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#static-files)).
+  ([#3364 Serve scripts linked to Corten's modules by URL, with no import map](https://github.com/corten-run/corten/pull/3364))
 
-- On HTTP/1.1, use one decimal `Content-Length` on `HEAD` replies and `304`s with a body if you set it. Equal lengths are sent once; invalid or conflicting lengths close the connection without a reply.
-  A final 1xx other than `101` becomes an empty `500` that now says `connection: close`. [#3315 Refuse a non-numeric length where no content follows, send equal lengths once, and say close on the replaced 500](https://github.com/corten-run/corten/pull/3315).
+- `Policy::without_security_headers()` sends none of the security headers, and
+  `Policy::without_default_cache_control()` no `private, no-cache` on an answer that says nothing
+  of caching and is no visitor's, for an app no browser loads as a page. The defaults are unchanged.
+  [App settings](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching),
+  [#3363](https://github.com/corten-run/corten/pull/3363)
 
-- Stepped floating-point `NumberField` prefills take fewer instructions to render, with the same values and native validation.
-  [#2642 Recover the request instructions added by exact-grid NumberField prefills](https://github.com/corten-run/corten/issues/2642)
+- Corten's HTTP/1.1 connection reads each request's head where it built it and moves only its
+  parts into the request, instead of moving the whole head first, so a request costs a few
+  instructions less. Every request is answered as before.
+  [#3509 Read a request's head where it was built](https://github.com/corten-run/corten/pull/3509)
 
-- The JSON API benchmark now counts client timeouts, HTTP 429s and 5xx responses during timed runs as failures, not missing measurements. The 64-user rate includes failed requests; the failure count beside it covers all loads.
-  [#3325 Keep timed request failures in the JSON API comparison](https://github.com/corten-run/corten/pull/3325).
+- An app that names its hosts reads a `Host` of `127.0.0.1` as one word, as it reads
+  `localhost`, and any other IPv4 address a part at a time rather than through the standard
+  library's parser, with every host given the verdict it had before.
+  [#3508 Read an IPv4 Host a part at a time, and 127.0.0.1 as one word](https://github.com/corten-run/corten/pull/3508)
 
-- Recoverable Live reports pass/fail within 10 seconds instead of comparing recovery times. The `Disconnect recovery ms` column and `disconnectMs` summary field are gone. [#3322 Publish Recoverable Live recovery as pass/fail, not a time comparison](https://github.com/corten-run/corten/pull/3322).
+- An app that names its hosts reads a `Host` of `localhost` as one word rather than a byte at a
+  time, with every host given the verdict it had before.
+  [#3504 Read localhost a word at a time in the host check](https://github.com/corten-run/corten/pull/3504)
 
-- After a request head over 8 KiB, Corten can read the next one in one go if it arrives together and fits. After a buffer reset, a partial head can hold up to the smaller of the configured head limit and 256 KiB until more data arrives or the connection closes.
-  [#3308 Read a head longer than 8 KiB in one read after the first on Corten's own connection](https://github.com/corten-run/corten/pull/3308).
+- Ordinary page responses now put their `Vary` names on one line where possible. Read the
+  comma-separated names across all lines, not one name per line.
+  [#3401 Under http 1.6.0 a page answer allocates once more, and range, switch and JSON answers cost up to 1.3% more instructions](https://github.com/corten-run/corten/issues/3401)
 
-- A link between layouts generated by one `macro_rules!` invocation now loads the new header instead of keeping the old one.
-  [#3306 Two layouts generated by one macro_rules share a shell key, so navigating between them keeps the first layout](https://github.com/corten-run/corten/issues/3306)
+- Corten now checks strings of 128 bytes or more for HTML and JSON escapes sixteen bytes at a time instead of eight. The output is unchanged.
+  [#1809 Text is tested for a byte to escape eight bytes at a time: sixteen at a time, as two word tests joined, takes 5 to 20% fewer instructions a request for the catalog page and its JSON](https://github.com/corten-run/corten/issues/1809)
 
-- Benchmark reports now show the host's CPU model and architecture, or `unknown` when unavailable. Check both before comparing runs.
-  [#3326 Show the benchmark host’s CPU model and architecture in published results](https://github.com/corten-run/corten/pull/3326).
+- Derived `ToJson` responses now check short strings for escapes and copy unescaped strings at the field, without a separate call. The JSON bytes are unchanged.
+  [#1974 A JSON answer writes each number by a call of 49 instructions and tests each string by a call of 66: the writer is 52% of the 54,400 instructions a marketplace record takes, on the row where Corten leads by least](https://github.com/corten-run/corten/issues/1974)
 
-- Corten parses HTTP/1 requests with fewer reference-count updates and less work building the header map. The wire format is unchanged.
-  [#3334 Cut per-request header and buffer churn on the HTTP/1 request path](https://github.com/corten-run/corten/pull/3334).
+- Corten's locked builds now use rustls 0.23.49, which `corten-cluster` reaches through
+  async-nats for TLS connections to NATS, and current `autocfg`, `httpdate` and tracing
+  releases. The minimum versions your app can use have not changed.
+  [#2554 Cargo.lock and ten benchmark locks still build hyper 1.12.0, zstd 1.5.7 and 13 other crates past the 3-day publish age: #2017 closed with only the pin-project refresh](https://github.com/corten-run/corten/issues/2554)
 
-- The weekly placement trend now records response differences against the previous head as well as the release. After accounting for build-specific shell keys, a response that departs from the recorded comparison still leaves the workload unread.
-  [#3350 Record answer differences against the previous head in the placement trend](https://github.com/corten-run/corten/pull/3350).
+- The design notes now say why `App::per_core()` answers open connections later than the
+  default runtime while a TCP-only burst is accepted on a socket they share: 16 workers wait in
+  `accept4` on one queue. With the listen depth Corten asks for, `per_core()` was not slower.
+  [#3147 A burst of new connections stalls in-flight requests on per_core() workers for 44 to 88 ms](https://github.com/corten-run/corten/issues/3147)
 
-- In a `#[component(view)]`, mark a property such as `#[local] selected: bool` to keep it on the row's element. Omit it from row data. You can still set `row.selected`, and `fill` leaves it alone. Retained rows keep their selection; new rows start with the template's value.
-  [#3340 Keep a view's local parameters off the row's data](https://github.com/corten-run/corten/pull/3340).
+- An app starts about 0.8 ms sooner: Corten hashes its executable for the layout key with XXH64 instead of SipHash, in larger reads, about 2.4 times as fast on an 8 MB binary.
+  [#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370).
+
+- Linux apps start faster: Corten keys the retained layout on the executable's GNU build ID
+  instead of reading the whole file. An app that fixes the ID (`--build-id=0x...`) or edits
+  the binary after linking no longer reloads open pages on a Rust-only release.
+  [#3370 Hashing the executable for the retained-layout key adds 1.2 ms to every process start (+13.7% on Marketplace's cold start)](https://github.com/corten-run/corten/issues/3370)
+
+- `corten build --profile-from` tries another port once if the app exits before it listens.
+  Both starts show their output. The command runs at most once, and `--port` disables the retry.
+  [#3373 corten build --profile-from frees the port it picked before the copy binds it, so a race fails the build (and the CLI tests)](https://github.com/corten-run/corten/issues/3373)
+
+- `corten-cluster` takes only the async-nats features it uses. Declare async-nats as the live data guide shows to keep NKeys, WebSockets and the rest out of your build.
+  [#3384 corten-cluster takes async-nats's default features, so every cluster app builds nkeys, curve25519-dalek 4.1.3 (RUSTSEC-2026-0620), tokio-websockets and a second syn it never uses](https://github.com/corten-run/corten/issues/3384)
+
+- A CSP source outside visible ASCII, such as `https://bücher.example`, now stops the app at startup with a message naming it and asking for punycode (`xn--bcher-kva.example`). Before, browsers ignored that source, or with `http` 1.6 the policy panicked without naming it.
+  [#3399 A non-ASCII CSP source passes security::checked and then panics with a misleading message under http 1.6.0](https://github.com/corten-run/corten/issues/3399)
+
+- Back and forward now return keyboard focus to the link you followed in `<main>`, once,
+  without moving the restored scroll position. If the link there leads elsewhere, or focus
+  moved meanwhile, the runtime leaves focus alone.
+  [#3408 Back restores scroll but loses keyboard focus on the link that opened an item](https://github.com/corten-run/corten/issues/3408)
+
+- `App::compressed_streams(bytes)` sets how much memory the coders of compressed streams may hold
+  at once, 256 MiB unless set.
+  [#3436 The compressed-stream budget is a fixed 256 MiB with no App setting, so a 128 MiB app runs out of memory before the budget refuses a gzip stream, and the live examples strip Accept-Encoding from streams to stay inside it](https://github.com/corten-run/corten/issues/3436)
+
+- `corten new` now has a documented production app layout, including the API-only path and the boundaries Corten leaves to the app ([#3475 Define Corten's canonical production app architecture and make it the corten new path](https://github.com/corten-run/corten/issues/3475)).
+
+- The docs now say what Corten owns and what each app owns for identity, persistence, background
+  jobs, MCP tools, native clients and notifications, and record that background jobs stay the
+  app's rather than a Corten companion crate
+  ([design Choice 89](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-background-work-app)).
+  See [Choose and document the core versus companion boundary for app integrations](https://github.com/corten-run/corten/issues/3476)
+  and [Clarify Corten's framework promise, target apps and non-goals](https://github.com/corten-run/corten/issues/3477).
+
+- Added a [data integration recipe](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#data) for app-owned database reads, writes, cancellation, live data and tests, resolving [#3479 Publish persistence integration recipes before choosing an ORM](https://github.com/corten-run/corten/issues/3479).
+
+- A middleware gives the request a typed value with `signal.provide(value)`, and any `Req` for it,
+  the error page's too, reads it with `req.provided::<T>()` (a color mode for `<html data-theme>`).
+  Reading it makes the answer private, a `Public` one too.
+  [#3481 A document component cannot draw the html element from a value read for the request (a color-mode cookie), so apps scope it through a tokio task-local](https://github.com/corten-run/corten/issues/3481)
+
+- After a `data-patch` write, the runtime's next read of each page asks the server, so the writer is not shown a `Public` page kept from before it. The guide now explains Back to a `Public` page from the browser's cache, as browsers already did.
+  [Back and forward](https://github.com/corten-run/corten/blob/main/docs/guide/requests-and-forms.md#request-modes),
+  [#3484 Back and forward always wait on a full server read, so a public page left a moment ago cannot be shown at once and read again](https://github.com/corten-run/corten/issues/3484)
+
+- The first value a request keeps on its `Signal` stays inline, so a route's one caller lookup avoids the lookup-list allocation. [Keep a request's first caller lookup cell on its Signal, so reading one Caller type makes one allocation fewer](https://github.com/corten-run/corten/issues/3500)
+
+- `Json` answers, JSON screens (which now record it too) and `json::to_vec` size their buffer from what the type wrote before on the same worker thread. One large answer leaves the next at no more than 64 KiB, or what the answer before needed if more; only after two large answers in a row does it start at theirs.
+  [#3428 Keep each JSON type's size per worker thread, not in one shared atomic](https://github.com/corten-run/corten/pull/3428)
+
+- A `serde_json::Value` or `Map` answered as `Json` sizes its buffer from what values of its kind wrote before on the same thread, as a derived type does but never starting past 64 KiB, instead of starting at 128 bytes and growing.
+  [#3429 Size a serde_json value's JSON buffer as a derived type's](https://github.com/corten-run/corten/pull/3429)
+
+- A read can name the stages it goes without, `#[route("/api/figure", get = figure, without(allowed_origins, compression))]`: `deadline`, `error_pages`, `compression` and `allowed_origins`, each checked against its handler when the crate compiles ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343), [the app guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#a-route-without-some-stages)).
+
+- Corten's accept loops now poll their wait for shutdown only when it wakes, not at each
+  connection they accept, so each new connection takes fewer instructions. Shutdown behaves as
+  before.
+  [#3461 Wait for shutdown once in each accept loop, and poll it only when it wakes](https://github.com/corten-run/corten/pull/3461)
+
+- A planned API read or write on Corten's HTTP/1.1 connection no longer looks up `Host` a second
+  time, reads no `Accept-Encoding` offer when the head offered no coding, and skips the same-origin
+  check's `Origin` and `Sec-Fetch-Site` lookups for a write that sent neither. Answers are unchanged.
+  [#3411 Skip header lookups the head's note already answers on the planned path](https://github.com/corten-run/corten/pull/3411)
+
+- Corten's HTTP/1.1 connections reuse a closed connection's list of header places, so one that
+  closes after a request allocates one less buffer. Short answer lengths skip a copy call.
+  [#3465 Keep a closed connection's list of lines for the thread's next, and write a short length without a copy](https://github.com/corten-run/corten/pull/3465)
+
+- With a planned API read or write, Corten's HTTP/1.1 connection no longer builds the header map
+  of a head the plan may answer, behind a request a plan answered, until the connection mixes in
+  other requests: the plan reads the head's lines in place, and anything else gets the same map
+  as before. Answers are unchanged.
+  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path),
+  [#3447](https://github.com/corten-run/corten/pull/3447)
+
+- A route's path value with no `%` is read as written instead of through the percent decoder, and
+  a planned API read moves its URI into what a panic or deadline failure logs instead of copying
+  it. Answers and logs are unchanged.
+  [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path),
+  [#3488](https://github.com/corten-run/corten/pull/3488)
+
+- An HTTP/1.1 connection idle 6 to 7 seconds frees its two buffers, about 3.6 KB of heap. Its next
+  request makes them again (three allocations, about 500 to 1,000 instructions); other requests pay
+  about 9 instructions, a connection for each request nothing measurable.
+  [App settings](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#connection-budget),
+  [#3435 Free an idle connection's read and answer buffers after six seconds](https://github.com/corten-run/corten/pull/3435)
+
+- With `per_core()`, each worker answers from its own copy of the route table, so a planned read writes no shared count: 32 workers served pipelined planned reads about twice as fast on a cloud VM (measured, not a placement reading).
+  [#2836 Pipelined GETs on Corten's own HTTP/1.1 connection run at 46% of hyper's rate and 2.6 times its CPU a request (HttpArena pipelined)](https://github.com/corten-run/corten/issues/2836)
+
+- On Linux, Corten's HTTP/1.1 connection looks for a client's end or reset before each
+  handler without leaving a waker on a plain TCP socket, so a keep-alive request takes fewer
+  instructions. A handler that waits is still woken by its client's end or reset as before.
+  [#3462 Look before a handler on a plain socket without leaving the waker](https://github.com/corten-run/corten/pull/3462)
+
+- On a per-core worker a `corten::time` wait made for a duration reads the clock once, not five times, and one due within 204.8 ms costs the same to queue and end however many wait.
+  A wait already past its deadline when first polled may now end at the worker's next look, not at that poll.
+  [#3460 File a per-core worker's waits by timer step](https://github.com/corten-run/corten/pull/3460)
+
+- A planned API read or write holds its request once while it answers, so the box it is answered
+  from is smaller.
+  [#3497 Hold a planned answer's request once in its future](https://github.com/corten-run/corten/pull/3497)
+
+- A route finds a query field among a query of up to four pairs by walking the pairs rather
+  than searching them, with every field read as before.
+  [#3505 Walk a short query's pairs for a field's key](https://github.com/corten-run/corten/pull/3505)
+
+- The README's first code example now follows the order readers encounter an app: typed routes,
+  entry point, handlers and shared view, with the plain-JavaScript seam called out separately.
+
+- The README now leads with Corten's purpose, a reproducible quick start, a focused progressive
+  enhancement example, fit and comparison guidance, measured performance context, and clear
+  paths to examples, documentation, support, security and contribution instructions.
+
+- When a dependency advisory affects code Corten makes reachable and a compatible fixed release
+  exists, a patch release raises Corten's minimum requirement past the vulnerable versions; the
+  repository takes such a fix without its usual three-day wait.
+  [Security policy](https://github.com/corten-run/corten/blob/main/SECURITY.md#dependencies),
+  [#3414](https://github.com/corten-run/corten/pull/3414)
+
+- Wait with `corten::time`: on an idle `per_core` worker on Linux a wait ends within 0.15 ms of its
+  deadline, not about 1 ms late; on a saturated one it can end later than Tokio's. Needs Tokio 1.53.
+  [#3366 Give per-core workers Corten's own time: corten::time, ended in the park hooks](https://github.com/corten-run/corten/pull/3366)
+
+- Elements that carry the same `data-on` text, as a list's rows drawn from one template do, share
+  one parse of it, so 1,000 such rows no longer hold 1,000 copies; a text with a JSON object or
+  array argument is still parsed for each element.
+  ([#3369 Share a data-on text's parse among the elements that carry it](https://github.com/corten-run/corten/pull/3369))
+
+- An API `POST` whose handler reads the body as `String` or `Bytes` (after `Params` or nothing) and answers with text or `Json<T>` now takes the planned write on a native HTTP/1.1 connection, with the same limits, deadline and origin checks; a text answer needs no feature. A `Json<T>` reader answering text takes it too.
+  [#3404 Plan a POST that reads its body as String or Bytes](https://github.com/corten-run/corten/pull/3404)
+
+- A handler that reads a whole body as `Json<serde_json::Value>`, and `corten::json::from_str` and `from_slice` of a whole `Value`, now read an object or array once, not twice, with the same values, errors and nesting depth.
+  [#3410 Read a top-level JSON Value once](https://github.com/corten-run/corten/pull/3410)
+
+- A planned API read or write no longer boxes its matched route, and on Corten's own connection a
+  short answer is copied behind its head from the handler's bytes, without a shared count.
+  [#3444 Give a planned answer its route and bytes without boxes](https://github.com/corten-run/corten/pull/3444)
+
+- `corten::listeners`, and so `serve`, queues 1,024 connections for each CPU below 32 (off Linux,
+  at any count), so a burst that fits connects without a one-second SYN retry; clients already
+  connected can wait longer meanwhile. Linux caps it at `net.core.somaxconn`.
+  [Your own listeners](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#your-own-listeners),
+  [#3449 Size the shared listener's backlog by the workers that drain it (Choice 34)](https://github.com/corten-run/corten/pull/3449)
+
+- The guide waits only with `corten::time`: its CONNECT proxy times the upstream dial with
+  `corten::time::timeout`, and `tokio::time` is left for what that lacks, such as a paused
+  test clock.
+  [#3463 The guide's CONNECT proxy waits with tokio::time::timeout and its waits section says either timer will do, while Choice 88 rests on the guide showing only corten::time](https://github.com/corten-run/corten/issues/3463)
+
+- Connections of a listener with a step before HTTP (`serve_wrapped`: a TLS handshake) now take
+  turns at it, so a burst of them no longer holds up connected clients. On a busy server the
+  burst's slowest newcomers finish 1.3 to 1.4 times as late; on Linux `per_core()` avoids that
+  ([guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#your-own-listeners)).
+  [#3492 Take turns at a listener's step before HTTP, so a TLS burst does not hold up established clients](https://github.com/corten-run/corten/pull/3492)
+
+- A connection's task is boxed before it is spawned where that takes less memory, and with no
+  step it does: a connection opened for one request costs about 1,200 fewer instructions and makes
+  one allocation more, and a held one takes 128 bytes less with jemalloc. A TLS connection is as before.
+  [#3495 Box a connection's task before spawning it](https://github.com/corten-run/corten/pull/3495)
+
+- The benchmark comparison apps and the example Site's deployment took dependency and security
+  refreshes; earlier benchmark results keep their measured inputs
+  ([#1384 bench/fullstack's apps are a patch or minor behind their frameworks' current releases, and its Corten apps use reqwest 0.12 while axum + Maud uses 0.13](https://github.com/corten-run/corten/issues/1384)).
+  If you copied the Site's deployment, it now installs OpenTofu 1.13.12, a security release
+  ([#3439 The Site machine workflow installs OpenTofu 1.13.11 while 1.13.12 fixes a module-installation file disclosure advisory and three CVEs](https://github.com/corten-run/corten/issues/3439)),
+  and creates its machines from Ubuntu 26.04 on `s-1vcpu-1gb-intel`, since DigitalOcean no longer
+  offers 512 MB droplets in `sfo3`
+  ([#3413 The Site droplet and the remote benchmark guests are created from Ubuntu 24.04 while DigitalOcean offers Ubuntu 26.04 LTS](https://github.com/corten-run/corten/issues/3413)).
 
 ## Release archive
 
+- [0.5.0](CHANGELOG.0.5.0.md)
 - [0.4.0](CHANGELOG.0.4.0.md)
 - [0.3.2](CHANGELOG.0.3.2.md)
 - [0.3.1](CHANGELOG.0.3.1.md)

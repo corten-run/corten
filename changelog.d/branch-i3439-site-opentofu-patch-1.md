@@ -1,1 +1,0 @@
-- The example site's machine workflow uses OpenTofu 1.13.12, a security patch release, for configuration checks and deploys, with the same provider lock. See [#3439 The Site machine workflow installs OpenTofu 1.13.11 while 1.13.12 fixes a module-installation file disclosure advisory and three CVEs](https://github.com/corten-run/corten/issues/3439).
