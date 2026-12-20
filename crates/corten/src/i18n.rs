@@ -1344,7 +1344,8 @@ mod tests {
             // Compression names its coding only on a page long enough to code, 1,024 bytes
             // (docs/design.md#choice-short-answer-vary).
             let coded = |res: &crate::testing::Answer| cfg!(feature = "compress-rust") && res.text().len() >= 1024;
-            let vary = |res: &crate::testing::Answer| if coded(res) { "corten, accept, accept-encoding" } else { "corten, accept" };
+            let vary =
+                |res: &crate::testing::Answer| if coded(res) { "corten, accept, accept-encoding" } else { "corten, accept" };
             assert_eq!(header(&page, "vary"), vary(&page));
             let other = app.get(&url::Listings { lang: en }).header(http::header::ACCEPT_LANGUAGE, "en-US").await;
             assert!(other.text().contains("<main>Listings</main>"), "{}", other.text());

@@ -1350,7 +1350,8 @@ impl Output<'_> {
             } else {
                 Some(length)
             };
-            !headers.contains_key(header::CONTENT_ENCODING) && identity.is_some_and(|length| !crate::compress::buffered_size(length))
+            !headers.contains_key(header::CONTENT_ENCODING)
+                && identity.is_some_and(|length| !crate::compress::buffered_size(length))
         };
         #[cfg(not(feature = "compress-rust"))]
         let short = false;

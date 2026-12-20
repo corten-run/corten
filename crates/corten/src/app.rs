@@ -4710,6 +4710,9 @@ impl ReadFields {
         Some((Self(Arc::new(CompiledRead { encoded: bytes.into(), headers: fields })), varies))
     }
 
+    /// Every fixed line, compression's `Vary` among them: what [`Self::fixed`] writes for an
+    /// answer long enough to code.
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.0.encoded
     }
