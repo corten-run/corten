@@ -18304,7 +18304,8 @@ rules something out.
     call to an endpoint for anyone is 23,719.8 instructions and 51 allocations against 23,724.9 and
     51 before, and to one whose tool takes the caller 26,909.7 and 57 against 26,916.6 and 57, so a
     tool call pays nothing measurable for views; the endpoint in that test has none, and a call to
-    one with a view, or a read, was not counted); reasoned (each answer
+    one with a view, or a read, was not counted; `46a8cf52c9` changes only how views are built at
+    startup, not the path a call takes, so it was not counted again); reasoned (each answer
     is written once and its links checked against the tools when the route is made, so a read
     costs a map lookup and a tool call takes the path it took; resources go through the path
     `tools/list` takes, which [Choice 93](#choice-tool-caller) identifies and keeps private); value (standards first, Value 2, and one server for every surface,
@@ -18323,8 +18324,8 @@ rules something out.
     2025-11-25 and 2026-07-28 Resources pages, the 2025-11-25 Lifecycle page and the 2025-11-25,
     2026-07-28 and draft schemas at
     `modelcontextprotocol/modelcontextprotocol@4f01812225`; 2026-12-20, the callgrind counts above
-    at `7339283315` and `d0c7cda9e3`, and the tests and doctests in `crates/corten/src/agent.rs` at
-    `d0c7cda9e3`.
+    at `7339283315` and `d0c7cda9e3`; 2026-12-20, the tests and doctests in
+    `crates/corten/src/agent.rs` at `46a8cf52c9`.
 
 ## Rules
 
