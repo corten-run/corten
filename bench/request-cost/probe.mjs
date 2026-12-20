@@ -421,6 +421,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       if (cases[name]?.turnover === "reset") {
         const connection = new Connection(socket, port, signal);
         connection.patience = patience;
+        await beforeHead?.(signal);
         const same = await send(connection, name, 1);
         connection.reset();
         await gone;
@@ -580,7 +581,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
       ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), task ? "upload" : headReset ? "reset" : watchClose) : undefined;
     let heads = 0;
-    const beforeHead = task && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
+    const beforeHead = (task || headReset) && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
     const resetRead = headReset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++headResets, request(port).length, signal) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);

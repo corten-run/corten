@@ -235,6 +235,7 @@ export function followReads(path, multiple = false, watchClose = false) {
     closed() {},
   } : watchClose === "reset" ? {
     reading: (asked, ok, result) => {
+      if (asked && !ok && result === 11) headWait = accepted;
       // Linux EAGAIN before the next head is normal. EOF or any other ending is not a reset.
       if (reset || !asked || (ok ? result === 0 || result > asked : result !== 11 && result !== 104)) close.invalid = true;
       if (!ok && result === 104) reset = true; // ECONNRESET
