@@ -52,6 +52,7 @@
 //   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
 //   STAND_IN_CONNECT            old or current response for the release turnover control
 //   STAND_IN_BODY_RESET=1       serve the incomplete upload and synthesize its syscall trace
+//   STAND_IN_MISSING_RESET=<n>  drop connection n's reset read from the synthesized reset-own trace
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
