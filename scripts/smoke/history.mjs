@@ -282,8 +282,8 @@ const backToLinkCases = [
         if (!link || !list || !rect) throw Error("the result link was not drawn after traversal");
         return { focused: document.activeElement === link, left: rect.left, right: rect.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current") };
       };
-      navigation.addEventListener("currententrychange", (raw) => {
-        const event = /** @type {CurrentEntryChangeEvent} */ (raw);
+      navigation.addEventListener("navigate", (raw) => {
+        const event = /** @type {NavigateEvent} */ (raw);
         if (event.navigationType !== "traverse") return;
         const finished = navigation.transition?.finished;
         if (!finished) return;
