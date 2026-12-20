@@ -1390,11 +1390,13 @@ worker. `serve` holds the app and could size that socket by its workers; that is
 later change measured on such a host. Until then, an app on such a host that sees bursts
 overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
 at any count. A burst that fits can wait in the queue rather than about a second for a TCP
-retry. The cost falls on clients already
-connected: when the burst's TLS handshakes fill the server's CPUs, the newcomers that would have
-retried are let in at once, and the established clients' slowest requests during the burst wait
-longer (1.55 to 3.01 times the p99 in the measured bursts of 2,048 and 4,096 on 4 CPUs,
-across the default runtime and `per_core`). Linux caps the requested depth at
+retry. The newcomers that would have retried are let in at once, and when they come over TLS
+their handshakes fill the server's CPUs. The handshakes take turns
+([Your own listeners](#your-own-listeners)), so the requests of clients already connected are
+answered between them: in the measured bursts of 2,048 and 4,096 on 4 CPUs, the established
+clients' p99 in the burst's first second was about 2 ms on the default runtime and 11 to 15 ms
+on `per_core`, where it was 367 to 521 ms before connections took turns. Linux caps the
+requested depth at
 `net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
 deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
@@ -1433,6 +1435,40 @@ sends its ClientHello, or never sends a request after the handshake, is closed a
 A step that fails closes the connection, and shutdown ends the steps in progress. A listener of
 the app's own that ran the handshake before `serve_on` saw the connection would have it outside
 both limits.
+
+When many connections arrive at once, their handshakes take turns, so they do not hold up the
+requests of clients already connected: a handshake's poll costs the server about a millisecond,
+a request tens of microseconds, and Tokio runs ready tasks in the order they became ready. A
+listener has one turn for each worker thread; a step that follows another gives way to the
+connections with a request ready; and on a worker kept busy by requests, the steps get about as
+much of its time as the requests that kept them waiting. A connection alone in its step is
+polled as it always was, and a client that stalls its handshake holds no turn. There is nothing
+to set ([design Choice 92](../design.md#choice-handshake-turns)).
+
+The turns favor the clients a server already has. On a server whose workers are all busy, what
+that costs a burst's newcomers depends on the runtime. With `per_core()` every worker has its
+own listener and its own steps waiting, so the steps get their share of each worker and the
+newcomers get the fairer share under load. On the default runtime a step waits on the worker
+Tokio queued it on, and the workers with no step queued give the steps nothing, so newcomers
+there wait longer. Measured
+with a burst of 1,024 on 4 busy CPUs: on the default runtime the slowest newcomer finished
+about 1.34 times later than without turns (1.34, 1.44 and 1.34 times in three readings), and
+with `per_core()` when it did before (0.97 to 1.01 times). On Linux, an app that expects
+bursts of new TLS connections while it is busy should serve with `per_core()`
+([One event loop per core](#one-event-loop-per-core)). That has costs of its own: a handler
+that blocks stops its worker's other connections and accepts, a busy worker's connections are
+not moved to an idle one, `block_in_place` panics, and a pool opened in `main` keeps its I/O on
+that runtime. Off Linux the option does nothing, so the default runtime's cost is the one an
+app has there.
+
+That is the trade, and its other sides were measured on the same busy server. The requests of
+clients already connected had about half the p99 during the burst that they had without turns
+(0.42 to 0.55 times). With `per_core()` that p99 is 1.6 to 1.8 times what it would be if the
+newcomers were given no time back, which is what their finishing on time costs. On the rate
+of the server's other requests two readings disagree: one had the default runtime's lower by
+up to 8% (0.935 times, between 0.920 and 0.999), the other read no change on either runtime
+(1.01 and 1.00 times). On an idle server a burst took 2% to 8% more of the server's CPU time,
+and one new connection at a time cost what it did.
 
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
