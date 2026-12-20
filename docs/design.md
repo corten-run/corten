@@ -2657,9 +2657,9 @@ rules something out.
     against 449 for reading the first alone, by callgrind over 1,200 and 200 calls in a scratch
     harness, three runs that gave the same counts); measured (callgrind 3.26.0, release, jemalloc
     preloaded, 1,200 requests less 200, two runs a side, against `c628fc8d6c`: the plain route
-    costs 10,150.9 instructions a request against 10,163.2, 12.4 fewer, with 17 allocations in
-    both; the `Caller<T>` route costs 11,845.5 against 11,961.0, 115.5 fewer, with 20 against
-    21 allocations; at `c582ca4e3c`; `Inner` is 240 bytes at both, keeping its jemalloc 256-byte
+    costs 10,150.3 instructions a request against 10,163.2, 12.9 fewer, with 17 allocations in
+    both; the `Caller<T>` route costs 11,846.0 against 11,961.0, 115.0 fewer, with 20 against
+    21 allocations; at `dc9d0a18e8`; `Inner` is 240 bytes at both, keeping its jemalloc 256-byte
     size class); value
     (mistakes fail at compile time, Value 4: a
     route's caller, and a challenge's scheme in a `const`; a challenge's realm and parameters are
@@ -2674,8 +2674,8 @@ rules something out.
     `caller::bearer` answers alike.
 
     Last checked: 2026-12-20, the inline-first `Kept` concurrency test, `Inner` size measurements
-    (240 bytes at `c628fc8d6c` and `c582ca4e3c`, jemalloc's 256-byte class), and the two-run
-    callgrind and allocation comparison at `c582ca4e3c`; 2026-11-06, the `compile_fail` doctests that hold `caller = T`
+    (240 bytes at `c628fc8d6c` and `dc9d0a18e8`, jemalloc's 256-byte class), and the two-run
+    callgrind and allocation comparison at `dc9d0a18e8`; 2026-11-06, the `compile_fail` doctests that hold `caller = T`
     (`crates/corten/src/route.rs`) and the caller's own (`crates/corten/src/caller.rs`) at
     `bcd31ffe`; 2026-11-09, the `unstaged` `compile_fail` doctests in
     `crates/corten/src/route.rs` (a stage's input, a header reader, a body reader, a
