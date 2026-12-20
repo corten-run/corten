@@ -45,7 +45,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   let connection = 0;
   let interruptions = 0;
   const records = resetRecords(lines, () => expectedResult === undefined ? expectedStep :
-    expectedStep === "result" ? `result ${expectedResult}` : `${expectedStep} then result ${expectedResult}`);
+    expectedStep === "result" ? `result ${expectedResult}` : `${expectedStep} then result ${expectedResult}`, { rejectOffThread: false });
   /** @param {string} wanted @param {number} [result] */
   const next = async (wanted, result) => {
     expectedStep = wanted;
