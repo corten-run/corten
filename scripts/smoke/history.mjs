@@ -253,39 +253,61 @@ function holdNews(routes, name, wait) {
 /** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
 const backToLinkCases = [
   ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
-    await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
-      const w = /** @type {Window & { traverseGeometry?: { focused: boolean, top: number, bottom: number, viewport: number } }} */ (window);
+    await withRoutes(page, name, async (routes) => {
+      await routes.install((url) => url.pathname === "/news" && !url.search, async (route) => {
+        if (!route.request().headers().corten) return route.fallback();
+        const response = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+        const headers = { ...response.headers() };
+        delete headers["content-encoding"];
+        delete headers["content-length"];
+        const body = await response.text();
+        await route.fulfill({
+          status: response.status(),
+          headers,
+          body: body.replaceAll(' href="/news?sector=', ' data-nav href="/news?sector='),
+        });
+      });
+      await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
+        const style = document.createElement("style");
+        style.textContent = "#stories { width: 12rem !important; overflow-x: auto !important; } #stories > li { min-width: 50rem !important; } #stories > li p:last-child a { margin-left: 40rem !important; }";
+        document.head.append(style);
+      }));
+      await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
+      const w = /** @type {Window & { traverseGeometry?: { finished: { focused: boolean, left: number, right: number }, after: { focused: boolean, left: number, right: number } } }} */ (window);
+      const sample = () => {
+        const link = document.querySelector("#stories > li:nth-child(2) p a");
+        const rect = link?.getBoundingClientRect();
+        if (!link || !rect) throw Error("the result link was not drawn after traversal");
+        return { focused: document.activeElement === link, left: rect.left, right: rect.right };
+      };
       navigation.addEventListener("currententrychange", (raw) => {
         const event = /** @type {CurrentEntryChangeEvent} */ (raw);
         if (event.navigationType !== "traverse") return;
         const finished = navigation.transition?.finished;
         if (!finished) return;
         finished.then(() => {
-          const link = document.querySelector("#stories > li:nth-child(2) p a");
-          const rect = link?.getBoundingClientRect();
-          if (!link || !rect) throw Error("the result link was not drawn after traversal");
-          w.traverseGeometry = {
-            focused: document.activeElement === link,
-            top: rect.top,
-            bottom: rect.bottom,
-            viewport: innerHeight,
-          };
+          const finished = sample();
+          requestAnimationFrame(() => {
+            const after = sample();
+            w.traverseGeometry = { finished, after };
+          });
         });
       });
-    }));
-    const link = story(2, "p");
-    const { to, before } = await follow(page, name, link, { scroll: "bottom" });
-    await reach(page, name, "the sector's page", onSector);
-    await driverStep(`${name}: go back`, page.goBack());
-    await reach(page, name, "News", onNews);
-    await driverStep(`${name}: wait for the app's settled geometry`, page.waitForFunction(() => {
-      return /** @type {Window & { traverseGeometry?: unknown }} */ (window).traverseGeometry;
-    }));
-    const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
-      return /** @type {Window & { traverseGeometry: { focused: boolean, top: number, bottom: number, viewport: number } }} */ (window).traverseGeometry;
-    }));
-    check(name, geometry.focused && geometry.bottom > 0 && geometry.top < geometry.viewport && before > 0 && geometry.top >= 0,
-      JSON.stringify({ before, to, geometry }));
+      }));
+      const link = story(2, "p");
+      const { to, before } = await follow(page, name, link, { scroll: "bottom" });
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News", onNews);
+      await driverStep(`${name}: wait for the app's settled geometry`, page.waitForFunction(() => {
+        return /** @type {Window & { traverseGeometry?: unknown }} */ (window).traverseGeometry;
+      }));
+      const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
+        return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number }, after: { focused: boolean, left: number, right: number } } }} */ (window).traverseGeometry;
+      }));
+      check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left === geometry.after.left && before > 0,
+        JSON.stringify({ before, to, geometry }));
+    });
   }],
   ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
     const link = story(2, "p");
