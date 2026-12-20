@@ -17787,9 +17787,10 @@ rules something out.
     `agent`'s documentation say it instead. What an app sees change: `tools/list`, `initialize` and `ping` without credentials are a 401
     on an endpoint whose tools take a caller, a refusal's id is `null`, a request is refused for
     its caller before its `MCP-Protocol-Version` is read (which is still a 400 when unsupported),
-    a token the `Identify` refuses is its 401, not a 400 `invalid_request`, a lookup that fails is a
-    503 (was a 500), a refusal of a request without an `Authorization` that is not a 401 (a 403, a
-    429, a 503) is that HTTP status, not a tool result with `isError`, and an endpoint with no tools
+    a token check that answered `ToolError::Invalid` (a 400 `invalid_request`) is now its `Refused`
+    401, a lookup that fails is a 503 (was a 500), on an endpoint without `Tools::authorization` a
+    refusal that is not a 401 (a 403, a 429, a 503) is that HTTP status, not a tool result with
+    `isError`, and an endpoint with no tools
     names its caller, `Tools::<()>::new`. Deriving the tool from the route
     (`#[route(.., tool = "..")]`, so each action is written once) is the rest of
     [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
@@ -17822,8 +17823,8 @@ rules something out.
     Revisit when: an app needs tools for anyone and tools for a caller on one endpoint, or a caller
     per tool; MCP specifies an error id or envelope for a request refused before its body is read;
     an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or a call to
-    an endpoint whose tool takes the caller, counted as above, costs more than 3,309.9 instructions
-    or 7 allocations over the same call to the endpoint for anyone.
+    an endpoint whose tool takes the caller, counted as above, costs more than 5% above 3,309.9
+    instructions, or more than 7 allocations, over the same call to the endpoint for anyone.
 
     Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
     the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at

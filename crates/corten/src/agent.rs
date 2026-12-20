@@ -202,10 +202,10 @@
 //! struct User;
 //!
 //! #[derive(Clone)]
-//! struct Sessions;
+//! struct Agents;
 //!
-//! impl Identify<Sessions> for User {
-//!     async fn identify(_parts: &Parts, _sessions: &Sessions) -> Result<Self, Refused> {
+//! impl Identify<Agents> for User {
+//!     async fn identify(_parts: &Parts, _agents: &Agents) -> Result<Self, Refused> {
 //!         Ok(User)
 //!     }
 //! }
@@ -890,7 +890,7 @@ impl<A: Send + 'static> Tools<A> {
     /// The `POST` route for the endpoint, usually mounted at `/mcp` under [`crate::App::api`]:
     /// `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`. Its tools' caller is
     /// found with the route's state `S`, given as a route's is
-    /// (`tools.route::<Sessions>().with_state(sessions)`). With an [`Authorization`], its
+    /// (`tools.route::<Agents>().with_state(agents)`). With an [`Authorization`], its
     /// metadata's route comes with it, so it goes under an API, where Corten learns the endpoint's
     /// path.
     pub fn route<S: Clone + Send + Sync + 'static>(self) -> crate::Methods<S>
