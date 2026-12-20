@@ -1,0 +1,1 @@
+- The first `Caller<T>` lookup cell stays inline on the request's `Signal`, so reading one caller type avoids the per-request lookup-list allocation. [Keep a request's first caller lookup cell on its Signal, so reading one Caller type makes one allocation fewer](https://github.com/corten-run/corten/issues/3500)

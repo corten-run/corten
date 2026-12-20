@@ -2558,7 +2558,9 @@ rules something out.
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
     refuses (sign in, 401, 403, 503), and a routes module's `caller = T` holds every handler in it
     to that at compile time, so a route added later is covered. The lookup runs only when a handler
-    or middleware reads it, once per request, and reading it makes the answer private. A 401 from
+    or middleware reads it, once per request, and reading it makes the answer private. The first
+    caller type's lookup cell stays inline on the request's `Signal`, so one caller type avoids
+    the lookup-list allocation; a second caller type creates that list. A 401 from
     `Refused::unauthorized` carries the app's `Challenge` in `WWW-Authenticate`, which RFC 9110
     (15.5.2) requires on every 401, so its constructor takes one and no `unauthorized` leaves it
     out: `Challenge::bearer(realm)` (RFC 6750 (3) has a parameter follow the scheme, and a realm
