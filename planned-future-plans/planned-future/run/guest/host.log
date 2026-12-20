@@ -1,0 +1,8 @@
+00:57:47 START setup
+00:58:33 READY
+00:59:13 GO 4a9aa5abd6ede1d7e18d304e6b817a096dc37a2a
+00:59:14 PLAN plantext
+00:59:15 BUILD plantext
+01:03:35 RUN plantext
+02:32:07 RUN-ENDED complete: every comparison complete; results/report.md plantext
+02:32:08 END complete
