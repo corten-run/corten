@@ -11,7 +11,7 @@ const RESET_BUFFER = 2501;
 // Linux x86-64 syscall argument slots: i = int, u = unsigned int, - = unchanged.
 /** @type {Record<string, string>} */
 const argTypes = {
-  accept4: "i--i", epoll_ctl: "iei-", recvfrom: "i--u--",
+  accept4: "i--i", epoll_ctl: "iei-", setsockopt: "iii-i", recvfrom: "i--u--",
   clock_gettime: "i-", epoll_wait: "i-ii", sendto: "i--u-i",
   shutdown: "ii", close: "u",
 };
@@ -98,6 +98,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
       const socket = String(await result());
       if (!fd.test(socket) || socket === listener) refuse("new accepted socket", socket);
       [registry] = await call("epoll_ctl", [registry ?? fd, "EPOLL_CTL_DEL", socket, ptr], 0);
+      await call("setsockopt", [socket, "6", "1", ptr, "4"], 0);
       await call("accept4", [listener, ptr, ptr, "526336"], -11);
       await receive(socket, -11);
 
