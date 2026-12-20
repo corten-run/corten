@@ -164,9 +164,11 @@ use crate::{body::Body, upgrade::Offered, watch::Answered};
 /// of most requests a browser sends fits, and so do forty short requests in a pipeline. A read
 /// that fills what it was offered doubles the next.
 ///
-/// Not 2 KB, which is the size the allocator gives a connection's task: a buffer is made before
-/// the connection's first byte has come, and one of the task's size shares a page with a task, so
-/// it counts as memory in use while it is still empty.
+/// Not 2 KB, which was the size the allocator gave a connection's task when this was chosen: a
+/// buffer is made before the connection's first byte has come, and one of the task's size shares
+/// a page with a task, so it counts as memory in use while it is still empty. The task of a
+/// connection with no step is now boxed in a block of 1,024 bytes
+/// (`docs/design.md#choice-connection-info`).
 pub(crate) const FIRST: usize = 2560;
 /// The room a read is offered once reads have filled less (a pipeline, a long head), as hyper's at
 /// first (`INIT_BUFFER_SIZE`): from here up, how much is offered follows the pieces the connection
@@ -246,6 +248,9 @@ std::thread_local! {
     pub(crate) static SERVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The largest connection task (`OwnConnection::spawn`) spawned on this thread, in bytes.
     pub(crate) static TASK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The largest value `spawn_task` handed the runtime on this thread, in bytes: the pointer
+    /// to a connection's task where the task was boxed, and the task where it was not.
+    pub(crate) static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a connection of this thread began to wait for a request with nothing unread
     /// and nothing unsent, the most room its two buffers had as it did, and the most header lines
     /// it had room to note the places of.
@@ -3171,7 +3176,10 @@ where
                             Err(refusal) => break 'closed conn.refuse(refusal).await,
                         }
                     } else {
-                        match conn.parse::<_, true>(&mut service) {
+                        // What `parse` gave ends with this statement, before the refusal's wait:
+                        // matched there, it was kept across that wait, with room of its own for a
+                        // request and its handler's future in every connection's future.
+                        let refusal = match conn.parse::<_, true>(&mut service) {
                             Ok(Some(started)) => {
                                 // Whether a plan answered the request just called for, or its held
                                 // lines went in its map: read here, not in `parse`, whose answer
@@ -3181,8 +3189,11 @@ where
                                 }
                                 break started;
                             }
-                            Ok(None) => {}
-                            Err(refusal) => break 'closed conn.refuse(refusal).await,
+                            Ok(None) => None,
+                            Err(refusal) => Some(refusal),
+                        };
+                        if let Some(refusal) = refusal {
+                            break 'closed conn.refuse(refusal).await;
                         }
                     }
                     let ended = poll_fn(|cx| {
@@ -3236,10 +3247,12 @@ where
                 // waits, it would have room of its own in every connection's future.
                 let answered = {
                     let mut answering = pin!(Some(answering));
-                    let answer = poll_fn(|cx| {
-                        let service = &mut service;
-                        let answer = conn
-                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
+                    // The closure takes what it uses, so the wait keeps the pointer to the pinned
+                    // future and what the request asked once, in the closure, not also beside it.
+                    let (service, conn, turn) = (&mut service, &mut conn, &mut turn);
+                    let answer = poll_fn(move |cx| {
+                        let answer =
+                            conn.poll_answer(cx, answering.as_mut(), asked, closing, turn, |index| R::policy(service, index));
                         conn.waits(answer.is_pending());
                         answer
                     });
@@ -3272,13 +3285,18 @@ where
                     break offer;
                 }
                 if coding != Coding::Length(0) {
-                    let mut ahead = None;
-                    let wrote = poll_fn(|cx| {
-                        let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
-                        conn.waits(wrote.is_pending());
-                        wrote
-                    });
-                    match wrote.await {
+                    // `ahead` ends with this block, before the wait in the arm below: alive at two
+                    // waits, it would have room of its own in every connection's future.
+                    let wrote = {
+                        let mut ahead = None;
+                        let wrote = poll_fn(|cx| {
+                            let wrote = conn.poll_body(cx, &mut body, &mut coding, &mut ahead);
+                            conn.waits(wrote.is_pending());
+                            wrote
+                        });
+                        wrote.await
+                    };
+                    match wrote {
                         Ok(goes_on) => last |= !goes_on,
                         // The answer cannot be finished: its body failed, or its client left while it
                         // waited for the body or for the client to read. If none of it has gone, the

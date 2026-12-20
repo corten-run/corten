@@ -63,7 +63,11 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         let mut conn = std::pin::pin!(crate::deadline::Keeps::new(http.serve_connection(io, service).with_upgrades()));
         #[cfg(test)]
         HYPER_CONNECTIONS.set(HYPER_CONNECTIONS.get() + 1);
-        let Err(closing) = until_stopped(conn.as_mut(), &mut stop).await else { return };
+        let stopped = {
+            let stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            until_stopped(conn.as_mut(), stopping).await
+        };
+        let Err(closing) = stopped else { return };
         conn.as_mut().conn().graceful_shutdown();
         // The server gone without a shutdown: close now.
         let Some(closing) = closing else {
