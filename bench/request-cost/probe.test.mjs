@@ -14,12 +14,13 @@ import { Connection, checkFileRepresentation, connect, feedReleases, send, sendE
 import { checkDiscardReads, discardTask, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
+import { checkResetOwnTrace, RESET_OWN_SEQUENCE } from "./reset-own.mjs";
 import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
-import { checkFeedClose, checkPostReads, checkRefusalClose, checkSplitReads, followFeeds, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { blockedPoll, checkFeedClose, checkPostReads, checkRefusalClose, checkSplitReads, followFeeds, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 import { reportCase, syscallWindow } from "./syscalls.mjs";
 
@@ -805,6 +806,27 @@ test("the live trace waits for a complete successful receive on the accepted des
   }
 });
 
+test("reset-own holds each request until the serving thread's second blocked epoll_wait", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "reset-park-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "trace");
+  const accept = "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)";
+  const miss = "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x123, 2560, 0, 0x0, 0x0 ) [sync] --> Failure(0xb)";
+  const wait = (thread, timeout) => `SYSCALL[7,${thread}](232) sys_epoll_wait ( 5, 0x1, 1024, ${timeout} ) --> [async] ...`;
+  const done = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  assert.ok(blockedPoll(wait(1, -1)) && blockedPoll(wait(1, "0xffffffff")) && blockedPoll(wait(1, "0xffffffffffffffff")));
+  for (const line of [wait(2, -1), wait(1, 0), wait(1, 10), done,
+    "SYSCALL[7,1](232) sys_epoll_wait ( 5, 0x1, 1024, -1 )[sync] --> Success(0x1)"]) assert.equal(blockedPoll(line), false, line);
+  // Other threads' waits, a zero-timeout poll and results do not release the request.
+  writeFileSync(path, [accept, miss, wait(2, -1), wait(1, 0), done, wait(1, -1), done, wait(3, -1), ""].join("\n"));
+  const reads = followReads(path, true, "reset");
+  try {
+    await assert.rejects(reads.beforeHead(1, AbortSignal.timeout(50)), /aborted/);
+    appendFileSync(path, wait(1, -1) + "\n");
+    await reads.beforeHead(1, AbortSignal.timeout(500));
+  } finally { reads.close(); }
+});
+
 test("reset evidence requires ECONNRESET on the accepted socket after the request", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "reset-reads-"));
   t.after(() => rmSync(dir, { recursive: true }));
@@ -836,6 +858,35 @@ test("reset evidence requires ECONNRESET on the accepted socket after the reques
       } else await assert.rejects(observed, label === "malformed errno" ? /malformed syscall result/ : /does not prove a reset/);
     } finally { reads.close(); }
   });
+});
+
+test("reset-own evidence requires the parked serving-thread sequence", async () => {
+  const success = (n) => `Success(0x${n.toString(16)})`;
+  const failure = (n) => `Failure(0x${(-n).toString(16)})`;
+  const sync = (nr, name, args, result) => `SYSCALL[1,1](${nr}) sys_${name} ( ${args} )[sync] --> ${result >= 0 ? success(result) : failure(result)}`;
+  const asyncCall = (nr, name, args, result) => [
+    `SYSCALL[1,1](${nr}) sys_${name} ( ${args} ) --> [async] ...`,
+    `SYSCALL[1,1](${nr}) ... [async] --> ${result >= 0 ? success(result) : failure(result)}`,
+  ];
+  const poll = () => asyncCall(232, "epoll_wait", "3, 0x1, 1024, -1", 1);
+  const lines = [
+    ...asyncCall(288, "accept4", "9, 0x1, 0x1, 526336", 10),
+    sync(233, "epoll_ctl", "5, EPOLL_CTL_DEL, 10, 0x1", 0),
+    sync(54, "setsockopt", "10, 6, 1, 0x1, 4", 0),
+    ...asyncCall(288, "accept4", "9, 0x1, 0x1, 526336", -11),
+    ...asyncCall(45, "recvfrom", "10, 0x1, 2560, 0, 0x0, 0x0", -11),
+    ...poll(), ...poll(),
+    ...asyncCall(45, "recvfrom", "10, 0x1, 2560, 0, 0x0, 0x0", 58),
+    ...asyncCall(44, "sendto", "10, 0x1, 317, 16384, 0x0, 0", 317),
+    ...poll(),
+    ...asyncCall(45, "recvfrom", "10, 0x1, 2501, 0, 0x0, 0x0", -104),
+    ...asyncCall(48, "shutdown", "10, 1", -107),
+    sync(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 10, 0x0", 0),
+    sync(3, "close", "10", 0),
+  ];
+  const receipt = await checkResetOwnTrace(lines, { requestBytes: 58, connections: 1 });
+  assert.equal(receipt.sequence, RESET_OWN_SEQUENCE);
+  await assert.rejects(checkResetOwnTrace(lines.toSpliced(8, 2), { requestBytes: 58, connections: 1 }), /reset-own trace/);
 });
 
 test("reads may divide a piece but never cross a cut or omit a request", async () => {

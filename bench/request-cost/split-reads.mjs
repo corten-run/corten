@@ -215,6 +215,14 @@ export async function checkFeedClose(lines, requestBytes, connections) {
   return { requestBytes, connections, sequence: FEED_CLOSE_SEQUENCE };
 }
 
+/** Whether a line enters a blocking `epoll_wait` on the serving thread: timeout -1 (as a
+ * 32-bit int) and a result that arrives on a later line.
+ * @param {string} line */
+export function blockedPoll(line) {
+  const wait = /^SYSCALL\[\d+,1\]\(232\) sys_epoll_wait\s*\(\s*[^,()]+,\s*[^,()]+,\s*[^,()]+,\s*(-?\d{1,20}|0x[\da-f]{1,16})\s*\)\s*--> \[async\] \.\.\.\s*$/i.exec(line);
+  return Boolean(wait && BigInt.asIntN(32, BigInt(wait[1]) & 0xffffffffn) === -1n);
+}
+
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
  * @param {boolean | "parked" | "reset" | "upload"} [watchClose] Observe the first direct read after shut-write, or before an upload head. */
@@ -223,6 +231,8 @@ export function followReads(path, multiple = false, watchClose = false) {
   let close = /** @type {CloseRead} */ ({});
   let reset = false;
   let headWait = 0;
+  let headPark = 0;
+  let headPolls = 0;
   const read = socketReads(multiple ? () => {
     if ((watchClose === "parked" || watchClose === "reset") && accepted && !close.closed) throw new Error(`${watchClose === "reset" ? "reset" : "refusal"} trace overlaps accepted sockets`);
     accepted++;
@@ -235,6 +245,7 @@ export function followReads(path, multiple = false, watchClose = false) {
     closed() {},
   } : watchClose === "reset" ? {
     reading: (asked, ok, result) => {
+      if (asked && !ok && result === 11) headWait = accepted;
       // Linux EAGAIN before the next head is normal. EOF or any other ending is not a reset.
       if (reset || !asked || (ok ? result === 0 || result > asked : result !== 11 && result !== 104)) close.invalid = true;
       if (!ok && result === 104) reset = true; // ECONNRESET
@@ -245,6 +256,10 @@ export function followReads(path, multiple = false, watchClose = false) {
   let received = 0;
   const log = followLines(path, line => {
     received += read(line);
+    if (watchClose === "reset" && headWait && headPark < headWait && blockedPoll(line)) {
+      headPolls++;
+      if (headPolls >= headWait * 2) headPark = headWait;
+    }
     if (watchClose === "parked") closePark(close, line);
   });
   const { advance } = log;
@@ -265,7 +280,7 @@ export function followReads(path, multiple = false, watchClose = false) {
   }
   return {
     async beforeHead(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
-      while (headWait < connection) {
+      while ((watchClose === "reset" ? headPark : headWait) < connection) {
         signal.throwIfAborted();
         if (!advance()) await sleep(1, undefined, { signal });
       }

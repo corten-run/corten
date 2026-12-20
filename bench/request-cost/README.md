@@ -385,6 +385,13 @@ In a counted run the driver waits for the serving thread's syscall trace to show
 accepted socket read the complete request, received `ECONNRESET` instead of EOF, and closed
 before opening the next socket. The reset is inside the window, not a way to clean up after
 it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
+The driver parks each client until the serving thread has entered its second blocked
+`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v1`)
+requires the same listener accept, two ready reactor turns, complete request read, answer,
+`ECONNRESET`, failed write-side shutdown, epoll removal and close on every warm and counted
+socket. Clock samples and unrelated maintenance-thread calls are not part of this socket
+sequence; a different serving-thread sequence refuses the window, and an instruction spread
+over the +0.5% budget is inconclusive rather than averaged.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without
@@ -1415,10 +1422,10 @@ not merge until such a run has read the line and passed. Under `measured`, the f
 set the hosted job's status; an ordinary head build failure still fails the job. A green job
 is not a pass in review: the original counted miss remains in the description, and a cycle
 pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
-unaffected-case exception is not available until this kit prints a reach map. Until the fix for
-[#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-lands, measured cycles decide a `body-reset-own` instruction row made inconclusive by the
-window span rule. This is not a waiver for a decided counted miss.
+unaffected-case exception is not available until this kit prints a reach map. For
+`body-reset-own` or `reset-own`, measured cycles decide an instruction row made inconclusive
+by the window span rule. This is not a waiver for a decided counted miss; [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)
+keeps the reset-own client and serving-thread work aligned before this rule is reached.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

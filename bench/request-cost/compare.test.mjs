@@ -24,6 +24,7 @@ import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from
 import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResets, resetPlan } from "./body-reset.mjs";
+import { RESET_OWN_SEQUENCE, resetOwnPlan } from "./reset-own.mjs";
 import { answer } from "./test-answer.mjs";
 
 const CASES = Object.keys(cases).length;
@@ -121,7 +122,7 @@ function printed(file, measured, page = 4_096, native = false) {
     connections: WARM + of.requests, bound: { warm: bound(WARM), counted: bound(of.requests) } } } : {};
   const discard = scenario?.discardUpload ? { discardReads: { case: of.case, port, ...discardPlan(port), connections: WARM + of.requests } } : {};
   const drain = scenario?.closingDrain ? { drainReads: { case: of.case, port, ...closingDrainPlan(port), connections: WARM + of.requests } } : {};
-  const reset = turnover === "reset" ? { resetReads: connections } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
+  const reset = turnover === "reset" ? { resetReads: { case: of.case, port, ...resetOwnPlan(port), connections } } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
   const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
     replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
   const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
@@ -1154,7 +1155,7 @@ test("a reset figure needs a failed read on every warm and counted socket", () =
     [last.resetReads, body.resetReads] = [body.resetReads, last.resetReads];
     assert.equal(figure(JSON.stringify(run), expect[file]), null, "an upload reset cannot witness a head read");
     assert.equal(figure(JSON.stringify(bodyRun), expect[bodyFile]), null, "a head reset cannot witness an upload prefix");
-    last.resetReads = correct - 1;
+    last.resetReads = { ...correct, connections: correct.connections - 1 };
     assert.equal(figure(JSON.stringify(run), expect[file]), null);
     delete last.resetReads;
     assert.equal(figure(JSON.stringify(run), expect[file]), null);
@@ -1284,6 +1285,23 @@ test("every body reset reading binds its warm and counted connections to the req
   }
 });
 
+test("every reset-own reading binds the parked sequence and request", () => {
+  for (const file of ["count-reset-own.json", "allocations-reset-own.json"]) {
+    const run = JSON.parse(printed(file, file.startsWith("count") ? [20_000, 20_000, 20_002] : [16_000, 16_000]));
+    for (const reading of run.windows ?? [run]) {
+      const receipt = reading.resetReads;
+      for (const wrong of [undefined, { ...receipt, case: "close-own" }, { ...receipt, port: 80 },
+        { ...receipt, sequence: undefined }, { ...receipt, sequence: "parked-reset-own/v0" },
+        { ...receipt, requestBytes: receipt.requestBytes - 1 }, { ...receipt, connections: receipt.connections - 1 }]) {
+        reading.resetReads = wrong;
+        assert.equal(figure(JSON.stringify(run), expect[file]), null);
+      }
+      reading.resetReads = receipt;
+      assert.equal(receipt.sequence, RESET_OWN_SEQUENCE);
+    }
+  }
+});
+
 test("a body reset spread above the counted budget is inconclusive on either side", (t) => {
   const name = "body-reset-own", file = `count-${name}.json`;
   const { base, head } = builds(t, (before, after) => {
@@ -1315,7 +1333,8 @@ test("a body reset spread above the counted budget is inconclusive on either sid
   writeFileSync(join(head, file), printed(file, [40_100, 40_200, 40_300]));
   writeFileSync(join(base, "count-reset-own.json"), printed("count-reset-own.json", [40_500, 40_000, 40_300]));
   writeFileSync(join(head, "count-reset-own.json"), printed("count-reset-own.json", [40_300, 40_300, 40_300]));
-  assert.equal(compare(base, head, { description: counting }).status, 0, "the exact budget still counts; the rule is only for body-reset-own");
+  assert.equal(compare(base, head, { description: counting }).status, 1, "reset-own spread is inconclusive too");
+  assert.match(verdict(compare(base, head, { description: counting }).markdown), /`reset-own` is inconclusive: base's span 500 exceeds the budget of 201/);
 });
 
 test("the stalled-offer figure needs a bound wire receipt and one offer per warm and counted connection", () => {
