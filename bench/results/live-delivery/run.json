@@ -1,10 +1,10 @@
 {
   "group": "live-delivery",
-  "commit": "3fcc18ca9f05d099a29765d46a103525d363bdcf",
+  "commit": "2c95a9b3685aabba3949a72c9735b6ed451403a6",
   "size": "c-8",
   "region": "sfo2",
-  "startedAt": "2026-12-19T05:05:46Z",
+  "startedAt": "2026-12-20T04:58:42Z",
   "exitCode": 0,
-  "cpuModel": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz",
+  "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
   "architecture": "x86_64"
 }
