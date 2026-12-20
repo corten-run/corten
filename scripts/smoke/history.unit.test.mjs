@@ -14,12 +14,28 @@ for (const stall of ["go back", "Tab after Back"]) {
     };
     const context = {
       async newPage() {
+        const caseCalls = [];
         return {
           context: () => context,
-          async goto() {}, async $eval() {}, async waitForFunction() {},
-          async evaluate() { calls.push("read"); return {}; },
-          keyboard: { press: (key) => act(key === "Tab" && calls.includes("go back") ? "Tab after Back" : key) },
-          goBack: () => act("go back"),
+          async route() {}, async unroute() {}, async goto() {}, async $eval() {}, async waitForFunction() {},
+          async evaluate(fn) {
+            calls.push("read");
+            const source = String(fn);
+            if (source.includes("traverseGeometry")) {
+              const settled = { focused: true, left: 10, right: 20, scroll: 1, current: "page", listLeft: 0, listRight: 30 };
+              return { finished: settled, after: settled };
+            }
+            if (source.includes('scroll === "bottom"')) return 100;
+            return {};
+          },
+          keyboard: { press: (key) => {
+            const next = key === "Tab" && caseCalls.includes("go back") ? "Tab after Back" : key;
+            return act(next);
+          } },
+          goBack: () => {
+            caseCalls.push("go back");
+            return act("go back");
+          },
         };
       },
       close: () => act("close"),
