@@ -746,7 +746,10 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
             let (status, headers, body) = call_with(router.clone(), method, "/", None, Some(accept)).await;
             assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{method} {accept}: {body}");
             assert_eq!(headers["content-type"], "application/problem+json", "{method} {accept}");
-            assert!(headers.get_all("vary").iter().any(|v| v.to_str().unwrap().contains("accept")), "{method} {accept}: {headers:?}");
+            assert!(
+                headers.get_all("vary").iter().any(|v| v.to_str().unwrap().contains("accept")),
+                "{method} {accept}: {headers:?}"
+            );
             if method == "GET" {
                 assert!(body.contains(r#""status":406"#), "{accept}: {body}");
                 assert!(body.contains("text/html"), "the detail says what to ask for: {body}");
@@ -785,9 +788,14 @@ async fn a_data_client_gets_a_failure_page_as_its_failure_and_a_writes_page_as_t
         Table::new().route(
             "/",
             get(|req: Req| async move {
-                req.page_with_status::<ForOne>(StatusCode::NOT_FOUND, Shell { req: &req, title: "Gone", head: "", children: demo("") })
+                req.page_with_status::<ForOne>(
+                    StatusCode::NOT_FOUND,
+                    Shell { req: &req, title: "Gone", head: "", children: demo("") },
+                )
             })
-            .post(|req: Req| async move { req.page::<ForOne>(Shell { req: &req, title: "Saved", head: "", children: demo("") }) }),
+            .post(|req: Req| async move {
+                req.page::<ForOne>(Shell { req: &req, title: "Saved", head: "", children: demo("") })
+            }),
         ),
         None,
     );

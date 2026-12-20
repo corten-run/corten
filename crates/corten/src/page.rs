@@ -302,6 +302,19 @@ fn admits_html(headers: &HeaderMap) -> bool {
     best.1 > 0
 }
 
+/// A page without data, asked for by a data client that does not accept HTML ([`Req::page`]):
+/// its failure in the client's form, at its status, or `406 Not Acceptable` in place of any other.
+#[cold]
+#[inline(never)]
+fn no_document(status: StatusCode) -> Error {
+    if status.is_client_error() || status.is_server_error() {
+        Error::status(status)
+    } else {
+        Error::corten("this page has no data: its address answers with HTML only, so ask with an Accept that admits text/html")
+            .with_status(StatusCode::NOT_ACCEPTABLE)
+    }
+}
+
 /// A write the runtime sent (`mode`, `method`) that answers its own page whole: one whose runtime
 /// says it draws one ([`PREFER`]). Looked up only for such a write.
 #[inline]
@@ -2708,6 +2721,13 @@ impl Req {
     /// in document mode or an action with `Prefer: corten-draws=whole`; navigation mode and a legacy
     /// action still get a fragment. For a whole action answer the runtime draws what differs around
     /// `<main>`, including its [`crate::LayoutRead`]s, as for the page a write redirects to.
+    ///
+    /// A data client ([`Mode::Data`]) that sends a `GET` or `HEAD` gets the document only if its
+    /// `Accept` admits `text/html` (`application/json, text/html`). Otherwise the page is not
+    /// drawn: it gets `406 Not Acceptable` as Problem Details, the form its failures take, or the
+    /// failure at the page's own status when [`Req::page_with_status`] gives a 4xx or 5xx. A page
+    /// with data for such clients is [`Req::screen`]. A write's own page is sent whatever the
+    /// client accepts: the write has happened, and a failure would tell it otherwise.
     pub fn page<For>(&self, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
         self.page_with_status(StatusCode::OK, doc)
     }
