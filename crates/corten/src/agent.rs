@@ -114,7 +114,7 @@
 //! #[derive(corten::ToJson)]
 //! struct Adjusted { id: String, quantity: i64, by: String }
 //!
-//! #[corten::routes(api = Mcp, state = Tokens)]
+//! #[corten::routes(api = Mcp)]
 //! mod mcp {
 //!     #[route("/mcp")]
 //!     pub struct Mcp;
@@ -127,12 +127,14 @@
 //!         Ok(Adjusted { id: input.id, quantity: input.delta, by: user.name })
 //!     },
 //! );
-//! let app = App::new(Routes::new()).api(|routes| mcp::api(routes, Tokens).route::<mcp::Mcp>(tools.route()));
+//! // The routes' state the caller is found with: `route::<Tokens>()`, given its value.
+//! let methods = tools.route::<Tokens>().with_state(Tokens);
+//! let app = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(methods));
 //! # let _ = app.router();
 //! ```
 //!
-//! The caller type's `Identify` is for the state of the routes the endpoint is mounted with, so
-//! one for another state does not mount:
+//! The caller type's `Identify` is for the state the endpoint's route is made for, so one for
+//! another state does not mount:
 //!
 //! ```compile_fail,E0277
 //! use corten::{agent::Tools, http::request::Parts, prelude::*};
@@ -822,7 +824,8 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The `POST` route for the endpoint, usually mounted at `/mcp` under [`crate::App::api`]:
     /// `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`. Its tools' caller is
-    /// found with the state of the routes it is mounted with. With an [`Authorization`], its
+    /// found with the route's state `S`, given as a route's is
+    /// (`tools.route::<Sessions>().with_state(sessions)`). With an [`Authorization`], its
     /// metadata's route comes with it, so it goes under an API, where Corten learns the endpoint's
     /// path.
     pub fn route<S: Clone + Send + Sync + 'static>(self) -> crate::Methods<S>

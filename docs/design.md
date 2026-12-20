@@ -17749,7 +17749,7 @@ rules something out.
 92. <a id="choice-tool-caller"></a>**An MCP tool finds who is calling as a route's handler does: it takes a `Caller<T>`, found by the app's `Identify` once for every request to the endpoint, and the refusal is that `Refused`.**
     `Tools<A>` is typed by the first argument every tool takes, `()` for anyone or one
     `Caller<T>` (sealed in `agent::ToolCaller<S>`), and `Tools::route::<S>()` takes it only where
-    `T: Identify<S>` for the state `S` of the routes the endpoint is mounted with. So a session or
+    `T: Identify<S>` for the state `S` its route is made for (`.with_state(state)`). So a session or
     key looked up in a store, async and with the routes' state, serves the tools as it serves the
     routes ([Choice 27](#choice-caller-types)), and an `Identify` for another state, or tools of
     one endpoint taking different callers, does not compile (the `compile_fail` doctests in

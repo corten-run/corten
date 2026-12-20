@@ -3247,8 +3247,8 @@ added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp:
 Corten's `get` and the others check its handlers as a routes module does.
 
 A tool finds who is calling the way a route's handler does: it takes a `Caller<T>` as its first
-argument, found by `T`'s `Identify` with the state of the routes the endpoint is mounted with
-([Who is asking](#who-is-asking)), so a session or key looked up in a store serves the tools as it
+argument, found by `T`'s `Identify` with the state its route is made for
+(`tools.route::<S>().with_state(state)`, [Who is asking](#who-is-asking)), so a session or key looked up in a store serves the tools as it
 serves the routes. The endpoint looks the caller up once for each request, from its head and
 before its body is read, and a refusal is answered from that one `Refused`, in JSON-RPC's
 envelope with a `null` id (the table under [Who is asking](#who-is-asking) has its column). Every
