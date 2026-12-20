@@ -1704,9 +1704,10 @@ function focusNear(el, root, fresh) {
  * @param {boolean} [wholePoll] a whole read again may be superseded by a visible write failure
  * @param {string} [drew] the address (`pageKey`) a navigation drew the page for; none for a
  *   submit's page, which stays the page on screen
+ * @param {boolean} [settle] await current-link reconciliation for a traversal
  * @returns {Promise<boolean>} false when it loaded the page in full instead
  */
-async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew) {
+async function swapPage(html, signal, stay, notice = null, layout = null, content = parse(html), wholePoll, drew, settle = false) {
   preload(content);
   const [, styled] = await Promise.all([modulesOf(content), stylesOf(content)]);
   signal?.throwIfAborted();
@@ -1788,18 +1789,21 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
     swapped = html;
     swappedWhole = "";
     shown = notice?.has("d") ? (notice.get("m") ?? "") : null;
-    markCurrent(kept);
+    const current = markCurrent(kept, settle);
     readAgainLater();
     readPartsAgain(main);
+    return current;
   };
-  if (drew === undefined || drew === shownAt) draw();
+  /** @type {Promise<void> | undefined} */
+  let current;
+  if (drew === undefined || drew === shownAt) current = draw();
   else {
     // A connecting component can press an arriving form, a retained form, or one that another
     // part of this same draw is about to replace. Send immediately; settle just these presses
     // by element identity once the whole synchronous draw has finished.
     const presses = drawingPresses = /** @type {[HTMLFormElement, Turn][]} */ ([]);
     try {
-      draw();
+      current = draw();
       shownAt = drew;
       pageTurn = { n: pageTurn.n + 1 };
       for (const [form, turn] of presses) if (holds(document, form)) turn.n = pageTurn.n;
@@ -1807,6 +1811,7 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
       drawingPresses = null;
     }
   }
+  if (current) await current;
   return true;
 }
 
@@ -2174,9 +2179,10 @@ function drawLayout(old, fresh, before, said, inside = false) {
  * @param {boolean} own the write's own answer, not a page at an address
  * @param {Covers} covers the writes whose change to the layout the page draws
  * @param {string} [drew] the address a navigation drew the page for ({@link swapPage})
+ * @param {boolean} [settle] await current-link reconciliation for a traversal
  * @returns {Promise<boolean>}
  */
-async function swapDocument(html, signal, notice, again, stay, own, covers, drew) {
+async function swapDocument(html, signal, notice, again, stay, own, covers, drew, settle = false) {
   const doc = new DOMParser().parseFromString(trustedHTML(html), "text/html");
   // Parsed with scripting off, as `parse` does, so a `<noscript>`'s content would be live.
   for (const noscript of Array.from(doc.querySelectorAll("noscript"))) noscript.replaceChildren();
@@ -2221,7 +2227,7 @@ async function swapDocument(html, signal, notice, again, stay, own, covers, drew
   // The nodes parsed above, not the text parsed again.
   const content = document.createDocumentFragment();
   content.append(...head, ...parts, ...Array.from(childNodesOf(main)));
-  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew);
+  const swappedIn = await swapPage(text, signal, stay, notice, layout, content, again, drew, settle);
   // The layout not drawn, the write's own page among the writes it has not drawn: the next
   // navigation reads the page whole, as after a write that redirected.
   if (swappedIn && layout) swappedWhole = text;
@@ -2400,9 +2406,10 @@ const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
  * rows a swap that keeps the user's place found the user had scrolled sideways, back to their
  * start too (`viewOf`), so a link in one, current when first seen, is left where the user put it
  * (a new row inside one still brings its own link into view).
- * @param {Element[]} [kept]
+ * @param {Element[]} [kept] @param {boolean} [settle] wait for the current links to be in view
+ * @returns {Promise<void> | undefined}
  */
-function markCurrent(kept = []) {
+function markCurrent(kept = [], settle = false) {
   const here = location.pathname;
   /** Each link, group (itself when ungrouped), rank, and entry order. @type {[Element, Element | string, number, string | null][]} */
   const links = [];
@@ -2453,7 +2460,12 @@ function markCurrent(kept = []) {
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.
-  if (made.length) requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
+  if (!made.length) return;
+  if (!settle) return void requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
+  return new Promise((done) => requestAnimationFrame(() => {
+    made.forEach(([link, leave]) => inView(link, leave));
+    done();
+  }));
 }
 
 /** @param {number} rank */
@@ -2686,8 +2698,9 @@ if (FULL && ALONE) {
  * @param {number} [through] the writes answered before the page is asked for, which its layout
  *   draws ({@link Covers})
  * @param {Precommit} [precommit] where the address waits for the answer ({@link interceptVisit})
+ * @param {boolean} [settle] await current-link reconciliation for a traversal
  */
-async function visit(url, signal, redirected, again, place, source, whole, through = writesIn, precommit) {
+async function visit(url, signal, redirected, again, place, source, whole, through = writesIn, precommit, settle = false) {
   const key = pageKey(url);
   // A read again fetches the page on screen, which no prefetch takes.
   const going = again ? null : { key };
@@ -2797,8 +2810,8 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
     // one the page drew already.
     const stay = again || place !== undefined;
     const swappedIn = whole
-      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew)
-      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
+      ? await swapDocument(html, signal, notice, !!again, stay, false, { through }, drew, settle)
+      : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew, settle);
     if (swappedIn && !again) announce(notice);
   } finally {
     if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
@@ -3168,9 +3181,11 @@ if (FULL && ALONE) navigation?.addEventListener("navigate", (/** @type {RuntimeN
       const stop = () => removeEventListener("focusin", move, true);
       addEventListener("focusin", move, true);
       event.signal.addEventListener("abort", stop);
-      event.intercept({ handler: async () => {
+      event.intercept({ scroll: "manual", handler: async () => {
         const back = navigation?.currentEntry;
-        await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through).finally(stop);
+        await visit(url, event.signal, redirected, false, undefined, undefined, wrote, through, undefined, true).finally(stop);
+        if (event.signal.aborted) return;
+        event.scroll();
         const saved = back && followed.get(back);
         if (!saved || event.signal.aborted) return;
         followed.delete(back);

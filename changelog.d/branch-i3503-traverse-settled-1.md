@@ -1,0 +1,1 @@
+- Back and forward now settle page restoration before `navigation.transition.finished` and `navigatesuccess` callbacks run, so apps can use the standard lifecycle without timer polling. [#3503 Expose a post-traversal stabilization signal for public page restoration](https://github.com/corten-run/corten/issues/3503)
