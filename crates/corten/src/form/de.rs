@@ -214,12 +214,13 @@ fn keyed<'p, 'a>(pairs: &'p [Pair<'a>], key: &str) -> &'p [Pair<'a>] {
     &pairs[start..end]
 }
 
-/// The most pairs [`keyed`] walks rather than searches. A walk reads every pair before the key,
-/// and every pair for a key the query lacks, where a search reads about `log2(len) + 1`. Counted
-/// a call at a time, the walk was the cheaper at every length up to 4, for a key found or not and
-/// for keys of one length or of several; its worst case, a key the query lacks among keys of its
-/// own length, came to the search's at 6 pairs and passed it at 8. A query of up to 4 pairs is
-/// also what [`with_sorted_pairs`] holds without growing its vector.
+/// The most pairs [`keyed`] walks rather than searches, chosen short of where the walk stops
+/// paying. A walk reads every pair before the key, and every pair for a key the query lacks, where
+/// a search reads about `log2(len) + 1`. Counted a call at a time, the walk was the cheaper at
+/// every length up to 6, for a key found or not and for keys of one length or of several, but its
+/// worst case, a key the query lacks among keys of its own length, gained on the search with each
+/// pair (16 fewer at 4, 7 fewer at 6) and cost more at 8. Four keeps a margin on that case, and
+/// `bench/request-cost`, whose queries have two pairs, counts none of the lengths past it.
 const WALKED: usize = 4;
 
 /// A key read as missing in place of a word the app does not know: `None` for an `Option`, and
@@ -981,7 +982,8 @@ mod tests {
     /// A field is read by its key the same however many pairs the query has: none, one, the few
     /// that are walked and the more that are searched; a key sent twice (its values in the order
     /// sent, which one value refuses), an empty key or value, a key sent percent-encoded (read
-    /// decoded) and keys that differ only in case (different keys).
+    /// decoded), keys that differ only in case (different keys), empty fields, a second `=` (part
+    /// of the value) and a `%` that is no escape (kept as written).
     #[test]
     fn a_field_is_read_by_its_key_however_many_pairs_the_query_has() {
         // What `Option<String>` reads (`None` inside: refused) and what `Vec<String>` reads.
@@ -996,7 +998,7 @@ mod tests {
         // An empty value is no value to an `Option`, and one empty text to a list.
         let empty = (Some(None), Some(vec![String::new()]));
         let twice = |values: &[&str]| (None, Some(values.iter().map(|v| v.to_string()).collect()));
-        let cases: [(&str, &str, Read); 27] = [
+        let cases: [(&str, &str, Read); 30] = [
             ("", "a", none.clone()),
             ("a=1", "a", one("1")),
             ("a=1", "b", none.clone()),
@@ -1024,6 +1026,9 @@ mod tests {
             ("A=1&a=2", "A", one("1")),
             ("a=1&A=2&b=3&B=4&c=5", "B", one("4")),
             ("A=1&b=2", "a", none.clone()),
+            ("&&a=1&&b=2&&", "a", one("1")),
+            ("a=1=2", "a", one("1=2")),
+            ("%zz=1&b=2", "%zz", one("1")),
         ];
         for (query, key, expected) in cases {
             assert_eq!(read(query, key), expected, "{key:?} in {query:?}");
