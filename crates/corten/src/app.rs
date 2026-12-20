@@ -2517,7 +2517,7 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
             crate::shutdown_signal(),
             prepare_owned_tcp,
             |listeners, workers| {
-                if let Err(error) = raise_shared_backlog(listeners, shared_backlog(workers)) {
+                if let Err(error) = raise_shared_backlog(listeners, workers, backlog(cores())) {
                     tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog after per-core workers failed; keeping the bind-time depth");
                 }
             },
@@ -2525,7 +2525,7 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
         .await;
     }
     #[cfg(target_os = "linux")]
-    raise_shared_backlog(&listeners, serve_backlog(&app.connections, runtime_workers()))?;
+    raise_shared_backlog(&listeners, runtime_workers(), backlog(cores()))?;
     serve_on(listeners, app).await
 }
 
@@ -2865,12 +2865,18 @@ pub(crate) fn serve_backlog(connections: &Connections, workers: usize) -> u32 {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn raise_shared_backlog(listeners: &[tokio::net::TcpListener], depth: u32) -> std::io::Result<()> {
+/// Raise a framework-owned shared listener for the workers that drain it. `bind_depth` is the
+/// depth requested by the original bind; passing it prevents a custom runtime with fewer workers
+/// from lowering a queue that was already larger.
+pub(crate) fn raise_shared_backlog(
+    listeners: &[tokio::net::TcpListener],
+    workers: usize,
+    bind_depth: u32,
+) -> std::io::Result<()> {
     // `listeners` already asked for the CPU-sized depth at bind time. Never replace a larger
     // request made there with a smaller runtime-worker count.
-    let initial = backlog(cores());
-    let depth = depth.max(initial);
-    if depth <= initial {
+    let depth = shared_backlog(workers).max(bind_depth);
+    if depth <= bind_depth {
         return Ok(());
     }
     let depth = i32::try_from(depth).unwrap_or(i32::MAX);
@@ -3398,7 +3404,7 @@ pub(crate) fn prepare_owned_tcp_with(
     let local = duplicate(&listeners, workers);
     let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
     if !own {
-        if let Err(error) = raise_shared_backlog(&listeners, shared_backlog(workers.len())) {
+        if let Err(error) = raise_shared_backlog(&listeners, workers.len(), backlog(cores())) {
             tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog for per-core workers; keeping the bind-time depth");
         }
     }

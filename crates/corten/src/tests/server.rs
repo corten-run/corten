@@ -2121,36 +2121,67 @@ async fn the_runtime_worker_count_matches_a_current_thread_runtime() {
 }
 
 /// A framework-owned listener really holds the raised queue, not only the policy value. The
-/// connect count is deliberately bounded and skips when the host's cap cannot distinguish the
-/// bind-time queue from the raised one.
+/// listener starts with a deliberately small queue, then a four-worker raise must hold a burst
+/// that would overflow that bind-time depth without accepting anything first.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_framework_listener_raises_its_shared_queue() {
-    const PROBE: usize = 2_048;
-    let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    let open_files = std::fs::read_to_string("/proc/self/limits").ok().and_then(|limits| {
+    const BIND_DEPTH: i32 = 8;
+    const WORKERS: usize = 4;
+    const PROBE: usize = 32;
+    let somaxconn = match std::fs::read_to_string("/proc/sys/net/core/somaxconn") {
+        Ok(value) => match value.trim().parse::<usize>() {
+            Ok(value) => value,
+            Err(error) => {
+                println!("skipping raised backlog probe: invalid somaxconn value: {error}");
+                return;
+            }
+        },
+        Err(error) => {
+            println!("skipping raised backlog probe: cannot read somaxconn: {error}");
+            return;
+        }
+    };
+    let open_files = match std::fs::read_to_string("/proc/self/limits").ok().and_then(|limits| {
         limits
             .lines()
             .find(|line| line.starts_with("Max open files"))
             .and_then(|line| line.split_whitespace().nth(3))
             .and_then(|limit| limit.parse::<usize>().ok())
-    });
-    if open_files.is_some_and(|limit| limit < PROBE + 64) {
-        println!("skipping raised backlog probe: process open-file limit is below the {PROBE}-connection probe");
+    }) {
+        Some(value) => value,
+        None => {
+            println!("skipping raised backlog probe: process open-file limit is unavailable");
+            return;
+        }
+    };
+    if open_files < PROBE + 8 {
+        println!("skipping raised backlog probe: process open-file limit {open_files} is below the {PROBE}-connection probe");
         return;
     }
-    let initial = crate::app::backlog(crate::app::cores()) as usize;
     if somaxconn < PROBE {
         println!("skipping raised backlog probe: somaxconn {somaxconn} is below the {PROBE}-connection probe");
         return;
     }
-    if initial >= PROBE {
-        println!("skipping raised backlog probe: bind-time depth {initial} already reaches the {PROBE}-connection probe");
-        return;
-    }
-    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-    crate::app::raise_shared_backlog(&listeners, 32 * 1_024).unwrap();
+    let listener = match (|| -> std::io::Result<_> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        socket.set_reuseaddr(true)?;
+        socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into())?;
+        socket.listen(BIND_DEPTH)?;
+        socket.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(socket.into())
+    })() {
+        Ok(listener) => listener,
+        Err(error) => {
+            println!("skipping raised backlog probe: cannot create the small listener: {error}");
+            return;
+        }
+    };
+    let listeners = [listener];
+    let raised = crate::app::shared_backlog(WORKERS);
+    crate::app::raise_shared_backlog(&listeners, WORKERS, BIND_DEPTH as u32).unwrap();
     let addr = listeners[0].local_addr().unwrap();
+    println!("raised backlog probe: bind={BIND_DEPTH}, workers={WORKERS}, requested={raised}, connections={PROBE}");
     let wait = Duration::from_millis(900);
     let mut clients = Vec::with_capacity(PROBE);
     for n in 1..=PROBE {
@@ -2167,6 +2198,13 @@ async fn a_framework_listener_raises_its_shared_queue() {
             .unwrap_or_else(|_| panic!("{addr}: queued connection {n}/{PROBE} was not accepted"))
             .unwrap();
     }
+    println!("raised backlog probe: held and accepted {PROBE} connections without overflow");
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_framework_listener_raises_its_shared_queue() {
+    println!("skipping raised backlog probe: Linux listen backlog resizing is unavailable");
 }
 
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each
