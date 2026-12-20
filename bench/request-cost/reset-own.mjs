@@ -42,6 +42,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   if (![requestBytes, connections].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error("reset-own trace has an invalid plan");
   let expectedStep = "";
   let expectedResult;
+  let connection = 0;
   const records = resetRecords(lines, () => expectedResult === undefined ? expectedStep :
     expectedStep === "result" ? `result ${expectedResult}` : `${expectedStep} then result ${expectedResult}`);
   /** @param {string} wanted @param {number} [result] */
@@ -52,7 +53,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   };
   const fd = /^\d+$/, ptr = /^0x[\da-f]*[1-9a-f][\da-f]*$/, positive = /^[1-9]\d*$/;
   /** @param {string} wanted @param {string} got */
-  const refuse = (wanted, got) => { throw new Error(`reset-own trace expected ${wanted}, got ${got}`); };
+  const refuse = (wanted, got) => { throw new Error(`reset-own trace expected ${wanted}, got ${got} on connection ${connection}`); };
   /** @param {string} name @param {(RegExp|string)[]} fields @param {import("./socket-events.mjs").ResetRecord} row */
   function match(name, fields, row) {
     const raw = row.args ?? [];
@@ -92,6 +93,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   }
   try {
     for (let n = 1; n <= connections; n++) {
+      connection = n;
       if (n > 1) { await result(1); await clocks(2); }
       const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await next("accept4"));
       listener = accepted[0];
