@@ -5248,21 +5248,24 @@ rules something out.
     `ss` read back 1,024 for main and 32,768 for the head. All 96 trials finished, and every
     newcomer issue window was at most 37.8 ms. The table is median [min-max] over eight rounds;
     ratios are head/main geometric means of per-round ratios with 95% intervals. `p99/1s` is
-    established-client p99 during the burst's first second; `ready` is newcomer time to ready.
+    established-client p99 during the burst's first second, `p99/run` the same over the whole
+    trial; `ready` is newcomer time to ready.
 
-    | Mode, newcomers | ListenOverflows main/head | ListenDrops main/head | SYN retries main/head | p99/1s ratio | Ready ratio | Peak memory ratio |
-    |---|---:|---:|---:|---:|---:|---:|
-    | default, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.102 [0.837-1.451] | 0.990 [0.923-1.063] | 0.994 [0.970-1.019] |
-    | default, 4,096 | 4,240 [4,235-4,465] / 0 [0-0] | 4,240 [4,235-4,465] / 0 [0-0] | 3,246 [3,069-3,733] / 2 [0-4] | 1.081 [0.912-1.281] | 0.038 [0.035-0.040] | 1.222 [1.155-1.292] |
-    | default, 16,384 | 28,032 [26,651-35,961] / 0 [0-0] | 28,032 [26,651-35,961] / 0 [0-0] | 16,038 [15,217-28,593] / 16 [3-22] | 4.849 [2.928-8.031] | 0.097 [0.081-0.117] | 3.016 [2.359-3.855] |
-    | `App::max_connections`, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.113 [0.915-1.353] | 0.985 [0.901-1.076] | 1.001 [0.965-1.038] |
-    | `App::max_connections`, 4,096 | 4,240 [4,238-4,240] / 0 [0-0] | 4,240 [4,238-4,240] / 0 [0-0] | 3,264 [3,016-4,122] / 2 [0-16] | 1.076 [0.910-1.274] | 0.039 [0.036-0.042] | 1.183 [1.055-1.326] |
-    | `App::max_connections`, 16,384 | 28,556 [23,551-35,989] / 0 [0-0] | 28,556 [23,551-35,989] / 0 [0-0] | 16,070 [15,317-28,137] / 10 [6-31] | 4.741 [3.339-6.732] | 0.092 [0.077-0.110] | 2.749 [2.056-3.676] |
+    | Mode, newcomers | ListenOverflows main/head | ListenDrops main/head | SYN retries main/head | p99/1s ratio | p99/run ratio | Ready ratio | Peak memory ratio |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | default, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.102 [0.837-1.451] | 1.102 [0.837-1.451] | 0.990 [0.923-1.063] | 0.994 [0.970-1.019] |
+    | default, 4,096 | 4,240 [4,235-4,465] / 0 [0-0] | 4,240 [4,235-4,465] / 0 [0-0] | 3,246 [3,069-3,733] / 2 [0-4] | 1.081 [0.912-1.281] | 0.294 [0.171-0.506] | 0.038 [0.035-0.040] | 1.222 [1.155-1.292] |
+    | default, 16,384 | 28,032 [26,651-35,961] / 0 [0-0] | 28,032 [26,651-35,961] / 0 [0-0] | 16,038 [15,217-28,593] / 16 [3-22] | 4.849 [2.928-8.031] | 0.679 [0.438-1.054] | 0.097 [0.081-0.117] | 3.016 [2.359-3.855] |
+    | `App::max_connections`, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.113 [0.915-1.353] | 1.113 [0.915-1.353] | 0.985 [0.901-1.076] | 1.001 [0.965-1.038] |
+    | `App::max_connections`, 4,096 | 4,240 [4,238-4,240] / 0 [0-0] | 4,240 [4,238-4,240] / 0 [0-0] | 3,264 [3,016-4,122] / 2 [0-16] | 1.076 [0.910-1.274] | 0.346 [0.228-0.527] | 0.039 [0.036-0.042] | 1.183 [1.055-1.326] |
+    | `App::max_connections`, 16,384 | 28,556 [23,551-35,989] / 0 [0-0] | 28,556 [23,551-35,989] / 0 [0-0] | 16,070 [15,317-28,137] / 10 [6-31] | 4.741 [3.339-6.732] | 0.683 [0.477-0.977] | 0.092 [0.077-0.110] | 2.749 [2.056-3.676] |
 
     In the 4,096 and 16,384 bursts the main queue overflowed and dropped connections, while
     the deeper queue did not; the small head SYN-retry counts remained. The deeper queue moved
     that wait to established clients: its first-second p99 rose about 1.08 to 1.11 times at
-    4,096 and 4.74 to 4.85 times at 16,384. This was plain HTTP rather than TLS, so TLS-specific
+    4,096 and 4.74 to 4.85 times at 16,384 (from about 0.6 ms to 2.8 to 3.2 ms). Over the whole
+    trial their p99 fell instead, to 0.29 to 0.35 times at 4,096 and about 0.68 times at 16,384,
+    because the main arm's dropped newcomers kept retrying after the first second. This was plain HTTP rather than TLS, so TLS-specific
     handshake cost was not measured. **Maintainer decision: pending.** The change stays pending
     until the maintainer accepts or rejects that established-client cost at 32 workers.
 

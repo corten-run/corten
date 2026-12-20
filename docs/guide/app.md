@@ -1401,8 +1401,9 @@ deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`,
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
 Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
 depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
-The maintainer accepted that earlier 4-CPU TLS trade; the separate 32-worker plain-HTTP
-measurement remains pending, so its established-client cost is not an accepted default yet.
+The maintainer accepted that earlier 4-CPU TLS trade. The 32-worker plain-HTTP cost is measured in
+[Choice 34](../design.md#choice-listen-backlog) and awaits the maintainer's decision, so it is not
+an accepted default yet.
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
