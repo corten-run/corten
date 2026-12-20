@@ -310,17 +310,20 @@ fn admits_html(headers: &HeaderMap) -> bool {
 /// are none, `None` when one names anything else or does not parse (RFC 9110 5.6.6: no whitespace
 /// around `=`; an empty parameter, as in `text/html;`, is allowed and names nothing).
 fn html_parameters(params: &[u8]) -> Option<u8> {
+    fn ows(bytes: &[u8]) -> &[u8] {
+        let at = bytes.iter().position(|&b| !matches!(b, b' ' | b'\t')).unwrap_or(bytes.len());
+        &bytes[at..]
+    }
     let mut matched = 0;
-    let mut rest = params;
-    while !rest.is_empty() {
-        let at = rest.iter().position(|&b| !matches!(b, b' ' | b'\t')).unwrap_or(rest.len());
-        rest = &rest[at..];
+    let mut rest = ows(params);
+    loop {
+        // An empty parameter (`;;`, a trailing `;`) names nothing.
         if let [b';', tail @ ..] = rest {
-            rest = tail;
+            rest = ows(tail);
             continue;
         }
         if rest.is_empty() {
-            break;
+            return Some(matched);
         }
         let eq = rest.iter().position(|&b| matches!(b, b'=' | b';' | b' ' | b'\t'))?;
         let name = &rest[..eq];
@@ -328,7 +331,7 @@ fn html_parameters(params: &[u8]) -> Option<u8> {
             return None;
         }
         if name.eq_ignore_ascii_case(b"q") {
-            break;
+            return Some(matched);
         }
         rest = &rest[eq + 1..];
         let mut value = Vec::new();
@@ -347,15 +350,18 @@ fn html_parameters(params: &[u8]) -> Option<u8> {
             value.extend_from_slice(&rest[..end]);
             rest = &rest[end..];
         }
-        if !matches!(rest.first(), None | Some(b';' | b' ' | b'\t'))
-            || !name.eq_ignore_ascii_case(b"charset")
-            || !value.eq_ignore_ascii_case(b"utf-8")
-        {
+        if !name.eq_ignore_ascii_case(b"charset") || !value.eq_ignore_ascii_case(b"utf-8") {
             return None;
         }
         matched = 1;
+        // A parameter ends at `;` or the range's end, with only whitespace before either.
+        rest = ows(rest);
+        match rest {
+            [] => return Some(matched),
+            [b';', ..] => {}
+            _ => return None,
+        }
     }
-    Some(matched)
 }
 
 /// A page without data, asked for by a data client that does not accept HTML ([`Req::page`]):

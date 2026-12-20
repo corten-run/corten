@@ -749,6 +749,8 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
         "application/json, text/html; charset = utf-8",
         "application/json, text/html;charset=\"utf-8",
         "application/json, text/html;charset=utf-8 x",
+        "application/json, text/html; charset=utf-8 q=0.5, */*;q=0",
+        "application/json, text/html;charset=\"utf-8\"x",
     ];
     for accept in refused {
         for method in ["GET", "HEAD"] {
