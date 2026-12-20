@@ -5221,6 +5221,22 @@ rules something out.
     It does not cover the shared socket from 32 CPUs on Linux (below), which stays a separate
     change.
 
+    Revisited 2026-12-19, on that cost (measured; tag `evidence/handshake-turns-run-3`): it came
+    from the order Corten's tasks ran in, not from the depth. With connections taking turns at
+    their handshakes ([Choice 92](#choice-handshake-turns)) and this rule's depth on both sides,
+    the same bursts on a c-8 with 4 server CPUs (a Xeon Platinum 8280, twelve interleaved
+    rounds) left the established clients' p99 in the first second at 1.9, 2.1 and 2.1 ms with
+    1,024, 2,048 and 4,096 newcomers on the default runtime, where it was 176.6, 367.0 and 483.1
+    ms without turns (0.011 [0.010-0.012], 0.006 [0.006-0.007] and 0.004 [0.003-0.005] times,
+    the median of the rounds' ratios [one-sided 95% bounds]), and at 7.5, 11.0 and 15.0 ms on
+    `per_core`, where it was 171.6, 381.5 and 521.4 ms (0.045 [0.032-0.053], 0.028 [0.021-0.037]
+    and 0.023 [0.019-0.042] times). Neither side overflowed its queue, every newcomer finished,
+    and the newcomers' mean and slowest times to a finished handshake stayed within 0.865 to
+    1.125 times. That is under what the shallower queue read above (186.4 to 230.8 ms), though
+    on another host and not beside it. So for a listener whose step takes turns, the depth
+    stands without the cost accepted for it; the acceptance above stays as the record of what
+    was measured before the turns.
+
     The premises of the depth, for the shared queue:
     - The cap: Linux lowers a larger request to `net.core.somaxconn` without an error (4,096
       by default since 5.4), so on a default kernel the shared queue stops growing at 4 CPUs.
@@ -5264,7 +5280,9 @@ rules something out.
     rounds of four builds on one c-8 with a Xeon Platinum 8168 with the connects together, two of
     them (`main` and #3458's head) also with the connects spread over 2 s, two 10 ms time-series
     trials of those two, and an earlier twelve rounds on a Xeon Platinum 8358, tags
-    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`); platform (Linux admits backlog plus one in these tests; the caps above;
+    `evidence/fd-pregrow-run-3` and `evidence/fd-pregrow-arms`; for the established clients'
+    cost once handshakes take turns, twelve interleaved rounds of the synchronized burst on one
+    c-8 with a Xeon Platinum 8280, tag `evidence/handshake-turns-run-3`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
     2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
@@ -5289,7 +5307,9 @@ rules something out.
     threads share without making them wait; or a
     platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Last checked: 2026-12-19, the established clients' cost with handshakes taking turns, as
+    [Choice 92](#choice-handshake-turns) records it (`7e8e34301b` against `main` `076bcf5b5a`,
+    tag `evidence/handshake-turns-run-3`); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
     Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
     65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
     at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
@@ -8205,7 +8225,11 @@ rules something out.
     revalidates it with `If-None-Match`, a 304 answering it from the kept copy: the smoke's read
     checks, where in Chromium the second read names the first answer's tag and in Firefox it is
     answered 304, and the server answers that tag with a 304 and no body; Playwright's WebKit asks
-    again without the tag and is sent the whole answer, as it does the runtime's navigation fetch;
+    again without the tag and is sent the whole answer, as it does the runtime's navigation fetch,
+    in an ephemeral context, where Playwright's WebKit is taken to keep no HTTP cache (inferred from
+    those requests, which never carry a tag): in a profile on disk
+    WebKit 27.2 revalidated the runtime's Back to a private page and was answered 304
+    ([Choice 91](#choice-no-page-snapshot)'s table);
     `redirect: "manual"` answers a redirect as an opaque answer without following it, a
     `ReadError` 0 with `redirected` in all three; Corten's sign-in refusal answers a data client
     401, which `a_handlers_refusal_signs_in_and_answers_a_data_client_as_an_extractors` tests);
@@ -8239,7 +8263,8 @@ rules something out.
     Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), two default-mode fetches of a tagged `private, no-cache` answer over loopback HTTP.
     Chromium and Firefox sent `If-None-Match` on the second and got 304. WebKit sent no tag on the
-    second fetch or on a page reload;
+    second fetch or on a page reload, in Playwright's ephemeral context (scoped so on 2026-12-19 by
+    [Choice 91](#choice-no-page-snapshot)'s measurement in a profile on disk, at `6249a56f60`);
     2026-11-15, the runtime's size, the instruction counts and the import-map entry
     on `dea1788d2` and `4eb3d62d1`; 2026-11-15, the module's size and the smoke's read checks on
     `c74c4fa83`; 2026-11-15, the module's size and the smoke's read checks again on
@@ -17592,6 +17617,365 @@ rules something out.
 
     Last checked: 2026-12-19, `Signal`, `Req`, `page::Asked::parts`, `cache::settle`, `kept`'s
     refusal of a personal answer and where `App` reads the personal mark read at `076bcf5b5a`.
+
+91. <a id="choice-no-page-snapshot"></a>**The runtime keeps no copy of the pages it drew: Back, forward and a return to a `Public` page are the browser's HTTP cache, which the runtime asks to check with the server after a write.**
+    The runtime asks for a page, on a link, on Back and forward and on a hover's prefetch, with a
+    plain `fetch`, and the answer to it is a normal HTTP answer: a `Public` route's goes out
+    `private` with the route's `max-age` and `stale-while-revalidate`, and varies on `corten`,
+    `accept`, `cookie` and `accept-encoding` (with `accept-language` where the app has messages,
+    unless the handler took the locale from the URL), never on `Purpose`. So the browser's own
+    cache already does what a page snapshot in the runtime would ([Back and forward always wait on
+    a full server read, so a public page left a moment ago cannot be shown at once and read
+    again](https://github.com/corten-run/corten/issues/3484)): within the page's `max-age` it is
+    drawn at once with no request, and within `stale-while-revalidate` after that the kept copy is
+    drawn at once while the browser revalidates it for the next visit. What it keeps fails closed
+    as HTTP does: a page that is not `Public` is `private, no-cache` and asked for again, and so is
+    a `Public` answer to a request with a cookie. A kept one varies on `cookie`, so Chromium and
+    Firefox ask again after a cookie changes. WebKit does not match `Vary: cookie` for a cookie a
+    script or the test harness set, and shows the copy kept before it until its `max-age` ends;
+    a cookie the server sets at a sign-in is expected to be the same there, which was not
+    measured. That copy is what a `Public` handler made for a request with no credentials, which
+    by its type reads none of Corten's inputs about who is asking (an extractor of the app's own
+    reads there only when the app marks it `Anonymous`, the app vouching for it), so it holds
+    nothing private. A runtime snapshot would be a second cache beside the browser's, with a key,
+    lifetime, bound and drop rules of its own that the server could no longer set per answer, and
+    a second way for an app to say how long a page may be shown.
+
+    A write changes that for the visitor who sent it. Once a write the runtime sent (a
+    `data-patch` form) goes out, whatever answers it (a page, a patch, a redirect, a `204` or
+    `205` with nothing to draw, a failure, or nothing, when a navigation cuts it off), the runtime's
+    next read of each page, a navigation's or a prefetch's, is a `fetch` with
+    `cache: "no-cache"`: the browser asks the server with the tag it kept (a 304 when the page is
+    unchanged) and keeps the answer, and a later read of that page takes the copy it refreshed.
+    The runtime counts a write where it already drops the pages it prefetched, as it is sent and as
+    its answer comes, since any write can change any page. It keeps only which pages it has read
+    since (by URL and `corten` header, at most 64, past which it asks again), not their answers,
+    and only a page's answer counts (one with `corten-page`, `corten-shell` or `corten-location`,
+    not a proxy's `204` to a prefetch, which leaves the kept page as it was). No read counts, and
+    none read before does either, while the write's change may still be on its way (a write a
+    navigation cut off, one that failed on its way, or one whose page is not drawn yet). This is
+    that issue's fourth requirement for a write.
+
+    The HTTP cache outlives a document, so a write whose answer loads a new document in full (a
+    page in another layout, on the write's own answer or on the page it redirects to, as a sign-in
+    that changes the header may) would leave the next document's first link to a `Public` page kept
+    before the write taking that copy. A document that has sent a write and loads a page in full
+    leaves a mark in session storage, as it already keeps a notice that page did not draw, and the
+    document that loads starts as one that wrote. Naming this path as an exception beside the plain
+    post was the other choice; the mark was taken because it is a few lines of the runtime and the
+    case it closes is a sign-in, the one most likely to change what a page shows. It is left by any
+    full load the runtime starts after a write, not only the write's own, which at worst asks the
+    server once more for each page. A write the runtime did not send leaves no mark. An aborted
+    fetch leaves no answer a cache may reuse for it (RFC 9111 section 3.3), so a read a write cuts
+    off needs nothing more. It costs the visitor who wrote one conditional request for each page
+    they return to, and costs nothing to a visit with no write.
+
+    Not built, from that issue's requirements: an opt-in per route with a key, lifetime and bound of
+    its own (1 and 2), since `Public` with `max_age` and `stale_while_revalidate` is that opt-in
+    and the browser's cache keys, times and bounds it; and showing the page as last drawn, marking
+    `main` `aria-busy` and swapping a fresh read in over it on the same visit (3). Within
+    `stale-while-revalidate` the browser already shows the kept copy at once and reads a fresh one
+    for the next visit. Swapping that read in on the same visit would ask the server on every
+    return, within `max-age` too, where a return now costs it nothing, take two fetches (one that
+    may only read the cache, `force-cache`, then one that asks) and two draws of `<main>` per
+    return, and redraw the page under a visitor who has started reading, after the runtime has put
+    back their scroll and focus (requirement 5 keeps those). A page that must not be shown old
+    says so with a shorter `max_age` or by not being `Public`.
+
+    Measured on card-market's `Public` category pages (`public, max-age=60,
+    stale-while-revalidate=600`), each request to a page delayed 700 ms by a counting proxy, in a
+    profile on disk with no service worker; "read" is a request that reached the server:
+
+    | Case | Chromium | Firefox | WebKit |
+    | --- | --- | --- | --- |
+    | Back, forward, a link back, within `max-age` | no read, 1-2 ms | no read, 2-5 ms | no read, 1 ms |
+    | Back past `max-age`, within `stale-while-revalidate` | drawn in 3 ms, one revalidation (304) | drawn in 8 ms, one revalidation (304) | drawn in 4 ms, one revalidation (304) |
+    | Back to a private page (`no-cache`) | read (304), 707 ms | read (304), 708 ms | read (304), 705 ms |
+    | Back to a `Public` page after a cookie is set | read (304), 706 ms | read (304), 707 ms | no read, 1-2 ms |
+    | Back to the page first loaded in full | read, 711 ms | read, 707 ms | read, 703 ms |
+    | Hover prefetch, then the click | no further read, 49 ms | no further read, 38 ms | no further read, 45 ms |
+    | Hover prefetch, a link to it 11 s later (the runtime's entry gone) | no read, 2 ms | no read, 6 ms | no read, 3 ms |
+
+    WebKit asks again for every such `fetch` while a service worker controls the page and does not
+    answer it (card-market's PWA worker leaves these to the network: 2 reads of 2 at each step
+    measured, and 3 of 3 with a minimal worker that answers only navigations), and in Playwright's
+    ephemeral contexts it sent every read to the server with no tag, which is taken to mean it
+    keeps no HTTP cache there (inferred from those requests, not read from WebKit's code). So the
+    smoke runs each engine in a profile on disk and WebKit without the worker. Chromium and Firefox
+    reuse under the worker. The card-market smoke checks the write in each engine the same way, on
+    its own `Public` pages: after a `data-patch` post that redirects, and after one answered
+    `204`, Back to the page kept before it reaches the server once, and the next Back does not;
+    and after a write in a document a navigation to another layout loaded in full, a link to a
+    page kept before it, from the document a second such navigation loads, reaches the server
+    once, and the next link does not.
+
+    Applications asking to seed, await or watch the runtime's prefetch ([Expose bounded
+    navigation-prefetch readiness and reuse to
+    applications](https://github.com/corten-run/corten/issues/3483)) are covered as far as anything
+    measured: a tap while the prefetch is still on its way is answered by that request. Driven with
+    Playwright's `page.tap` on a link in a context with `hasTouch` (its `touchstart` starts the
+    prefetch, then the click), the page's request held 700 ms by `page.route`, three times in each
+    of Chromium, Firefox and WebKit, the server counted one request, the prefetch's, every time,
+    and the page was drawn in the same document 770 to 773 ms after the tap in Chromium, 771 to
+    779 in Firefox and 951 to 1,009 in WebKit, and a `Public` page prefetched stays in the HTTP cache for its `max-age`
+    after the runtime drops its 10-second entry (the table's last row). The reporter's duplicate
+    request was not reproduced. The runtime's code shows where a tap reads twice: without the
+    Navigation API, `prefetch` returns before it fetches (`if (!("navigation" in window)) return`)
+    and the click is a full load; outside `FULL && ALONE` (the handlers-only runtime, or a second
+    runtime on the page) nothing prefetches or takes the click; and before the first document's
+    `load`, a `touchstart` already prefetches while the runtime leaves the click to the browser, a
+    full load that asks again, which fits a tap shortly after first paint. That last one was read
+    from the code, not measured. Nothing measured needs an API to put a page in or to watch one,
+    and an app that rendered a page's data cannot vouch for the runtime's answer for it, so none
+    is added.
+
+    What this does not do: it never swaps a fresh read in over the copy it drew (the revalidated
+    answer is the next visit's); the first Back to a page loaded in full reads it (the document
+    the browser kept is another variant, `Vary: corten`); a request with any cookie but the time
+    zone's (a signed-in visitor, a site that sets a session cookie for everyone) gets no reuse of
+    a `Public` page; and a write the runtime did not send (a plain post, which starts a new
+    document, a script's own `fetch`, another tab's or another visitor's) leaves a kept `Public`
+    page shown until its `max-age` ends, as the route said it may (in WebKit a sign-in that is
+    not a `data-patch` form too). So does a full load the runtime does not start after a write
+    (the browser's reload, a `data-reload` link, Back to a page the runtime replaced in full): it
+    starts without the session mark, so its reads take the kept copy; keeping the mark for
+    the whole tab would close it at the cost of one revalidation per page in every later
+    document. So, too, does a revalidation the browser began before a write and
+    stores after it. The runtime has a race of the same kind: a read of a page it sent before a
+    write, still on its way when the first read after the write is stored, may be stored after it,
+    and the next read of that page, which counts the page as read, then takes the older copy. Both
+    need a read of the same page on its way across a write; closing them would mean asking the
+    server on every read after a write.
+
+    Stands on: measured (the table, card-market at `6249a56f60`, each case once per engine in
+    a profile on disk, and every case again in Playwright's ephemeral Chromium and Firefox contexts
+    and under card-market's service worker with the same reads; the writes and the tap at the
+    commits below, the write, the `204` write and the write before a full load once per engine by
+    the smoke, and the tap three times per engine); platform (`fetch` in its default mode follows RFC 9111 and
+    RFC 5861 in Chromium and Firefox, under a service worker too, and in WebKit with no worker,
+    which does not match `Vary: cookie` for a cookie a script or the test harness set; the Fetch
+    standard's `no-cache` mode sends a conditional request and stores what it gets; RFC 9111
+    section 3.3 on an incomplete answer); reasoned (a snapshot in the runtime would be a second
+    cache with rules of its own, keyed apart from the cookie that decides what a visitor may see;
+    a kept `Public` answer holds nothing private because its handler cannot read who is asking
+    through Corten's inputs; WebKit treats a cookie the server sets as it does one a script sets;
+    WebKit keeps no HTTP cache in Playwright's ephemeral contexts, inferred from the requests it
+    sends there; a write whose answer loads a page in full is shown by the same smoke case as any
+    other full load after a write, since both leave the same mark; a tap before `load` reads
+    twice; a swap on the same visit costs what is said above);
+    value (standards first, build only what the platform lacks, and one way to say how long a page
+    may be shown, Values 2 and 5, a small surface, Value 6, and correctness and privacy ahead of
+    speed in the order: the visitor who wrote pays one conditional request a page rather than see
+    what they wrote missing).
+
+    Revisit when: an engine the repository's Playwright runs sends the runtime's `fetch` to the
+    server within a `Public` page's `max-age` in a profile on disk with no service worker, or
+    does not after a write (the card-market smoke checks Back in each); an app measures a need to
+    show a stale page and swap the server's fresh read in over it on the same visit; the
+    conditional reads after a write are shown to cost an app's users (a visitor who writes often
+    and returns to costly pages); WebKit's reads under a service worker are shown to cost a PWA's
+    users in a measured app; an app measures a duplicate request the prefetch should have
+    answered; or a `Public` answer could hold something of one visitor's.
+
+    Last checked: 2026-12-19, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the table against card-market at `6249a56f60`, the tap at `a0e252592b`, and the
+    write, the `204` write and the write before a full load at `389cfbc10d`.
+
+92. <a id="choice-handshake-turns"></a>**Connections take turns at a listener's step before HTTP,
+    so a burst of TLS handshakes does not hold up the requests of connections already
+    established.** A step before HTTP (`serve_wrapped`, `serve_wrapped_with` and the `Server`
+    methods of those names: a TLS handshake) runs in its connection's task, and Tokio runs the
+    tasks that are ready in the order they became ready. A TLS 1.3 handshake costs the server one
+    poll of about a millisecond (the key exchange and the signature) and a request on an
+    established connection tens of microseconds, so when a burst of connections arrives, every
+    request that becomes ready waits behind every handshake that was ready before it
+    ([Choice 34](#choice-listen-backlog) measured that wait as the established clients' p99 and
+    accepted it as the cost of its deeper queue). So each poll of a step takes a turn
+    (`crates/corten/src/turns.rs`), by four rules that read only what the server already knows
+    (how many connections are in their step, when the last step poll ended, how long it took and
+    how long a step then waited for its own):
+
+    1. A connection that is alone in its step is polled as before: no turn is taken and no clock
+       read, so one new connection at a time costs what it did.
+    2. Otherwise a poll of the step first takes a turn. A listener has one turn for each worker
+       thread of the runtime its connections run on (on `per_core`, each worker has one for each
+       listener), and a step waits for one in line, first come, first polled, without being
+       runnable meanwhile.
+    3. A step polled sooner after the last step poll than that poll took gives way to the
+       runtime once, holding its turn (`tokio::task::yield_now`): Tokio polls its I/O driver,
+       which makes the tasks whose sockets are ready runnable, before it comes back to the step.
+       So while steps follow one another, a worker runs the connections that have a request
+       ready between two step polls. With nothing else ready the yield returns at once.
+    4. A worker that always has requests ready takes longer to come back to a step than a step
+       poll takes: Tokio polls the driver again only after 61 tasks, and a runtime of one thread
+       queues a step that was handed its turn behind every task already waiting. The steps are
+       owed the time a step's poll waited for its thread once it was asked for (by what the step
+       waited on, by the turn it was handed in line, or by its yield; the step's waker notes
+       when), each stretch between two step polls on a thread once and 10 ms at most, and each
+       poll in a turn takes its length off what is owed. While a poll of the recent mean length
+       is owed, a step takes its turn without the yield, and the steps in line are lent as many
+       more turns as such polls are owed (at most 64, and no more than there are steps in line);
+       a lent turn is taken once, without the yield. So on a worker kept busy the steps get
+       about as much of its time as the tasks that kept them waiting, in runs of about what is
+       owed, where the first three rules alone give them one poll for each 61 tasks; a thread with
+       nothing else to run owes them nothing. What is owed lapses when no step has been polled
+       in a turn for 10 ms, and a turn lent that no step took is taken back.
+    A turn is held for one poll and the yield before it, never while the step waits for its
+    client, so a client that stalls its handshake holds no turn; a step dropped in line or in its
+    yield gives its turn back, and one that panics in a lent turn has used it. A listener with no
+    step (`serve`, `serve_on`) takes no turns, and its connections' tasks are what they were: the
+    listener chooses once, by the step's type. There is no setting: the rules have no figure an
+    app knows better than the server's own clock, and the two bounds (10 ms, 64 turns) only limit
+    how long one run of step polls holds a worker that was busy that long with other tasks.
+
+    Measured (2026-12-19, tag `evidence/handshake-turns-run-3`). On a c-8 with the server on 4
+    CPUs, 192 established HTTPS clients requested JSON while 1,024, 2,048 or 4,096 newcomers
+    dialed over TLS at once (the burst of [Choice 34](#choice-listen-backlog)): twelve
+    interleaved rounds against `main`, with `main`'s image a second time as an A/A and a fresh
+    server each trial. This over `main`, as the median of the rounds' ratios [one-sided 95%
+    bounds]; the p99 counts the requests begun in the first second after the release:
+
+    | Runtime, newcomers | Established p99 ms, `main` | this | ratio | Established requests begun | Newcomers' mean time to a finished handshake | Slowest newcomer | Server CPU time | Peak memory |
+    |---|---|---|---|---|---|---|---|---|
+    | default, 1,024 | 176.6 | 1.9 | 0.011 [0.010-0.012] | 1.287 [1.257-1.295] | 1.002 [0.915-1.078] | 1.023 [0.947-1.113] | 1.080 [1.016-1.102] | 1.031 [1.001-1.048] |
+    | default, 2,048 | 367.0 | 2.1 | 0.006 [0.006-0.007] | 2.253 [1.945-2.443] | 1.003 [0.950-1.035] | 0.989 [0.957-1.036] | 1.051 [1.020-1.095] | 1.024 [1.006-1.047] |
+    | default, 4,096 | 483.1 | 2.1 | 0.004 [0.003-0.005] | 1.645 [1.409-1.718] | 1.010 [0.949-1.074] | 1.033 [0.985-1.064] | 1.073 [1.015-1.119] | 1.074 [1.047-1.087] |
+    | `per_core`, 1,024 | 171.6 | 7.5 | 0.045 [0.032-0.053] | 1.263 [1.195-1.292] | 1.011 [0.904-1.032] | 0.935 [0.865-1.020] | 1.058 [1.024-1.105] | 1.007 [0.979-1.024] |
+    | `per_core`, 2,048 | 381.5 | 11.0 | 0.028 [0.021-0.037] | 2.128 [1.790-2.408] | 1.028 [0.989-1.113] | 1.077 [0.993-1.125] | 1.024 [1.016-1.052] | 0.999 [0.961-1.025] |
+    | `per_core`, 4,096 | 521.4 | 15.0 | 0.023 [0.019-0.042] | 1.586 [1.470-1.699] | 1.059 [0.970-1.093] | 1.052 [0.967-1.093] | 1.076 [1.033-1.123] | 1.015 [1.003-1.036] |
+
+    Every newcomer finished on both sides. `main` against itself read 0.877 to 1.306 times on
+    that p99 (the medians of the six cells) and 0.925 to 1.019 on the other columns. So the
+    newcomers' times held (every bound between 0.865 and 1.125), and the turns cost the server
+    1.02 to 1.08 times the CPU time of a trial (every lower bound above 1) and up to 1.074 times
+    its peak memory (72.3 to 78.0 MiB at 4,096 on the default runtime). One newcomer at a time
+    (400 connections, the step alone) cost what it did: the handshake's p50 was 1.000
+    [0.992-1.014] and 0.996 [0.992-1.004] times, and the server's CPU time for a connection
+    1.004 [0.990-1.019] and 0.993 [0.988-0.998], on the default runtime and `per_core`.
+
+    On a server whose 4 CPUs plain HTTP load kept busy (gcannon, 256 connections), over eight
+    rounds of the 1,024 burst, the established clients' p99 in the first second was 0.420
+    [0.334-0.474] times `main`'s on the default runtime (59.1 to 23.4 ms) and 0.539
+    [0.442-0.618] on `per_core` (41.5 to 22.5 ms). The newcomers' mean time to a finished
+    handshake was 1.013 [0.968-1.074] and 0.913 [0.866-0.982] times, and the slowest newcomer's
+    1.442 [1.343-1.508] times on the default runtime (1,565 to 2,222 ms: the limit below) and
+    0.971 [0.945-1.019] on `per_core`. A build with nothing owed, so the first three rules
+    alone, read that p99 at 0.356 and 0.325 times `main`'s and the slowest newcomer at 1.635 and
+    1.738 times: rule 4 gives the newcomers that time back (the slowest 0.852 and 0.548 times
+    the three rules') for 1.156 and 1.754 times the three rules' p99.
+
+    On what the turns cost the plain load's own rate, two declared readings disagree. This one
+    read 0.935 [0.920-0.999] times `main`'s on the default runtime, a decided drop of up to 8%
+    (and rule 4 against the three rules alone 0.968 [0.945-0.980]), and decided nothing on
+    `per_core`: 0.955 [0.916-1.052], where `main` against itself read 0.966 [0.862-1.019],
+    outside the factor of 1.15 the plan allowed an A/A. A reading of that rate alone
+    (2026-12-20, sixteen rounds, this change with `main` merged against that `main`, tag
+    `evidence/handshake-turns-run-4`) read no change: 1.013 [0.973-1.057] times on the default
+    runtime and 1.004 [0.993-1.028] on `per_core`, with `main` against itself at 0.972
+    [0.927-1.024] and 1.007 [0.970-1.054]. Both clear the bound of 0.90 the plans gave that
+    rate. Their intervals overlap only between 0.973 and 0.999, on different builds of `main`,
+    so the default runtime's cost to the load is not settled between none and 8%.
+
+    The same plan on the head before a fix that changed no rule (`ae5f0c8fe9`, on a Xeon
+    Platinum 8168, tag `evidence/handshake-turns-run-2`) passed every one of those bounds too,
+    and decided the load's rate in neither cell (lower bounds 0.927 and 0.809, beside A/A lower
+    bounds of 0.840 and 0.814). Not measured: more than 4 server CPUs, a step other than a
+    rustls handshake with an RSA-2048 certificate, resumed sessions, and a server kept busy by
+    TLS requests rather than plain HTTP.
+
+    The trade, plainly. The turns favor the clients a server already has, and on a server whose
+    CPUs are all busy someone pays for that. On the default runtime it is the newcomers: the
+    slowest of a 1,024 burst finished its handshake about 1.34 times later than on `main`
+    (1.335, 1.442 and 1.337 times in the three readings that have it; their mean did not move).
+    On `per_core` it is part of the established clients' gain: rule 4 gives the newcomers their
+    time back there (the slowest at 1.008, 0.971 and 0.996 times `main`'s), and the established
+    clients' p99 during the burst is then 1.57 to 1.78 times what the first three rules alone
+    gave them (1.574, 1.754 and 1.783 times), still about half `main`'s (0.503, 0.539 and
+    0.548 times). On the rate of the server's other requests two readings disagree: a decided
+    drop of up to 8% on the default runtime in one (0.935 [0.920-0.999]) and no change in the
+    other (1.013 [0.973-1.057], and 1.004 [0.993-1.028] on `per_core`), both above the bound of
+    0.90. And a burst on an idle server took 2% to 8% more of the server's CPU time and up to
+    1.074 times its peak memory (the table above: the third reading's, of the code as it is).
+
+    Limit. On the default runtime a step waits on the worker Tokio queued it on, and Tokio
+    moves a queued task to another worker only when that one has nothing to run. On a server
+    whose workers are all busy, the workers with no step in their queue owe the steps nothing, so
+    there the steps get less than the other tasks do and a burst's newcomers finish later than
+    they did before the turns; on `per_core` every worker has its own listener, turns and steps.
+
+    Considered and not taken. Leaving the wait as [Choice 34](#choice-listen-backlog) accepted
+    it: the cause is the order Corten's own tasks run in, and the rules above remove it for
+    the cost measured. Running the
+    step on a runtime or thread pool of its own: threads beyond the app's workers on the same
+    CPUs hand the same contention to the kernel's scheduler, and a `per_core` worker's
+    connections would begin on another thread than the one that serves them; not built. A limit
+    on the handshakes in progress alone (rule 2 without rule 3): Tokio runs a task woken by the
+    one it just ran next, so the steps would still follow one another without the connections
+    that have a request ready running between them. The first three rules alone: on a worker
+    that always has requests ready the steps get one poll for each 61 tasks, so a burst's
+    newcomers wait for the server's requests instead of sharing its workers with them.
+
+    Stands on: platform (Tokio 1.54.2 runs ready tasks in the order they were woken, runs a
+    task woken by the one it just ran next, three in a row at most, wakes a task that called
+    `yield_now` after its next poll of the I/O driver, polls the driver every 61 tasks while it
+    has tasks to run, and moves a queued task to another worker only when that one has nothing
+    to run); measured (Linux 7.0.0, one c-8 with a Xeon Platinum 8280, the server on 4 CPUs:
+    twelve interleaved rounds of the synchronized burst at 1,024, 2,048 and 4,096 newcomers and
+    of one newcomer at a time, and eight of the 1,024 burst on a server kept busy by plain HTTP
+    load, each on the default runtime and `per_core`, against `main` with an A/A, by a plan
+    whose gates were declared before the run, tags `evidence/handshake-turns-plans-3` and
+    `evidence/handshake-turns-run-3`; the same plan on the head before the fix, on a Xeon
+    Platinum 8168, tag `evidence/handshake-turns-run-2`; the plain load's rate on a busy
+    server by a plan declared for it alone, sixteen rounds on one c-8 with a Xeon Platinum 8280,
+    tags `evidence/handshake-turns-plans-4` and `evidence/handshake-turns-run-4`); reasoned (a
+    step alone in its step takes no turn, so one connection at a time
+    pays nothing; a turn is never held while a step waits for its client, so no client can
+    hold one; what is owed is bounded, lapses and is only what a step's poll waited while its
+    thread ran something else, so an idle server never owes); bet (an app's step before HTTP is
+    a TLS handshake or costs like one: a long poll or two and short ones; an app prefers its
+    connected clients' requests answered on time to a burst's newcomers a little sooner, since
+    the newcomers are waiting on their handshakes either way); value (the request path stays
+    fast for the clients a server already has, and the framework owns a wait that its own order
+    of tasks creates).
+
+    Revisit when: Tokio orders ready tasks by something other than the time they became ready, or
+    gives a task a way to run after the tasks whose I/O is ready without the wait for its next
+    driver poll (then rule 3, or all four, may be the runtime's to do); Tokio gives a task a
+    way to run on a worker that has nothing to run, or moves queued tasks off a busy worker
+    (then the limit above may go); Tokio's default of 61 tasks between two driver polls changes,
+    or Corten sets it (what a step that yields waits for, and what rule 4 makes up); on a busy
+    server on the default runtime the slowest newcomer of a like burst is shown to finish its
+    handshake later than about 1.6 times `main`'s (measured 1.34 to 1.44 times with upper bounds
+    up to 1.51, and 1.60 to 1.66 under the first three rules alone: at 1.6 rule 4 gives the
+    newcomers nothing back), or on `per_core` later than about 1.15 times (measured 0.97 to 1.01
+    times with upper bounds up to 1.05, and `main` against itself between 0.92 and 1.02 there:
+    1.15 is past both spreads together); a like burst measures the established clients' p99
+    during it, or its newcomers' time to a finished handshake on an idle server, outside the
+    bounds the reading's plan gated; a busy server's other requests are shown to be served at
+    less than 0.90 times
+    `main`'s rate during a burst (the reading's bound); a step other than a TLS handshake (one
+    whose polls are all short, or one that blocks its thread) is shown to be served worse in
+    turns; a deploy shows a run of step polls
+    holding its requests longer than the 10 ms bound allows for; or the step is given a place
+    of its own to run (then the turns are that place's).
+
+    Last checked: 2026-12-19, Tokio 1.54.2 (`Cargo.lock`) read for the order of ready tasks, the
+    task run next, `yield_now`, the 61 tasks between two driver polls and when a worker takes
+    another's task; 2026-12-19, the bursts on Linux 7.0.0 (a c-8, Xeon Platinum 8280, the server
+    in the host's network on 4 CPUs, `net.core.somaxconn` raised to 65,535), the arena entry
+    without PGO serving TLS on `corten::listeners(8081)` through `corten::serve_wrapped` with
+    rustls 0.23.48 and HttpArena's RSA-2048 test certificate, at `7e8e34301b` against `main`
+    `076bcf5b5a`, the plain load from gcannon 0.16.1 and the bursts from Python 3.14 `asyncio`
+    scripts kept under the tag, receipts sha256
+    468228396bd136243abf92c06d6801ed3949dc8181637ace8b65fa6a8df8d26f, tag
+    `evidence/handshake-turns-run-3`; 2026-12-19, the same bursts at `ae5f0c8fe9` on a Xeon
+    Platinum 8168, receipts sha256
+    8d799b27ab27db0b2450c6ef1f0d6dc4e174fd6f878da12b9e065b1ebbb9d928, tag
+    `evidence/handshake-turns-run-2`; 2026-12-20, the plain load's rate during the 1,024 burst
+    on a busy server, on the same kind of host with the same entry, at `1b32c17d6e` against
+    `main` `501a9c66b2`, receipts sha256
+    0340a23dff7ed04dba8aa2ceb94dddfde5bc4f9312816b0964159f0749397c3a, tag
+    `evidence/handshake-turns-run-4`.
 
 ## Rules
 

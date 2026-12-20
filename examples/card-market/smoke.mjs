@@ -1,9 +1,12 @@
 // Browser smoke test of the production pieces, against the card-market example (API or fixture mode).
 // Usage: node examples/card-market/smoke.mjs [http://localhost:18410]
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
+import { quiet, retrying, steady } from "../../scripts/steady.mjs";
 import { stall } from "../../scripts/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
 
@@ -517,7 +520,10 @@ try {
     /^W\/"[0-9a-f]{16}"$/.test(asked ?? "") && revisit.decoded > 5000 && revisit.transfer < 2000 && revisit.h1.includes("Card Name 5"),
     `${asked} ${JSON.stringify(revisit)}`,
   );
-  // The runtime's navigation fetch revalidates the same way (Chromium; WebKit does not ask). Chromium
+  // The runtime's navigation fetch revalidates the same way (Chromium here; this context is
+  // ephemeral, where Playwright's WebKit was seen to send every read to the server with no tag, taken
+  // to mean it keeps no HTTP cache there, though in a profile on disk it asks: the Back checks
+  // below). Chromium
   // sends the document's tag on the first one, though the copy varies on `corten`: the server
   // compares what it rendered, so the swap is sent whole, and the next fetch names the swap's tag.
   const navTags = [];
@@ -696,6 +702,162 @@ try {
     } finally {
       await swContext.close();
       await own?.close();
+    }
+  }
+  // Back to a page that is the same for everyone (`Public`, kept a minute: src/smoke.rs) shows it
+  // from the browser's own HTTP cache while its lifetime lasts, with no request to the server: the
+  // runtime's navigation is a plain `fetch`, and its answer goes out `private` with the page's
+  // `max-age` (docs/design.md#choice-no-page-snapshot). Back to a private page (`no-cache`) reaches
+  // the server, so the count sees a traversal's request. After a write the runtime sent (a
+  // `data-patch` form posted to /smoke/once, which redirects to Landed), Back to a `Public` page
+  // kept before it asks the server once (`no-cache`), and a later Back takes the copy that read
+  // refreshed, and so after a write answered 204 and in a document a write's next page loaded in
+  // full. Each engine runs in a profile on disk, as a browser's is: in an ephemeral context
+  // Playwright's WebKit was seen to send every read to the server with no tag (taken to mean it
+  // keeps no HTTP cache there). WebKit runs without the service worker, under which it sends every
+  // such `fetch` to the server again.
+  for (const [name, type] of /** @type {const} */ ([["Chromium", chromium], ["Firefox", firefox], ["WebKit", webkit]])) {
+    const profile = mkdtempSync(join(tmpdir(), "card-market-back-"));
+    const kept = await type.launchPersistentContext(profile, { headless: true, serviceWorkers: name === "WebKit" ? "block" : "allow" });
+    try {
+      const page = quiet(retrying(await kept.newPage()));
+      const go = (/** @type {string} */ to) =>
+        page.evaluate((to) => /** @type {any} */ (window).navigation.navigate(to).finished.then(() => document.querySelector("h1")?.textContent), to);
+      const back = () => page.evaluate(() => /** @type {any} */ (window).navigation.back().finished.then(() => document.querySelector("h1")?.textContent));
+      await page.goto(`${base}/grading`);
+      await page.waitForFunction(() => typeof (/** @type {any} */ (window)).__hydratedAt === "number");
+      const shared = `/smoke/shared?back=${name}`;
+      const first = await sentBy(() => go(shared));
+      await go("/grading");
+      /** @type {unknown} */
+      let shown;
+      const again = await sentBy(async () => (shown = await back()));
+      const runs = name === "WebKit" ? " (no service worker)" : "";
+      check(
+        `${name}${runs}: Back to a Public page within its max-age is shown from the browser's cache, with no request to the server`,
+        once(first, [shared]) && Object.keys(again).length === 0 && shown === "Shared",
+        `first visit: ${JSON.stringify(first)}; Back: ${JSON.stringify(again)}, showing ${shown}`,
+      );
+      const own = `/smoke/landed?back=${name}`;
+      await go(own);
+      await go("/grading");
+      const read = await sentBy(async () => (shown = await back()));
+      check(`${name}${runs}: Back to a private page reaches the server once`, once(read, [own]) && shown === "Landed", `${JSON.stringify(read)}, showing ${shown}`);
+      const written = `/smoke/shared?write=${name}`;
+      const firstRead = await sentBy(() => go(written));
+      const wrote = await sentBy(async () => {
+        await page.evaluate(() => {
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = "/smoke/once";
+          form.setAttribute("data-patch", "");
+          document.querySelector("main")?.append(form);
+          form.requestSubmit();
+        });
+        await page.waitForFunction(() => location.pathname === "/smoke/landed" && document.querySelector("h1")?.textContent === "Landed" && !document.querySelector("main[aria-busy]"));
+      });
+      const asked = await sentBy(async () => (shown = await back()));
+      const afterWrite = shown;
+      await go("/grading");
+      const later = await sentBy(async () => (shown = await back()));
+      check(
+        `${name}${runs}: after a write the runtime sent, Back to a Public page kept before it reaches the server once, and a later Back is shown from the cache`,
+        once(firstRead, [written]) &&
+          once(wrote, ["/smoke/once", "/smoke/landed"]) &&
+          once(asked, [written]) &&
+          afterWrite === "Shared" &&
+          Object.keys(later).length === 0 &&
+          shown === "Shared",
+        `first visit: ${JSON.stringify(firstRead)}; write: ${JSON.stringify(wrote)}; Back: ${JSON.stringify(asked)}, showing ${afterWrite}; later Back: ${JSON.stringify(later)}, showing ${shown}`,
+      );
+      // A data-patch write to /smoke/shared, answered 204: the runtime draws nothing and the page
+      // stays, but the write can change any page all the same. Resolves with the address once the
+      // form is no longer busy.
+      const quietWrite = () =>
+        page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const form = document.createElement("form");
+              form.method = "post";
+              form.action = "/smoke/shared";
+              form.setAttribute("data-patch", "");
+              document.querySelector("main")?.append(form);
+              const done = () => resolve(location.pathname);
+              new MutationObserver(() => form.hasAttribute("aria-busy") || done()).observe(form, { attributes: true, attributeFilter: ["aria-busy"] });
+              setTimeout(() => resolve("still busy after 10 s"), 10000);
+              form.requestSubmit();
+            }),
+        );
+      const saved = `/smoke/shared?saved=${name}`;
+      const savedRead = await sentBy(() => go(saved));
+      await go("/grading");
+      /** @type {unknown} */
+      let stayed;
+      const save = await sentBy(async () => (stayed = await quietWrite()));
+      const savedBack = await sentBy(async () => (shown = await back()));
+      const afterSave = shown;
+      await go("/grading");
+      const savedLater = await sentBy(async () => (shown = await back()));
+      check(
+        `${name}${runs}: after a write answered 204, Back to a Public page kept before it reaches the server once, and a later Back is shown from the cache`,
+        once(savedRead, [saved]) &&
+          once(save, ["/smoke/shared"]) &&
+          stayed === "/grading" &&
+          once(savedBack, [saved]) &&
+          afterSave === "Shared" &&
+          Object.keys(savedLater).length === 0 &&
+          shown === "Shared",
+        `first visit: ${JSON.stringify(savedRead)}; write: ${JSON.stringify(save)}, on ${stayed}; Back: ${JSON.stringify(savedBack)}, showing ${afterSave}; later Back: ${JSON.stringify(savedLater)}, showing ${shown}`,
+      );
+      // The HTTP cache outlives a document. A runtime navigation to a page in another layout
+      // (/smoke/apart has no site header) loads it in full; after a write, the document it loads
+      // asks the server for a page the first time it reads it, as the one that wrote would have.
+      const inFull = async (/** @type {string} */ to) => {
+        const loaded = page.waitForEvent("load");
+        await page.evaluate((to) => {
+          const w = /** @type {any} */ (window);
+          w.__left = true;
+          const { committed, finished } = w.navigation.navigate(to);
+          committed.catch(() => {});
+          finished.catch(() => {});
+        }, to);
+        await loaded;
+        await page.waitForFunction(() => !(/** @type {any} */ (window)).__left && typeof (/** @type {any} */ (window)).__hydratedAt === "number");
+        return page.evaluate(() => document.querySelector("h1")?.textContent);
+      };
+      const across = `/smoke/shared?reload=${name}`;
+      await page.goto(`${base}/grading`);
+      await page.waitForFunction(() => typeof (/** @type {any} */ (window)).__hydratedAt === "number");
+      const acrossRead = await sentBy(() => go(across));
+      const apart = await inFull("/smoke/apart");
+      const acrossSave = await sentBy(async () => (stayed = await quietWrite()));
+      const graded = await inFull("/grading");
+      const reread = await sentBy(async () => (shown = await go(across)));
+      const afterReload = shown;
+      await go("/grading");
+      const rereadLater = await sentBy(async () => (shown = await go(across)));
+      check(
+        `${name}${runs}: after a write, a document loaded in full asks the server for a Public page kept before it once, and a later read is shown from the cache`,
+        once(acrossRead, [across]) &&
+          apart === "Apart" &&
+          once(acrossSave, ["/smoke/shared"]) &&
+          stayed === "/smoke/apart" &&
+          graded !== "Apart" &&
+          once(reread, [across]) &&
+          afterReload === "Shared" &&
+          Object.keys(rereadLater).length === 0 &&
+          shown === "Shared",
+        `first visit: ${JSON.stringify(acrossRead)}; ${apart}, write: ${JSON.stringify(acrossSave)} on ${stayed}; then ${graded}, visit: ${JSON.stringify(reread)}, showing ${afterReload}; later visit: ${JSON.stringify(rereadLater)}, showing ${shown}`,
+      );
+    } finally {
+      await kept.close();
+      // Windows can still hold a file of the closed browser's profile for a moment: left behind
+      // then, in the system's temporary folder, rather than failing the run.
+      try {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+      } catch (error) {
+        console.log(`left ${profile}: ${error}`);
+      }
     }
   }
   // The grading page's condition clip plays from the embedded files in every engine: each byte range

@@ -7095,6 +7095,9 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let stops = |stopped: tokio::sync::oneshot::Receiver<()>| async {
         let _ = stopped.await;
     };
+    // A plain listener's connections take no turns at a step, and their task has no room for one.
+    let plain =
+        task_size(|listener, service, stopped| crate::Server::default().serve_on(vec![listener], service, stops(stopped))).await;
     let tcp = task_size(|listener, service, stopped| {
         crate::Server::default().serve_wrapped(
             vec![listener],
@@ -7144,8 +7147,9 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let free_wide_with =
         task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
     eprintln!(
-        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
+        "connection task: Server::serve_on {plain} bytes; Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
     );
+    assert!(plain > 0 && plain <= tcp, "a plain connection's task is {plain} bytes, a wrapped one's {tcp}");
     for (name, tcp, wide) in [
         ("Server::serve_wrapped", tcp, wide),
         ("Server::serve_wrapped_with", tcp_with, wide_with),
@@ -7154,6 +7158,107 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     ] {
         assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
     }
+}
+
+/// What a burst of connections in a slow step shares with the test that opens it.
+#[derive(Default)]
+struct Burst {
+    /// The step polls so far.
+    polls: AtomicUsize,
+    /// The sending half of a connection that is past its step, while the burst sends on it.
+    established: std::sync::Mutex<Option<tokio::net::tcp::OwnedWriteHalf>>,
+    /// The step poll each request was sent in.
+    sent: std::sync::Mutex<Vec<usize>>,
+    /// How many step polls there had been when each request reached the service.
+    answered: std::sync::Mutex<Vec<usize>>,
+}
+
+impl Burst {
+    /// The step polls that send a request on the established connection.
+    const SENDS_IN: [usize; 5] = [8, 24, 40, 56, 72];
+    const REQUEST: &'static [u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
+
+    /// A step of four polls, each a millisecond of its worker's time, as the one poll of a TLS
+    /// handshake that signs is, and each ready again at once, as every handshake of a burst is.
+    async fn step(self: Arc<Self>, io: TcpStream) -> Result<TcpStream, std::convert::Infallible> {
+        for _ in 0..4 {
+            let poll = self.polls.fetch_add(1, SeqCst) + 1;
+            if let (true, Some(established)) = (Self::SENDS_IN.contains(&poll), &*self.established.lock().unwrap()) {
+                assert_eq!(established.try_write(Self::REQUEST).unwrap(), Self::REQUEST.len());
+                self.sent.lock().unwrap().push(poll);
+            }
+            let began = std::time::Instant::now();
+            while began.elapsed() < Duration::from_millis(1) {
+                std::hint::spin_loop();
+            }
+            let mut woken = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut woken, true) {
+                    return std::task::Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            })
+            .await;
+        }
+        Ok(io)
+    }
+}
+
+/// A request on a connection that is past its step is answered between two step polls of a burst
+/// of new connections, not after every step that was ready before it: the connections of a
+/// listener with a step take turns at it (`docs/design.md#choice-handshake-turns`). Forty
+/// connections arrive at once, each with a step of four polls, and five requests are sent on an
+/// established connection while they step. Without turns each request waits for the forty tasks
+/// ahead of it in the runtime's queue.
+#[tokio::test]
+async fn a_request_is_answered_between_the_steps_of_a_burst() {
+    let burst = Arc::new(Burst::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (steps, seen) = (burst.clone(), burst.clone());
+    let service = tower::service_fn(move |request: crate::handler::Request| {
+        seen.answered.lock().unwrap().push(seen.polls.load(SeqCst));
+        answer(request)
+    });
+    let server =
+        tokio::spawn(crate::Server::default().serve_wrapped(vec![listener], move |io| steps.clone().step(io), service, async {
+            let _ = stopped.await;
+        }));
+    // Reads `client` until it has `answers` answers.
+    async fn read_answers(client: &mut (impl AsyncRead + Unpin), answers: usize) {
+        let mut got = Vec::new();
+        let all = async {
+            while String::from_utf8_lossy(&got).matches("\r\n\r\nok").count() < answers {
+                let mut buf = [0; 4096];
+                let read = client.read(&mut buf).await.unwrap();
+                assert!(read > 0, "the server closed after {}", String::from_utf8_lossy(&got));
+                got.extend_from_slice(&buf[..read]);
+            }
+        };
+        tokio::time::timeout(SOON, all).await.expect("the answers arrive");
+    }
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(Burst::REQUEST).await.unwrap();
+    read_answers(&mut client, 1).await;
+    let (mut answers, requests) = client.into_split();
+    // The burst: connected before the server next runs, so it accepts them together.
+    burst.polls.store(0, SeqCst);
+    burst.answered.lock().unwrap().clear();
+    *burst.established.lock().unwrap() = Some(requests);
+    let newcomers: Vec<_> = (0..40).map(|_| std::net::TcpStream::connect(addr).unwrap()).collect();
+    read_answers(&mut answers, Burst::SENDS_IN.len()).await;
+    let (sent, answered) = (burst.sent.lock().unwrap().clone(), burst.answered.lock().unwrap().clone());
+    assert_eq!(sent, Burst::SENDS_IN);
+    // Two of the five may be late: a step that the system left off its CPU while it yielded
+    // lends the steps behind it turns for that time, which a loaded machine does more than
+    // once. Without turns all five are late.
+    let late = sent.iter().zip(&answered).filter(|(sent, answered)| **answered > **sent + 2).count();
+    assert!(late <= 2, "requests sent in step polls {sent:?} were answered after {answered:?}");
+    drop((newcomers, burst.established.lock().unwrap().take()));
+    let _ = stop.send(());
+    tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
 }
 
 /// A service for a test that drives a connection itself: each request is answered by a function.
