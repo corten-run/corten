@@ -1,0 +1,347 @@
+//! A view's document as an MCP Apps host gets it (`agent::Ui::view`, `agent/view.rs`): what it
+//! holds, what it is refused for as the app starts, and the endpoint serving it.
+
+use super::*;
+use crate::agent::view::{document, ends_early, inline, script};
+use crate::agent::{Tools, Ui};
+use crate::script::ViewDef;
+use crate::{Component, Document, Script};
+use serde_json::{json, Value};
+
+/// The app's origin in these tests.
+const ORIGIN: &str = "https://cards.example";
+
+/// A view's component: a card whose script follows the host's context and opens a link.
+#[crate::component(css, js)]
+fn AppCard<'a>(title: &'a str) -> impl Render {
+    let (heading, note) = refs();
+    html! {
+        <section class={Card} on:connect={js::show(heading, note, signal)}>
+            <h1 ref={heading}>{title}</h1>
+            <p class={Note} role="status" ref={note}></p>
+            <button type="button" on:click={js::open(note)}>"Open"</button>
+            <a href={ItemNine}>"The item"</a>
+        </section>
+    }
+}
+
+/// The item the card links to, on the app's origin.
+#[derive(crate::Route)]
+#[route("/items/item_9")]
+struct ItemNine;
+
+/// A component whose stylesheet reads a custom property no listed stylesheet declares.
+#[crate::component(css)]
+fn AppGapped() -> impl Render {
+    html! { <p class={Gapped}>"Gapped"</p> }
+}
+
+/// `body` in a document with `<Corten />`, as a view's is written.
+fn page(body: impl Render) -> impl Document {
+    html! {
+        <html lang="en">
+            <head>
+                <title>"Item"</title>
+                <Corten />
+            </head>
+            <body><main>{body}</main></body>
+        </html>
+    }
+}
+
+/// The view `item`'s document, or why it is refused.
+fn written(components: &[Component], body: impl Render) -> Result<crate::agent::view::Written, String> {
+    document("item", ORIGIN, components, &page(body))
+}
+
+/// The text of the one element `<{name}>` in `html`.
+fn element<'a>(html: &'a str, name: &str) -> &'a str {
+    let open = html.find(&format!("<{name}")).unwrap_or_else(|| panic!("no <{name}> in {html}"));
+    let start = open + html[open..].find('>').unwrap() + 1;
+    &html[start..start + html[start..].find(&format!("</{name}>")).unwrap()]
+}
+
+#[test]
+fn a_view_is_one_document_that_holds_its_styles_and_scripts_and_loads_nothing() {
+    let markup = html! {
+        <AppCard title="Bolt" />
+        <TestMeter used={42.5} />
+    };
+    let built = written(&[AppCard, TestMeter], markup).unwrap();
+    let html = &built.html;
+    assert_eq!(built.modules, ["app_card"]);
+    assert_eq!(html.matches("<style>").count(), 1, "{html}");
+    assert_eq!(html.matches("<script").count(), 1, "{html}");
+    let (css, js) = (element(html, "style"), element(html, "script"));
+    assert_eq!((css.len(), js.len()), (built.css, built.script));
+    assert_eq!(built.views, 0, "no script imports corten/views");
+    assert!(js.starts_with("// Corten runtime for an MCP App view") && built.runtime < built.script, "{js}");
+    // The policy allows the two inline elements by their hashes, and nothing else.
+    let csp = format!(
+        "default-src 'none'; script-src {}; style-src {}; img-src data:; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types corten",
+        crate::security::hash_source(js),
+        crate::security::hash_source(css)
+    );
+    assert_eq!(built.csp, csp);
+    let head = format!(
+        "<title>Item</title><meta http-equiv=\"Content-Security-Policy\" content=\"{}\"><meta name=\"corten-app\" content=\"item\"><meta name=\"corten-origin\" content=\"{ORIGIN}\"><style>",
+        csp.replace('\'', "&#39;")
+    );
+    assert!(html.contains(&format!("<html lang=\"en\"><head>{head}")), "{html}");
+    // Each listed stylesheet, the hidden rule first, and the values the render wrote.
+    assert!(css.starts_with(crate::assets::HIDDEN_RULE), "{css}");
+    assert!(css.contains(".app-card__card"), "{css}");
+    assert!(css.contains("[data-vars=\"--"), "the meter's value: {css}");
+    // The runtime, then the module, its import a read of what the script holds, its exports
+    // handed over by name.
+    assert!(js.contains("const __corten=(()=>{"), "{js}");
+    assert!(js.contains("__corten.register(\"app_card\",(()=>{"), "{js}");
+    assert!(js.contains("const { keep } = __corten;"), "{js}");
+    assert!(js.contains("const { context, openLink } = __corten;"), "{js}");
+    assert!(js.ends_with("return{show,open}})());\n"), "{js}");
+    let module = &js[js.find("__corten.register(").unwrap()..];
+    assert!(!module.contains("import ") && !module.contains("export "), "{module}");
+    assert!(!js.contains("__corten_views"), "no script imports corten/views: {js}");
+    // Its markup is the render's, with nothing that loads.
+    assert!(html.contains("<a href=\"/items/item_9\">The item</a>"), "{html}");
+}
+
+#[test]
+fn a_view_without_corten_or_with_another_origin_is_refused() {
+    // `html!` refuses a document without one; another `Document` is held to it as it starts.
+    struct Bare;
+    impl Render for Bare {
+        fn render(&self, out: &mut String) {
+            out.push_str("<!DOCTYPE html><html><head><title>Item</title></head><body><main></main></body></html>");
+        }
+    }
+    impl Document for Bare {
+        fn render_part(&self, out: &mut String, _: crate::view::Part) {
+            self.render(out);
+        }
+    }
+    let error = document("item", ORIGIN, &[AppCard], &Bare).err().unwrap();
+    assert!(error.contains("has no <Corten />"), "{error}");
+    for origin in ["cards.example", "https://cards.example/", "https://cards.example/app", "ftp://cards.example", "https://"] {
+        let error = document("item", origin, &[AppCard], &page(html! { <p>"x"</p> })).err().unwrap();
+        assert!(error.contains("the app's origin"), "{origin}: {error}");
+    }
+    assert!(document("item", "http://127.0.0.1:8080", &[AppCard], &page(html! { <p>"x"</p> })).is_ok());
+}
+
+#[test]
+fn what_needs_the_server_or_the_whole_runtime_is_refused() {
+    let error = written(&[], demo("live")).err().unwrap();
+    assert!(error.contains("<corten-live>"), "{error}");
+    let error = written(&[], ReadAgain { after: Duration::from_secs(2) }).err().unwrap();
+    assert!(error.contains("a page to read again (ReadAgain)"), "{error}");
+    let error = written(&[], html! { <form method="post" data-patch><button>"Save"</button></form> }).err().unwrap();
+    assert!(error.contains("data-patch form"), "{error}");
+}
+
+#[test]
+fn markup_that_loads_or_styles_inline_is_refused() {
+    for (markup, says) in [
+        (r#"<img src="https://cdn.example/a.png" alt="">"#, "loads \"https://cdn.example/a.png\" (src)"),
+        (r#"<video poster="/a.jpg"></video>"#, "(poster)"),
+        (r#"<img srcset="/a.png 2x" alt="">"#, "(srcset)"),
+        (r#"<p style="color: red">Red</p>"#, "style attribute"),
+        (r#"<link rel="icon" href="/favicon.ico">"#, "a <link>"),
+        (r#"<IFRAME title="x"></IFRAME>"#, "a <iframe>"),
+        (r#"<script>alert(1)</script>"#, "a <script>"),
+        (r#"<style>p{}</style>"#, "a <style>"),
+        (r#"<template><img src='/a.png' alt=""></template>"#, "(src)"),
+    ] {
+        let error = written(&[], crate::raw(markup)).err().unwrap_or_else(|| panic!("{markup} was not refused"));
+        assert!(error.contains(says), "{markup}: {error}");
+    }
+    // A data: URL is not fetched, and what a comment or a value says is not markup.
+    let fine =
+        r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt=""><!-- <img src="/x"> --><p title="<img src='/x'>">x</p>"#;
+    assert!(written(&[], crate::raw(fine)).is_ok());
+}
+
+#[test]
+fn a_script_module_none_of_the_components_has_is_refused() {
+    let error = written(&[], html! { <AppCard title="Bolt" /> }).err().unwrap();
+    assert!(error.contains("the script module app_card, which none of its components has"), "{error}");
+    // A stylesheet that reads a custom property no listed one declares, as for components.css.
+    let error = written(&[AppGapped], html! { <AppGapped /> }).err().unwrap();
+    assert!(error.contains("var(--app-missing)"), "{error}");
+}
+
+#[test]
+fn a_handler_that_needs_a_module_the_document_lacks_is_refused() {
+    for (module, says) in [
+        (crate::script::FORMAT_MODULE, "a format"),
+        (crate::script::FIELD_MODULE, "a form's field"),
+        (crate::script::UPLOAD_MODULE, "an upload's progress"),
+        (crate::script::PART_MODULE, "a part to read now"),
+    ] {
+        let error = script(&[], &[module]).err().unwrap();
+        assert!(error.contains(says), "{module}: {error}");
+    }
+}
+
+/// A script named `note` with `text`, importing `uses`.
+const fn note(text: &'static str, uses: &'static [&'static str]) -> Component {
+    Component {
+        name: "Note",
+        script: Some(
+            crate::__script_literal!({ name: "note", file: "note.js", source: text, handlers: &[], events: &[], imports: uses, }, &[]),
+        ),
+        style: None,
+        event: None,
+        view: None,
+        anchor: &0,
+    }
+}
+
+/// A view with one class, `Row`.
+const ROW: Component = Component {
+    name: "Row",
+    script: None,
+    style: None,
+    event: None,
+    view: Some(ViewDef { class: "Row", js: "export class Row{constructor(el){this.el=el}}\n", ts: "" }),
+    anchor: &0,
+};
+
+fn its_script(component: &Component) -> &Script {
+    component.script.as_ref().unwrap()
+}
+
+#[test]
+fn a_module_becomes_a_function_body() {
+    const SOURCE: &str = "import { keep, ready as r } from \"corten\";\nimport { call } from 'corten/host'\nimport { Row, rows } from \"corten/views\";\nconst note = 'export function no() {} import { x } from \"corten\"';\nexport function save(a) { return keep(() => a); }\nexport async function load() { await r; }\nfunction own() {}\n";
+    let (body, exports) = inline(its_script(&note(SOURCE, &[])), &[ROW.view.unwrap()]).unwrap();
+    assert_eq!(
+        body,
+        "const { keep, ready: r } = __corten;\nconst { call } = __corten;\nconst { Row, rows } = __corten_views;\nconst note = 'export function no() {} import { x } from \"corten\"';\nfunction save(a) { return keep(() => a); }\nasync function load() { await r; }\nfunction own() {}\n"
+    );
+    assert_eq!(exports, ["save", "load"]);
+    // The views module, before the module, when a script imports it.
+    const VIEWING: Component =
+        note("import { Row, rows } from \"corten/views\";\nexport function f(el) { return rows(el, Row); }\n", &[]);
+    let (js, modules, views) = script(&[VIEWING, ROW], &["note"]).unwrap();
+    assert_eq!(modules, ["note"]);
+    let at = js.find("const __corten_views=(()=>{").expect("the views module");
+    assert!(js[at..].contains("class Row{constructor(el){this.el=el}}\nreturn{rows,view,Row}})();\n"), "{js}");
+    assert!(js[at..].find("__corten.register(\"note\"").unwrap() == views, "{js}");
+}
+
+#[test]
+fn forms_a_function_cannot_hold_and_modules_the_document_lacks_are_refused() {
+    for (source, says) in [
+        ("export default function f() {}", "an export that is not a function"),
+        ("const a = 1;\nexport { a };", "an export that is not a function"),
+        ("export const LIMIT = 3;", "an export that is not a function"),
+        ("export class Box {}", "an export that is not a function"),
+        ("export { keep } from \"corten\";", "a re-export from \"corten\""),
+        ("export * as c from \"corten\";", "a re-export from \"corten\""),
+        ("import keep from \"corten\";", "not by name"),
+        ("import * as c from \"corten\";", "not by name"),
+        ("import \"corten\";", "not by name"),
+        ("import { keep } from \"./other.js\";", "an import from \"./other.js\""),
+        ("import { shortcut } from \"corten/keys\";", "an import from \"corten/keys\""),
+        ("import { RowToggled } from \"corten/events\";", "an import from \"corten/events\""),
+        ("import { navigate } from \"corten\";", "an import of navigate from \"corten\""),
+        ("import { register } from \"corten\";", "an import of register from \"corten\""),
+        ("import { Gone } from \"corten/views\";", "an import of Gone from \"corten/views\""),
+        ("export function f() { return import(\"./x.js\"); }", "a dynamic import of \"./x.js\""),
+        ("export function f(n) { return import(n); }", "a dynamic import (import(..))"),
+        ("export function f() { return import.meta.url; }", "import.meta"),
+    ] {
+        let script = Box::leak(Box::new(note(Box::leak(source.to_string().into_boxed_str()), &[])));
+        let error = inline(its_script(script), &[]).err().unwrap_or_else(|| panic!("{source} was not refused"));
+        assert!(error.starts_with("note.js has ") && error.contains(says), "{source}: {error}");
+    }
+    // A module the macros noted it imports (corten/keys is `corten-keys`), named by what it imports.
+    const KEYED: Component = note("export function f() {}", &["corten-keys"]);
+    let error = script(&[KEYED], &["note"]).err().unwrap();
+    assert!(error.contains("note.js imports \"corten/keys\""), "{error}");
+    const SIBLING: Component = note("export function f() {}", &["other"]);
+    let error = script(&[SIBLING], &["note"]).err().unwrap();
+    assert!(error.contains("note.js imports the script ./other.js"), "{error}");
+    // corten/host is in the document.
+    const HOSTED: Component = note("import { shown } from \"corten/host\";\nexport function f() { shown; }", &["corten-host"]);
+    assert!(script(&[HOSTED], &["note"]).is_ok());
+}
+
+#[test]
+fn text_that_would_end_an_inline_element_early_is_refused() {
+    for end in ["</script>", "</SCRIPT", "</style", "</Style>", "<!--"] {
+        for element in ["script", "style"] {
+            let error = ends_early(element, &format!("a {end} b")).err().unwrap_or_else(|| panic!("{element}: {end}"));
+            assert!(error.contains(&format!("inline <{element}> early")), "{error}");
+        }
+    }
+    assert!(ends_early("script", "if (a < b && c </ d) {}").is_ok());
+    // The view runtime itself holds none of them.
+    assert!(script(&[], &[]).is_ok());
+}
+
+#[derive(crate::json::FromJson)]
+struct ItemId {
+    #[allow(dead_code)]
+    id: String,
+}
+
+#[derive(crate::json::ToJson)]
+struct Item {
+    id: String,
+    title: String,
+}
+
+#[derive(crate::Route)]
+#[route("/mcp")]
+struct Mcp;
+
+/// The endpoint serves a view's document as written, with no `_meta.ui.csp`: it loads nothing.
+#[tokio::test]
+async fn the_endpoint_serves_the_document_as_written() {
+    let card = || page(html! { <AppCard title="Bolt" /> });
+    let expected = document("item", ORIGIN, &[AppCard], &card()).unwrap().html;
+    let tools = Tools::new("cards", "1.0")
+        .read_tool("items.get", "An item", |(), input: ItemId| async move { Ok(Item { id: input.id, title: "Bolt".into() }) })
+        .ui(Ui::view("item", ORIGIN, &[AppCard], card()).shows("items.get"));
+    let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": "ui://cards/item" } });
+    let req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let read: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["text"], expected);
+    assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+    assert!(content.get("_meta").is_none(), "{content}");
+}
+
+#[test]
+#[should_panic(expected = "corten: the view item: it has a data-patch form")]
+fn ui_view_panics_naming_the_view() {
+    let _ = Ui::view("item", ORIGIN, &[], page(html! { <form method="post" data-patch></form> }));
+}
+
+/// `Types::tools` declares each tool's input and output in `corten/tools`, by name.
+#[test]
+fn the_tools_types_are_declared_by_name() {
+    let tools = Tools::new("cards", "1.0")
+        .read_tool("items.get", "An item", |(), input: ItemId| async move { Ok(Item { id: input.id, title: "Bolt".into() }) });
+    let ts = crate::types::Types::new().tools(&tools).typescript();
+    assert!(ts.contains("export interface ItemId {\n  id: string;\n}"), "{ts}");
+    assert!(ts.contains("export interface Item {\n  id: string;\n  title: string;\n}"), "{ts}");
+    assert!(
+        ts.contains("declare module \"corten/tools\" {\n  interface Tools {\n    \"items.get\": { input: ItemId; output: Item };\n  }\n}\n"),
+        "{ts}"
+    );
+    assert!(ts.ends_with("\nexport {};\n"), "{ts}");
+}
+
+/// On a page, `corten/host` is served as the others Corten's modules a script imports are, and
+/// preloaded with the script that imports it.
+#[test]
+fn a_page_serves_corten_host_to_the_scripts_that_import_it() {
+    let assets = crate::assets::Assets::build(None, &[AppCard], "/assets").unwrap();
+    let (tag, ..) = assets.module("app_card").unwrap();
+    assert!(tag.contains("corten-host.js"), "{tag}");
+}

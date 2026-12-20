@@ -374,6 +374,11 @@ use crate::json::{
     FromJson, ToJson,
 };
 
+pub(crate) mod view;
+
+/// What writes a type's schema for `corten::types` (`Types::tools`).
+type Declare = fn(&mut Generator) -> Value;
+
 /// Protocol revisions this server speaks, newest first. A request other than `initialize` whose
 /// `MCP-Protocol-Version` names another is answered 400, once its caller is found (an endpoint
 /// whose tools take one finds it before the body is read, as a route does).
@@ -777,6 +782,41 @@ impl Ui {
         }
     }
 
+    /// A view named `name` whose document Corten writes from `document`, an `html!` document with
+    /// `<Corten />` after its `<title>`, as a page's: Corten puts the stylesheets of `components`
+    /// (the view's own and its token files, as `App::components` takes them) and the scripts its
+    /// render used into it, inline, with the view runtime and `corten/host`, and a policy that
+    /// allows those two elements and nothing else, so the document loads nothing in the host's
+    /// frame. Its links open in the user's browser through the host, from `origin`, the app's
+    /// own (`https://cards.example`). Written once, as the app starts.
+    ///
+    /// The host reads the document before any call and without its arguments, so the view is a
+    /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
+    /// cannot hold panics here, naming it: a document without `<Corten />`, a live part
+    /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
+    /// the render used that none of `components` has, a handler that takes a format, a field or an
+    /// upload's progress, a script that imports another module than `corten`, `corten/host` and
+    /// `corten/views` (or imports from them other than by name), or exports other than
+    /// `export function` and `export async function`, an element that loads from a URL or a
+    /// `style` attribute, and a stylesheet or script with `</script`, `</style` or `<!--` in it.
+    ///
+    /// ```should_panic
+    /// use corten::prelude::*;
+    ///
+    /// let patch = html! {
+    ///     <html lang="en"><head><title>"Item"</title><Corten /></head>
+    ///     <body><main><form method="post" data-patch><button>"Save"</button></form></main></body></html>
+    /// };
+    /// corten::agent::Ui::view("item", "https://cards.example", &[], patch);
+    /// ```
+    pub fn view(name: &str, origin: &str, components: &[crate::Component], document: impl crate::Document) -> Self {
+        let mut ui = Ui::new(name, String::new());
+        let written =
+            view::document(name, origin, components, &document).unwrap_or_else(|why| panic!("corten: the view {name}: {why}"));
+        ui.html = written.html;
+        ui
+    }
+
     /// The view's name for people (`title` in `resources/list`), which a host may show.
     pub fn title(mut self, title: &str) -> Self {
         self.title = Some(title.into());
@@ -998,6 +1038,9 @@ struct Tool<A> {
     description: String,
     input_schema: Value,
     output_schema: Value,
+    /// Its input's and output's schemas as `corten::types` declares them (`Types::tools`).
+    input_type: Declare,
+    output_type: Declare,
     read_only: bool,
     /// Calling it again with the same arguments does nothing more (`idempotentHint`): its input
     /// requires a `SubmitKey`, or it was added with [`Tools::idempotent_tool`].
@@ -1227,10 +1270,24 @@ impl<A: Send + 'static> Tools<A> {
         });
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
         let well_formed = O::__well_formed();
-        let tool =
-            Tool { description: description.into(), input_schema, output_schema, read_only, idempotent, well_formed, handler };
+        let tool = Tool {
+            description: description.into(),
+            input_schema,
+            output_schema,
+            input_type: <I as FromJsonSchema>::json_schema,
+            output_type: <O as ToJsonSchema>::json_schema,
+            read_only,
+            idempotent,
+            well_formed,
+            handler,
+        };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
         self
+    }
+
+    /// Each tool's name, with what declares its input's type and its output's (`Types::tools`).
+    pub(crate) fn types(&self) -> impl Iterator<Item = (&str, Declare, Declare)> {
+        self.tools.iter().map(|(name, tool)| (name.as_str(), tool.input_type, tool.output_type))
     }
 
     /// The `POST` route for the endpoint, usually mounted at `/mcp` under [`crate::App::api`]:
