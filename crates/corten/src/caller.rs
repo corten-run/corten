@@ -242,6 +242,40 @@ impl Refused {
             Why::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
+
+    /// What it tells the client, for the MCP endpoint, which writes its own refusal in JSON-RPC's
+    /// envelope from the same status, message and header.
+    #[cfg(feature = "agent")]
+    pub(crate) fn told(&self) -> Told<'_> {
+        match &self.0 {
+            Why::SignIn(_, message) => Told::SignIn(message.as_deref()),
+            Why::Refusal { status, message, header } => Told::Refusal {
+                status: *status,
+                message: message.as_deref(),
+                challenge: match header {
+                    Some(RefusalHeader::Challenge(value)) => Some(Challenge(value.clone())),
+                    _ => None,
+                },
+                retry_after: match header {
+                    Some(RefusalHeader::RetryAfter(value)) => Some(value),
+                    _ => None,
+                },
+            },
+            Why::Unavailable(error) => Told::Unavailable(error),
+        }
+    }
+}
+
+/// A [`Refused`] as the MCP endpoint answers it ([`Refused::told`]).
+#[cfg(feature = "agent")]
+pub(crate) enum Told<'a> {
+    /// [`Refused::sign_in`]: a 401 with the endpoint's own challenge, since an agent has no page
+    /// to sign in on.
+    SignIn(Option<&'a str>),
+    /// A 401, 403 or 429, with the challenge or the wait the app gave.
+    Refusal { status: StatusCode, message: Option<&'a str>, challenge: Option<Challenge>, retry_after: Option<&'a HeaderValue> },
+    /// [`Refused::unavailable`]: a 503, its error logged.
+    Unavailable(&'a str),
 }
 
 /// How a client should send its credentials, sent in a 401's `WWW-Authenticate` (RFC 9110
@@ -376,11 +410,30 @@ impl Challenge {
     pub(crate) fn value(&self) -> &HeaderValue {
         &self.0
     }
+
+    /// With `name` set to `value` unless it names it already, in any case: what the MCP endpoint
+    /// adds to an app's challenge (RFC 9728's `resource_metadata`, RFC 6750's `error`).
+    #[cfg(feature = "agent")]
+    pub(crate) fn or_param(self, name: &str, value: &str) -> Self {
+        if self.names().any(|had| had.eq_ignore_ascii_case(name.as_bytes())) {
+            self
+        } else {
+            self.param(name, value)
+        }
+    }
+
+    /// Whether its scheme is `Bearer`, in any case (RFC 9110 11.1).
+    #[cfg(feature = "agent")]
+    pub(crate) fn is_bearer(&self) -> bool {
+        let text = self.0.as_bytes();
+        let scheme = text.iter().position(|&b| b == b' ').map_or(text, |space| &text[..space]);
+        scheme.eq_ignore_ascii_case(b"bearer")
+    }
 }
 
 /// The token a request sends as bearer credentials (RFC 6750 2.1), `Authorization: Bearer <token>`,
 /// the scheme [`Challenge::bearer`] asks a client to use, for an [`Identify`] that looks up a key
-/// or token and for the MCP endpoint's `Tools::auth`:
+/// or token, a route's or an MCP tool's:
 ///
 /// ```
 /// use corten::{caller, http::HeaderMap};

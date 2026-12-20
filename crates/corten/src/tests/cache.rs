@@ -9640,6 +9640,24 @@ async fn settle_unstaged_item(at: crate::Params<settle_unstaged::Item>) -> crate
     crate::Media::new("application/json", format!("{{\"id\":{}}}", at.id))
 }
 
+/// Who asks the MCP endpoints of these tests: the text of the request's bearer token, found by
+/// the endpoint as a route's [`Caller`] is. `banned` is refused with a 403, and no token with a 401.
+#[cfg(feature = "agent")]
+#[derive(Clone, Hash)]
+struct McpBearer(String);
+
+#[cfg(feature = "agent")]
+impl<S: Sync> crate::Identify<S> for McpBearer {
+    async fn identify(parts: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+        let token = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
+        match token.and_then(|token| token.strip_prefix("Bearer ")) {
+            Some("banned") => Err(crate::Refused::forbidden().message("suspended")),
+            Some(token) => Ok(McpBearer(token.to_owned())),
+            None => Err(crate::Refused::unauthorized(crate::Challenge::bearer("test"))),
+        }
+    }
+}
+
 /// The MCP endpoint's route in [`what_an_mcp_call_costs`].
 #[cfg(feature = "agent")]
 #[derive(crate::Route)]
@@ -9665,8 +9683,9 @@ struct CostFound {
 /// message: `call` (the default), a call the tool answers (its result, the tool's own answer);
 /// `unfit`, a call whose arguments do not fit the tool's input (the `isError` result Corten makes in
 /// the tool's place); `unknown`, a call to a tool the endpoint does not have (Corten's JSON-RPC
-/// error, `-32602`, at `200`); `checked`, the call `call` makes to an endpoint whose `Tools::auth` finds the
-/// caller in the request's bearer token (the tool's answer is that caller's, never shared). With
+/// error, `-32602`, at `200`); `checked`, the call `call` makes to an endpoint whose tools take a
+/// `Caller<McpBearer>`, found in the request's bearer token by its `Identify` (the tool's answer is
+/// that caller's, never shared). With
 /// `MCP_CDN` set, a staged middleware writes the six caching
 /// headers a CDN reads first on every answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9676,7 +9695,7 @@ struct CostFound {
 #[test]
 #[ignore]
 fn what_an_mcp_call_costs() {
-    use crate::agent::{ToolError, Tools};
+    use crate::agent::Tools;
 
     struct Cdn;
 
@@ -9706,11 +9725,7 @@ fn what_an_mcp_call_costs() {
     let checked = case == "checked";
     let route = if checked {
         Tools::new("cost", "1.0")
-            .auth(|headers| {
-                let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-                token.and_then(|token| token.strip_prefix("Bearer ")).map(str::to_owned).ok_or(ToolError::Unauthorized)
-            })
-            .read_tool("find", "Finds an item", |caller: String, item: CostItem| async move {
+            .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
                 Ok(CostFound { id: format!("{caller}:{}", item.id) })
             })
             .route()
@@ -11481,15 +11496,13 @@ struct McpFound {
 /// The MCP endpoint's own answers to a message it cannot serve are Corten's, not a tool's, at the
 /// status and in the envelope the protocol gives them: a JSON-RPC error at `200` for a message
 /// that is not JSON or not one request, an invalid request, a method it does not have, or a tool
-/// call without a tool, with an unknown one or arguments that are not an object, and a result with
-/// `isError` for arguments that do not fit the tool's input or a caller [`Tools::auth`] turned away
-/// before any tool ran (without an `Authorization`, whose metadata would make that a `403`). Behind
-/// a staged middleware that marks every answer for a CDN, each goes out `private, no-cache` with none
-/// of the caching headers a CDN reads first. What a tool of an endpoint without `auth` answers,
-/// its own `isError` result included, and what the endpoint answers to a message it serves keep
-/// what the middleware wrote (the controls).
-///
-/// [`Tools::auth`]: crate::agent::Tools::auth
+/// call without a tool, with an unknown one or arguments that are not an object, a result with
+/// `isError` for arguments that do not fit the tool's input, and the `403` for a caller its
+/// [`crate::Identify`] turned away before the body was read. Behind a staged middleware that marks
+/// every answer for a CDN, each goes out `private, no-cache` with none of the caching headers a CDN
+/// reads first. What a tool of an endpoint for anyone answers, its own `isError` result included,
+/// and what the endpoint answers to a message it serves keep what the middleware wrote (the
+/// controls).
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
@@ -11500,17 +11513,12 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         }
         Ok(McpFound { id: item.id })
     };
-    let checked = Tools::new("test", "1.0")
-        .auth(|headers| match headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()) {
-            Some("Bearer banned") => Err(ToolError::Forbidden("suspended".into())),
-            _ => Ok(()),
-        })
-        .read_tool("find", "Finds an item", find);
-    let router = App::new(Routes::new())
+    let checked = Tools::new("test", "1.0").read_tool("find", "Finds an item", move |_: Caller<McpBearer>, item: McpItem| find((), item));
+    let checked = App::new(Routes::new())
         .api::<McpAt>(|api| api.route::<McpAt>(checked.route()))
         .middleware(CdnRecaches(Some("public, max-age=60")))
         .router();
-    // Without `auth`, a tool's answer is for anyone (with it, for the caller it found: the next test).
+    // For anyone, a tool's answer is for anyone (for a caller it found, the caller's: the next test).
     let open = App::new(Routes::new())
         .api::<McpAt>(|api| api.route::<McpAt>(Tools::new("test", "1.0").read_tool("find", "Finds an item", find).route()))
         .middleware(CdnRecaches(Some("public, max-age=60")))
@@ -11521,7 +11529,8 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
     let json = &[("content-type", "application/json")][..];
     let banned = &[("content-type", "application/json"), ("authorization", "Bearer banned")][..];
     // What each is, its message and headers, what the answer must say (a JSON-RPC error's code, or
-    // `isError`), and whether it is Corten's.
+    // `isError`), and whether it is Corten's. Only the caller turned away is asked of the endpoint
+    // whose tools take one.
     type Case<'a> = (&'a str, String, &'a [(&'static str, &'static str)], serde_json::Value, bool);
     let cases: Vec<Case> = vec![
         ("not JSON", "{".into(), json, serde_json::json!(-32700), true),
@@ -11550,14 +11559,14 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
         ),
         ("arguments that are not an object", call("[]"), json, serde_json::json!(-32602), true),
         ("arguments that do not fit", call("{}"), json, serde_json::json!(true), true),
-        ("a caller the check turned away", call(r#"{"id":"7"}"#), banned, serde_json::json!(true), true),
+        ("a caller its Identify turned away", call(r#"{"id":"7"}"#), banned, serde_json::json!(-32001), true),
         ("the tool's own refusal", call(r#"{"id":"locked"}"#), json, serde_json::json!(true), false),
         ("the tool's answer", call(r#"{"id":"7"}"#), json, serde_json::json!(false), false),
         ("the tools' list", r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(), json, serde_json::Value::Null, false),
     ];
     let mut wrong = Vec::new();
     for (item, message, asked, says, corten) in cases {
-        let router = if corten { &router } else { &open };
+        let (router, answered) = if asked == banned { (&checked, StatusCode::FORBIDDEN) } else { (&open, StatusCode::OK) };
         let (status, headers, body) = sent_by_ann(router, "POST", "/mcp", asked, message.as_bytes()).await;
         let body: serde_json::Value = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
         // The protocol's status and envelope, as before.
@@ -11566,7 +11575,7 @@ async fn the_mcp_endpoint_s_own_errors_are_never_shared() {
             serde_json::Value::Number(_) => body["error"]["code"].clone(),
             _ => serde_json::Value::Null,
         };
-        if status != StatusCode::OK || said != says || body["jsonrpc"] != "2.0" {
+        if status != answered || said != says || body["jsonrpc"] != "2.0" {
             wrong.push(format!("{item}: {status}, {body}"));
             continue;
         }
@@ -11600,38 +11609,28 @@ impl crate::Middleware for RelaysTheWholeRequest {
     }
 }
 
-/// A tool's answer from an endpoint whose [`Tools::auth`] found its caller is that caller's, as an
-/// answer that reads a [`Caller`] is (a shared copy would also answer a request the check turns
-/// away): behind a staged middleware that marks every answer for a CDN, the tool's result (naming
-/// its caller here) and its own `isError` refusal go out `private, no-cache` with none of the
-/// caching headers a CDN reads first, and so they do when another Corten app's staged middleware
-/// relays the endpoint's answer inline. With a [`Tools::authorization`] too, the check runs on every
-/// request, and every answer it lets through is that caller's in the same way: the list of tools,
-/// `initialize` and `ping`, as they are and relayed inline. The same tool on an endpoint without
-/// `auth`, for anyone, and the list of tools of an endpoint whose `auth` checks tool calls alone
-/// keep what the middleware wrote (the controls).
+/// Every answer of an endpoint whose tools take a [`Caller`] is that caller's, as an answer that
+/// reads one is (a shared copy would also answer a request its `Identify` turns away): behind a
+/// staged middleware that marks every answer for a CDN, the tool's result (naming its caller here),
+/// its own `isError` refusal, the list of tools, `initialize` and `ping` go out `private, no-cache`
+/// with none of the caching headers a CDN reads first, and so they do when another Corten app's
+/// staged middleware relays the endpoint's answer inline, with a [`Tools::authorization`] or
+/// without. The same tool on an endpoint for anyone keeps what the middleware wrote (the control).
 ///
-/// [`Tools::auth`]: crate::agent::Tools::auth
 /// [`Tools::authorization`]: crate::agent::Tools::authorization
 #[cfg(feature = "agent")]
 #[tokio::test]
 async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
     use crate::agent::{Authorization, ToolError, Tools};
-    let bearer = |headers: &http::HeaderMap| {
-        let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
-        token.and_then(|token| token.strip_prefix("Bearer ")).map(str::to_owned).ok_or(ToolError::Unauthorized)
-    };
-    let whoami = |caller: String, item: McpItem| async move {
+    let whoami = |Caller(McpBearer(caller)): Caller<McpBearer>, item: McpItem| async move {
         if item.id == "locked" {
             return Err(ToolError::Forbidden("that item is locked".into()));
         }
         Ok(McpFound { id: format!("{caller}:{}", item.id) })
     };
-    let checked = Tools::new("test", "1.0").auth(bearer).read_tool("whoami", "Says who asks", whoami);
-    // Every request checked, not only a tool call.
+    let checked = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", whoami);
     let protected = Tools::new("test", "1.0")
         .authorization(Authorization::new::<McpAt>("https://cards.example", "https://auth.example"))
-        .auth(bearer)
         .read_tool("whoami", "Says who asks", whoami);
     let open = Tools::new("test", "1.0").read_tool("whoami", "Says who asks", |(), item: McpItem| async move {
         if item.id == "locked" {
@@ -11674,8 +11673,10 @@ async fn an_mcp_tool_s_answer_for_the_caller_its_check_found_is_not_shared() {
         ("a protected endpoint's ping", &protected_app, ping.clone(), None, true),
         ("a protected endpoint's list relayed inline", &relaying_protected, list.clone(), None, true),
         ("a protected endpoint's initialize relayed inline", &relaying_protected, initialize.clone(), None, true),
-        ("the tools' list where only calls are checked", &checked_app, list.clone(), None, false),
-        ("initialize where only calls are checked", &checked_app, initialize.clone(), None, false),
+        ("the tools' list", &checked_app, list.clone(), None, true),
+        ("initialize", &checked_app, initialize.clone(), None, true),
+        ("ping", &checked_app, ping.clone(), None, true),
+        ("the tools' list relayed inline", &relaying_checked, list.clone(), None, true),
         ("an open endpoint's answer", &open_app, call("7"), Some("anyone:7"), false),
         ("an open endpoint's tool's refusal", &open_app, call("locked"), None, false),
     ] {
