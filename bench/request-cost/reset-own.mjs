@@ -93,7 +93,7 @@ export async function checkResetOwnTrace(lines, { requestBytes, connections }) {
   try {
     for (let n = 1; n <= connections; n++) {
       if (n > 1) { await result(1); await clocks(2); }
-      const accepted = await call("accept4", [listener ?? fd, ptr, ptr, "526336"]);
+      const accepted = match("accept4", [listener ?? fd, ptr, ptr, "526336"], await next("accept4"));
       listener = accepted[0];
       const socket = String(await result());
       if (!fd.test(socket) || socket === listener) refuse("new accepted socket", socket);
