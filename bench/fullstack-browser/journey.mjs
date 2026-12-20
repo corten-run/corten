@@ -2,12 +2,14 @@ import { expect } from "@playwright/test";
 import { comparePage, snapshotPage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 
-export function watchPage(page, base, missing) {
+export function watchPage(page, base, missing, javaScriptEnabled = true) {
   let failure, submission;
   const local = request => new URL(request.url()).origin === base;
   page.on("pageerror", error => { failure ??= `Page error: ${error.name}`; });
   page.on("requestfailed", request => {
-    if (local(request)) failure ??= `Failed ${request.method()} ${request.resourceType()} request`;
+    const blockedScript = !javaScriptEnabled && request.resourceType() === "script"
+      && request.failure?.()?.errorText === "csp";
+    if (local(request) && !blockedScript) failure ??= `Failed ${request.method()} ${request.resourceType()} request`;
   });
   page.on("request", request => {
     if (!submission || request.method() !== "POST" || request.url() !== submission.url || !local(request)) return;
@@ -73,7 +75,7 @@ async function checkLanding(page, locator) {
 async function journey(page, base, profile, records) {
   const { locale, key } = profile;
   const path = id => `/marketplace/${locale}/${id}`;
-  const monitor = watchPage(page, base, path("item_missing"));
+  const monitor = watchPage(page, base, path("item_missing"), profile.js);
   let step;
   async function visit(id, status = 200) {
     const response = await page.goto(base + path(id));
@@ -144,7 +146,7 @@ async function journey(page, base, profile, records) {
 
     step = "Missing item";
     await visit("item_missing", 404);
-    const missing = /^(?:(?:page |item |record )?not found|404(?::? not found)?|this page could not be found\.)$/i;
+    const missing = /^\s*(?:(?:page |item |record )?not found|404(?::?\s+not found)?|this page could not be found\.)\s*$/i;
     const error = page.getByText(missing).filter({ visible: true }).first();
     await checkLanding(page, error);
     monitor.check();
