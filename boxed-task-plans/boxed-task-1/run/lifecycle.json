@@ -1,0 +1,23 @@
+{
+  "name": "httparena-gap-bt-boxed1",
+  "size": "c-16",
+  "region": "sfo2",
+  "args": [
+    "501a9c66b2df6f1eb78ff9f578dc39ac0e066895",
+    "boxed-task-1",
+    "none",
+    "multiworker"
+  ],
+  "cap_hours": 2.0,
+  "hours_needed_at_go": 1.7,
+  "id": 631849170,
+  "created_local": "2026-12-20T00:50:17.949990+00:00",
+  "go_commit": "41b4dd2ab731149edb6ae474169ad76710bac582",
+  "go_local": "2026-12-20T00:52:09.542992+00:00",
+  "guest_end": "complete",
+  "archive_sha256": "6d1047f8d61e028dc8ad556dc71d0a552a60c33df15698364308c7bc2c1d6bfe",
+  "verified_files": 6321,
+  "deleted_local": "2026-12-20T02:31:24.991725+00:00",
+  "absent": true,
+  "droplet_hours": 1.685
+}

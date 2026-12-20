@@ -1,0 +1,605 @@
+{
+ "cwd": "/root/work/multiworker/probe",
+ "out": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe",
+ "original": [
+  "-m64",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.addr2line-8a038b7c45db2de3.addr2line.f14a3437a8c4c180-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.adler2-a392137aa95cb54e.adler2.9aead164ffdf078d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc-9bca7f26d7d58ece.alloc.446d15fa658b091b-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc_no_stdlib-7fe37caab1c96959.alloc_no_stdlib.d6f0b58465491373-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc_stdlib-06739cf11dcbbdb7.alloc_stdlib.1f70c77b9a14b91f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.bitflags-21db3fb1e829f831.bitflags.69fcef2602c5bc21-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.brotli-2844eef16fdb8e67.brotli.977e9c1371991ab0-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.brotli_decompressor-ba3e1ec48d79df17.brotli_decompressor.ab37a59b468c62c1-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.bytes-082fcb406f7411b1.bytes.97c9228cf9f4143a-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.cfg_if-3f78c2c1d6f4bf9b.cfg_if.7872c7d11f50a0da-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.cfg_if-e7c7468fcefa8f7c.cfg_if.f1f5d153b52aab08-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.core-66dcf66899dde14b.core.dae7ea8d17805511-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.corten-176cd5c903d695ac.corten.6925b8a2fec10eef-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.crc32fast-71fa07207ee1d29a.crc32fast.6a973f1c13a24a-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.day5fxdz67glkavmpkanzj16z.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.errno-f5db06833f0e5653.errno.17e7b763d0569f06-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.flate2-7aecb18f9ff8686f.flate2.3a3f65ea9d148865-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.form_urlencoded-1d671055421fc78d.form_urlencoded.597e5de4097c9a98-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_core-5992d7f9e4ef51d7.futures_core.f2357c4b95522c37-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_task-7272099f2d7fb805.futures_task.54e316458fb6e17-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_util-886efa6a97a44b17.futures_util.2772872200d9710f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.getrandom-c9159b355c8073bd.getrandom.3de46ba313ac1e49-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.gimli-f25cf4fe518f4ef1.gimli.dd2749229c87b377-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.hashbrown-0c4ccf5e6051bbdf.hashbrown.c2b60b0c21b4e18c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.http-504c553b9c0b9d41.http.206d03700babfa74-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.http_body-3946e4a1f40120ae.http_body.6dbc4d09b5493241-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.httparse-8de124d9b6121a0a.httparse.a4e2e51c82ccfdfa-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.httpdate-669e529e8a175204.httpdate.eb61697ac243cd25-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.itoa-ca9d4bba48b70e9e.itoa.745a2fd109bbb00d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.libc-2ff9da6db4638dbe.libc.2e6e80a76fb10f5e-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.libc-c019e9cc1f859970.libc.78194264684cc3ba-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.linux_raw_sys-48d579e1b10fb59b.linux_raw_sys.14198dd79ea64973-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.matchit-b441026d67b0ec22.matchit.657bc3253a7c02de-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.memchr-1fec00c701673c1f.memchr.9513cc190f92b053-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.memchr-5dc3d1f5c30859a0.memchr.3f1f7f4a431fcbdb-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.miniz_oxide-2a5fc6079050731f.miniz_oxide.7307afa637d8eb56-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.miniz_oxide-36f9af426a2a3c5c.miniz_oxide.a7f6ada7fd18f5e4-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.mio-6a744651fc8c3631.mio.297354d84e915a5f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.object-4bcd85facf037eba.object.a40a75e549fe3bc2-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.panic_unwind-072a34c08bc12667.panic_unwind.f85ab3d01a5a0fd-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.percent_encoding-45d9a824e270ce50.percent_encoding.30eb67a36dcda08-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.pin_project_lite-29fe21cc652d605f.pin_project_lite.c6a11e7571866fad-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.probe.c0aeec9da1837ed4-cgu.0.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_demangle-2dc77173c5a00d1a.rustc_demangle.af70eb8e6449dc7e-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_std_workspace_alloc-0f74389fd2281667.rustc_std_workspace_alloc.3757bf1a1b0fa59f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_std_workspace_core-cf0c0bcf0b147c19.rustc_std_workspace_core.bc675ee6715f6a4-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustix-f65355989f1b44b9.rustix.c801dabffbf081c2-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde-372463fd6b7580f3.serde.740c30a216c47b3c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_core-ed1e800b6f4d4cc3.serde_core.b155043dc4ade7fe-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_json-99e9ced62e540132.serde_json.de108093c3808471-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_path_to_error-2b08b5acf272ff43.serde_path_to_error.166abe424a1e81ed-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.signal_hook_registry-12f2d07b1669edf4.signal_hook_registry.e1fe14c90dbe1c75-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.simd_adler32-44f6a3f2a34fb2d4.simd_adler32.2159d915593daa3d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.socket2-6809de0c949a4bc2.socket2.462f71f5c27c8084-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.std-4bd8b0308e1f99f0.std.487760b4f280168c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.std_detect-b61a9821b16fd66e.std_detect.84972a461ebdaf7c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tokio-408dc815df10916f.tokio.3fbda7a3cd01ffdf-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tower_layer-4e622ec4d854cb55.tower_layer.a592594dba5411c6-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tower_service-768672436a458155.tower_service.450ed77f95ecfc28-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tracing-7c0f13fd820d646b.tracing.ff05135119d2a295-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tracing_core-912ecfe036e57f92.tracing_core.8acf231bdbc01d3c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.unwind-fab0de4ea00c3e56.unwind.88cfbbd3b17d6e48-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zmij-1bb73049d6576bc9.zmij.d736070ec5e64236-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd-7032cf0d5509648b.zstd.defeded7bb204177-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd_safe-90aa3a5e032966a2.zstd_safe.ac175c908934a5c8-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd_sys-12fb4fdbcf9a4834.zstd_sys.e5a26b331d14f5e8-cgu.0.rcgu.o.rcgu.o",
+  "-Wl,--as-needed",
+  "-Wl,-Bstatic",
+  "/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-71eea97a2e2810b5.rlib",
+  "-Wl,-Bdynamic",
+  "-lzstd",
+  "-lgcc_s",
+  "-lutil",
+  "-lrt",
+  "-lpthread",
+  "-lm",
+  "-ldl",
+  "-lc",
+  "-L",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/rustcpSBOY5/raw-dylibs",
+  "-B/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+  "-fuse-ld=lld",
+  "-Wl,--eh-frame-hdr",
+  "-Wl,-z,noexecstack",
+  "-L",
+  "/usr/lib/x86_64-linux-gnu",
+  "-L",
+  "/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib",
+  "-o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe",
+  "-Wl,--gc-sections",
+  "-pie",
+  "-Wl,-z,relro,-z,now",
+  "-Wl,-O1",
+  "-Wl,--strip-debug",
+  "-nodefaultlibs"
+ ],
+ "recorded": [
+  "-m64",
+  "/root/work/multiworker/capture/base/in/001-probe.addr2line-8a038b7c45db2de3.addr2line.f14a3437a8c4c180-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/002-probe.adler2-a392137aa95cb54e.adler2.9aead164ffdf078d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/003-probe.alloc-9bca7f26d7d58ece.alloc.446d15fa658b091b-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/004-probe.alloc_no_stdlib-7fe37caab1c96959.alloc_no_stdlib.d6f0b58465491373-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/005-probe.alloc_stdlib-06739cf11dcbbdb7.alloc_stdlib.1f70c77b9a14b91f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/006-probe.bitflags-21db3fb1e829f831.bitflags.69fcef2602c5bc21-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/007-probe.brotli-2844eef16fdb8e67.brotli.977e9c1371991ab0-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/008-probe.brotli_decompressor-ba3e1ec48d79df17.brotli_decompressor.ab37a59b468c62c1-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/009-probe.bytes-082fcb406f7411b1.bytes.97c9228cf9f4143a-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/010-probe.cfg_if-3f78c2c1d6f4bf9b.cfg_if.7872c7d11f50a0da-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/011-probe.cfg_if-e7c7468fcefa8f7c.cfg_if.f1f5d153b52aab08-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/012-probe.core-66dcf66899dde14b.core.dae7ea8d17805511-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/013-probe.corten-176cd5c903d695ac.corten.6925b8a2fec10eef-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/014-probe.crc32fast-71fa07207ee1d29a.crc32fast.6a973f1c13a24a-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/015-probe.day5fxdz67glkavmpkanzj16z.rcgu.o",
+  "/root/work/multiworker/capture/base/in/016-probe.errno-f5db06833f0e5653.errno.17e7b763d0569f06-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/017-probe.flate2-7aecb18f9ff8686f.flate2.3a3f65ea9d148865-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/018-probe.form_urlencoded-1d671055421fc78d.form_urlencoded.597e5de4097c9a98-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/019-probe.futures_core-5992d7f9e4ef51d7.futures_core.f2357c4b95522c37-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/020-probe.futures_task-7272099f2d7fb805.futures_task.54e316458fb6e17-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/021-probe.futures_util-886efa6a97a44b17.futures_util.2772872200d9710f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/022-probe.getrandom-c9159b355c8073bd.getrandom.3de46ba313ac1e49-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/023-probe.gimli-f25cf4fe518f4ef1.gimli.dd2749229c87b377-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/024-probe.hashbrown-0c4ccf5e6051bbdf.hashbrown.c2b60b0c21b4e18c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/025-probe.http-504c553b9c0b9d41.http.206d03700babfa74-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/026-probe.http_body-3946e4a1f40120ae.http_body.6dbc4d09b5493241-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/027-probe.httparse-8de124d9b6121a0a.httparse.a4e2e51c82ccfdfa-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/028-probe.httpdate-669e529e8a175204.httpdate.eb61697ac243cd25-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/029-probe.itoa-ca9d4bba48b70e9e.itoa.745a2fd109bbb00d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/030-probe.libc-2ff9da6db4638dbe.libc.2e6e80a76fb10f5e-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/031-probe.libc-c019e9cc1f859970.libc.78194264684cc3ba-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/032-probe.linux_raw_sys-48d579e1b10fb59b.linux_raw_sys.14198dd79ea64973-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/033-probe.matchit-b441026d67b0ec22.matchit.657bc3253a7c02de-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/034-probe.memchr-1fec00c701673c1f.memchr.9513cc190f92b053-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/035-probe.memchr-5dc3d1f5c30859a0.memchr.3f1f7f4a431fcbdb-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/036-probe.miniz_oxide-2a5fc6079050731f.miniz_oxide.7307afa637d8eb56-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/037-probe.miniz_oxide-36f9af426a2a3c5c.miniz_oxide.a7f6ada7fd18f5e4-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/038-probe.mio-6a744651fc8c3631.mio.297354d84e915a5f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/039-probe.object-4bcd85facf037eba.object.a40a75e549fe3bc2-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/040-probe.panic_unwind-072a34c08bc12667.panic_unwind.f85ab3d01a5a0fd-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/041-probe.percent_encoding-45d9a824e270ce50.percent_encoding.30eb67a36dcda08-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/042-probe.pin_project_lite-29fe21cc652d605f.pin_project_lite.c6a11e7571866fad-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/043-probe.probe.c0aeec9da1837ed4-cgu.0.rcgu.o",
+  "/root/work/multiworker/capture/base/in/044-probe.rustc_demangle-2dc77173c5a00d1a.rustc_demangle.af70eb8e6449dc7e-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/045-probe.rustc_std_workspace_alloc-0f74389fd2281667.rustc_std_workspace_alloc.3757bf1a1b0fa59f-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/046-probe.rustc_std_workspace_core-cf0c0bcf0b147c19.rustc_std_workspace_core.bc675ee6715f6a4-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/047-probe.rustix-f65355989f1b44b9.rustix.c801dabffbf081c2-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/048-probe.serde-372463fd6b7580f3.serde.740c30a216c47b3c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/049-probe.serde_core-ed1e800b6f4d4cc3.serde_core.b155043dc4ade7fe-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/050-probe.serde_json-99e9ced62e540132.serde_json.de108093c3808471-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/051-probe.serde_path_to_error-2b08b5acf272ff43.serde_path_to_error.166abe424a1e81ed-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/052-probe.signal_hook_registry-12f2d07b1669edf4.signal_hook_registry.e1fe14c90dbe1c75-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/053-probe.simd_adler32-44f6a3f2a34fb2d4.simd_adler32.2159d915593daa3d-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/054-probe.socket2-6809de0c949a4bc2.socket2.462f71f5c27c8084-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/055-probe.std-4bd8b0308e1f99f0.std.487760b4f280168c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/056-probe.std_detect-b61a9821b16fd66e.std_detect.84972a461ebdaf7c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/057-probe.tokio-408dc815df10916f.tokio.3fbda7a3cd01ffdf-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/058-probe.tower_layer-4e622ec4d854cb55.tower_layer.a592594dba5411c6-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/059-probe.tower_service-768672436a458155.tower_service.450ed77f95ecfc28-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/060-probe.tracing-7c0f13fd820d646b.tracing.ff05135119d2a295-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/061-probe.tracing_core-912ecfe036e57f92.tracing_core.8acf231bdbc01d3c-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/062-probe.unwind-fab0de4ea00c3e56.unwind.88cfbbd3b17d6e48-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/063-probe.zmij-1bb73049d6576bc9.zmij.d736070ec5e64236-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/064-probe.zstd-7032cf0d5509648b.zstd.defeded7bb204177-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/065-probe.zstd_safe-90aa3a5e032966a2.zstd_safe.ac175c908934a5c8-cgu.0.rcgu.o.rcgu.o",
+  "/root/work/multiworker/capture/base/in/066-probe.zstd_sys-12fb4fdbcf9a4834.zstd_sys.e5a26b331d14f5e8-cgu.0.rcgu.o.rcgu.o",
+  "-Wl,--as-needed",
+  "-Wl,-Bstatic",
+  "/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib/libcompiler_builtins-71eea97a2e2810b5.rlib",
+  "-Wl,-Bdynamic",
+  "-lzstd",
+  "-lgcc_s",
+  "-lutil",
+  "-lrt",
+  "-lpthread",
+  "-lm",
+  "-ldl",
+  "-lc",
+  "-L",
+  "/root/work/multiworker/capture/base/in/tmp0/raw-dylibs",
+  "-B/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+  "-fuse-ld=lld",
+  "-Wl,--eh-frame-hdr",
+  "-Wl,-z,noexecstack",
+  "-L",
+  "/usr/lib/x86_64-linux-gnu",
+  "-L",
+  "/root/.rustup/toolchains/1.100.1-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib",
+  "-o",
+  "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe",
+  "-Wl,--gc-sections",
+  "-pie",
+  "-Wl,-z,relro,-z,now",
+  "-Wl,-O1",
+  "-Wl,--strip-debug",
+  "-nodefaultlibs"
+ ],
+ "copied": [
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/rustcpSBOY5",
+   "to": "/root/work/multiworker/capture/base/in/tmp0",
+   "kind": "rustc temporary directory"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.addr2line-8a038b7c45db2de3.addr2line.f14a3437a8c4c180-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/001-probe.addr2line-8a038b7c45db2de3.addr2line.f14a3437a8c4c180-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "958be3b2786ce908e2ba74738df9c88e823e267acbb99f193a341095a57d55f6"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.adler2-a392137aa95cb54e.adler2.9aead164ffdf078d-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/002-probe.adler2-a392137aa95cb54e.adler2.9aead164ffdf078d-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "38d5b76359db2b2c6797067c1bded7210ae7de60f1f8bc0ebf7c718963579606"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc-9bca7f26d7d58ece.alloc.446d15fa658b091b-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/003-probe.alloc-9bca7f26d7d58ece.alloc.446d15fa658b091b-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "4625396c69973092eedc337f5c7c6ab3163386e1c4e2f76282120073de9a1729"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc_no_stdlib-7fe37caab1c96959.alloc_no_stdlib.d6f0b58465491373-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/004-probe.alloc_no_stdlib-7fe37caab1c96959.alloc_no_stdlib.d6f0b58465491373-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "230bcfeb6b65a546ee878edd909e137fd79488c5206e5fa81ac97c775b80b94e"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.alloc_stdlib-06739cf11dcbbdb7.alloc_stdlib.1f70c77b9a14b91f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/005-probe.alloc_stdlib-06739cf11dcbbdb7.alloc_stdlib.1f70c77b9a14b91f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "dc00a9ab2265ef4a00890086453d395ec3efc18a8302492c3758357bdddc542b"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.bitflags-21db3fb1e829f831.bitflags.69fcef2602c5bc21-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/006-probe.bitflags-21db3fb1e829f831.bitflags.69fcef2602c5bc21-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "f03237cf9182bd3a18b73e2195c0292e1706d54633c046abd38c7ece5e6a6164"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.brotli-2844eef16fdb8e67.brotli.977e9c1371991ab0-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/007-probe.brotli-2844eef16fdb8e67.brotli.977e9c1371991ab0-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "e83e5c6047f80bdef5a1a4f2bf1adb01ce92187d25b01764c731b25a2bb073f0"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.brotli_decompressor-ba3e1ec48d79df17.brotli_decompressor.ab37a59b468c62c1-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/008-probe.brotli_decompressor-ba3e1ec48d79df17.brotli_decompressor.ab37a59b468c62c1-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "25f23c9f477c725c94562f221d7bf86d6289fd13bd0cea14db76437a9d04fe79"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.bytes-082fcb406f7411b1.bytes.97c9228cf9f4143a-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/009-probe.bytes-082fcb406f7411b1.bytes.97c9228cf9f4143a-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "efbd8a0c5c2c35d8610925ae589e3e35192ed8a1cbbdc36538f1ef4a52e56154"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.cfg_if-3f78c2c1d6f4bf9b.cfg_if.7872c7d11f50a0da-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/010-probe.cfg_if-3f78c2c1d6f4bf9b.cfg_if.7872c7d11f50a0da-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "ee51ce65089138b910308dee40b355add1fe551796e97b7abebe5ee7119955ac"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.cfg_if-e7c7468fcefa8f7c.cfg_if.f1f5d153b52aab08-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/011-probe.cfg_if-e7c7468fcefa8f7c.cfg_if.f1f5d153b52aab08-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "51c26147ac32741286393b1ba094e4a28594bb4786506c826cfa9f8038998519"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.core-66dcf66899dde14b.core.dae7ea8d17805511-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/012-probe.core-66dcf66899dde14b.core.dae7ea8d17805511-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "f5694583e4b3a6a763096f4738d291d220bcec84acc35872c1e37bd38bfdf133"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.corten-176cd5c903d695ac.corten.6925b8a2fec10eef-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/013-probe.corten-176cd5c903d695ac.corten.6925b8a2fec10eef-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a7bf9d196537435fa5e9011e80947cd9caf06b454fdcda2e98cf94efb3cb14a0"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.crc32fast-71fa07207ee1d29a.crc32fast.6a973f1c13a24a-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/014-probe.crc32fast-71fa07207ee1d29a.crc32fast.6a973f1c13a24a-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "17f73f9eb7fc66d0d85a5526a9e033dc80e69269d6966302e637198b8fed041f"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.day5fxdz67glkavmpkanzj16z.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/015-probe.day5fxdz67glkavmpkanzj16z.rcgu.o",
+   "kind": "target file",
+   "sha256": "0327a04c227caa4ac61b8fd2c8b1315d695ca17a947437130c515d936e22212c"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.errno-f5db06833f0e5653.errno.17e7b763d0569f06-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/016-probe.errno-f5db06833f0e5653.errno.17e7b763d0569f06-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "e2b7cf453626b3ff7f1397935c9ad6bef83dd6182dee7798ab0f9b4863967b9b"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.flate2-7aecb18f9ff8686f.flate2.3a3f65ea9d148865-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/017-probe.flate2-7aecb18f9ff8686f.flate2.3a3f65ea9d148865-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "03742685ac453fa91dec4f2da63fe4b02677096f82d87948dfd615c5c7d331ab"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.form_urlencoded-1d671055421fc78d.form_urlencoded.597e5de4097c9a98-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/018-probe.form_urlencoded-1d671055421fc78d.form_urlencoded.597e5de4097c9a98-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "3e006007804426e955531b45e312394c9320bde9e0e7ec4f8cbd678057e7e257"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_core-5992d7f9e4ef51d7.futures_core.f2357c4b95522c37-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/019-probe.futures_core-5992d7f9e4ef51d7.futures_core.f2357c4b95522c37-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "554277dd59b28a3cffe4e89bb95353a1c467e9b0b64ef65989c8d4a9b5ff2975"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_task-7272099f2d7fb805.futures_task.54e316458fb6e17-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/020-probe.futures_task-7272099f2d7fb805.futures_task.54e316458fb6e17-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "dfd94cafeac585b2a7c4e22833f4d313aa7b46d1ae25118a9a511da9b07f6044"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.futures_util-886efa6a97a44b17.futures_util.2772872200d9710f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/021-probe.futures_util-886efa6a97a44b17.futures_util.2772872200d9710f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b2e43c0d48cac47c952a9ae3ba9ea59322fa71e4f2d1a4e5bc522be5aece4085"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.getrandom-c9159b355c8073bd.getrandom.3de46ba313ac1e49-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/022-probe.getrandom-c9159b355c8073bd.getrandom.3de46ba313ac1e49-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "76f07a26b96375e7dd1e1c1a199a8b9b46d5c5376e7ba515dc4c29bd3000c8d1"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.gimli-f25cf4fe518f4ef1.gimli.dd2749229c87b377-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/023-probe.gimli-f25cf4fe518f4ef1.gimli.dd2749229c87b377-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "8131bdc0da30da28ebf757dd655b7bade7c91830edf2e4c4050d0a49d7a4267f"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.hashbrown-0c4ccf5e6051bbdf.hashbrown.c2b60b0c21b4e18c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/024-probe.hashbrown-0c4ccf5e6051bbdf.hashbrown.c2b60b0c21b4e18c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "458f03e87e9dca4857b8b220ec022aaa57b2bca653277d333150dd6e91f5568d"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.http-504c553b9c0b9d41.http.206d03700babfa74-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/025-probe.http-504c553b9c0b9d41.http.206d03700babfa74-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "0c9d19663dd16de9aea1a4650e415e58615e38de9a0b021ca49f6138ac315260"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.http_body-3946e4a1f40120ae.http_body.6dbc4d09b5493241-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/026-probe.http_body-3946e4a1f40120ae.http_body.6dbc4d09b5493241-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "caa3c023b3c473a3a6b4d082fbda9e40422ff4ac1df8c7e2a17f7709c90e901a"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.httparse-8de124d9b6121a0a.httparse.a4e2e51c82ccfdfa-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/027-probe.httparse-8de124d9b6121a0a.httparse.a4e2e51c82ccfdfa-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "205ea0c8610d86dc1af2cee53a5ed67b5ab1cc9c9006de9bd0d36e33f63e5f06"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.httpdate-669e529e8a175204.httpdate.eb61697ac243cd25-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/028-probe.httpdate-669e529e8a175204.httpdate.eb61697ac243cd25-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "0926803ed76dedcd7ce4e1a4696b08b83d4b8bd5f1da3b49f32c8e9492e4ad4d"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.itoa-ca9d4bba48b70e9e.itoa.745a2fd109bbb00d-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/029-probe.itoa-ca9d4bba48b70e9e.itoa.745a2fd109bbb00d-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "de6610368fe883081ef1cd8eb9a8018bffec979a057f52e0b452233d55668122"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.libc-2ff9da6db4638dbe.libc.2e6e80a76fb10f5e-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/030-probe.libc-2ff9da6db4638dbe.libc.2e6e80a76fb10f5e-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "9f5955b0ef3574ea7eaed22c26ffc95ba0975b2b14e03235035839f9a760a170"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.libc-c019e9cc1f859970.libc.78194264684cc3ba-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/031-probe.libc-c019e9cc1f859970.libc.78194264684cc3ba-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "7a35ffe68408726d0593a705860b982c604913453957dd6e890a6fbebc1b3c93"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.linux_raw_sys-48d579e1b10fb59b.linux_raw_sys.14198dd79ea64973-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/032-probe.linux_raw_sys-48d579e1b10fb59b.linux_raw_sys.14198dd79ea64973-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "0afb4a9c42073bbdd8e959ac52ca6b39c93caa33fde8929c842f8cc762ccdfd3"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.matchit-b441026d67b0ec22.matchit.657bc3253a7c02de-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/033-probe.matchit-b441026d67b0ec22.matchit.657bc3253a7c02de-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "89879cdd4c10d47c1b413df4e6aebd6bd2ce0529e9d8ac285fab7699e338db14"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.memchr-1fec00c701673c1f.memchr.9513cc190f92b053-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/034-probe.memchr-1fec00c701673c1f.memchr.9513cc190f92b053-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "32e41dcc784d82fc1fe7e4831948ee8e5d26a88899714e4c73b95b68feaf1f76"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.memchr-5dc3d1f5c30859a0.memchr.3f1f7f4a431fcbdb-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/035-probe.memchr-5dc3d1f5c30859a0.memchr.3f1f7f4a431fcbdb-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "96926d232b83f9fe97bb2e9c58c6253b35f003a78b572752abea1df55dd62b30"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.miniz_oxide-2a5fc6079050731f.miniz_oxide.7307afa637d8eb56-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/036-probe.miniz_oxide-2a5fc6079050731f.miniz_oxide.7307afa637d8eb56-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a540da032912c008df6721bdcf9f99760da36a81865144006682e1eb9fce4556"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.miniz_oxide-36f9af426a2a3c5c.miniz_oxide.a7f6ada7fd18f5e4-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/037-probe.miniz_oxide-36f9af426a2a3c5c.miniz_oxide.a7f6ada7fd18f5e4-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b5c2cf78e177642ef3fe0b338d5ba40415ce979ecdca86a8f2b8c146b028365e"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.mio-6a744651fc8c3631.mio.297354d84e915a5f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/038-probe.mio-6a744651fc8c3631.mio.297354d84e915a5f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b0dcd2ad8a5573915d3c9de246a1cea91a02b2384536c05cb41987033eaa62cb"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.object-4bcd85facf037eba.object.a40a75e549fe3bc2-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/039-probe.object-4bcd85facf037eba.object.a40a75e549fe3bc2-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "16a8f578aed2bef0c9cc1afde88df1a523a820952b39279583128ad3c5f1ce82"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.panic_unwind-072a34c08bc12667.panic_unwind.f85ab3d01a5a0fd-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/040-probe.panic_unwind-072a34c08bc12667.panic_unwind.f85ab3d01a5a0fd-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "73a448a0fef09634740e5280c5fc714d6218e5b768bca047a95c0bdf6607cc68"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.percent_encoding-45d9a824e270ce50.percent_encoding.30eb67a36dcda08-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/041-probe.percent_encoding-45d9a824e270ce50.percent_encoding.30eb67a36dcda08-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "53eeb9d6d333947bc617382923ad271286b77ce5f18dc6ecc9906c80c1ded7ca"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.pin_project_lite-29fe21cc652d605f.pin_project_lite.c6a11e7571866fad-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/042-probe.pin_project_lite-29fe21cc652d605f.pin_project_lite.c6a11e7571866fad-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "8db7140be060f97fd2114074e7a4084c418912b22dbc33166d288e7be5ea7439"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.probe.c0aeec9da1837ed4-cgu.0.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/043-probe.probe.c0aeec9da1837ed4-cgu.0.rcgu.o",
+   "kind": "target file",
+   "sha256": "4ed00ff82858a263156fabb493f2068f9f9a2910c0a7ca9737f63f93753659b0"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_demangle-2dc77173c5a00d1a.rustc_demangle.af70eb8e6449dc7e-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/044-probe.rustc_demangle-2dc77173c5a00d1a.rustc_demangle.af70eb8e6449dc7e-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a40d8a208fa44abde882bb8d202bc6478e113f5ab1afcc2a0d74ac3db308f11f"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_std_workspace_alloc-0f74389fd2281667.rustc_std_workspace_alloc.3757bf1a1b0fa59f-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/045-probe.rustc_std_workspace_alloc-0f74389fd2281667.rustc_std_workspace_alloc.3757bf1a1b0fa59f-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "47706a03180e6d4bc54e5b8b5d83bfad45a721afeaca10d1b515767db739316d"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustc_std_workspace_core-cf0c0bcf0b147c19.rustc_std_workspace_core.bc675ee6715f6a4-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/046-probe.rustc_std_workspace_core-cf0c0bcf0b147c19.rustc_std_workspace_core.bc675ee6715f6a4-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c2f5ad12737658a95d4c8fd3098637b3c20913b074a0db3782b014a9d2684a2b"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.rustix-f65355989f1b44b9.rustix.c801dabffbf081c2-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/047-probe.rustix-f65355989f1b44b9.rustix.c801dabffbf081c2-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "cb3a0ab109652b136d3f91afde1002cef4869ef57d6fc76ced0f767c9a211fda"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde-372463fd6b7580f3.serde.740c30a216c47b3c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/048-probe.serde-372463fd6b7580f3.serde.740c30a216c47b3c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "26578a23f341737bf4011679965572d783cdd9355623678f68a41d02c307ca30"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_core-ed1e800b6f4d4cc3.serde_core.b155043dc4ade7fe-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/049-probe.serde_core-ed1e800b6f4d4cc3.serde_core.b155043dc4ade7fe-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "a56b7c1b1d1a451db63120922453d5c4084240bcc7208c54dfdef2e24636a14e"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_json-99e9ced62e540132.serde_json.de108093c3808471-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/050-probe.serde_json-99e9ced62e540132.serde_json.de108093c3808471-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "1dc5dacc3091dc7650e0c011dd2af7336e9b2e8d06812b222d0b0efea159ed10"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.serde_path_to_error-2b08b5acf272ff43.serde_path_to_error.166abe424a1e81ed-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/051-probe.serde_path_to_error-2b08b5acf272ff43.serde_path_to_error.166abe424a1e81ed-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c6cfd81b1b97c4d244767e626eb9d3626c65ea511246fb45455bd4ceb24c2562"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.signal_hook_registry-12f2d07b1669edf4.signal_hook_registry.e1fe14c90dbe1c75-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/052-probe.signal_hook_registry-12f2d07b1669edf4.signal_hook_registry.e1fe14c90dbe1c75-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b8c2829588ed260a26f5e49a26bd0e20e22ace2599a25fa516754034693c4fb9"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.simd_adler32-44f6a3f2a34fb2d4.simd_adler32.2159d915593daa3d-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/053-probe.simd_adler32-44f6a3f2a34fb2d4.simd_adler32.2159d915593daa3d-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "096f99137de1683fd6739009a828e81e9022680835dca70572a4780e08238e12"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.socket2-6809de0c949a4bc2.socket2.462f71f5c27c8084-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/054-probe.socket2-6809de0c949a4bc2.socket2.462f71f5c27c8084-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "b28e3378033ceb558f39e5eb64815f460a4a5d10bc2158a50133523c5fe0b945"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.std-4bd8b0308e1f99f0.std.487760b4f280168c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/055-probe.std-4bd8b0308e1f99f0.std.487760b4f280168c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c086b207e0c888eaa677347f50a41e4c2c051d14b5cca62747854d8b8cc52bfa"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.std_detect-b61a9821b16fd66e.std_detect.84972a461ebdaf7c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/056-probe.std_detect-b61a9821b16fd66e.std_detect.84972a461ebdaf7c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "28392eaac2e745c8cb80e9f00a819c55304937181a98593aede30a48d5926166"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tokio-408dc815df10916f.tokio.3fbda7a3cd01ffdf-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/057-probe.tokio-408dc815df10916f.tokio.3fbda7a3cd01ffdf-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "bf60a165556983a012f4262225065d8b5e09798e87683cc8bc0643fae703272f"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tower_layer-4e622ec4d854cb55.tower_layer.a592594dba5411c6-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/058-probe.tower_layer-4e622ec4d854cb55.tower_layer.a592594dba5411c6-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "52929a66dec2d452c6324fea7a1018a1ebf6399d2aa87b9759b6d12ed4131daa"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tower_service-768672436a458155.tower_service.450ed77f95ecfc28-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/059-probe.tower_service-768672436a458155.tower_service.450ed77f95ecfc28-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "d381df098d7ff2add1efcd2030c18527b238164d0d473ef4558091b969488d84"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tracing-7c0f13fd820d646b.tracing.ff05135119d2a295-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/060-probe.tracing-7c0f13fd820d646b.tracing.ff05135119d2a295-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "235b31381089e967daec2f8acd5cdfb5c2ef4aad83eb619f642c74a1d57cfad5"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.tracing_core-912ecfe036e57f92.tracing_core.8acf231bdbc01d3c-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/061-probe.tracing_core-912ecfe036e57f92.tracing_core.8acf231bdbc01d3c-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "d1c9de3fdfd20d59525319f1c0faa0f4b517db1764cb90754db6787a6baf3c85"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.unwind-fab0de4ea00c3e56.unwind.88cfbbd3b17d6e48-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/062-probe.unwind-fab0de4ea00c3e56.unwind.88cfbbd3b17d6e48-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "341a9400cd2ba3b0d15d823d71e50a34e83d819b18373ecf8b3626596407f0df"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zmij-1bb73049d6576bc9.zmij.d736070ec5e64236-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/063-probe.zmij-1bb73049d6576bc9.zmij.d736070ec5e64236-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "3e01e0fac58f4b1f0b0841701af63e2ac6ff482ed36401081af2074ceb7e1502"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd-7032cf0d5509648b.zstd.defeded7bb204177-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/064-probe.zstd-7032cf0d5509648b.zstd.defeded7bb204177-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "861b862b2cf3e42d3cab924a4c0b9ae0eed4b4811f8145253f83a1b9d8cd8442"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd_safe-90aa3a5e032966a2.zstd_safe.ac175c908934a5c8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/065-probe.zstd_safe-90aa3a5e032966a2.zstd_safe.ac175c908934a5c8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "c7f8c6d444e09f33ed310c0afa363e753d3e5c0da1682e605659254cf6a3c859"
+  },
+  {
+   "from": "/root/work/multiworker/target-base/release/build/placement-turnover/af0e6979923f2bb7/out/probe.zstd_sys-12fb4fdbcf9a4834.zstd_sys.e5a26b331d14f5e8-cgu.0.rcgu.o.rcgu.o",
+   "to": "/root/work/multiworker/capture/base/in/066-probe.zstd_sys-12fb4fdbcf9a4834.zstd_sys.e5a26b331d14f5e8-cgu.0.rcgu.o.rcgu.o",
+   "kind": "target file",
+   "sha256": "f9c26f34b8a3b21b96bb5cf9b6c7e8849691e6dfb88587fee9e882b41acc2c5e"
+  }
+ ]
+}

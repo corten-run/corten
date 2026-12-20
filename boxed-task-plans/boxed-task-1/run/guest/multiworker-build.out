@@ -1,0 +1,18 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 501a9c66b2df6f1eb78ff9f578dc39ac0e066895, 00:52:19
+warning: `placement-turnover` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 06s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base bf84af6c40fd2854046bf0113f697c4ac9ad18b206e08eb7b2f2519fb6f66091 5512056 bytes
+base built in 67 s
+== head: 1f64493df17fa38b24db3115b3b078a0bb6b972d, 00:53:26
+warning: `placement-turnover` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 06s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head ab2a17d771c086a4c17f84f01cfc4e452043a9c850ef7918db299ac3c12af157 5513592 bytes
+head built in 67 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+link order shuffled: each placement's .text.* sections in LLD's order for its pad's link seed (plan/link-seeds.txt)
+161 binaries, no two of one side with the same sha256; placements linked and checked in 96 s
+BUILD-DONE

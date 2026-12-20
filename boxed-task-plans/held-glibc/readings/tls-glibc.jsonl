@@ -1,0 +1,6 @@
+{"mode":"tls","allocator":"glibc","side":"base","run":1,"connections":5000,"liveBefore":234816,"liveAfter":67344896,"liveGrowth":67110080,"residentGrowth":66473984,"seconds":3.67}
+{"mode":"tls","allocator":"glibc","side":"head","run":1,"connections":5000,"liveBefore":235280,"liveAfter":66709264,"liveGrowth":66473984,"residentGrowth":65835008,"seconds":3.47}
+{"mode":"tls","allocator":"glibc","side":"base","run":2,"connections":5000,"liveBefore":234864,"liveAfter":67344352,"liveGrowth":67109488,"residentGrowth":66473984,"seconds":3.44}
+{"mode":"tls","allocator":"glibc","side":"head","run":2,"connections":5000,"liveBefore":235264,"liveAfter":66700560,"liveGrowth":66465296,"residentGrowth":65835008,"seconds":3.44}
+{"mode":"tls","allocator":"glibc","side":"base","run":3,"connections":5000,"liveBefore":235216,"liveAfter":67346224,"liveGrowth":67111008,"residentGrowth":66469888,"seconds":3.89}
+{"mode":"tls","allocator":"glibc","side":"head","run":3,"connections":5000,"liveBefore":235200,"liveAfter":66705344,"liveGrowth":66470144,"residentGrowth":65839104,"seconds":3.5}

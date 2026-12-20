@@ -1,0 +1,6 @@
+{"mode":"plain","allocator":"glibc","side":"base","run":1,"connections":5000,"liveBefore":113712,"liveAfter":28679376,"liveGrowth":28565664,"residentGrowth":28299264,"seconds":1.18}
+{"mode":"plain","allocator":"glibc","side":"head","run":1,"connections":5000,"liveBefore":112560,"liveAfter":28127888,"liveGrowth":28015328,"residentGrowth":27754496,"seconds":1.24}
+{"mode":"plain","allocator":"glibc","side":"base","run":2,"connections":5000,"liveBefore":113520,"liveAfter":28680032,"liveGrowth":28566512,"residentGrowth":28299264,"seconds":1.19}
+{"mode":"plain","allocator":"glibc","side":"head","run":2,"connections":5000,"liveBefore":113136,"liveAfter":28127744,"liveGrowth":28014608,"residentGrowth":27750400,"seconds":1.24}
+{"mode":"plain","allocator":"glibc","side":"base","run":3,"connections":5000,"liveBefore":113632,"liveAfter":28679840,"liveGrowth":28566208,"residentGrowth":28299264,"seconds":1.24}
+{"mode":"plain","allocator":"glibc","side":"head","run":3,"connections":5000,"liveBefore":113392,"liveAfter":28128784,"liveGrowth":28015392,"residentGrowth":27750400,"seconds":1.24}
