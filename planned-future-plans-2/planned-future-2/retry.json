@@ -1,0 +1,66 @@
+{
+  "plan": 2,
+  "name": "planned-future-2",
+  "base": "501a9c66b2df6f1eb78ff9f578dc39ac0e066895",
+  "head": "37aa37beb0292488fd46531c5be1d88740248a44",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "planwrite",
+      "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT 1",
+      "declared": "POST /api/sum/7 with Content-Type: application/json and the body 20, an API's planned write (a Params reader for the id and a Json<u32> body in, Json<u32> out, through the API stages, no middleware, the default policy) on one worker, as the addendum probe of corten-run/corten#3444 (the multiworker probe with this route and /api/list added, unchanged from evidence/cpu-boxes-addendum-plans) serves it with 1 after the port. Head makes the router's boxed future for a planned write hold the request once, beside the route matched, and has the write plan's future borrow it until the handler's call takes it, where base moved the request into the plan's call and held it again there: the boxed future the router allocates for every planned write is 1,784 bytes from 2,344 (kind 3). No lock, atomic, wake, timer or system call changes. Ordinary class (Choice 72): a short nonwaiting API POST, with no pipelining or Brotli generation.",
+      "request": {
+        "path": "/api/sum/7",
+        "headers": [
+          "Content-Type: application/json"
+        ],
+        "method": "POST",
+        "body": "20"
+      },
+      "status": 200,
+      "mask": [],
+      "K": "ordinary-shuffled",
+      "seed": 2026122021,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
