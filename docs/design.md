@@ -12922,7 +12922,9 @@ rules something out.
     tracks the matched comparison against the prior row's head, not a subtraction of rows.
     The runner now compares the standing workloads in the same run, with a separate pilot and
     A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
-    The runner skips the comparison when the head is unchanged; the
+    The runner skips the comparison when the head is unchanged, and when the previous head is
+    the release's own commit it reads the release pair under both thresholds instead of
+    measuring the same two commits again; the
     [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
     interval, so a later row cannot clear an earlier flag or unread result.
     Extra workloads come back only on the condition under Revisit when. For the original coverage gap, see

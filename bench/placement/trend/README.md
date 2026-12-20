@@ -108,7 +108,9 @@ have a recorded maintainer decision for each flag (with a recovery issue) or unr
 (with a reason). A later row never clears either, even if it names the same head. A reading
 whose named previous row is not the one directly below it in `origin/main`'s page is unread.
 Where an older row lacks a required comparison, it is unread; subtracting release-relative
-figures does not supply it.
+figures does not supply it. A row whose previous head is the release commit and that says it was
+read from the release pair has that comparison: the same pair, the previous head's base, read
+under the previous head's rule, not figures inferred from another row.
 
 ## Keep the evidence
 

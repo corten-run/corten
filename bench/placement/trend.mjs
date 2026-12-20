@@ -23,7 +23,8 @@
 //              path from the trend's plan file, and may lead out of its directory, since the
 //              probe is copied beside the run's own plan; every workload's K is "pilot", and
 //              none names a request script, since nothing but the probe is copied
-// For each pair in order (release, then previous head under <run dir>/previous-head), each
+// For each pair in order (release, then previous head under <run dir>/previous-head, which is
+// not made when the previous head is the release's commit and the release pair is read twice), each
 // step is one of the kit's own commands with its output in that pair's log directory:
 //   resolve    <run dir>/check.json, the plan with the run's base, head and seeds, and
 //              <run dir>/probe, the probe's copy

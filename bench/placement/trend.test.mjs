@@ -385,7 +385,7 @@ test("the bodies a part's placements answered with are the two the check kept, e
 // descends from a commit (under: the commits it does descend from; apart: those the checkout
 // has that it does not), a range's log and the plan's branch's trend page (published: its text,
 // or null for a branch without one).
-const TAGS = "evidence/placement-kit\nv0.1.9\nv0.2.0\n";
+const TAGS = "evidence/placement-kit\nv0.1.9\nv0.2.0\n", TAG_OBJECT = "e".repeat(40);
 function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, promisor = 1, extension = 1, commits = {}, under = [EARLIER], apart = [], log = { status: 0, text: LOGTEXT }, published = BLANK, calls = [] } = {}) {
   const a = args.slice(2), ok = (stdout) => ({ status: 0, stdout, stderr: "" }), failed = (status = 1) => ({ status, stdout: "", stderr: "fatal: it failed\n" });
   if (a[1] === "--show-toplevel") return ok(`${root}\n`);
@@ -395,7 +395,10 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
   if (a[0] === "tag") return tags === null ? failed(128) : ok(tags);
   if (a[0] === "log") { calls.push(`git log ${a.at(-1)}`); return log.status === 0 ? ok(log.text) : failed(log.status); }
   if (a[0] === "show") { assert.equal(a[1], "refs/remotes/origin/main:./trend/README.md"); return published === null ? failed(128) : ok(published); }
-  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[a.at(-1).replace("^{commit}", "")];
+  // A release tag is annotated: the ref names the tag's own object, and only ^{commit} peels it to the commit.
+  const ref = a.at(-1), name = ref.replace("^{commit}", "");
+  if (name.startsWith("refs/tags/") && name === ref) return ok(`${TAG_OBJECT}\n`);
+  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[name];
   return commit ? ok(`${commit}\n`) : failed();
 }
 
