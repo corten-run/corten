@@ -147,15 +147,18 @@ with a test that drives an example through it (surface rule 6, below).
    `error="insufficient_scope"`, and `Forbidden` and `Invalid` are tool results with `isError`.
    `Tools::authorization` names the authorization server: Corten serves the endpoint's RFC 9728
    metadata next to it and names it in every 401.
-3. Agent UIs (the endpoint built): a tool can have a view, an `agent::Ui` the endpoint serves as an
+3. Agent UIs (the endpoint built, no example app yet): a tool can have a view, an `agent::Ui` the
+   endpoint serves as an
    [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
    `ui://` resource and names in the tool's `_meta.ui`, which a host that renders MCP Apps shows
    in a sandboxed frame; a host that does not still reads the
    tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)). The
-   document is the app's HTML for now. Rendering it from `html!` components and giving its script
-   a typed bridge to the host are next
-   ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519),
-   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)).
+   endpoint is built and tested in the crate; the document is the app's HTML for now, and no
+   example app serves a view. Rendering it from `html!` components, with an example app's view
+   and its test, lands with
+   [#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519),
+   and a typed bridge from its script to the host with
+   [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520).
 4. Agents in the browser (WebMCP, not built): a page offering tools to an agent running in the
    browser. When it was reviewed (Corten `e9cb241`) it was a W3C Community Group draft, not on
    the Standards Track; only Chrome shipped it, behind an origin trial; its API had moved during

@@ -653,6 +653,13 @@ const fn resource_path(path: &str) -> bool {
 /// `https://host[:port]`, lowercase and without its default port, or `http://` on `localhost`
 /// or a loopback address; `None` for anything else (a path, a bad port, another scheme).
 fn web_origin(origin: &str) -> Option<String> {
+    parse_origin(origin, false)
+}
+
+/// [`web_origin`], and with `sockets` `wss://` too, and `ws://` on `localhost` or a loopback
+/// address. A host is a name (no `*`), an IPv4 or a bracketed IPv6 address, a port a non-zero
+/// `u16`.
+fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
     let origin = origin.to_ascii_lowercase();
     let (scheme, at) = origin.split_once("://")?;
     let (host, port) = match at.rsplit_once(':') {
@@ -681,7 +688,9 @@ fn web_origin(origin: &str) -> Option<String> {
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
     let default = match scheme {
         "https" => 443,
+        "wss" if sockets => 443,
         "http" if loopback => 80,
+        "ws" if sockets && loopback => 80,
         _ => return None,
     };
     Some(match port.filter(|port| *port != default) {
@@ -712,30 +721,40 @@ const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 /// The MCP Apps extension's identifier, under `extensions` in `initialize`'s capabilities.
 const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
 
-/// A view an agent host shows for a tool's result: an [MCP Apps] UI resource, the HTML document
-/// at `ui://{endpoint}/{name}` that a host reads with `resources/read` and renders in a sandboxed
-/// frame, for each tool that names it ([`Ui::shows`], [`Ui::owns`]). Given to [`Tools::ui`].
+/// A tool's view: an [MCP Apps] `ui://` resource, the HTML document at `ui://{endpoint}/{name}`
+/// that an agent host reads with `resources/read` and renders in a sandboxed frame for the result
+/// of each tool that names it ([`Ui::shows`], [`Ui::owns`]). Given to [`Tools::ui`]; the type is
+/// named for the spec's `_meta.ui`.
 ///
 /// A host that renders MCP Apps reads the tool's `_meta.ui.resourceUri` in `tools/list`; one that
 /// does not still gets the call's text and `structuredContent`, as from any tool, so a view adds
 /// to a tool and never replaces its result. The host's frame loads nothing from another origin
-/// unless the resource names it, in the spec's own three lists ([`Ui::loads`], [`Ui::connects`],
-/// [`Ui::frames`]).
+/// unless the view names it, in the spec's own lists ([`Ui::loads`], [`Ui::connects`],
+/// [`Ui::frames`], [`Ui::base`]).
 ///
-/// The name is one segment of the URI's path, checked when it is given:
+/// The name is one segment of the URI's path, in lowercase, checked when it is given:
 ///
 /// ```should_panic
 /// corten::agent::Ui::new("items/card", "<!doctype html><title>Item</title>");
 /// ```
 ///
-/// An origin is a scheme (`http`, `https`, `ws` or `wss`), a host and perhaps a port, checked when
-/// it is given, so a source a page's policy takes but the spec's lists do not panics:
+/// An origin is `https://` and a host, with perhaps a port (`http://` only on `localhost` or a
+/// loopback address), checked when it is given, so a source a page's policy takes but the spec's
+/// lists do not panics:
 ///
 /// ```should_panic
 /// corten::agent::Ui::new("item", "<!doctype html><title>Item</title>").loads("'self'");
 /// ```
 ///
+/// A permission is one the spec names, by its type, so a page's [`Feature`] does not build:
+///
+/// ```compile_fail,E0308
+/// use corten::agent::Ui;
+/// let _ = Ui::new("map", "<!doctype html><title>Map</title>").allow(corten::security::Feature::Camera);
+/// ```
+///
 /// [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
+/// [`Feature`]: crate::security::Feature
 #[derive(Clone, Debug)]
 pub struct Ui {
     name: String,
@@ -745,23 +764,53 @@ pub struct Ui {
     /// The tools it shows, each with whether only the view may call it (`visibility: ["app"]`).
     shows: Vec<(String, bool)>,
     border: Option<bool>,
-    /// `resourceDomains`, `connectDomains` and `frameDomains`, each origin once.
+    /// `resourceDomains`, `connectDomains`, `frameDomains` and `baseUriDomains`, each origin once,
+    /// as [`parse_origin`] writes it.
     loads: Vec<String>,
     connects: Vec<String>,
     frames: Vec<String>,
-    /// The `permissions` it asks for, by the spec's names.
-    permissions: Vec<&'static str>,
+    bases: Vec<String>,
+    /// The `permissions` it asks for, each once.
+    permissions: Vec<Permission>,
+}
+
+/// A permission a view asks the host for (MCP Apps' `permissions`); a host may refuse it, so the
+/// view checks for it before it uses the feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Permission {
+    /// `camera`: `getUserMedia` video.
+    Camera,
+    /// `microphone`: `getUserMedia` audio.
+    Microphone,
+    /// `geolocation`: the user's location.
+    Geolocation,
+    /// `clipboardWrite`: writing to the clipboard (`navigator.clipboard.writeText`).
+    ClipboardWrite,
+}
+
+impl Permission {
+    /// Its key in `permissions`.
+    const fn key(self) -> &'static str {
+        match self {
+            Permission::Camera => "camera",
+            Permission::Microphone => "microphone",
+            Permission::Geolocation => "geolocation",
+            Permission::ClipboardWrite => "clipboardWrite",
+        }
+    }
 }
 
 impl Ui {
-    /// A view named `name`, one segment of a URI's path (`item`, `price-chart`), whose document is
-    /// `html`, a whole HTML document the host renders as it is. The name is the resource's `name`
-    /// in `resources/list`, the identifier MCP gives programs; [`Ui::title`] is the one for people.
+    /// A view named `name`, one segment of a URI's path in lowercase (`item`, `price-chart`), whose
+    /// document is `html`, a whole HTML document the host renders as it is. The name is the
+    /// resource's `name` in `resources/list`, the identifier MCP gives programs; [`Ui::title`] is
+    /// the one for people.
     pub fn new(name: &str, html: impl Into<String>) -> Self {
         assert!(
             path_segment(name),
-            "corten: a UI's name is one segment of its ui:// URI's path (letters, digits and -._~!$&'()*+,;=:@, \
-             and not . or ..), not {name:?}"
+            "corten: a view's name is one segment of its ui:// URI's path (lowercase letters, digits and \
+             -._~!$&'()*+,;=:@, and not . or ..), not {name:?}"
         );
         Ui {
             name: name.into(),
@@ -773,6 +822,7 @@ impl Ui {
             loads: Vec::new(),
             connects: Vec::new(),
             frames: Vec::new(),
+            bases: Vec::new(),
             permissions: Vec::new(),
         }
     }
@@ -790,7 +840,7 @@ impl Ui {
     }
 
     /// Shows the result of the endpoint's tool `tool`, which the agent and the view may both
-    /// call. Several tools may show one view; a tool shows one.
+    /// call. Several tools may show one view; a tool shows one, and a view shows one at least.
     pub fn shows(mut self, tool: &str) -> Self {
         self.shows.push((tool.into(), false));
         self
@@ -812,140 +862,120 @@ impl Ui {
         self
     }
 
-    /// An origin the document loads static resources from (`resourceDomains`): like
-    /// `https://cdn.example`, or `https://*.example.com` for its subdomains. Hosts allow it for
-    /// scripts, stylesheets, images, fonts and media alike (the spec has one list for all of
-    /// them), so an origin named here for its images may also run scripts in the view: name only
-    /// one the app trusts with its scripts.
+    /// An origin the view loads static resources from (`resourceDomains`), like
+    /// `https://cdn.example`. Hosts allow it for scripts, stylesheets, images, fonts and media
+    /// alike (the spec has one list for all of them), so an origin named here for its images may
+    /// also run scripts in the view: name only one the app trusts with its scripts.
     pub fn loads(mut self, origin: &str) -> Self {
-        add_origin(&mut self.loads, "loads", origin);
+        add_origin(&mut self.loads, "loads", origin, false);
         self
     }
 
-    /// An origin the document's `fetch`, `XMLHttpRequest`, `EventSource` and `WebSocket` may reach
-    /// (`connectDomains`).
+    /// An origin the view's `fetch`, `XMLHttpRequest`, `EventSource` and `WebSocket` may reach
+    /// (`connectDomains`): `https://` or `wss://`, or `http://` or `ws://` on `localhost` or a
+    /// loopback address. The view runs on the host's sandbox origin, which each host chooses, so
+    /// an API it calls with `fetch` allows that origin by CORS.
     pub fn connects(mut self, origin: &str) -> Self {
-        add_origin(&mut self.connects, "connects", origin);
+        add_origin(&mut self.connects, "connects", origin, true);
         self
     }
 
-    /// An origin the document may show in an `<iframe>` (`frameDomains`).
+    /// An origin the view may show in an `<iframe>` (`frameDomains`).
     pub fn frames(mut self, origin: &str) -> Self {
-        add_origin(&mut self.frames, "frames", origin);
+        add_origin(&mut self.frames, "frames", origin, false);
         self
     }
 
-    /// A powerful feature the view asks the host for (`permissions`): [`Feature::Camera`],
-    /// [`Feature::Microphone`] or [`Feature::Geolocation`], the ones the spec names that Corten's
-    /// `Feature` has; another panics, naming it. A host may refuse it, so the view checks for it.
-    ///
-    /// [`Feature::Camera`]: crate::security::Feature::Camera
-    /// [`Feature::Microphone`]: crate::security::Feature::Microphone
-    /// [`Feature::Geolocation`]: crate::security::Feature::Geolocation
-    pub fn allow(mut self, feature: crate::security::Feature) -> Self {
-        use crate::security::Feature;
-        let name = match feature {
-            Feature::Camera => "camera",
-            Feature::Microphone => "microphone",
-            Feature::Geolocation => "geolocation",
-            other => panic!(
-                "corten: Ui::allow takes Feature::Camera, Feature::Microphone or Feature::Geolocation, the \
-                 permissions an MCP App can ask for, not Feature::{other:?}"
-            ),
-        };
-        if !self.permissions.contains(&name) {
-            self.permissions.push(name);
+    /// An origin the view's `<base href>` may name (`baseUriDomains`); with none named, the host
+    /// allows only the view's own origin (`base-uri 'self'`).
+    pub fn base(mut self, origin: &str) -> Self {
+        add_origin(&mut self.bases, "base", origin, false);
+        self
+    }
+
+    /// A permission the view asks the host for (`permissions`), which a host may refuse.
+    pub fn allow(mut self, permission: Permission) -> Self {
+        if !self.permissions.contains(&permission) {
+            self.permissions.push(permission);
         }
         self
     }
 }
 
-/// Adds `origin` to `list` once, given to `Ui::{method}`: panics, naming both, for one that is not
-/// an origin a view can declare ([`view_origin`]).
-fn add_origin(list: &mut Vec<String>, method: &str, origin: &str) {
-    assert!(
-        view_origin(origin),
-        "corten: Ui::{method} takes an origin, a scheme (http, https, ws or wss), a host and perhaps a port, like \
-         https://cdn.example or https://*.example.com, not {origin:?}"
-    );
-    if !list.iter().any(|known| known == origin) {
-        list.push(origin.into());
+/// Adds `origin` to `list` once, as [`parse_origin`] writes it, given to `Ui::{method}`, which
+/// takes `ws://` and `wss://` when `sockets`: panics, naming both, for anything else.
+fn add_origin(list: &mut Vec<String>, method: &str, origin: &str, sockets: bool) {
+    let Some(parsed) = parse_origin(origin, sockets) else {
+        let schemes = if sockets {
+            "https:// or wss://, or http:// or ws:// on localhost or a loopback address"
+        } else {
+            "https://, or http:// on localhost or a loopback address"
+        };
+        panic!(
+            "corten: a view's Ui::{method} takes an origin, {schemes}, a host and perhaps a port, with no \
+             path or wildcard, not {origin:?}"
+        );
+    };
+    if !list.contains(&parsed) {
+        list.push(parsed);
     }
 }
 
-/// Whether `origin` is `scheme://host[:port]` with the scheme `http`, `https`, `ws` or `wss`, a
-/// host of letters, digits and hyphens in dot-separated labels (the first may be `*`, for the
-/// subdomains the spec lets `resourceDomains` name), and a port of digits; nothing else, so no
-/// path, keyword (`'self'`) or scheme alone (`data:`).
-fn view_origin(origin: &str) -> bool {
-    let Some((scheme, at)) = origin.split_once("://") else { return false };
-    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
-        return false;
-    }
-    let (host, port) = match at.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (at, None),
-    };
-    let port = port.is_none_or(|port| (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()));
-    let host = host.strip_prefix("*.").unwrap_or(host);
-    let label = |label: &str| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
-    port && host.split('.').all(label)
-}
-
-/// Whether `name` is one segment of a URI's path (RFC 3986 `segment-nz` without percent-encoding,
-/// so the URI a host reads is the one written, and not a dot segment).
+/// Whether `name` is one segment of a URI's path in lowercase (RFC 3986 `segment-nz` without
+/// percent-encoding or capitals, so the URI a host reads is the one written, and not a dot
+/// segment).
 fn path_segment(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b))
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~!$&'()*+,;=:@".contains(&b))
 }
 
-/// Whether the endpoint's name can be its UIs' `ui://` authority (RFC 3986 `reg-name`, without
-/// percent-encoding).
+/// Whether the endpoint's name can be its views' `ui://` authority (RFC 3986 `reg-name` in
+/// lowercase, which a host may make it, without percent-encoding).
 fn authority(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b))
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~!$&'()*+,;=".contains(&b))
 }
 
-/// An endpoint's UI resources, checked and written when its route is made.
+/// An endpoint's views, checked and written when its route is made.
 struct Served {
     /// `resources/list`'s result.
     list: String,
-    /// Each resource's `resources/read` result, by its URI.
+    /// Each view's `resources/read` result, by its URI.
     read: BTreeMap<String, String>,
-    /// The `_meta` of each tool a resource shows, by the tool's name.
+    /// The `_meta` of each tool a view shows, by the tool's name.
     meta: BTreeMap<String, Value>,
 }
 
 impl Served {
-    /// `uis` of the endpoint `name`, whose tools are `tools`: panics, naming them, for a UI that
-    /// shows a tool the endpoint lacks, two UIs at one URI, a tool two UIs show, or a tool one UI
-    /// names twice.
-    fn new<A>(name: &str, uis: &[Ui], tools: &BTreeMap<String, Tool<A>>) -> Self {
+    /// `views` of the endpoint `name`, whose tools are `tools`: panics, naming them, for an
+    /// endpoint name that cannot be the views' authority, two views at one URI, a view that shows
+    /// no tool or one the endpoint lacks, a tool one view names twice, or a tool two views show.
+    fn new<A>(name: &str, views: &[Ui], tools: &BTreeMap<String, Tool<A>>) -> Self {
         assert!(
             authority(name),
-            "corten: an MCP endpoint with a UI is named for its ui:// URIs' authority (letters, digits and \
-             -._~!$&'()*+,;=), not {name:?}"
+            "corten: an MCP endpoint with a view is named for its ui:// URIs' authority (lowercase letters, \
+             digits and -._~!$&'()*+,;=), not {name:?}"
         );
         let mut listed = Vec::new();
         let mut read = BTreeMap::new();
         let mut meta: BTreeMap<String, Value> = BTreeMap::new();
-        for ui in uis {
+        for ui in views {
             let uri = format!("ui://{name}/{}", ui.name);
-            assert!(!read.contains_key(&uri), "corten: two UIs of the MCP endpoint {name:?} are both {uri}");
+            assert!(!read.contains_key(&uri), "corten: two views of the MCP endpoint {name:?} are both {uri}");
+            assert!(
+                !ui.shows.is_empty(),
+                "corten: the view {uri} shows no tool, so no host would find it; name one with Ui::shows or Ui::owns"
+            );
             for (at, (tool, app_only)) in ui.shows.iter().enumerate() {
                 assert!(
                     tools.contains_key(tool),
-                    "corten: {uri} shows the tool {tool:?}, which the MCP endpoint {name:?} does not have"
+                    "corten: the view {uri} shows the tool {tool:?}, which the MCP endpoint {name:?} does not have"
                 );
                 assert!(
                     !ui.shows[..at].iter().any(|(named, _)| named == tool),
-                    "corten: {uri} names the tool {tool:?} twice; a tool is shown (Ui::shows) or owned (Ui::owns) once"
+                    "corten: the view {uri} names the tool {tool:?} twice; a tool is shown (Ui::shows) or owned \
+                     (Ui::owns) once"
                 );
                 let mut shown = json!({ "resourceUri": uri });
                 if *app_only {
@@ -953,7 +983,7 @@ impl Served {
                 }
                 if let Some(first) = meta.insert(tool.clone(), json!({ "ui": shown })) {
                     let first = first["ui"]["resourceUri"].as_str().unwrap_or_default();
-                    panic!("corten: the tool {tool:?} is shown by {first} and by {uri}; a tool has one view");
+                    panic!("corten: the tool {tool:?} is shown by the views {first} and {uri}; a tool has one view");
                 }
             }
             // `name` is the identifier MCP gives programs, `title` the one for people (MCP
@@ -968,7 +998,12 @@ impl Served {
             listed.push(entry);
             // Only what is declared: an empty list says nothing a missing one does not.
             let mut csp = serde_json::Map::new();
-            for (key, list) in [("resourceDomains", &ui.loads), ("connectDomains", &ui.connects), ("frameDomains", &ui.frames)] {
+            for (key, list) in [
+                ("connectDomains", &ui.connects),
+                ("resourceDomains", &ui.loads),
+                ("frameDomains", &ui.frames),
+                ("baseUriDomains", &ui.bases),
+            ] {
                 if !list.is_empty() {
                     csp.insert(key.into(), json!(list));
                 }
@@ -978,7 +1013,7 @@ impl Served {
                 declared.insert("csp".into(), Value::Object(csp));
             }
             if !ui.permissions.is_empty() {
-                let permissions = ui.permissions.iter().map(|name| (name.to_string(), json!({}))).collect();
+                let permissions = ui.permissions.iter().map(|permission| (permission.key().to_string(), json!({}))).collect();
                 declared.insert("permissions".into(), Value::Object(permissions));
             }
             if let Some(border) = ui.border {
@@ -1145,9 +1180,10 @@ impl<A: Send + 'static> Tools<A> {
     /// where `name` is the endpoint's, from [`Tools::new`]. With one, `initialize` names the
     /// `resources` capability and the MCP Apps extension, and the endpoint answers
     /// `resources/list` and `resources/read` as it answers `tools/list`: for the caller its tools
-    /// take, found first. The route panics when it is made, naming them, for a view that shows a
-    /// tool the endpoint lacks, two views at one URI, a tool two views show, or an endpoint name
-    /// that cannot be a URI's authority.
+    /// take, found first. The route panics when it is made, naming them, for a view that shows no
+    /// tool, a tool the endpoint lacks or one tool twice, two views at one URI, a tool two views
+    /// show, or an endpoint name that cannot be a URI's authority (lowercase letters, digits and
+    /// `-._~!$&'()*+,;=`).
     pub fn ui(mut self, ui: Ui) -> Self {
         self.uis.push(ui);
         self
@@ -2987,16 +3023,19 @@ mod tests {
     /// The document of the views in these tests.
     const CARD: &str = "<!doctype html><title>Item</title><main></main>";
 
-    /// An endpoint for anyone with three tools: `item.get` and `item.refresh` share the view `item`,
-    /// which owns `item.refresh`, and `ping` has none.
+    /// An endpoint for anyone with four tools: `item.get` and `item.refresh` share the view `item`,
+    /// which owns `item.refresh`, `plain.get` shows the view `plain`, which declares nothing, and
+    /// `ping` has none.
     fn with_views() -> Router {
-        let card = Ui::new("item", CARD).description("An item, as a card").shows("item.get").owns("item.refresh");
+        let card =
+            Ui::new("item", CARD).title("Item card").description("An item, as a card").shows("item.get").owns("item.refresh");
         let tools = Tools::new("cards", "1.0")
             .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
             .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("plain.get", "Plain", |(), _: Nothing| async { Ok(Pong { pong: true }) })
             .read_tool("ping", "Answers pong", |(), _: Nothing| async { Ok(Pong { pong: true }) })
             .ui(card)
-            .ui(Ui::new("plain", "<!doctype html><title>Plain</title>"));
+            .ui(Ui::new("plain", "<!doctype html><title>Plain</title>").shows("plain.get"));
         crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router()
     }
 
@@ -3014,16 +3053,28 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap(), personal)
     }
 
-    /// With a view, `initialize` names the `resources` capability and the MCP Apps extension; without
-    /// one, it says only what it said before, and `resources/*` are methods the endpoint does not have.
+    /// One read tool, `item.get`, on the endpoint `cards`, with `ui`: the route made.
+    fn route_with(ui: Ui) {
+        let _ = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(ui)
+            .route::<()>();
+    }
+
+    /// With a view, `initialize` names the `resources` capability and the MCP Apps extension, for
+    /// every revision it agrees; without one, it says only what it said before, and `resources/*`
+    /// are methods the endpoint does not have.
     #[tokio::test]
     async fn initialize_names_resources_and_the_ui_extension_only_for_an_endpoint_with_a_view() {
+        for version in PROTOCOL_VERSIONS {
+            let (_, res, _) = ask(&with_views(), "initialize", json!({ "protocolVersion": version }), None).await;
+            assert_eq!(
+                res["result"]["capabilities"],
+                json!({ "tools": { "listChanged": false }, "resources": {}, "extensions": { "io.modelcontextprotocol/ui": {} } }),
+                "{version}"
+            );
+        }
         let initialize = json!({ "protocolVersion": "2025-11-25" });
-        let (_, res, _) = ask(&with_views(), "initialize", initialize.clone(), None).await;
-        assert_eq!(
-            res["result"]["capabilities"],
-            json!({ "tools": { "listChanged": false }, "resources": {}, "extensions": { "io.modelcontextprotocol/ui": {} } })
-        );
         let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize }), true).await;
         assert_eq!(res["result"]["capabilities"], json!({ "tools": { "listChanged": false } }));
         for method in ["resources/list", "resources/read", "resources/templates/list"] {
@@ -3043,11 +3094,12 @@ mod tests {
         let meta = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap().get("_meta").cloned();
         assert_eq!(meta("item.get"), Some(json!({ "ui": { "resourceUri": "ui://cards/item" } })));
         assert_eq!(meta("item.refresh"), Some(json!({ "ui": { "resourceUri": "ui://cards/item", "visibility": ["app"] } })));
+        assert_eq!(meta("plain.get"), Some(json!({ "ui": { "resourceUri": "ui://cards/plain" } })));
         assert_eq!(meta("ping"), None);
     }
 
     /// `resources/list` names each view once, however many tools show it, with the MCP Apps MIME
-    /// type and the description where one was given; there are no templates.
+    /// type, and the title and description where they were given; there are no templates.
     #[tokio::test]
     async fn resources_list_names_a_shared_view_once() {
         let (status, res, _) = ask(&with_views(), "resources/list", json!({}), None).await;
@@ -3055,7 +3107,13 @@ mod tests {
         assert_eq!(
             res["result"],
             json!({ "resources": [
-                { "uri": "ui://cards/item", "name": "item", "description": "An item, as a card", "mimeType": "text/html;profile=mcp-app" },
+                {
+                    "uri": "ui://cards/item",
+                    "name": "item",
+                    "title": "Item card",
+                    "description": "An item, as a card",
+                    "mimeType": "text/html;profile=mcp-app",
+                },
                 { "uri": "ui://cards/plain", "name": "plain", "mimeType": "text/html;profile=mcp-app" },
             ] })
         );
@@ -3064,22 +3122,30 @@ mod tests {
     }
 
     /// `resources/read` answers one content item: the document, its MIME type and what it declares,
-    /// with no empty field; a view that declares nothing has no `_meta`.
+    /// each origin once as the endpoint writes it, with no empty field; a view that declares nothing
+    /// has no `_meta`.
     #[tokio::test]
     async fn resources_read_answers_the_document_with_its_mime_type_and_what_it_declares() {
-        use crate::security::Feature;
         let card = Ui::new("item", CARD)
             .shows("item.get")
             .border(false)
             .loads("https://cdn.example")
-            .loads("https://*.images.example")
-            .loads("https://cdn.example")
+            .loads("https://images.example")
+            .loads("https://CDN.example:443")
             .loads("https://fonts.example:8443")
-            .allow(Feature::Camera);
+            .allow(Permission::Camera)
+            .allow(Permission::ClipboardWrite);
+        let plain = Ui::new("plain", CARD)
+            .shows("plain.get")
+            .connects("wss://live.example")
+            .connects("http://localhost:8080")
+            .frames("https://player.example")
+            .base("https://cards.example");
         let tools = Tools::new("cards", "1.0")
             .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("plain.get", "Plain", |(), _: Nothing| async { Ok(Pong { pong: true }) })
             .ui(card)
-            .ui(Ui::new("plain", CARD).connects("wss://live.example").frames("https://player.example"));
+            .ui(plain);
         let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
         let (status, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -3090,8 +3156,8 @@ mod tests {
                 "mimeType": "text/html;profile=mcp-app",
                 "text": CARD,
                 "_meta": { "ui": {
-                    "csp": { "resourceDomains": ["https://cdn.example", "https://*.images.example", "https://fonts.example:8443"] },
-                    "permissions": { "camera": {} },
+                    "csp": { "resourceDomains": ["https://cdn.example", "https://images.example", "https://fonts.example:8443"] },
+                    "permissions": { "camera": {}, "clipboardWrite": {} },
                     "prefersBorder": false,
                 } },
             }] }),
@@ -3100,7 +3166,11 @@ mod tests {
         let (_, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
         assert_eq!(
             res["result"]["contents"][0]["_meta"],
-            json!({ "ui": { "csp": { "connectDomains": ["wss://live.example"], "frameDomains": ["https://player.example"] } } })
+            json!({ "ui": { "csp": {
+                "connectDomains": ["wss://live.example", "http://localhost:8080"],
+                "frameDomains": ["https://player.example"],
+                "baseUriDomains": ["https://cards.example"],
+            } } })
         );
         let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
         let contents = res["result"]["contents"].as_array().unwrap();
@@ -3108,8 +3178,8 @@ mod tests {
         assert_eq!(contents[0].get("_meta"), None, "{res}");
     }
 
-    /// A read of a URI the endpoint does not serve is `-32002` naming it (MCP 2025-11-25); one
-    /// without a URI is `-32602`.
+    /// A read of a URI the endpoint does not serve is `-32002` naming it (MCP 2025-11-25), the URI
+    /// matched exactly; one without a URI is `-32602`.
     #[tokio::test]
     async fn a_read_of_an_unknown_or_missing_uri_is_a_json_rpc_error() {
         let (status, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/lost" }), None).await;
@@ -3118,6 +3188,8 @@ mod tests {
             res,
             json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32002, "message": "resource not found", "data": { "uri": "ui://cards/lost" } } })
         );
+        let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/Item" }), None).await;
+        assert_eq!(res["error"]["code"], -32002, "{res}");
         for params in [json!({}), json!({ "uri": 7 }), Value::Null] {
             let (_, res, _) = ask(&with_views(), "resources/read", params.clone(), None).await;
             assert_eq!(res["error"]["code"], -32602, "{params}");
@@ -3158,31 +3230,47 @@ mod tests {
         assert_eq!(res["result"]["isError"], false);
     }
 
-    /// The permissions a view asks for are the spec's names for the features, each once.
+    /// The permissions a view asks for are the spec's keys, each once.
     #[test]
     fn a_view_asks_for_the_spec_s_permissions() {
-        use crate::security::Feature;
-        let ui = Ui::new("map", CARD).allow(Feature::Geolocation).allow(Feature::Microphone).allow(Feature::Geolocation);
-        assert_eq!(ui.permissions, ["geolocation", "microphone"]);
+        let ui = Ui::new("map", CARD)
+            .allow(Permission::Geolocation)
+            .allow(Permission::Microphone)
+            .allow(Permission::Geolocation)
+            .allow(Permission::ClipboardWrite);
+        let keys: Vec<&str> = ui.permissions.iter().map(|permission| permission.key()).collect();
+        assert_eq!(keys, ["geolocation", "microphone", "clipboardWrite"]);
     }
 
     #[test]
-    #[should_panic(expected = "ui://cards/item shows the tool \"item.gte\", which the MCP endpoint \"cards\" does not have")]
+    #[should_panic(
+        expected = "the view ui://cards/item shows the tool \"item.gte\", which the MCP endpoint \"cards\" does not have"
+    )]
     fn a_view_that_shows_a_tool_the_endpoint_lacks_is_refused_at_startup() {
-        let tools = Tools::new("cards", "1.0")
-            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
-            .ui(Ui::new("item", CARD).shows("item.gte"));
-        let _ = tools.route::<()>();
+        route_with(Ui::new("item", CARD).shows("item.gte"));
     }
 
     #[test]
-    #[should_panic(expected = "two UIs of the MCP endpoint \"cards\" are both ui://cards/item")]
+    #[should_panic(expected = "the view ui://cards/item shows no tool, so no host would find it")]
+    fn a_view_that_shows_no_tool_is_refused_at_startup() {
+        route_with(Ui::new("item", CARD));
+    }
+
+    #[test]
+    #[should_panic(expected = "two views of the MCP endpoint \"cards\" are both ui://cards/item")]
     fn two_views_at_one_uri_are_refused_at_startup() {
-        let _ = Tools::<()>::new("cards", "1.0").ui(Ui::new("item", CARD)).ui(Ui::new("item", "<!doctype html>")).route::<()>();
+        let _ = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .ui(Ui::new("item", "<!doctype html>").shows("item.refresh"))
+            .route::<()>();
     }
 
     #[test]
-    #[should_panic(expected = "the tool \"item.get\" is shown by ui://cards/item and by ui://cards/chart; a tool has one view")]
+    #[should_panic(
+        expected = "the tool \"item.get\" is shown by the views ui://cards/item and ui://cards/chart; a tool has one view"
+    )]
     fn a_tool_two_views_show_is_refused_at_startup() {
         let tools = Tools::new("cards", "1.0")
             .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
@@ -3191,109 +3279,164 @@ mod tests {
         let _ = tools.route::<()>();
     }
 
-    /// A view that names one tool twice is told so, not that two views show it.
-    fn one_view_naming_a_tool_twice(ui: Ui) {
-        let _ = Tools::new("cards", "1.0")
-            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
-            .ui(ui)
-            .route::<()>();
-    }
-
     #[test]
-    #[should_panic(expected = "ui://cards/item names the tool \"item.get\" twice")]
+    #[should_panic(expected = "the view ui://cards/item names the tool \"item.get\" twice")]
     fn a_tool_one_view_shows_and_owns_is_refused_at_startup() {
-        one_view_naming_a_tool_twice(Ui::new("item", CARD).shows("item.get").owns("item.get"));
+        route_with(Ui::new("item", CARD).shows("item.get").owns("item.get"));
     }
 
     #[test]
-    #[should_panic(expected = "ui://cards/item names the tool \"item.get\" twice")]
+    #[should_panic(expected = "the view ui://cards/item names the tool \"item.get\" twice")]
     fn a_tool_one_view_shows_twice_is_refused_at_startup() {
-        one_view_naming_a_tool_twice(Ui::new("item", CARD).shows("item.get").shows("item.get"));
+        route_with(Ui::new("item", CARD).shows("item.get").shows("item.get"));
     }
 
     #[test]
-    #[should_panic(expected = "a UI's name is one segment of its ui:// URI's path")]
+    #[should_panic(expected = "a view's name is one segment of its ui:// URI's path")]
     fn a_view_name_that_is_not_one_path_segment_is_refused_at_startup() {
         let _ = Ui::new("items/card", CARD);
     }
 
     #[test]
-    fn a_view_name_is_one_path_segment_without_percent_encoding() {
+    #[should_panic(expected = "a view's name is one segment of its ui:// URI's path (lowercase letters")]
+    fn a_view_name_with_capitals_is_refused_at_startup() {
+        let _ = Ui::new("Item", CARD);
+    }
+
+    /// A view's name is one lowercase path segment, so the URI a host reads matches the one written.
+    #[test]
+    fn a_view_name_is_one_lowercase_path_segment_without_percent_encoding() {
         for name in ["item", "price-chart", "a.b_c~d", "v1:card@2"] {
             assert!(path_segment(name), "{name}");
         }
-        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "caf%C3%A9", "%2F"] {
+        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "caf%C3%A9", "%2F", "Item", "priceChart"] {
             assert!(!path_segment(name), "{name:?}");
         }
     }
 
+    /// An endpoint's name is its views' authority in lowercase, which a host may make it.
     #[test]
-    #[should_panic(expected = "an MCP endpoint with a UI is named for its ui:// URIs' authority")]
+    fn an_endpoint_name_is_a_lowercase_authority() {
+        for name in ["cards", "card-market", "cards.example", "v1"] {
+            assert!(authority(name), "{name}");
+        }
+        for name in ["", "Cards", "card market", "cards/x", "cards:1", "caf%C3%A9", "caf\u{e9}"] {
+            assert!(!authority(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "an MCP endpoint with a view is named for its ui:// URIs' authority")]
     fn an_endpoint_name_that_cannot_be_a_uri_s_authority_is_refused_with_a_view() {
-        let _ = Tools::<()>::new("card market", "1.0").ui(Ui::new("item", CARD)).route::<()>();
+        let _ = Tools::new("card market", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .route::<()>();
     }
 
-    /// An origin is `http`, `https`, `ws` or `wss`, a host (its first label `*` for subdomains)
-    /// and perhaps a port of digits, and nothing else.
     #[test]
-    fn a_view_declares_origins_alone() {
-        for origin in
-            ["https://cdn.example", "http://localhost:3000", "wss://live.example:8443", "ws://127.0.0.1", "https://*.example.com"]
-        {
-            assert!(view_origin(origin), "{origin}");
-        }
-        for origin in [
-            "'self'",
-            "data:",
-            "https:",
-            "blob:https://cdn.example",
-            "ftp://cdn.example",
-            "HTTPS://cdn.example",
-            "https://cdn.example/",
-            "https://cdn.example/js",
-            "https://cdn.example?x",
-            "https://cdn.example:",
-            "https://cdn.example:80a",
-            "https://cdn.example:123456",
-            "https://user@cdn.example",
-            "https://",
-            "https://.example",
-            "https://cdn..example",
-            "https://-cdn.example",
-            "https://cdn.*.example",
-            "https://[::1]",
-            "'nonce-abc'",
-            "'sha256-abc'",
+    #[should_panic(expected = "an MCP endpoint with a view is named for its ui:// URIs' authority (lowercase letters")]
+    fn an_endpoint_name_with_capitals_is_refused_with_a_view() {
+        let _ = Tools::new("Cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .route::<()>();
+    }
+
+    /// A view's origin is parsed as the endpoint's own are ([`web_origin`]): `https` and a host
+    /// with perhaps a non-zero port, `http` only on loopback, no wildcard, path or keyword, written
+    /// one way; `wss`, and `ws` on loopback, only where sockets are allowed (`Ui::connects`).
+    #[test]
+    fn a_view_declares_origins_as_the_endpoint_parses_them() {
+        for (given, sockets, origin) in [
+            ("https://cdn.example", false, "https://cdn.example"),
+            ("HTTPS://CDN.example:443", false, "https://cdn.example"),
+            ("https://fonts.example:8443", false, "https://fonts.example:8443"),
+            ("http://localhost:3000", false, "http://localhost:3000"),
+            ("http://127.0.0.1", false, "http://127.0.0.1"),
+            ("https://[::1]:8443", false, "https://[::1]:8443"),
+            ("wss://live.example", true, "wss://live.example"),
+            ("wss://live.example:443", true, "wss://live.example"),
+            ("ws://localhost:8080", true, "ws://localhost:8080"),
+            ("https://api.example", true, "https://api.example"),
         ] {
-            assert!(!view_origin(origin), "{origin}");
+            assert_eq!(parse_origin(given, sockets).as_deref(), Some(origin), "{given}");
+        }
+        for (given, sockets) in [
+            ("'self'", true),
+            ("data:", true),
+            ("https:", true),
+            ("blob:https://cdn.example", true),
+            ("ftp://cdn.example", true),
+            ("https://cdn.example/", true),
+            ("https://cdn.example/js", true),
+            ("https://cdn.example?x", true),
+            ("https://cdn.example:", true),
+            ("https://cdn.example:80a", true),
+            ("https://cdn.example:0", true),
+            ("https://cdn.example:99999", true),
+            ("https://user@cdn.example", true),
+            ("https://", true),
+            ("https://.example", true),
+            ("https://cdn..example", true),
+            ("https://-cdn.example", true),
+            ("https://*.example.com", true),
+            ("https://cdn.*.example", true),
+            ("http://cdn.example", true),
+            ("http://127.attacker.example", true),
+            ("ws://live.example", true),
+            ("wss://live.example", false),
+            ("ws://localhost:8080", false),
+            ("'nonce-abc'", true),
+            ("'sha256-abc'", true),
+        ] {
+            assert_eq!(parse_origin(given, sockets), None, "{given}, sockets {sockets}");
         }
     }
 
     #[test]
-    #[should_panic(expected = "Ui::loads takes an origin")]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
     fn a_keyword_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).loads("'self'");
     }
 
     #[test]
     #[should_panic(
-        expected = "Ui::connects takes an origin, a scheme (http, https, ws or wss), a host and perhaps a port, like https://cdn.example or https://*.example.com, not \"https://api.example/v1\""
+        expected = "a view's Ui::connects takes an origin, https:// or wss://, or http:// or ws:// on localhost or a loopback address, a host and perhaps a port, with no path or wildcard, not \"https://api.example/v1\""
     )]
     fn a_path_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).connects("https://api.example/v1");
     }
 
     #[test]
-    #[should_panic(expected = "Ui::frames takes an origin")]
+    #[should_panic(expected = "a view's Ui::frames takes an origin")]
     fn a_scheme_alone_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).frames("data:");
     }
 
     #[test]
     #[should_panic(
-        expected = "Ui::allow takes Feature::Camera, Feature::Microphone or Feature::Geolocation, the permissions an MCP App can ask for, not Feature::Payment"
+        expected = "a view's Ui::loads takes an origin, https://, or http:// on localhost or a loopback address, a host and perhaps a port, with no path or wildcard, not \"https://*.example.com\""
     )]
-    fn a_feature_the_spec_cannot_ask_for_is_refused_at_startup() {
-        let _ = Ui::new("item", CARD).allow(crate::security::Feature::Payment);
+    fn a_wildcard_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("https://*.example.com");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
+    fn plain_http_off_loopback_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("http://cdn.example");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
+    fn a_socket_is_refused_where_the_view_loads_from() {
+        let _ = Ui::new("item", CARD).loads("wss://live.example");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::base takes an origin")]
+    fn a_base_off_https_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).base("http://cards.example");
     }
 }
