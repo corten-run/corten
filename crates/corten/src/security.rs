@@ -1500,28 +1500,49 @@ impl DeferredPolicy {
 pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 
 /// What the native writer of one scope's answers may write from bytes compiled at startup: an
-/// API's fixed policy lines ([`Wire::of`]), or the lines a page scope gives a document
-/// ([`Wire::document`]).
+/// API's fixed policy lines ([`Wire::of`]), or a page scope's: the lines it gives a document
+/// ([`Wire::document`]) and the lines before `Cache-Control` it gives any other answer that
+/// brings its type at most ([`Wire::lines`]). A page scope's two are indexes alone, so the type
+/// is as large as it was with one: its `Cache-Control` is the last of the scope's lines, which
+/// [`Applied::ready`] is given.
 #[derive(Clone)]
 pub(crate) enum Deferral {
     Api(Wire),
-    Document(PolicyIndex),
+    Page { document: Option<PolicyIndex>, lines: Option<PolicyIndex> },
 }
 
 impl Deferral {
+    /// A page scope's, where it has a block of either kind.
+    pub(crate) fn page(document: Option<PolicyIndex>, lines: Option<PolicyIndex>) -> Option<Self> {
+        (document.is_some() || lines.is_some()).then_some(Deferral::Page { document, lines })
+    }
+
     #[inline]
     pub(crate) fn api(&self) -> Option<&Wire> {
         match self {
             Deferral::Api(wire) => Some(wire),
-            Deferral::Document(_) => None,
+            Deferral::Page { .. } => None,
         }
     }
 
     #[inline]
     pub(crate) fn document(&self) -> Option<PolicyIndex> {
         match self {
-            Deferral::Document(run) => Some(*run),
+            Deferral::Page { document, .. } => *document,
             Deferral::Api(_) => None,
+        }
+    }
+
+    /// The block [`Applied::ready`] may hand the writer in place of the scope's `lines`: an
+    /// API's, or a page scope's for an answer that no tag stage replaces (`tagged`: the request
+    /// names a tag, so a `304` may stand in for it, made from the whole map). The `Cache-Control`
+    /// that follows the block is the last of `lines`, as [`Wire::lines`] made it.
+    #[inline]
+    pub(crate) fn ready<'a>(&'a self, lines: &'a Lines, tagged: bool) -> Option<(PolicyIndex, &'a HeaderValue)> {
+        match self {
+            Deferral::Api(wire) => Some((wire.run, &wire.cache)),
+            Deferral::Page { lines: Some(run), .. } if !tagged => lines.0.last().map(|(_, cache)| (*run, cache)),
+            Deferral::Page { .. } => None,
         }
     }
 }
@@ -1565,6 +1586,13 @@ impl Wire {
             wire.extend_from_slice(b"\r\n");
         }
         None
+    }
+
+    /// A page scope's `lines` before its `Cache-Control`, compiled as [`Wire::of`] compiles an
+    /// API's, for its answers [`Applied::ready`] takes ([`Deferral::ready`]). `None` where they
+    /// do not compile, as for an API.
+    pub(crate) fn lines(lines: &Lines, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        Self::of(lines, policies).map(|wire| wire.run)
     }
 
     /// The lines [`Applied::headers`] and [`Applied::document`] give a page scope's document
@@ -1835,10 +1863,10 @@ impl Applied {
         nonce: Option<&NonceSlot>,
         csp: &Csp,
         caller: bool,
-        wire: Option<&Wire>,
+        block: Option<(PolicyIndex, &HeaderValue)>,
     ) -> bool {
         // A page brings more than its type: it is told apart here, without a call.
-        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, wire)
+        res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, block)
     }
 
     /// The ready path, for an answer with one header at most.
@@ -1850,7 +1878,7 @@ impl Applied {
         nonce: Option<&NonceSlot>,
         csp: &Csp,
         caller: bool,
-        wire: Option<&Wire>,
+        block: Option<(PolicyIndex, &HeaderValue)>,
     ) -> bool {
         let kind = match res.headers().iter().next() {
             None => None,
@@ -1879,11 +1907,13 @@ impl Applied {
                 return false;
             }
         }
-        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(wire.run)) {
-            debug_assert!(nonce.is_none() && !caller);
+        // The scope's lines before its `Cache-Control` as one block ([`Deferral::ready`]): a page
+        // scope's nonce, where it has one, is not taken, so its lines name none (above).
+        if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
+            debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()) && !caller);
             #[cfg(any(debug_assertions, test))]
-            res.extensions_mut().insert(PolicyOwed(wire.run));
-            res.headers_mut().insert(header::CACHE_CONTROL, wire.cache.clone());
+            res.extensions_mut().insert(PolicyOwed(run));
+            res.headers_mut().insert(header::CACHE_CONTROL, cache.clone());
             return true;
         }
         let headers = res.headers_mut();
