@@ -289,10 +289,10 @@ const backToLinkCases = [
         if (!finished) return;
         finished.then(() => {
           const finished = sample();
-          requestAnimationFrame(() => {
+          requestAnimationFrame(() => requestAnimationFrame(() => {
             const after = sample();
             w.traverseGeometry = { finished, after };
-          });
+          }));
         });
       });
       }));
