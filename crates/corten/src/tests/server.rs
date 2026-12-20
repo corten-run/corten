@@ -2165,7 +2165,7 @@ async fn a_framework_listener_raises_its_shared_queue() {
     }
     let listener = match (|| -> std::io::Result<_> {
         let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-        socket.set_reuseaddr(true)?;
+        socket.set_reuse_address(true)?;
         socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into())?;
         socket.listen(BIND_DEPTH)?;
         socket.set_nonblocking(true)?;
