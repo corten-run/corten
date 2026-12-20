@@ -755,9 +755,8 @@ async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_
             let (status, headers, body) = call_with(router.clone(), method, "/", None, Some(accept)).await;
             assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{method} {accept}: {body}");
             assert_eq!(headers["content-type"], "application/problem+json", "{method} {accept}");
-            let vary: Vec<_> =
-                headers.get_all("vary").iter().flat_map(|v| v.to_str().unwrap().split(", ")).collect();
-            assert!(vary.contains(&"accept"), "{method} {accept}: {vary:?}");
+            // Like every failure, no cache may reuse it without asking again.
+            assert_eq!(headers["cache-control"], "private, no-cache", "{method} {accept}");
             if method == "GET" {
                 assert!(body.contains(r#""status":406"#), "{accept}: {body}");
                 assert!(body.contains("text/html"), "the detail says what to ask for: {body}");
