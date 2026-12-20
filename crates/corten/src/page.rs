@@ -135,8 +135,10 @@ pub enum Mode {
     /// prefers it (`Prefer: corten-draws=whole`); otherwise it draws a fragment, as for `GET` and `HEAD`.
     Action,
     /// A client that renders by itself (a native screen, an agent) asked for
-    /// `Accept: application/json`. [`Req::screen`] answers with the page's data; [`Req::page`]
-    /// still answers with the HTML document.
+    /// `Accept: application/json`. [`Req::screen`] answers with the page's data. A page without
+    /// data ([`Req::page`]) answers a `GET` or `HEAD` with the HTML document only when `Accept`
+    /// admits `text/html` too, and with `406 Not Acceptable` otherwise; a write still gets its
+    /// page, as the write has happened by then.
     Data,
 }
 
@@ -262,6 +264,42 @@ impl Mode {
 #[inline]
 fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+/// Whether `Accept` gives `text/html` a weight above zero (RFC 9110 12.5.1): the most specific
+/// range that matches it decides, `text/html` (whatever its parameters) over `text/*` over `*/*`,
+/// and of equally specific ones the highest weight. An item whose weight does not parse is
+/// skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
+/// with `application/json`, so there is a field to read.
+fn admits_html(headers: &HeaderMap) -> bool {
+    use crate::http::{list_items, weight};
+    // (specificity, weight) of the best match so far.
+    let mut best = (0u8, 0u16);
+    for value in headers.get_all(header::ACCEPT) {
+        let bytes = value.as_bytes();
+        for range in list_items(bytes) {
+            let item = &bytes[range];
+            let (name, params) = match item.iter().position(|&b| b == b';') {
+                Some(at) => (&item[..at], Some(&item[at + 1..])),
+                None => (item, None),
+            };
+            let name = name.trim_ascii();
+            let specific = if name.eq_ignore_ascii_case(b"text/html") {
+                3
+            } else if name.eq_ignore_ascii_case(b"text/*") {
+                2
+            } else if name == b"*/*" {
+                1
+            } else {
+                continue;
+            };
+            let Some(weight) = params.map_or(Some(1000), weight) else { continue };
+            if specific > best.0 || (specific == best.0 && weight > best.1) {
+                best = (specific, weight);
+            }
+        }
+    }
+    best.1 > 0
 }
 
 /// A write the runtime sent (`mode`, `method`) that answers its own page whole: one whose runtime
@@ -2193,6 +2231,9 @@ pub struct Req {
     plain_write: bool,
     /// The request is a write (not `GET` or `HEAD`), which [`Req::resend_to`] needs.
     write: bool,
+    /// [`Req::page`] may answer with the HTML document: false only for a data client's `GET` or
+    /// `HEAD` whose `Accept` does not admit `text/html` ([`admits_html`]).
+    takes_html: bool,
     /// This action write asks for a whole page, as read from the request this `Req` was taken with.
     pub(crate) whole_action: bool,
     /// The runtime sent it ([`Mode::asked`]): a redirect to a place or another site is then
@@ -2436,6 +2477,7 @@ impl Req {
             },
             plain_write: write && !shared.https_only && plain_origin(uri, headers),
             write,
+            takes_html: write || mode != Mode::Data || admits_html(headers),
             whole_action,
             fetched,
             fills: !shared.layout_reads.is_empty()
@@ -2672,6 +2714,9 @@ impl Req {
 
     /// [`Req::page`] with another status.
     pub fn page_with_status<For>(&self, status: StatusCode, doc: impl Document) -> crate::Result<HtmlResponse<For>> {
+        if !self.takes_html && self.mode == Mode::Data {
+            return Err(no_document(status));
+        }
         self.page_as(status, doc)
     }
 

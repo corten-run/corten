@@ -1265,7 +1265,8 @@ where
 {
     let mut req = Request::get(path);
     match mode {
-        Some("data") => req = req.header("accept", "application/json"),
+        // A data client that takes HTML too: one that does not gets 406 from a page without data.
+        Some("data") => req = req.header("accept", "application/json, text/html"),
         Some(mode) => req = req.header("corten", mode),
         None => {}
     }
@@ -1424,7 +1425,7 @@ async fn a_full_document_denies_powerful_features_and_an_area_allows_one() {
     assert_eq!(
         features(&router, "/", Some("data")).await.as_deref(),
         Some(DENIED),
-        "a data client asked a page, which answers the document"
+        "a data client that takes HTML asked a page, which answers the document"
     );
     let pay = DENIED.replace("payment=(), ", "");
     assert_eq!(features(&router, "/pay/card", None).await, Some(pay.clone()));
