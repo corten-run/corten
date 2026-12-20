@@ -316,7 +316,11 @@ const backToLinkCases = [
       const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => {
       return /** @type {Window & { traverseGeometry: { finished: { focused: boolean, left: number, right: number, scroll: number, current: string | null }, after: { focused: boolean, left: number, right: number, scroll: number, current: string | null } } }} */ (window).traverseGeometry;
       }));
-    check(name, geometry.finished.focused && geometry.after.focused && geometry.finished.left !== geometry.after.left && before > 0,
+    const settled = geometry.finished.focused && geometry.after.focused &&
+      geometry.finished.left === geometry.after.left && geometry.finished.right === geometry.after.right &&
+      geometry.finished.left >= geometry.finished.listLeft && geometry.finished.right <= geometry.finished.listRight &&
+      geometry.finished.scroll === geometry.after.scroll && before > 0;
+    check(name, settled,
         JSON.stringify({ before, to, geometry }));
     });
   }],
