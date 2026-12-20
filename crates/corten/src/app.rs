@@ -2516,17 +2516,27 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
             app,
             crate::shutdown_signal(),
             prepare_owned_tcp,
-            |listeners, workers| {
-                if let Err(error) = raise_shared_backlog(listeners, workers, backlog(cores())) {
-                    tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog after per-core workers failed; keeping the bind-time depth");
-                }
-            },
+            |listeners, workers| raise_shared_backlog_after_per_core_fallback(listeners, workers, backlog(cores())),
         ))
         .await;
     }
     #[cfg(target_os = "linux")]
-    raise_shared_backlog(&listeners, runtime_workers(), backlog(cores()))?;
+    return serve_after_bind(listeners, app, crate::shutdown_signal(), backlog(cores())).await;
+    #[cfg(not(target_os = "linux"))]
     serve_on(listeners, app).await
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn serve_after_bind<M: Middleware>(
+    listeners: Vec<tokio::net::TcpListener>,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+    bind_depth: u32,
+) -> std::io::Result<()> {
+    if let Err(error) = raise_shared_backlog(&listeners, runtime_workers(), bind_depth) {
+        tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog; keeping the bind-time depth");
+    }
+    run(listeners, plain, app, stop).await
 }
 
 /// The listeners [`serve`] uses: `HOST`:`PORT`, or without `HOST` both loopback addresses
@@ -2885,6 +2895,17 @@ pub(crate) fn raise_shared_backlog(
         socket2::SockRef::from(listener).listen(depth)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_shared_backlog_after_per_core_fallback(
+    listeners: &[tokio::net::TcpListener],
+    workers: usize,
+    bind_depth: u32,
+) {
+    if let Err(error) = raise_shared_backlog(listeners, workers, bind_depth) {
+        tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog after per-core workers failed; keeping the bind-time depth");
+    }
 }
 
 /// The CPUs this process may use: how many per-core workers it starts ([`workers`]). The default
@@ -3405,9 +3426,7 @@ pub(crate) fn prepare_owned_tcp_with(
     let local = duplicate(&listeners, workers);
     let own = local.as_ref().is_some_and(|(_, siblings)| !siblings.is_empty());
     if !own {
-        if let Err(error) = raise_shared_backlog(&listeners, workers.len(), backlog(cores())) {
-            tracing::warn!(%error, "corten: could not raise the shared TCP listener backlog for per-core workers; keeping the bind-time depth");
-        }
+        raise_shared_backlog_after_per_core_fallback(&listeners, workers.len(), backlog(cores()));
     }
     let owned: Vec<_> = listeners.into_iter().map(Arc::new).collect();
     let (listeners, siblings) = match local {
