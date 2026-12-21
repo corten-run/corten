@@ -1891,11 +1891,37 @@ impl MatchedPath {
         MatchedPath { route: route.clone(), params, path }
     }
 
-    /// A route with no parameters matched by `uri`, for a test that calls a planned handler
-    /// without the router.
+    /// A route matched by `uri`, for a test or derived tool that calls a planned handler without
+    /// the router. The tool path is already known to be this route, so recover the same parameter
+    /// ranges the normal matcher would have recorded.
     pub(crate) fn without_params(route: &str, uri: &Uri) -> Self {
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
-        MatchedPath { route: Arc::from(route), params: Ranges::Few(0, HeadRoute::NotHead, [(0, 0); 4]), path }
+        let actual = uri.path();
+        let mut ranges = Vec::new();
+        let mut at = usize::from(actual.starts_with('/'));
+        let mut actual_segments = actual.trim_start_matches('/').split('/').map(|segment| {
+            let start = at;
+            at += segment.len() + 1;
+            (start, segment.len())
+        });
+        for pattern in route.trim_start_matches('/').split('/') {
+            let Some((start, len)) = actual_segments.next() else { break };
+            if pattern.starts_with('{') {
+                if pattern.starts_with("{*") {
+                    ranges.push((start as u32, actual.len() as u32));
+                    break;
+                }
+                ranges.push((start as u32, (start + len) as u32));
+            }
+        }
+        let params = if ranges.len() <= 4 {
+            let mut few = [(0, 0); 4];
+            few[..ranges.len()].copy_from_slice(&ranges);
+            Ranges::Few(ranges.len() as u8, HeadRoute::NotHead, few)
+        } else {
+            Ranges::Many(HeadRoute::NotHead, ranges.into_boxed_slice())
+        };
+        MatchedPath { route: Arc::from(route), params, path }
     }
 
     fn ranges(&self) -> &[(u32, u32)] {
