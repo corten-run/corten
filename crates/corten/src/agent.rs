@@ -524,7 +524,7 @@ pub(crate) struct Sent(HeaderMap);
 
 /// Keeps what the client sent of `req`'s headers ([`Sent`]): called by the router for a `POST` to
 /// an MCP endpoint with a route-derived tool, after the connection's lines are in the map and
-/// before the stages, so for every message such an endpoint is sent.
+/// before the stages, for each message to such an endpoint with a header to forward.
 pub(crate) fn sent(req: &mut crate::http::Request) {
     let mut headers = HeaderMap::new();
     for (name, value) in req.headers() {

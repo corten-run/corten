@@ -18518,8 +18518,8 @@ rules something out.
     route's request gets its own), so the route's own
     `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
     `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. For an endpoint
-    with a route tool the router copies the client's forwardable headers for each `POST` it is
-    sent, before the stages, and the endpoint copies the connection's value (where the request has
+    with a route tool the router copies the client's headers a call would forward for each `POST`
+    it is sent that has any, before the stages, and the endpoint copies the connection's value (where the request has
     one, as on a connection `serve_wrapped_with` serves) as it drops the head before reading the
     body, for every message, since only the body says whether the message calls a route tool; a
     message that is no route tool's call drops both. Every other route, an endpoint without a

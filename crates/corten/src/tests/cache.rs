@@ -9736,8 +9736,10 @@ mod cost_derived_routes {
 /// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
 /// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. `list` and `derived-list`
 /// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, for
-/// which an endpoint with a route tool still has the router copy the client's headers a call to
-/// one would forward, and drops them. With
+/// which an endpoint with a route tool still has the router look for the client's headers a call
+/// to one would forward, and drops what it kept. Each message sends only `Content-Type` and
+/// `Accept`, which no call forwards; with `MCP_FORWARD` set it also sends `X-Request-Id`, one a
+/// call forwards, as a client's `Host`, `Authorization` or `Cookie` would be. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9787,6 +9789,7 @@ fn what_an_mcp_call_costs() {
         other => panic!("MCP_CASE is call, checked, unfit, unknown, list, route, route-checked, derived-get, derived-json, derived-form or derived-list, not {other:?}"),
     };
     let checked = case == "checked" || case == "route-checked";
+    let forward = std::env::var_os("MCP_FORWARD").is_some();
     let route = match case.as_str() {
         "checked" => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
@@ -9824,6 +9827,9 @@ fn what_an_mcp_call_costs() {
                 .unwrap();
             if checked {
                 req.headers_mut().insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer ann"));
+            }
+            if forward {
+                req.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
             }
             let (parts, body) = router.clone().oneshot(req).await.unwrap().into_parts();
             let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
