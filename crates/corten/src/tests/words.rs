@@ -86,13 +86,29 @@ async fn words_gone() -> Result<&'static str, crate::Error> {
 }
 
 /// A handler-made failure with an opaque held body, not a `Failed` marker or plain text.
-async fn words_held_html() -> crate::HtmlResult {
+struct HeldHtml(crate::response::Response);
+
+impl crate::response::IntoResponse for HeldHtml {
+    fn into_response(self) -> crate::response::Response {
+        self.0
+    }
+}
+
+impl crate::answer::Answer for HeldHtml {
+    const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    const KEEPS_STAGES: bool = false;
+    type Inputs = crate::answer::AnyInputs;
+    type Rows = crate::answer::NotAFeed;
+    type Kind = crate::answer::AnyAnswer;
+}
+
+async fn words_held_html() -> HeldHtml {
     let response = crate::response::Response::builder()
         .status(StatusCode::NOT_FOUND)
         .header(http::header::CONTENT_TYPE, "text/html")
         .body(crate::body::Body::from("<p>opaque failure</p>"))
         .unwrap();
-    Ok(crate::answer::HtmlResponse::new(response))
+    HeldHtml(response)
 }
 
 /// A handler for any route with a parameter.
