@@ -968,11 +968,18 @@ pub(crate) fn any<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static
 /// handlers: what [`Router::new`] serves once they are all in.
 pub(crate) struct Table<S = ()> {
     routes: Vec<Placed<S>>,
+    /// Whether a route tool's call writes its event ([`Table::logging_calls`]).
+    #[cfg(feature = "agent")]
+    logs_calls: bool,
 }
 
 impl<S> Clone for Table<S> {
     fn clone(&self) -> Self {
-        Table { routes: self.routes.clone() }
+        Table {
+            routes: self.routes.clone(),
+            #[cfg(feature = "agent")]
+            logs_calls: self.logs_calls,
+        }
     }
 }
 
@@ -1004,7 +1011,11 @@ enum Through {
 
 impl<S> Default for Table<S> {
     fn default() -> Self {
-        Table { routes: Vec::new() }
+        Table {
+            routes: Vec::new(),
+            #[cfg(feature = "agent")]
+            logs_calls: false,
+        }
     }
 }
 
@@ -1075,9 +1086,18 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 
     /// Under `corten dev`: each `Public` handler's requests through [`Telling`], which says what a
     /// release build does with its answer.
-    pub(crate) fn telling(self) -> Self {
+    pub(crate) fn telling(mut self) -> Self {
         let routes = self.routes.into_iter().map(|placed| Placed { methods: placed.methods.telling(), ..placed });
-        Table { routes: routes.collect() }
+        self.routes = routes.collect();
+        self
+    }
+
+    /// Under the access log: the request a route tool's call sends its route writes an event of its
+    /// own ([`crate::access::ToolLine`]), since it reaches the route inside the log.
+    #[cfg(feature = "agent")]
+    pub(crate) fn logging_calls(mut self) -> Self {
+        self.logs_calls = true;
+        self
     }
 
     /// The routes with the state their handlers take.
@@ -1089,7 +1109,11 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
             written: placed.written,
             through: placed.through,
         });
-        Table { routes: routes.collect() }
+        Table {
+            routes: routes.collect(),
+            #[cfg(feature = "agent")]
+            logs_calls: self.logs_calls,
+        }
     }
 }
 
@@ -1190,6 +1214,9 @@ struct Dispatch {
     /// its field lines outside its map, which [`Dispatch::answer`] fills where the plan does not
     /// answer it (`crate::h1::fill`).
     plans: u8,
+    /// [`Table::logging_calls`].
+    #[cfg(feature = "agent")]
+    logs_calls: bool,
 }
 
 /// A path's handlers, ready to answer.
@@ -1438,7 +1465,19 @@ impl Router {
             known.slots |= 1 << CONNECT;
         }
         let plans = methods_planned;
-        let dispatch = Dispatch { paths, routes, stages, not_found, not_implemented, known, connect, policies, plans };
+        let dispatch = Dispatch {
+            paths,
+            routes,
+            stages,
+            not_found,
+            not_implemented,
+            known,
+            connect,
+            policies,
+            plans,
+            #[cfg(feature = "agent")]
+            logs_calls: table.logs_calls,
+        };
         #[cfg(feature = "agent")]
         let (dispatch, route_tools) = dispatch.bind_route_tools();
         Router {
@@ -1589,6 +1628,11 @@ pub(crate) enum Unreached {
 
 #[cfg(feature = "agent")]
 impl Reentry {
+    /// Whether a call through these routes writes its event ([`Table::logging_calls`]).
+    pub(crate) fn logs_calls(&self) -> bool {
+        self.0.logs_calls
+    }
+
     /// `req` through the route its path matches, which must be the one written `pattern`, as
     /// [`Dispatch::answer`] sends a client's: through every middleware of the app's and of the
     /// route's area or API, which the MCP request went through too, so each decides for the
@@ -1668,6 +1712,8 @@ impl Dispatch {
             known: self.known,
             policies: self.policies.clone(),
             plans: self.plans,
+            #[cfg(feature = "agent")]
+            logs_calls: self.logs_calls,
         }
     }
 

@@ -9330,6 +9330,20 @@ rules something out.
     route outside it matched is the API's (`Scopes::foreign`, the stages' check), so neither names
     a route. Disabled dispatch has no recording branch, additional caller or logging index.
 
+    The request a route tool's call sends its route ([Choice 95](#choice-route-tools)) reaches it
+    inside the log, so no line names it, and a `DELETE` an agent makes would be read only as a `POST`
+    to the endpoint, as a `tools/list` is
+    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)).
+    With the switch on, that request writes an `INFO` event with target `corten::access::tool`: the tool, and the method, path, route and status it reached, with the
+    time to the route's answer. It is a target of its own because the call is no client request:
+    who counts `corten::access` events still counts those alone, and a filter on `corten::access`,
+    which a subscriber reads as a prefix, takes both or turns both off. It is not fields on the MCP
+    request's line, which would need the endpoint to hand them out through the stages and the app's
+    layers, on every request with the switch on, and which would put a second status and path beside
+    the ones the line is about. It gives no size, since the route's answer is read into the tool's
+    result, and names no caller, as a line names none. A closure tool's call sends no request, so it
+    writes none: what a closure did is the app's to log. With the switch off a call tests one flag.
+
     Measured with CONTRIBUTING's request-path count (release build, Callgrind 3.19, (1,200
     requests minus 200) / 1,000, three runs in alternating order;
     `log::tests::what_an_access_request_costs`, an unlayered app answering through `oneshot` with
@@ -18495,8 +18509,9 @@ rules something out.
     authorization, since it says what the request is, not who sent it.
 
     The call runs inside the app's tower layers and access log, which have seen the MCP request, not through them again, so the
-    access log has no line for the route's request, only the MCP request's `POST`
-    ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)). This is a decision with a
+    access log has no line for the route's request, only the MCP request's `POST`: with the log on the
+    call writes an event of its own instead, under a target of its own
+    ([Choice 61](#choice-access-logs)). This is a decision with a
     security consequence: an `App::layer` that decides by path or method saw only a `POST` to the
     endpoint's path and never decides for the call, so a route is reached past a layer's check
     written for it. Layers are not run again because a layer is a tower `Service` the app puts

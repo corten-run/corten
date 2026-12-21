@@ -105,6 +105,56 @@ pub(crate) fn answer(
     })
 }
 
+/// The event of the request a route tool's call sends its route (`corten::agent::Tools::from_route`),
+/// which reaches the route inside the access log, so no access line names it. A target of its own,
+/// under the access log's, so counting `corten::access` events still counts client requests.
+#[cfg(feature = "agent")]
+pub(crate) struct ToolLine {
+    access: Access,
+    tool: &'static str,
+    route: &'static str,
+}
+
+#[cfg(feature = "agent")]
+impl ToolLine {
+    /// `None` when no subscriber takes the event, by a check that names its fields as
+    /// [`answer`]'s does.
+    pub(crate) fn start(req: &Request, tool: &'static str, route: &'static str) -> Option<Self> {
+        tracing::event_enabled!(
+            target: "corten::access::tool",
+            tracing::Level::INFO,
+            message,
+            tool,
+            method,
+            path,
+            route,
+            status,
+            duration
+        )
+        .then(|| Self { access: Access::start(req), tool, route })
+    }
+
+    /// `answering`, the route's answer, with the event written once it is ready. It gives no size:
+    /// this answer is read into the tool's result, not sent.
+    pub(crate) fn around(self, answering: crate::router::Answering) -> crate::router::Answering {
+        Box::pin(async move {
+            let res = answering.await;
+            let duration = self.access.started.elapsed();
+            tracing::info!(
+                target: "corten::access::tool",
+                tool = self.tool,
+                method = %self.access.method,
+                path = self.access.path,
+                route = self.route,
+                status = res.status().as_u16(),
+                ?duration,
+                "corten: tool call"
+            );
+            res
+        })
+    }
+}
+
 impl Access {
     pub(crate) fn start(req: &Request) -> Self {
         Self { started: Instant::now(), method: req.method().clone(), path: req.uri().path().to_owned() }

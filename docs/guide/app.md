@@ -612,6 +612,22 @@ A response future dropped before its response is ready (a connection that ended,
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
 
+A route an agent calls through a route tool
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)) is reached inside the access log, which saw only the `POST` to the MCP endpoint. So the request that
+call sends its route writes an event of its own, before that `POST`'s line: `INFO`, target
+`corten::access::tool`, with `tool` (the tool's name), `method`, `path`, `route`, `status` and
+`duration`, each the route's as above.
+
+```text
+INFO corten: tool call tool="alerts.delete" method=DELETE path="/alerts/7" route="/alerts/{id}" status=200 duration=310µs
+INFO corten: request method=POST path="/mcp" route="/mcp" status=200 bytes=112 duration=402µs
+```
+
+It is no client request, so a count of requests by target `corten::access` leaves it out; a filter
+such as `corten::access=info` takes both, and `corten::access::tool=off` leaves this one out. A
+tool written as a closure sends no request, nor does a call with an argument the tool does not
+have, so neither writes this event. Log what a closure tool does in the closure.
+
 An app with its own subscriber can filter or route `corten::access` as it does other tracing
 targets, including on the line's fields (`corten::access[{status}]=info`). Filtering the target out
 skips the line's clock reads and copies, but keeps the switch's wrapper; leaving the switch off
