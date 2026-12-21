@@ -95,14 +95,14 @@ export interface Offer {
   quantity: number;
 }
 
+/** Which offers the page shows: the first five unless all. */
+export type Shown = "all";
+
 export interface Summary {
   count: number;
   lowest: string | null;
   quantity: number;
 }
-
-/** Which offers the page shows: the first five unless all. */
-export type Shown = "all";
 
 /** The app's views (#[component(view)]): each one's holes, read from and written to the page. */
 declare module "corten/views" {
