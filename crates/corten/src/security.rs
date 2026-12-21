@@ -1435,39 +1435,12 @@ pub(crate) struct PolicyIndex {
     issuer: u64,
 }
 
-/// Set in the slot of a block that ends with its scope's `Cache-Control` ([`PolicyIndex::settled`]):
-/// a bit no table is long enough to use, so the index stays one word.
-const SETTLED: usize = 1 << (usize::BITS - 1);
-
 impl PolicyIndex {
-    /// The block with the scope's `Cache-Control` after these lines, which [`Wire::of`] adds to
-    /// the table right after them. For an answer that brings its type at most: no line of its
-    /// map then says where the block goes, so the writer puts it straight after the type.
+    /// The settled block of these lines ([`DeferredPolicy::settled`]), which [`Wire::of`] adds to
+    /// the table right after them.
     #[inline]
     fn settled(self) -> Self {
-        let slot = self.slot.checked_add(1).expect("a table is shorter than SETTLED") | SETTLED;
-        PolicyIndex { slot, ..self }
-    }
-
-    /// Whether the block holds the scope's `Cache-Control` too.
-    #[inline]
-    pub(crate) fn is_settled(self) -> bool {
-        self.slot.get() & SETTLED != 0
-    }
-}
-
-/// A block as the native writer takes it (`crate::h1::head::write`), in two registers.
-#[derive(Clone, Copy)]
-pub(crate) struct Block<'a> {
-    pub(crate) policy: &'a DeferredPolicy,
-    /// The lines end with the scope's `Cache-Control`, which the answer's map then lacks.
-    pub(crate) settled: bool,
-}
-
-impl<'a> Block<'a> {
-    #[inline]
-    pub(crate) fn lines(self) -> &'a [u8] {
-        self.policy.as_bytes()
+        PolicyIndex { slot: self.slot.saturating_add(1), ..self }
     }
 }
 
@@ -1479,7 +1452,7 @@ pub(crate) struct WirePolicies {
 }
 
 impl WirePolicies {
-    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
+    fn push(&mut self, bytes: Vec<u8>, settled: bool) -> PolicyIndex {
         // Tag the table once at startup. A slot can be in bounds in two different apps.
         #[cfg(debug_assertions)]
         if self.entries.is_empty() {
@@ -1487,7 +1460,7 @@ impl WirePolicies {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
         }
-        self.entries.push(DeferredPolicy(bytes.into_boxed_slice()));
+        self.entries.push(DeferredPolicy::new(bytes, settled));
         PolicyIndex {
             slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
             #[cfg(debug_assertions)]
@@ -1498,7 +1471,7 @@ impl WirePolicies {
     pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
         #[cfg(debug_assertions)]
         assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
-        &self.entries[(index.slot.get() & !SETTLED) - 1]
+        &self.entries[index.slot.get() - 1]
     }
 
     /// `lines` as one block the native writer adds to an answer that brings at most its
@@ -1512,21 +1485,33 @@ impl WirePolicies {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        self.push(wire)
+        self.push(wire, false)
     }
 }
 
+/// A block's lines, then one byte that is never sent: whether they are settled
+/// ([`DeferredPolicy::settled`]). It is kept with the lines, so an entry stays a pointer and a
+/// length, the writer is given one pointer, and an answer with no block pays nothing for it.
 #[derive(Clone)]
 pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
-    pub(crate) fn as_bytes(&self) -> &[u8] {
-        &self.0
+    pub(crate) fn new(mut lines: Vec<u8>, settled: bool) -> Self {
+        lines.push(u8::from(settled));
+        DeferredPolicy(lines.into_boxed_slice())
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(lines: &[u8]) -> Self {
-        DeferredPolicy(lines.into())
+    #[inline]
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        self.0.split_last().map_or(&[], |(_, lines)| lines)
+    }
+
+    /// Whether the lines end with the scope's `Cache-Control`, which the answer's map then lacks:
+    /// for an answer that brought its type at most. No line of its map says where the block goes,
+    /// so the writer puts it straight after the type.
+    #[inline]
+    pub(crate) fn settled(&self) -> bool {
+        self.0.last() == Some(&1)
     }
 }
 
@@ -1610,12 +1595,12 @@ impl Wire {
                 if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform([value].into_iter()) {
                     return None;
                 }
-                let run = policies.push(wire.clone());
+                let run = policies.push(wire.clone(), false);
                 wire.extend_from_slice(b"cache-control: ");
                 wire.extend_from_slice(value.as_bytes());
                 wire.extend_from_slice(b"\r\n");
-                let settled = policies.push(wire);
-                debug_assert_eq!(run.settled().slot.get(), settled.slot.get() | SETTLED);
+                let settled = policies.push(wire, true);
+                debug_assert_eq!(run.settled(), settled);
                 return Some(Self { run, cache: value.clone() });
             }
             if !matches!(
@@ -1682,7 +1667,7 @@ impl Wire {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        (!wire.is_empty()).then(|| policies.push(wire))
+        (!wire.is_empty()).then(|| policies.push(wire, false))
     }
 }
 

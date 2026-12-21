@@ -1350,7 +1350,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
-    policy: Option<crate::security::Block<'_>>,
+    policy: Option<&crate::security::DeferredPolicy>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
@@ -1383,7 +1383,7 @@ pub(crate) fn write(
     let replaced = sent != status;
     let mut policy = policy.filter(|_| !replaced);
     let status = sent;
-    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.lines().len()));
+    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -1429,8 +1429,8 @@ pub(crate) fn write(
         }
         // A settled block holds the `Cache-Control` as well. Its answer brought its type at
         // most, so whatever else the map holds came after the block.
-        if block.settled {
-            out.extend_from_slice(block.lines());
+        if block.settled() {
+            out.extend_from_slice(block.as_bytes());
             policy = None;
         }
     }
@@ -1560,7 +1560,7 @@ pub(crate) fn write(
             }
             header::CONNECTION => {
                 if let Some(policy) = policy.take() {
-                    out.extend_from_slice(policy.lines());
+                    out.extend_from_slice(policy.as_bytes());
                 }
                 if !asked.http11 && !keep_alive {
                     let tokens = connection_tokens(value.as_bytes());
@@ -1604,7 +1604,7 @@ pub(crate) fn write(
             header::X_FRAME_OPTIONS => b"x-frame-options: ",
             header::CACHE_CONTROL => {
                 if let Some(policy) = policy.take() {
-                    out.extend_from_slice(policy.lines());
+                    out.extend_from_slice(policy.as_bytes());
                 }
                 b"cache-control: "
             }
@@ -1623,7 +1623,7 @@ pub(crate) fn write(
     }
     // An answer with neither still gets its policy, after its own fields.
     if let Some(policy) = policy {
-        out.extend_from_slice(policy.lines());
+        out.extend_from_slice(policy.as_bytes());
     }
     headers.clear();
     if !wrote_len {

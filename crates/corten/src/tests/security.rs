@@ -2518,7 +2518,8 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
     // An answer with its type alone takes the block its `Cache-Control` ends.
-    assert!(original.is_settled() && policies.get(original).as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
+    let block = policies.get(original);
+    assert!(block.settled() && block.as_bytes().ends_with(b"\r\ncache-control: private, no-cache\r\n"));
 }
 
 /// Edits an answer's own `Content-Type` or `Cache-Control` as the request asks (`x-edit`), and
