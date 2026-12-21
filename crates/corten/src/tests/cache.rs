@@ -9750,8 +9750,17 @@ fn what_an_mcp_call_costs() {
         other => panic!("MCP_CDN is kept or dropped, not {other:?}"),
     });
     let message = match case.as_str() {
-        "call" | "checked" | "route" | "route-checked" | "derived-get" | "derived-json" | "derived-form" => {
+        "call" | "checked" | "route" | "route-checked" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
+        }
+        "derived-get" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.get","arguments":{}}}"#
+        }
+        "derived-json" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.json","arguments":{"id":"7"}}}"#
+        }
+        "derived-form" => {
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.form","arguments":{"id":"7"}}}"#
         }
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
