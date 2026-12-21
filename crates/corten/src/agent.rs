@@ -2424,7 +2424,6 @@ mod tests {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "derived.get", "arguments": {} } }),
         )
         .await;
-        println!("derived GET response: {get:#}");
         assert_eq!(get["result"]["structuredContent"]["value"], true);
         let post = derived_rpc(
             json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "derived.post", "arguments": {} } }),
