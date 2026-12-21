@@ -1858,20 +1858,23 @@ impl Applied {
         wire: Option<&Wire>,
     ) -> bool {
         let headers = res.headers();
-        let mut fields = headers.iter();
-        let kind = match fields.next() {
-            None => None,
-            Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
-            Some(_) => return false,
-        };
-        // Beside the type, one `Vary` line at most: the stages give it no thought, and their
-        // lines go after it.
-        let varied = match headers.len() {
-            0 | 1 => false,
-            2 => match fields.next() {
-                Some((name, _)) if name == header::VARY => true,
-                _ => return false,
+        let (kind, varied) = match headers.len() {
+            0 => (None, false),
+            1 => match headers.get(header::CONTENT_TYPE) {
+                Some(kind) => (Some(kind), false),
+                None => return false,
             },
+            2 => {
+                let mut fields = headers.iter();
+                let kind = match fields.next() {
+                    Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
+                    _ => return false,
+                };
+                match fields.next() {
+                    Some((name, _)) if name == header::VARY => (kind, true),
+                    _ => return false,
+                }
+            }
             _ => return false,
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
