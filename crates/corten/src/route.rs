@@ -5560,8 +5560,8 @@ pub mod __private {
     }
 
     /// Each of `keys`' one value in `query`, `None` where it lacks the key, for a route whose
-    /// query fields are all whole numbers (the derive passes at most four keys, each without `%`,
-    /// `+`, `&` or `=`, and not empty). `None` for any query whose fields are not each one of
+    /// query fields are all whole numbers (the derive passes at most four keys, each letters, digits
+    /// and `-._~`, as a route's key is). `None` for any query whose fields are not each one of
     /// `keys`, sent once, then `=`: a field of another key (which a `%` or a `+` in it may decode
     /// into one of `keys`), a key sent twice, a field without `=`, or an empty field (`&&`, a
     /// leading or trailing `&`). The general reader reads those. A value is the text after `=` to
