@@ -9397,23 +9397,42 @@ rules something out.
     inside the log, so no line names it, and a `DELETE` an agent makes would be read only as a `POST`
     to the endpoint, as a `tools/list` is
     ([#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)).
-    With the switch on, that request writes an `INFO` event with target `corten::access::tool`: the tool, and the method, path, route and status it reached, with the
-    time to the route's answer. It is a target of its own because the call is no client request:
-    who counts `corten::access` events still counts those alone, and a filter on `corten::access`,
+    With the switch on, that request writes an `INFO` event with target `corten::access::tool`: the
+    tool, and the method, path, route and status it reached, with the time to the route's answer.
+    A call that ends before the route answers (the endpoint's own deadline, a client that left)
+    writes it without a status, where a client's dropped request writes no line: the MCP request
+    may still be answered and logged as a `503`, and the route may have done its work, which
+    nothing else in the log would say. Where an API's prefix holds the path and the API answers
+    in the route's place, it names no route, as the line does.
+
+    It is a target of its own because the call is no client request: who counts `corten::access` events still counts those alone, and a filter on `corten::access`,
     which a subscriber reads as a prefix, takes both or turns both off. It is not fields on the MCP
     request's line, which would need the endpoint to hand them out through the stages and the app's
     layers, on every request with the switch on, and which would put a second status and path beside
     the ones the line is about. It gives no size, since the route's answer is read into the tool's
     result, and names no caller, as a line names none. A closure tool's call sends no request, so it
-    writes none: what a closure did is the app's to log. With the switch off a call tests one flag.
+    writes none: what a closure did is the app's to log. With the switch off a call makes one test.
 
-    Counted on 2026-12-21 as below, over `ff4e3d23ef`
-    (`agent::tests::what_an_mcp_call_costs`, whose `MCP_ACCESS` turns the switch on): with the
-    switch off a route tool's call costs 46 instructions more (a `GET`'s) and 38 more (a JSON
-    write's), a closure tool's 4 fewer and `tools/list` 3 more, with no allocation. With it on, the
-    event costs 740 and 727 instructions and 2 allocations before its subscriber formats it, and about
-    6,350 and 6,440 instructions with Corten's own subscriber formatting it, over 40,800 and 46,000
-    for the call and its MCP request's line; a closure tool's call pays none of it.
+    Counted on 2026-12-21 (`tests::cache::what_an_mcp_call_costs`, whose `MCP_ACCESS` turns the
+    switch on; release build, rustc 1.100.1, Callgrind 3.26.0 with jemalloc preloaded, (1,200
+    requests minus 200) / 1,000, three runs of each build in alternating order, `bea431fce3`
+    against `ff4e3d23ef`). Instructions a request, medians; no case's three runs span more than 14:
+
+    | Case | Access event | Before | After | Allocations |
+    | --- | --- | ---: | ---: | --- |
+    | Closure tool's call | Off | 24,327.6 | 24,353.6 | 51 |
+    | `tools/list` | Off | 60,865.6 | 60,895.6 | 159 |
+    | Route tool's call, a `GET` | Off | 34,438.2 | 34,549.8 | 64 |
+    | Route tool's call, a JSON write | Off | 39,626.1 | 39,721.6 | 79 |
+    | Closure tool's call | Formatted | 30,651.1 | 30,680.9 | 53 |
+    | Route tool's call, a `GET` | Accepting | 35,558.4 | 36,637.0 | 66 to 68 |
+    | Route tool's call, a `GET` | Formatted | 40,756.3 | 47,464.6 | 66 to 68 |
+    | Route tool's call, a JSON write | Accepting | 40,752.5 | 41,784.0 | 81 to 83 |
+    | Route tool's call, a JSON write | Formatted | 45,981.3 | 52,723.2 | 81 to 83 |
+
+    With the switch off a route tool's call costs at most 112 instructions more (0.32%) and
+    allocates nothing more. With it on, the event costs about 1,050 and 2 allocations before a
+    subscriber formats it, and about 6,700 with Corten's own.
 
     Measured with CONTRIBUTING's request-path count (release build, Callgrind 3.19, (1,200
     requests minus 200) / 1,000, three runs in alternating order;
@@ -9502,7 +9521,11 @@ rules something out.
     `access_logging_counts_the_final_status_once` at `74fa66f5e` compared the access event to
     the wire for a committed 101 and each own-connection replacement (400, 500 and 501);
     2026-11-29, the original access-cost test repeated at `0a90cf296`, `3996135e7`, `c4bc4b1cd`
-    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`.
+    and `d170f412a` as above, with the wire-status test repeated at `d170f412a`; 2026-12-21, a
+    route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
+    API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
+    `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
+    `bea431fce3` against `ff4e3d23ef` as above (the other costs were not taken again).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The

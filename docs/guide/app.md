@@ -613,8 +613,9 @@ the app's own around the router) writes no line, and none is made up for it; onc
 ready its line is written, and a later disconnect or a stream that fails does not change it.
 
 A route an agent calls through a route tool
-([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)) is reached inside the access log, which saw only the `POST` to the MCP endpoint. So the request that
-call sends its route writes an event of its own, before that `POST`'s line: `INFO`, target
+([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)) is reached inside the
+access log, which saw only the `POST` to the MCP endpoint. So the request that call sends its
+route writes an event of its own, before that `POST`'s line: `INFO`, target
 `corten::access::tool`, with `tool` (the tool's name), `method`, `path`, `route`, `status` and
 `duration`, each the route's as above.
 
@@ -624,9 +625,16 @@ INFO corten: request method=POST path="/mcp" route="/mcp" status=200 bytes=112 d
 ```
 
 It is no client request, so a count of requests by target `corten::access` leaves it out; a filter
-such as `corten::access=info` takes both, and `corten::access::tool=off` leaves this one out. A
-tool written as a closure sends no request, nor does a call with an argument the tool does not
-have, so neither writes this event. Log what a closure tool does in the closure.
+such as `corten::access=info` takes both, and `corten::access::tool=off` leaves this one out.
+
+An event with no `status` is a call that ended before its route answered: the endpoint's own
+deadline passed, or the client left. The route may have done its work by then. An event with no
+`route` is a path the API that holds it answered instead, as above. A call whose request is never
+sent writes no event: a missing argument or one the tool does not have, or a path that is another
+route's or no route's. Nor does a tool written as a closure, so log what it does in the closure.
+
+An argument that fills a path parameter is in `path`, as it is in a client's line for that URL. One
+that goes in the query or the body is in neither event.
 
 An app with its own subscriber can filter or route `corten::access` as it does other tracing
 targets, including on the line's fields (`corten::access[{status}]=info`). Filtering the target out
