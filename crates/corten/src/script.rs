@@ -2413,9 +2413,16 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
     // between them is what a static import takes.
     let mut statement = 0;
     let mut from_at = 0;
+    // How many `.` tokens came last, comments and whitespace skipped: one makes the next word a
+    // property (`a.import`, `a?.from`), three a spread (`...from`).
+    let mut dots = 0;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
+        let before = dots;
+        if !b.is_ascii_whitespace() && !(b == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*'))) {
+            dots = 0;
+        }
         if last == Token::ImportCall && !matches!(b, b'"' | b'\'' | b'`') && !b.is_ascii_whitespace() && b != b'/' {
             each(Found::Computed);
             last = Token::Punct;
@@ -2477,7 +2484,7 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                     i += 1;
                 }
                 // `a.import(..)` and `a.from` are properties, not the keywords.
-                let property = source[..start].trim_end().ends_with('.') && !source[..start].trim_end().ends_with("...");
+                let property = before == 1;
                 last = match &source[start..i] {
                     _ if property => Token::Value,
                     "from" => {
@@ -2505,6 +2512,9 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
             }
             _ if b.is_ascii_whitespace() => i += 1,
             _ => {
+                if b == b'.' {
+                    dots = before + 1;
+                }
                 last = Token::Punct;
                 i += 1;
             }

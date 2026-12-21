@@ -3368,6 +3368,10 @@ fn link_replaces_only_a_string_that_names_a_module() {
             "a.import(\"corten\"); b.from(\"corten\"); c.from = \"corten\";",
         ),
         ("a\n  .import(\"corten\");", "a\n  .import(\"corten\");"),
+        ("a?.import(\"corten\"); [...from];\nimport \"corten\";", "a?.import(\"corten\"); [...from];\nimport \"/rt.js\";"),
+        // A comment that ends in a `.` (a kept licence) is no property access: the import after it is read.
+        ("//! Copyright Acme Inc.\nimport { x } from \"corten\";", "//! Copyright Acme Inc.\nimport { x } from \"/rt.js\";"),
+        ("/* v1. */ import \"corten\";", "/* v1. */ import \"/rt.js\";"),
         // A template with `${..}` is computed and stays as written; an import inside a template's
         // `${..}` is skipped with the template, and the startup warning names its string.
         ("import(`corten/${name}`);", "import(`corten/${name}`);"),

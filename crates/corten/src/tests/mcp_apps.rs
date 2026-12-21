@@ -282,6 +282,14 @@ fn a_module_becomes_a_function_body() {
     // `export` as a key or a member is not an export.
     const KEYS: Component = note("export function f(a) { return { export: a.export, b: a?.export }; }\n", &[]);
     assert_eq!(inline(its_script(&KEYS), &[]).unwrap().1, ["f"]);
+    // A kept comment that ends in a `.` (a licence) does not hide the statement after it.
+    const LICENSED: Component = note("//! Copyright Acme Inc.\nexport function f() {}\n", &[]);
+    let (licensed, named) = inline(its_script(&LICENSED), &[]).unwrap();
+    assert_eq!((licensed.as_str(), named), ("//! Copyright Acme Inc.\nfunction f() {}\n", vec!["f".to_string()]));
+    const LICENSED_IMPORT: Component =
+        note("//! Copyright Acme Inc.\nimport { keep } from \"corten\";\nexport function f() {}\n", &[]);
+    let (licensed, _) = inline(its_script(&LICENSED_IMPORT), &[]).unwrap();
+    assert!(licensed.starts_with("//! Copyright Acme Inc.\nconst { keep } = __corten;\n"), "{licensed}");
     assert_eq!(
         body,
         "const { keep, ready: r } = __corten;\nconst { call } = __corten;\nconst { Row, rows } = __corten_views;\nconst note = 'export function no() {} import { x } from \"corten\"';\nfunction save(a) { return keep(() => a); }\nasync function load() { await r; }\nfunction own() {}\n"

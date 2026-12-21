@@ -476,10 +476,9 @@ pub(crate) fn inline(script: &Script, views: &[crate::script::ViewDef]) -> Resul
             }
             Found::Export { at } => {
                 let rest = source[at + "export".len()..].trim_start();
-                // `export` as a key or a member (`{ export: 1 }`, `a.export`) is not a statement.
-                let key = rest.starts_with([':', ',', '}', ')', '(', '=', '.', ';', ']'])
-                    || source[..at].trim_end().ends_with(['.', '?']);
-                if key {
+                // `export` as a key (`{ export: 1 }`) is not a statement; as a member (`a.export`)
+                // the scan finds none.
+                if rest.starts_with([':', ',', '}', ')', '(', '=', '.', ';', ']']) {
                     return;
                 }
                 // `export * ..` and `export { .. } from` are re-exports, which the import that
