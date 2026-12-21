@@ -6,7 +6,7 @@
 // since another zlib may differ (see readme-size.mjs), and a build leaves such a number as it is.
 import { gzipped } from "./readme-size.mjs";
 
-/** Each module a guide may give a size for, by the name a script imports or the page loads (the handlers runtime by its file). */
+/** Each module a guide may give a size for, by the name a script imports or the page loads (the handlers runtime, and the runtime of an MCP App view, by its file). */
 export const MODULES = {
   "corten-format": "format.js",
   "handlers.js": "handlers.js",
@@ -15,11 +15,13 @@ export const MODULES = {
   "corten-upload": "upload.js",
   "corten/keys": "keys.js",
   "corten/read": "read.js",
+  "corten/host": "host.js",
+  "embed.js": "embed.js",
 };
 
-// A module's name (or the handlers runtime's file) in backticks, then up to 80 characters of the same line with no other code
+// A module's name (or the handlers or view runtime's file) in backticks, then up to 80 characters of the same line with no other code
 // span, then a parenthesis that starts with a size.
-const stated = /`(corten[-/][a-z]+|handlers\.js)`([^`\n]{0,80}?)\(((?:about |under |~)?[\d.,]+ ?(?:B|kB|KB|bytes)\b[^)\n]*)\)/g;
+const stated = /`(corten[-/][a-z]+|handlers\.js|embed\.js)`([^`\n]{0,80}?)\(((?:about |under |~)?[\d.,]+ ?(?:B|kB|KB|bytes)\b[^)\n]*)\)/g;
 const canonical = /^([\d,]+) bytes, ([\d,]+) gzipped$/;
 
 /** "3,005": a byte count as the guides write it. */

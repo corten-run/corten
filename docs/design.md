@@ -18282,11 +18282,43 @@ rules something out.
     one; taking `security::Feature` for permissions, which names a dozen features the spec cannot
     ask for and not `clipboardWrite`; and linking a tool to its view at compile time, when tools
     are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
-    The document itself and the script that talks to the host are
-    [#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)
-    and
-    [#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520),
-    not this Choice.
+
+    `Ui::view` writes the document from an `html!` document, an explicit list of components and
+    the app's public origin when the app starts
+    ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)):
+    one inline `<style>` (the components' stylesheets, `tokens!` files among them, and the values
+    the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
+    the handlers runtime with `corten/host`, then `corten/views` when a script imports it, then
+    each script the render used as a function registered by name), and a
+    `<meta http-equiv="Content-Security-Policy">` that allows the two by their sha256 hashes
+    (of the text with its line ends as `\n`, as the HTML parser reads it before hashing), images
+    and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
+    nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
+    on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
+    and its own together. What it cannot hold panics at startup, naming the view: live parts,
+    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    `data-patch` forms (they need the app's server), script forms a function body cannot be
+    (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
+    functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
+    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
+    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
+    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
+    not parse scripts, and stops every script of the document: a documented limit. A script that
+    talks to the host imports `corten/host`
+    ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
+    `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
+    promises, a link's click (but a `#fragment`'s, which scrolls in script since a view loaded by
+    `srcdoc` would leave its document for one) becomes `ui/open-link` read against the app's
+    origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
+    writes. On a page the module is served like `corten/keys` and does nothing, since only the
+    embed build talks to a host: a page another site frames posts nothing to its parent.
+    Not chosen either: a document that loads the app's assets from its origin (`resourceDomains`
+    naming the app), which needs the app reachable from the host's network and a list each host
+    must approve, and hands the view's scripts to a second copy of the page's runtime; the
+    official `App` class of `@modelcontextprotocol/ext-apps` in the view, whose build with its
+    dependencies (`app-with-deps.js`, 2.2.0) is 264,627 bytes, 70,591 gzipped, about twelve times
+    the view's whole runtime gzipped; and the host's own `ui/message`,
+    `ui/update-model-context` and display modes, which wait for an app that needs them.
 
     Stands on: platform (MCP Apps 2026-01-26, `specification/2026-01-26/apps.mdx`, status Stable:
     `_meta.ui.resourceUri` and `visibility`, `text/html;profile=mcp-app`, `resources/read`'s
@@ -18311,7 +18343,17 @@ rules something out.
     26,916.6 and 57, so a tool call pays nothing measurable for views; the endpoint in that test
     has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
     `04f5ef19fa` change only how views are checked and written at startup, not the path a call
-    takes, so they were not counted again); reasoned (each answer is written once and its links
+    takes, so they were not counted again; card-market's item view document as `resources/read`
+    returns it at `13b361d295` is 26,351 bytes, 10,021 gzipped, and
+    `examples/card-market/smoke.mjs` draws it in a host made with
+    `@modelcontextprotocol/ext-apps` 2.2.0's `AppBridge`, behind a sandbox proxy on a second
+    origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
+    tool's input and result, a failed result and a failed call, a second tool called, a cancelled
+    and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
+    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    fragment link scrolled to and focusing its target in script, with the view written by the proxy
+    and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
+    no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
     checked against the tools when the route is made, so a read costs a map lookup and a tool
     call takes the path it took; resources go through the path `tools/list` takes, which
     [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a 2025-11-25, 2025-06-18
@@ -18322,7 +18364,10 @@ rules something out.
     tool's result and its view come from one handler).
 
     Revisit when: a later dated MCP Apps revision is Stable; the spec adds `externalUrl` (a view
-    that is a remote page, so a Corten page could be the view as it is); Corten speaks MCP
+    that is a remote page, so a Corten page could be the view as it is, and the inlined document
+    is no longer the only way); hosts keep a view's state across reloads (`ui/set-view-state`,
+    which `@modelcontextprotocol/ext-apps` 2.2.0 already has), so a view could hold more than
+    `keep` gives it; Corten speaks MCP
     2026-07-28 (`agent::PROTOCOL_VERSIONS`), where the server's `extensions` capability is defined
     and a resource not found is `-32602`, not `-32002` (its clients should still accept `-32002`),
     so the code moves with the revision a request names; a client fails or misrenders on
@@ -18336,7 +18381,10 @@ rules something out.
     2025-06-18, 2025-11-25, 2026-07-28 and draft schemas at
     `modelcontextprotocol/modelcontextprotocol@4f01812225`;
     2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
-    tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`.
+    tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
+    `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
+    spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
 
 ## Rules
 

@@ -1,0 +1,2 @@
+/* For the tests of a view's document (mcp_apps.rs): an image its policy would refuse. */
+.remote { background: no-repeat url("/bg.png"); }

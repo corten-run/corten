@@ -5208,6 +5208,18 @@ fn keep_module(marks: Marks, path: &'static str) {
     });
     MARKS.set(Marks { asked: marks.asked | WROTE_MODULE, ..marks });
 }
+/// Renders `render`, a document Corten writes whole outside a page (an MCP App view,
+/// `agent::Ui::view`), with the marks a page reads cleared before and taken after: what it returns,
+/// where its `<Corten />` was written (`None` for a document without one), and the first thing it
+/// drew that only the whole runtime acts on, said as `corten dev` says it.
+#[cfg(feature = "agent")]
+pub(crate) fn render_alone<T>(render: impl FnOnce() -> T) -> (T, Option<usize>, Option<&'static str>) {
+    MARKS.set(Marks::NONE);
+    let value = render();
+    let marks = MARKS.replace(Marks::NONE);
+    (value, marks.at(), Drew::of(marks.asked).map(Drew::what))
+}
+
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
 /// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
 /// A note outside a document is cleared when the next one starts.

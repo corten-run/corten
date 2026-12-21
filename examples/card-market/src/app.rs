@@ -16,7 +16,7 @@ use std::{
 
 use corten::{
     ClientIp, Error, ForAll, HtmlResponse,
-    agent::{ToolError, Tools},
+    agent::{ToolError, Tools, Ui},
     answer::XRobotsTag,
     caller,
     http::{HeaderMap, HeaderValue, IntoResponse, Method, Request, Response, StatusCode, request::Parts},
@@ -97,7 +97,10 @@ fn app_with(source: Source, keys: Keys, writes: u32) -> App {
     let origins = std::env::var("AGENT_ORIGINS").unwrap_or_default();
     // Partners' sites (EMBED_ORIGINS, comma separated) may frame an item's card, and no other page.
     let embedders = std::env::var("EMBED_ORIGINS").unwrap_or_default();
-    let tools = tools(source.clone()).route::<Agents>().with_state(Agents(tokens));
+    // The origin visitors reach the app at (`PUBLIC_ORIGIN`): an agent's host opens the item view's
+    // links from it.
+    let public = std::env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| "http://localhost:8080".into());
+    let tools = tools(source.clone(), &public).route::<Agents>().with_state(Agents(tokens));
     // Served over HTTPS in production (`HTTPS=1`): browsers are told to use it from then on.
     // What a page's policy blocks (a script writing markup, a fetch to another site) is reported
     // to `/csp-reports`, so it is seen here rather than only in a visitor's console.
@@ -598,8 +601,10 @@ fn rpc_failure(status: StatusCode, message: &str) -> RpcFailure {
 
 /// The same read and write the page offers, as MCP tools. Agents authenticate with a bearer
 /// token (`AGENT_TOKENS`, comma separated), never with the browser's cookies: each tool takes the
-/// [`Agent`] that sent it. Input and output schemas come from the structs above.
-fn tools(source: Source) -> Tools<Caller<Agent>> {
+/// [`Agent`] that sent it. Input and output schemas come from the structs above. A host that
+/// renders MCP Apps shows `items.get`'s result in the item view (`views::ITEM_APP`), which sets an
+/// alert with `alerts.create`; its links open from `origin`, the app's own.
+fn tools(source: Source, origin: &str) -> Tools<Caller<Agent>> {
     let read_source = source.clone();
     Tools::new("card-market-item-page", env!("CARGO_PKG_VERSION"))
         .read_tool(
@@ -628,6 +633,7 @@ fn tools(source: Source) -> Tools<Caller<Agent>> {
                 }
             },
         )
+        .ui(Ui::view("item", origin, views::ITEM_APP, views::item_app_document(Msg::default())).title("Item").shows("items.get"))
 }
 
 #[cfg(test)]
@@ -1021,7 +1027,11 @@ mod tests {
     /// The scripts are checked against these declarations by `npm run check`.
     #[test]
     fn script_types_match_the_server() {
-        corten::types::Types::new().components(views::COMPONENTS).sync(concat!(env!("CARGO_MANIFEST_DIR"), "/types/app.d.ts"));
+        corten::types::Types::new()
+            .components(views::COMPONENTS)
+            .components(views::ITEM_APP)
+            .tools(&tools(Source::demo(), "https://cards.example"))
+            .sync(concat!(env!("CARGO_MANIFEST_DIR"), "/types/app.d.ts"));
     }
 
     #[tokio::test]
@@ -1482,6 +1492,42 @@ mod tests {
         let category = app.get(&routes::Category { slug: "x" }).await;
         let category = category.text();
         assert!(category.contains("<h1>Category x</h1>") && !category.contains("<ul"), "{category}");
+    }
+
+    /// A host that renders MCP Apps finds `items.get`'s view in its `_meta.ui` and reads it: one
+    /// document that holds its stylesheet and scripts, with its own policy, and declares nothing it
+    /// loads. The browser check drives it in a host (smoke.mjs).
+    #[tokio::test]
+    async fn agents_find_and_read_the_item_view() {
+        let app = &app();
+        let ask = |body: serde_json::Value| async move {
+            let res = app.call(Method::POST, &mcp::Mcp).json(&body).header(header::AUTHORIZATION, "Bearer dev-token").await;
+            serde_json::from_str::<serde_json::Value>(res.text()).unwrap()
+        };
+        let list = ask(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let get = tools.iter().find(|tool| tool["name"] == "items.get").unwrap();
+        assert_eq!(get["_meta"], json!({ "ui": { "resourceUri": "ui://card-market-item-page/item" } }));
+        let create = tools.iter().find(|tool| tool["name"] == "alerts.create").unwrap();
+        assert!(create.get("_meta").is_none(), "{create}");
+        let resources = ask(json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).await;
+        assert_eq!(
+            resources["result"]["resources"],
+            json!([{ "uri": "ui://card-market-item-page/item", "name": "item", "title": "Item", "mimeType": "text/html;profile=mcp-app" }])
+        );
+        let read = json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "ui://card-market-item-page/item" } });
+        let read = ask(read).await;
+        let content = &read["result"]["contents"][0];
+        assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+        assert!(content.get("_meta").is_none(), "a document that loads nothing declares no csp: {content}");
+        let html = content["text"].as_str().unwrap();
+        assert!(html.contains(
+            r#"<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; script-src &#39;sha256-"#
+        ));
+        assert!(html.contains(r#"<meta name="corten-origin" content="http://localhost:8080">"#), "{html}");
+        assert_eq!((html.matches("<style>").count(), html.matches("<script").count()), (1, 1));
+        assert!(html.contains("__corten.register(\"item_app\""), "{html}");
+        assert!(html.contains("const __corten_views=(()=>{"), "the rows' view class: {html}");
     }
 
     #[tokio::test]
