@@ -2760,9 +2760,9 @@ rules something out.
     stages count a write against them). The text readers read the body alone, as `Json<T>` does,
     with the scope's limit; they read no field, so `Content-Type` is theirs to ignore. Admission adds
     `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
-    has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
-    `identity`: a write that offers a coding the stages can apply goes to them before its fields
-    are read, so the plan never compresses; the parser has already checked the framing. Credentials
+    has `Cookie` and `Authorization` already, and takes every `Accept-Encoding` offer. The stages
+    negotiate a coding once before the plan, and the planned writer applies the winner with the
+    same threshold, `Vary` and fields; the parser has already checked the framing. Credentials
     do not make this answer personal, as they would a page's or a `Cache` answer's: none of the
     three readers can read them, and no stage answers this shape differently for them. With no CORS origins the
     same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
@@ -2882,8 +2882,8 @@ rules something out.
     one leaves the offer to the ordinary stages, which negotiate it as they answer. A declined
     read that did read the offer hands it to the ordinary stages, not through a second lookup;
     only the planned stages hold it, so the ordinary stages' future keeps its size. An admitted
-    read takes the winning coding from it, and admission does not read the `Accept-Encoding`
-    values again.
+    read or write takes the winning coding from it, and admission does not read the
+    `Accept-Encoding` values again.
     The winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
     the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
     settles once the handler has answered, as on the ordinary path
@@ -2929,7 +2929,7 @@ rules something out.
     it, each value sharing the head's bytes as before: the router fills it before a declined
     plan's stages, another route's stages or handler, or its own answers (`Dispatch::fill`), and a
     planned write puts in only `Content-Type`, for a handler that reads its body. A head with a
-    name the note declines on (for a `POST`, a coding offered too), or with no `Host`, goes in its
+    name the note declines on, or with no `Host`, goes in its
     map before its read ends, from the lines it was read into; a connection's first head and every
     head behind one no plan answered (`h1::planned`) go in as they are read, so a client whose
     requests a plan declines does not pay to keep the lines and fill them later. A connection

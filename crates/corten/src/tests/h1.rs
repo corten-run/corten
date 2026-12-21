@@ -1264,7 +1264,9 @@ async fn planned_json_write_wire_matches_the_layered_service() {
             false,
             false,
         ),
-        ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, false, true),
+        ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, true, true),
+        ("coding offers repeated", fixed(post, &format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n"), "20"), 200, true, true),
+        ("coding offer empty", fixed(post, &format!("{json}Accept-Encoding:\r\n"), "20"), 200, true, true),
         ("expect", fixed(post, &format!("{json}Expect: 100-continue\r\n"), "20"), 200, false, true),
         ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
         ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
@@ -1275,7 +1277,7 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     // name the write declines on, put in the map only where the plan does not answer it.
     let first = fixed(post, json, "20");
     for (label, request, status, plan, runs) in cases {
-        let held = !matches!(label, "coding offer" | "expect" | "unknown field" | "HTTP/1.0");
+        let held = !matches!(label, "expect" | "unknown field" | "HTTP/1.0");
         for behind in [false, true] {
             let mut replies = Vec::new();
             for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
@@ -1314,6 +1316,31 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     }
     native.stop().await;
     eager.stop().await;
+}
+
+/// A planned JSON write applies the one negotiation to a long answer as well as a short one.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn planned_json_write_coding_offer_codes_a_long_answer() {
+    use super::api::planned_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    let policy = || crate::security::Policy::new().host("localhost");
+    let native = Served::start(planned_write_app(Arc::new(AtomicUsize::new(0)), policy()), true).await;
+    let eager = Served::start(
+        planned_write_app(Arc::new(AtomicUsize::new(0)), policy())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let request = b"POST /api/write/2 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\nContent-Length: 2\r\n\r\n20";
+    let before = PLANNED_WRITE_RUNS.get();
+    let planned = native.closed_bytes(request).await;
+    assert_eq!(PLANNED_WRITE_RUNS.get() - before, 1);
+    let staged = eager.closed_bytes(request).await;
+    assert_eq!(undated(&planned), undated(&staged));
+    let head = String::from_utf8_lossy(&planned[..planned.windows(4).position(|part| part == b"\r\n\r\n").unwrap() + 4]).to_ascii_lowercase();
+    assert!(head.contains("\r\ncontent-encoding: gzip\r\n"), "{head}");
+    assert!(head.contains("\r\nvary: accept-encoding\r\n"), "{head}");
 }
 
 /// The text write plan against the same app behind an outer layer, which takes the stages, for a
@@ -1434,7 +1461,9 @@ async fn planned_text_write_wire_matches_the_layered_service() {
                 false,
                 false,
             ),
-            ("coding offer", fixed(&post, "Accept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), false, true),
+            ("coding offer", fixed(&post, "Accept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("coding offers repeated", fixed(&post, "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n", b"20"), 200, ok(b"20"), true, true),
+            ("coding offer empty", fixed(&post, "Accept-Encoding:\r\n", b"20"), 200, ok(b"20"), true, true),
             ("expect", fixed(&post, "Expect: 100-continue\r\n", b"20"), 200, ok(b"20"), false, true),
             ("unknown field", fixed(&post, "X-Api-Key: probe\r\n", b"20"), 200, ok(b"20"), false, true),
             (
@@ -1535,7 +1564,9 @@ async fn planned_cross_write_wire_matches_the_layered_service() {
                 false,
                 false,
             ),
-            ("coding offer", fixed(&format!("{json}Accept-Encoding: gzip, deflate\r\n")), 200, Some(answer), false, true),
+            ("coding offer", fixed(&format!("{json}Accept-Encoding: gzip, deflate\r\n")), 200, Some(answer), true, true),
+            ("coding offers repeated", fixed(&format!("{json}Accept-Encoding: identity\r\nAccept-Encoding: gzip, deflate\r\n")), 200, Some(answer), true, true),
+            ("coding offer empty", fixed(&format!("{json}Accept-Encoding:\r\n")), 200, Some(answer), true, true),
             ("unknown field", fixed(&format!("{json}X-Api-Key: probe\r\n")), 200, Some(answer), false, true),
             (
                 "trace fields",
@@ -1622,9 +1653,9 @@ async fn planned_text_write_pipeline_matches_the_layered_service() {
     let expected = eager.closed(&request).await;
     assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
     assert_eq!(statuses(&got), [200, 200, 413, 200, 200, 400, 200, 400, 200, 403, 404, 200], "{got:?}");
-    // Five answered by the plan with a 200, eight taken by it, one of them refused, and the two
+    // Six answered by the plan with a 200, nine taken by it, one of them refused, and the two
     // the note declined answered by the stages; the layer took the stages.
-    assert_eq!(taken(), (5, 8, 1));
+    assert_eq!(taken(), (6, 9, 1));
     native.stop().await;
     eager.stop().await;
 }
@@ -9767,7 +9798,7 @@ fn a_head_marks_the_lines_the_same_origin_check_reads() {
 /// What the connection notes of a write's names declines it exactly where the write plan's own
 /// scan of its fields does (`PlannedWrite::accepts_fields`), so a write the router sends to the
 /// stages from the note before asking the plan is one the plan would have sent there: a write's
-/// type, framing and `Origin` are admitted, a coding offer only as `identity`.
+/// type, framing, `Origin` and every coding offer are admitted.
 #[test]
 fn a_heads_note_declines_a_write_where_the_write_plans_scan_does() {
     use crate::app::PlannedWrite;
@@ -9779,8 +9810,8 @@ fn a_heads_note_declines_a_write_where_the_write_plans_scan_does() {
         (&["Accept: text/html"], false),
         (&["Accept-Encoding: identity"], true),
         (&["ACCEPT-ENCODING: IDENTITY"], true),
-        (&["Accept-Encoding: gzip, deflate"], false),
-        (&["Accept-Encoding: identity", "Accept-Encoding: br"], false),
+        (&["Accept-Encoding: gzip, deflate"], true),
+        (&["Accept-Encoding: identity", "Accept-Encoding: br"], true),
         (&["Connection: keep-alive"], true),
         (&["Connection: upgrade"], false),
         (&["Cookie: a=b", "Authorization: Bearer x", "Referer: http://localhost/"], true),

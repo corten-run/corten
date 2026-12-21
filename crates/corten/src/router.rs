@@ -231,9 +231,8 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
             plan,
             ordinary: self,
             again: Box::new(move |plan| again.clone().write_method(plan)),
-            refused: move |req, _, _| refusing.refuse(req),
-            // Admitted only without a coding to apply (`WriteMethod::planned`).
-            planned: move |mut req: Request, matched, _| {
+            refused: move |req, _, offer| refusing.refuse(req, offer),
+            planned: move |mut req: Request, matched, offer| {
                 // A head's lines outside its map (`crate::h1::fill`) stay there: of them, the
                 // reader reads its `Content-Type` alone, if any. Read here, not in the future
                 // below: the lines are the connection's only until this call returns.
@@ -247,7 +246,7 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, 
                 Box::pin(async move {
                     bound
                         .1
-                        .run(crate::app::Inbound::new(&mut held), |req, fields, limit| {
+                        .run(crate::app::Inbound::new(&mut held), offer, |req, fields, limit| {
                             let matched = matched.take().expect("a planned handler is called once");
                             bound.0.handler.clone().write(req, matched, bound.0.state.clone(), fields, limit)
                         })
@@ -1283,11 +1282,12 @@ where
         self.ordinary.call(req)
     }
 
-    // A coding the stages would choose declines the write: the write plan never compresses. On
-    // Corten's connection that offer, like every field off the write's list, has already declined
-    // in `plans`, and the fields it admitted are not read again.
+    // The stages negotiate a coding offer once and pass its winner to the planned writer. A field
+    // outside the write's list still declines before that negotiation, so the ordinary stages
+    // retain ownership of it.
     fn planned(&self, req: &Request, names: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
-        match (!coded).then(|| self.plan.admits(req, names)).flatten() {
+        let _ = coded;
+        match self.plan.admits(req, names) {
             Some(true) => Ok(&self.planned),
             Some(false) => Ok(&self.refused),
             None => Err(Some(&self.ordinary)),

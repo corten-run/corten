@@ -5101,9 +5101,6 @@ impl PlannedRead {
     /// One whose values it reads: `Accept` and `Connection`.
     const ACCEPT: u8 = 2;
     const CONNECTION: u8 = 4;
-    /// `Accept-Encoding`, whose values only the write's own scan reads
-    /// ([`PlannedWrite::accepts_fields`]): [`Self::names`] never gives it.
-    const ENCODING: u8 = 8;
     /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
     /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
     pub(crate) const READ: u8 = 16;
@@ -5112,9 +5109,8 @@ impl PlannedRead {
     /// write's type, framing or `Origin`, which only the read declines.
     pub(crate) const WRITE_DECLINES: u8 = 32;
     /// Set by Corten's connection beside the names' classes for an `Accept-Encoding` line other
-    /// than `identity`, as it reads the line: an offer of a coding, which the write declines, as
-    /// it writes none. A value's mark, not a name's class, so [`Self::names`] never gives it and
-    /// neither plan reads the offer again to decline it.
+    /// than `identity`, as it reads the line: an offer the stages negotiate once before the plan.
+    /// A value's mark, not a name's class, so [`Self::names`] never gives it.
     pub(crate) const CODED: u8 = 64;
     /// Set by Corten's connection beside the names' classes for an `Origin` or `Sec-Fetch-Site`
     /// line, as it reads the name: what the write's same-origin check reads. A mark, as
@@ -5215,8 +5211,7 @@ impl PlannedRead {
         valued: u8,
         lines: impl Fn(&'static http::HeaderName) -> L,
     ) -> bool {
-        (valued & Self::ENCODING == 0 || Self::accepts_values(&header::ACCEPT_ENCODING, lines(&header::ACCEPT_ENCODING)))
-            && (valued & Self::ACCEPT == 0 || Self::accepts_values(&header::ACCEPT, lines(&header::ACCEPT)))
+        (valued & Self::ACCEPT == 0 || Self::accepts_values(&header::ACCEPT, lines(&header::ACCEPT)))
             && (valued & Self::CONNECTION == 0 || Self::accepts_values(&header::CONNECTION, lines(&header::CONNECTION)))
     }
 
@@ -5224,7 +5219,6 @@ impl PlannedRead {
     #[inline(never)]
     fn accepts_values<'v, I: Iterator<Item = &'v [u8]>>(name: &http::HeaderName, lines: impl Fn() -> I) -> bool {
         match *name {
-            header::ACCEPT_ENCODING => lines().all(|value| value == b"identity" || value.eq_ignore_ascii_case(b"identity")),
             header::ACCEPT => lines().all(|value| value == b"*/*" || value.eq_ignore_ascii_case(b"application/json")),
             // A lone close token, not a list spread over more than one line.
             _ => lines().all(|value| {
@@ -5406,7 +5400,7 @@ impl PlannedWrite {
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
     /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
     /// headers and settled private. The request and its unread body are dropped there too.
-    pub(crate) fn refuse(&self, req: Request) -> crate::router::Answering {
+    pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
         PLANNED_REFUSALS.set(PLANNED_REFUSALS.get() + 1);
@@ -5414,9 +5408,7 @@ impl PlannedWrite {
         if read.flags & PlannedRead::BOUNDS != 0 {
             crate::client::answering(read.deadline());
         }
-        // The write plan takes only a write that offers no coding, and without a coding offer the
-        // stages answer identity at any size, so its refusal is identity too.
-        (read.failure)(crate::security::cross_site_refusal(), None)
+        (read.failure)(crate::security::cross_site_refusal(), offer)
     }
 
     /// The read's closed list, with the credentials a browser or a client sends, and the fields
@@ -5447,9 +5439,9 @@ impl PlannedWrite {
                 | header::REFERER
                 | header::COOKIE
                 | header::AUTHORIZATION => {}
-                // Read for `identity` alone, with or without compression: the plan writes no
-                // coding, and a write that offers one the stages can choose is already theirs.
-                header::ACCEPT_ENCODING => valued |= PlannedRead::ENCODING,
+                // The stages negotiate every coding offer once before the plan and pass its
+                // winner to the planned writer.
+                header::ACCEPT_ENCODING => {}
                 header::ACCEPT => valued |= PlannedRead::ACCEPT,
                 header::CONNECTION => valued |= PlannedRead::CONNECTION,
                 _ if PlannedRead::accepts_other(name) => {}
@@ -5461,11 +5453,11 @@ impl PlannedWrite {
 
     /// [`Self::accepts_fields`] from what Corten's connection noted as it read the head (`names`,
     /// not 0, [`PlannedRead::names`] and [`PlannedRead::CODED`]), so a declined write takes the
-    /// stages before the plan is asked, without reading a name or the coding offer: only the
-    /// values of `Accept` and `Connection` are read, when the request has them.
+    /// stages before the plan is asked, without reading a name: only the values of `Accept` and
+    /// `Connection` are read, when the request has them.
     #[inline(always)]
     pub(crate) fn accepts_noted(headers: &http::HeaderMap, names: u8) -> bool {
-        names & (PlannedRead::WRITE_DECLINES | PlannedRead::CODED) == 0
+        names & PlannedRead::WRITE_DECLINES == 0
             && (names & PlannedRead::VALUED == 0 || PlannedRead::accepts_valued(headers, names & PlannedRead::VALUED))
     }
 
@@ -5473,6 +5465,7 @@ impl PlannedWrite {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Inbound<'_>,
+        offer: ReadOffer,
         handler: impl FnOnce(Request, ReadFields, usize) -> F,
     ) -> Response {
         #[cfg(test)]
@@ -5492,8 +5485,13 @@ impl PlannedWrite {
             page::run(req, |req| page::within(move || handler(req.take(), fields, limit), deadline), deadline, None, &target)
                 .await;
         if res.status() != http::StatusCode::OK {
-            return (read.failure)(res, None).await;
+            return (read.failure)(res, offer).await;
         }
+        #[cfg(feature = "compress-rust")]
+        let res = match offer {
+            Some(winner) if read.flags & PlannedRead::VARIES != 0 => encode_planned(res, winner),
+            _ => res,
+        };
         debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
     }
@@ -5571,7 +5569,7 @@ trait Offered {
     fn none() -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
-    /// Whether the offer names a coding the stages would choose: the write plan then declines.
+    /// Whether the offer names a coding the stages would choose: the planned writer applies it.
     fn coded(held: Self::Held) -> bool;
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress-rust")]
