@@ -4099,6 +4099,21 @@ rules something out.
     more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
     `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
     the 404 page 153 and was taken out);
+    measured (the #3536 follow-up at `6c66240834` against main `1f5d4287cd`, the same native
+    request-cost fixture on CPU 0 with Callgrind and three counts per row: the vacant-`Vary`
+    page failures fell by 9 to 12 instructions a request, `page-data-406` 23,978 to 23,969,
+    `screen-data-404` 17,868 to 17,858, and `without-data-404` 17,869 to 17,857, and the
+    plain-text typed-parameter failure fell 24, `rejected-text-400` 21,214 to 21,190. The
+    browser failures, sign-in redirect and ordinary `json`, `text` and `get-browser` rows were
+    unchanged within the count, `screen-browser-404` 28,625 to 28,624, `screen-other-404`
+    23,559 unchanged, `without-browser-404` 28,625 unchanged, `sign-in-browser` 25,585 to
+    25,585, `json` 14,149 unchanged, `text` 13,897 to 13,896 and `get-browser` 19,244
+    unchanged, `page` was 27,135 unchanged and `page-browser` 208,549 to 208,565. The
+    allocations were unchanged on all measured rows. The in-process `router_cost` rows, with
+    the two request windows subtracted and divided by 1,000, were parameter 10,976.116 to
+    10,976.116, API 8,332.033 to 8,332.130 and POST 11,202.995 to 11,202.992, and that fixture
+    has no global allocator and so has no allocation count. The answer files' `Vary` lines were
+    identical, with no duplicate line added, and only generated shell and connection digests differed.);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
