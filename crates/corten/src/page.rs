@@ -278,6 +278,11 @@ fn admits_html(headers: &HeaderMap) -> bool {
     let mut best = (0u8, 0u16);
     for value in headers.get_all(header::ACCEPT) {
         let bytes = value.as_bytes();
+        // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
+        // (a data client's usual `application/json`) names nothing here and is not parsed.
+        if !may_name_html(bytes) {
+            continue;
+        }
         for range in list_items(bytes) {
             let item = &bytes[range];
             let (name, params) = match item.iter().position(|&b| b == b';') {
@@ -303,6 +308,18 @@ fn admits_html(headers: &HeaderMap) -> bool {
         }
     }
     best.1 > 0
+}
+
+/// Whether an `Accept` line holds a `*` or `text/` (in any case), which every range that can
+/// match the page has: a cheap look before [`admits_html`] parses the line.
+fn may_name_html(mut bytes: &[u8]) -> bool {
+    while let Some(at) = memchr::memchr3(b'*', b't', b'T', bytes) {
+        if bytes[at] == b'*' || bytes.get(at..at + 5).is_some_and(|text| text.eq_ignore_ascii_case(b"text/")) {
+            return true;
+        }
+        bytes = &bytes[at + 1..];
+    }
+    false
 }
 
 /// Whether a media range's parameters (those before its weight) all hold for the page's
