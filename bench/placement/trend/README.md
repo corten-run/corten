@@ -77,9 +77,12 @@ own commit (the full commit ids are compared, not the names), the second pair wo
 same two commits as the first, so the run measures one pair and reads it under both rules: +2%
 on the lower bound against the release, and a lower bound strictly above +0.5% against the
 previous head. A workload that pair leaves unread is unread in both comparisons. The 2026-12-15
-row, made before this rule, measured both pairs on the same two commits. A missing previous
-commit, missing K, unresolved A/A, unreadable report or placement that differs from what the
-pair recorded leaves the affected workload `not read`. Thresholds use the unrounded lower bound.
+and 2026-12-20 rows, made before this rule, measured both pairs on the same two commits. On
+2026-12-20 the two pairs' `plain` intervals do not overlap
+(-2.69% to -1.99% and -4.35% to -2.82%): the page's only direct reading of the spread between
+two pairs of one comparison in one run. A missing previous commit, missing K, unresolved A/A,
+unreadable report or placement that differs from what the pair recorded leaves the affected
+workload `not read`. Thresholds use the unrounded lower bound.
 
 The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
 the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the
@@ -163,6 +166,7 @@ that predates a report format change. New trend runs accept only sealed-v2.
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-20 | v0.5.0 [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe) | [`7ac04ffbc`](https://github.com/corten-run/corten/commit/7ac04ffbc3d53ccda1479daab908396d757c1ee6) | `plain` -2.69% to -1.99%, median -2.34%, K = 53, A/A resolved, answers differ as recorded; `unstaged` -1.95% to -0.87%, median -1.39%, K = 21, A/A resolved<br>Previous head (2026-12-15, [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe)): `plain` -4.35% to -2.82%, median -3.64%, K = 49, A/A resolved, answers differ as recorded; `unstaged` -1.87% to -1.15%, median -1.65%, K = 21, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
 | 2026-12-15 | v0.4.0 [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | [`6ab6a7d69`](https://github.com/corten-run/corten/commit/6ab6a7d6991ebe4fbd5c0a182f8e6ad019184cbe) | `plain` -0.72% to +0.07%, median -0.23%, K = 42, A/A resolved; `unstaged` -0.97% to -0.20%, median -0.62%, K = 30, A/A resolved<br>Previous head (2026-12-14, [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489)): `plain` -0.36% to +0.21%, median -0.01%, K = 51, A/A resolved; `unstaged` -0.24% to +0.42%, median +0.11%, K = 21, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: no rise above +0.50% shown |
 | 2026-12-14 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | `plain` -9.06% to -8.00%, median -8.63%, K = 8, A/A resolved, answers differ as recorded; `unstaged` -9.27% to -8.80%, median -9.20%, K = 13, A/A resolved<br>Previous head (2026-12-10, [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f)): `plain` not read: answers differ from the previous head; `unstaged` -0.84% to +0.79%, median +0.06%, K = 11, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: not read: `plain` |
 | 2026-12-10 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f) | `plain` -7.78% to -6.97%, median -7.43%, K = 62, A/A resolved, answers differ as recorded; `unstaged` -8.74% to -8.12%, median -8.38%, K = 37, A/A resolved | pass: no rise of +2.00% shown |

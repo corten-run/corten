@@ -2477,15 +2477,24 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
     }
 }
 
+/// A page scope's two blocks are indexes alone ([`crate::security::Deferral::Page`]), so the
+/// deferral a scope's stage holds is no larger than an API's wire, as with one block.
+#[test]
+fn a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire() {
+    use crate::security::{Deferral, Wire};
+    let (deferral, wire) = (std::mem::size_of::<Option<Deferral>>(), std::mem::size_of::<Wire>());
+    assert!(deferral <= wire, "a scope's deferral takes {deferral} bytes, an API's wire {wire}");
+}
+
 #[test]
 fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
-    use crate::security::{Applied, Lines, Policy, Wire, WirePolicies};
+    use crate::security::{Applied, Deferral, Lines, Policy, Wire, WirePolicies};
 
     let mut policies = WirePolicies::default();
     let mut answer = |policy| {
         let applied = Applied::new(policy, &[]);
         let lines = Lines::from(&applied.lines(&applied.csp, false));
-        let wire = Wire::of(&lines, &mut policies).unwrap();
+        let wire = Deferral::Api(Wire::of(&lines, &mut policies).unwrap());
         let mut res = "original".into_response();
         let before = std::ptr::from_ref(res.body().held().unwrap());
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -2493,7 +2502,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
             assert_eq!(res.body().boxed_size(), if cfg!(debug_assertions) { 48 } else { 40 });
             assert_eq!(std::mem::size_of::<Body>(), 16);
         }
-        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, wire.ready(&lines, false)));
         assert_eq!(std::ptr::from_ref(res.body().held().unwrap()), before);
         res.into_body()
     };
@@ -2729,13 +2738,10 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
     let browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: none\r\n";
     let (mut deferred_total, mut compared) = (0, 0);
     for (name, policy, dev) in lines_policies() {
-        // `corten dev` defers nothing. A handler's HTML with its type alone is given its lines in
-        // one pass where the policy has no line of a document's own. A policy with no default
-        // `Cache-Control` leaves the native writer nothing, and so does one that sends no security
-        // headers, unless it keeps HSTS; and with none, a handler's document has no line of its own.
+        // `corten dev` defers nothing. A policy with no default `Cache-Control` leaves the native
+        // writer nothing, and so does one that sends no security headers, unless it keeps HSTS.
         let sends = policy.cache_default() && (policy.sends_security_headers() || policy.sends_hsts());
         let page = usize::from(!dev && sends);
-        let alone = usize::from(!dev && sends && policy.sends_security_headers() && name != "every feature allowed");
         let ok: &[u16] = &[200];
         let cases: Vec<(&str, String, Option<&[u16]>, usize)> = vec![
             ("page", get("/", ""), Some(ok), page),
@@ -2743,12 +2749,14 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("a language asked for", get("/", "Accept-Language: fr-FR,fr;q=0.5\r\n"), Some(ok), page),
             ("a browser's navigation, uncompressed", get("/", browser), Some(ok), page),
             ("a cookie", get("/", "Cookie: viewer=ann\r\n"), Some(ok), page),
-            ("a handler's document", get("/a/html", ""), Some(ok), alone),
-            ("an area's document", get("/walled/document", ""), Some(ok), alone),
+            // A document the policy gives a line of its own defers its document lines; one it
+            // gives none takes its scope's lines as one block, as any other answer does.
+            ("a handler's document", get("/a/html", ""), Some(ok), page),
+            ("an area's document", get("/walled/document", ""), Some(ok), page),
             // A route whose requests may be in the API inside the area finds its scope by path.
             ("an area's route by path", get("/walled/html", ""), Some(ok), 0),
             ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), Some(&[200, 200]), 2 * page),
-            ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 2 * page),
+            ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 3 * page),
             ("HEAD", "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), Some(ok), 0),
             ("If-None-Match: *", get("/", "If-None-Match: *\r\n"), Some(&[304]), 0),
             ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
@@ -2806,6 +2814,101 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         serve_eager.await.unwrap().unwrap();
     }
     assert!(deferred_total > 100 && compared > 250, "{deferred_total} deferred of {compared} compared");
+}
+
+/// A page scope's answer other than its document that brings its type at most is sent byte for
+/// byte as the stages send it, whether the native writer writes the scope's lines before
+/// `Cache-Control` from one block compiled at startup ([`crate::security::Wire::lines`]) or the
+/// stages insert them: under each policy [`lines_policies`] lists and one with sources of its
+/// own, for each answer of a handler's it takes (text, JSON, a long text no coding is offered for,
+/// a buffer with no type, a buffered relay, a type with one `Vary` of its own, a screen's data,
+/// HTML and a worker's script where the policy gives
+/// neither a line of its own), on a plain `GET`, one that closes, one with a cookie, one that
+/// offers an upgrade the route does not take, over HTTP/1.0 and in a pipeline. What it leaves is
+/// sent as it was, the writer given no lines: a `HEAD`, a `POST`, a request that names a tag
+/// (its `304` too), one that offers a coding, an answer with a line of its own, another status,
+/// a stream, no body, a `Cache` mark and a request that took its nonce. Only `Date` and a nonce
+/// are masked.
+#[tokio::test]
+async fn a_page_scope_s_answer_is_identical_with_its_lines_as_one_block() {
+    use super::h1::statuses;
+    use crate::security::Policy;
+    let get = |path: &str, lines: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
+    let kept = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let mut policies = lines_policies();
+    policies.push((
+        "sources of its own",
+        Policy::new()
+            .script_src("https://js.example")
+            .style_src("https://css.example")
+            .img_src("https://img.example")
+            .connect_src("https://api.example")
+            .hsts(),
+        false,
+    ));
+    let (mut deferred_total, mut compared) = (0, 0);
+    for (name, policy, dev) in policies {
+        let sends = policy.cache_default() && (policy.sends_security_headers() || policy.sends_hsts());
+        let block = usize::from(!dev && sends);
+        // A document or a worker's script the policy gives a line of its own (a feature to deny,
+        // where reports go) is left to the stages, or, for a page's own document, its own block.
+        let own_lines = policy.sends_security_headers() && name != "every feature allowed";
+        let html = if own_lines { usize::from(!dev && policy.cache_default()) } else { block };
+        let worker = if own_lines { 0 } else { block };
+        let ok: &[u16] = &[200];
+        let cases: Vec<(&str, String, &[u16], usize)> = vec![
+            ("text", get("/a/text", ""), ok, block),
+            ("text, kept open", format!("{}{}", kept("/a/text"), get("/a/text", "")), &[200, 200], 2 * block),
+            ("text with a cookie", get("/a/text", "Cookie: viewer=ann\r\n"), ok, block),
+            ("an upgrade offered, not taken", get("/a/text", "Upgrade: websocket\r\nConnection: Upgrade\r\n"), ok, block),
+            ("HTTP/1.0", "GET /a/text HTTP/1.0\r\nHost: localhost\r\n\r\n".into(), ok, block),
+            ("JSON", get("/a/json", ""), ok, block),
+            ("a long text, no coding offered", get("/a/long", ""), ok, block),
+            ("a buffer with no type", get("/a/untyped-buffer", ""), ok, block),
+            ("a buffered relay", get("/a/relayed-bare", ""), ok, block),
+            // Its type and a `Vary`: the block goes after the `Vary`, before `Cache-Control`.
+            ("a Vary of its own", get("/a/vary", ""), ok, block),
+            ("a screen's data", get("/a/screen", ""), ok, block),
+            ("HTML", get("/a/html", ""), ok, html),
+            ("a worker's script", get("/a/worker", ""), ok, worker),
+            ("pipeline", format!("{}{}{}", kept("/a/text"), kept("/a/json"), get("/a/two", "")), &[200, 200, 200], 2 * block),
+            ("HEAD", "HEAD /a/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), ok, 0),
+            ("POST", "POST /a/text HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), ok, 0),
+            ("If-None-Match: *", get("/a/text", "If-None-Match: *\r\n"), &[304], 0),
+            ("a stale If-None-Match", get("/a/text", "If-None-Match: \"stale\"\r\n"), ok, 0),
+            ("a coding offered", get("/a/long", "Accept-Encoding: gzip\r\n"), ok, 0),
+            ("a line of its own", get("/a/no-referrer", ""), ok, 0),
+            ("another status", get("/a/created", ""), &[201], 0),
+            ("a stream", get("/a/stream", ""), ok, 0),
+            ("no body", get("/a/nothing", ""), ok, 0),
+            ("a Cache mark", get("/a/typed", ""), ok, 0),
+            ("a nonce taken", get("/nonced", ""), ok, 0),
+        ];
+        let app = || lines_app(policy.clone(), dev);
+        let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+        let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+        for (case, request, expected_statuses, deferred) in &cases {
+            let said = format!("{name}: {case}");
+            let (actual, used) = page_wire(direct, request).await;
+            let (expected, eager_used) = page_wire(eager, request).await;
+            let wire = String::from_utf8_lossy(&actual);
+            assert_eq!(used, *deferred, "{said}: deferred answers\n{wire}");
+            assert_eq!(eager_used, 0, "{said}: the eager arm must not defer");
+            assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{said}: {wire}");
+            if dev {
+                assert_eq!(statuses(&wire), statuses(&String::from_utf8_lossy(&expected)), "{said}");
+            } else {
+                assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
+            }
+            deferred_total += used;
+            compared += 1;
+        }
+        stop_direct.send(()).unwrap();
+        stop_eager.send(()).unwrap();
+        serve_direct.await.unwrap().unwrap();
+        serve_eager.await.unwrap().unwrap();
+    }
+    assert!(deferred_total > 100 && compared > 300, "{deferred_total} deferred of {compared} compared");
 }
 
 /// What `request` gets from the server at `addr` on this test's thread, until it closes the

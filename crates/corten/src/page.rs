@@ -105,33 +105,41 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
 /// line a page's own answer has, rather than given a second line.
 #[cold]
 pub(crate) fn vary_as_the_page(headers: &mut HeaderMap) {
-    // One look for the name, whatever is done with it.
-    let mut lines = match headers.entry(header::VARY) {
+    match headers.entry(header::VARY) {
         header::Entry::Vacant(none) => {
             none.insert(const { HeaderValue::from_static(VARY) });
-            return;
         }
-        header::Entry::Occupied(lines) => lines,
-    };
+        header::Entry::Occupied(lines) => merge_existing_vary(lines),
+    }
+}
+
+#[cold]
+fn merge_existing_vary(mut lines: http::header::OccupiedEntry<'_, HeaderValue>) {
     let mut each = lines.iter();
     let alone = matches!((each.next(), each.next()), (Some(only), None) if only.as_bytes() == MODE_VARY.as_bytes());
     if alone {
         lines.insert(const { HeaderValue::from_static(VARY) });
         return;
     }
-    let named = |name: &[u8]| {
-        lines.iter().any(|line| {
-            line.as_bytes()
-                .split(|&b| b == b',')
-                .map(<[u8]>::trim_ascii)
-                .any(|each| each == b"*" || each.eq_ignore_ascii_case(name))
-        })
-    };
-    let missing = match (named(b"corten"), named(b"accept")) {
-        (true, true) => return,
-        (false, false) => const { HeaderValue::from_static(VARY) },
-        (false, true) => const { HeaderValue::from_static(MODE_VARY) },
-        (true, false) => const { HeaderValue::from_static("accept") },
+    let mut named = 0;
+    for line in lines.iter() {
+        for name in line.as_bytes().split(|&b| b == b',').map(<[u8]>::trim_ascii) {
+            if name == b"*" {
+                return;
+            }
+            if name.eq_ignore_ascii_case(b"corten") {
+                named |= 1;
+            } else if name.eq_ignore_ascii_case(b"accept") {
+                named |= 2;
+            }
+        }
+    }
+    let missing = match named {
+        3 => return,
+        0 => const { HeaderValue::from_static(VARY) },
+        2 => const { HeaderValue::from_static(MODE_VARY) },
+        1 => const { HeaderValue::from_static("accept") },
+        _ => unreachable!(),
     };
     lines.append(missing);
 }
