@@ -233,7 +233,7 @@ impl Mode {
         }
         // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
         let Some(headers) = headers else { return ((Mode::Data, false), false) };
-        let asked = Self::read(headers, check_html);
+        let asked = Self::read(headers, check_html).0;
         if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             DOCUMENT
         } else {
@@ -241,23 +241,38 @@ impl Mode {
         }
     }
 
+    fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
+        if *method == http::Method::CONNECT {
+            return (DOCUMENT, None, false);
+        }
+        let mut read = Self::read(headers, false);
+        if read.0 != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            read.0 = DOCUMENT;
+        }
+        read
+    }
+
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
     /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
-    fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
+    fn read<'a>(headers: &'a HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
         // case, and leave the first-line rule to the usual lookups otherwise.
-        let (asked, accept) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        let (asked, accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
-            Mode::said(None, || None)
+            (Mode::said(None, || None).0, None, false)
         } else {
-            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
+            let mut accepts = headers.get_all(header::ACCEPT).iter();
+            let first = accepts.next();
+            let more = accepts.next().is_some();
+            (Mode::said(headers.get(MODE_HEADER), || first).0, first, more)
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || accept.starts_with("text/html") || accept.contains("text/html");
-        (asked, check_html && asked.0 == Mode::Document && html())
+        let html = || accept.map_or(false, |accept| accept.to_str().ok().is_some_and(|accept| accept.starts_with("text/html") || accept.contains("text/html")));
+        ((asked, check_html && asked.0 == Mode::Document && html()), accept, more)
     }
 }
 
@@ -266,12 +281,12 @@ fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-fn admits_html_for_request(headers: &HeaderMap) -> bool {
-    let Some(first) = headers.get(header::ACCEPT) else { return false };
-    if !may_name_html(first.as_bytes()) && headers.len() == headers.keys_len() {
-        return false;
+fn admits_html_for_request(headers: &HeaderMap, first: Option<&HeaderValue>, more: bool) -> bool {
+    if !more {
+        return first.is_some_and(|value| may_name_html(value.as_bytes()) && admits_html(Some(value), std::iter::empty()));
     }
-    admits_html(headers)
+    let mut values = headers.get_all(header::ACCEPT).iter();
+    admits_html(values.next(), values)
 }
 
 /// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
@@ -280,11 +295,11 @@ fn admits_html_for_request(headers: &HeaderMap) -> bool {
 /// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
 /// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
-fn admits_html(headers: &HeaderMap) -> bool {
+fn admits_html<'a>(first: Option<&'a HeaderValue>, rest: impl Iterator<Item = &'a HeaderValue>) -> bool {
     use crate::http::{list_items, weight};
     // (specificity, weight) of the best match so far.
     let mut best = (0u8, 0u16);
-    for value in headers.get_all(header::ACCEPT) {
+    for value in first.into_iter().chain(rest) {
         let bytes = value.as_bytes();
         // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
         // (a data client's usual `application/json`) names nothing here and is not parsed.
@@ -2563,7 +2578,7 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
+        let ((mode, fetched), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
@@ -2578,7 +2593,7 @@ impl Req {
             },
             plain_write: write && !shared.https_only && plain_origin(uri, headers),
             write,
-            takes_html: write || mode != Mode::Data || admits_html_for_request(headers),
+            takes_html: write || mode != Mode::Data || admits_html_for_request(headers, first_accept, more_accept),
             whole_action,
             fetched,
             fills: !shared.layout_reads.is_empty()
@@ -6037,17 +6052,17 @@ mod carried_tests {
                 }
             }
             let read = Mode::read(&headers, check_html);
-            assert_eq!(Mode::asked(&headers), read.0);
-            assert_eq!(Mode::of(&headers), read.0 .0);
+            assert_eq!(Mode::asked(&headers), read.0 .0);
+            assert_eq!(Mode::of(&headers), read.0 .0 .0);
             let mut extensions = Extensions::new();
             let plain = ((Mode::Document, false), false);
-            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read.0);
             assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
             for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
                 extensions.insert(route);
                 assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
             }
-            read
+            read.0
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by
         // an `Accept` that names HTML.
