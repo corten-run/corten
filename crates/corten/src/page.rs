@@ -248,15 +248,16 @@ impl Mode {
         if *method == http::Method::CONNECT {
             return ((Mode::Document, false), false);
         }
-        let accepts = headers.get_all(header::ACCEPT);
+        let mut accepts = headers.get_all(header::ACCEPT).iter();
+        let first_accept = accepts.next();
         let asked = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
             Mode::said(None, || None)
         } else {
-            Mode::said(headers.get(MODE_HEADER), || accepts.iter().next())
+            Mode::said(headers.get(MODE_HEADER), || first_accept)
         }.0;
-        let accepts_html = asked.0 == Mode::Data && admits_html(accepts.iter());
+        let accepts_html = asked.0 == Mode::Data && admits_html(first_accept, accepts);
         if asked != (Mode::Document, false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             ((Mode::Document, false), false)
         } else {
@@ -295,11 +296,11 @@ fn accept(headers: &HeaderMap) -> &str {
 /// highest weight. A range with a parameter the page does not have (`level=1`, another charset)
 /// or one that does not parse does not match it, and an item whose weight does not parse is skipped. Read only for a data client's `GET` or `HEAD` ([`Req::page`]), whose `Accept` starts
 /// with `application/json`, so there is a field to read.
-fn admits_html<'a>(values: impl IntoIterator<Item = &'a HeaderValue>) -> bool {
+fn admits_html<'a>(first: Option<&'a HeaderValue>, rest: impl Iterator<Item = &'a HeaderValue>) -> bool {
     use crate::http::{list_items, weight};
     // (specificity, weight) of the best match so far.
     let mut best = (0u8, 0u16);
-    for value in values {
+    for value in first.into_iter().chain(rest) {
         let bytes = value.as_bytes();
         // Only `text/html`, `text/*` or `*/*` can match, so a line with no `*` and no `text/`
         // (a data client's usual `application/json`) names nothing here and is not parsed.
