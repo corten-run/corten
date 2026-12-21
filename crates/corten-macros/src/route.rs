@@ -975,7 +975,9 @@ fn is_route_query(attr: &proc_macro::Group) -> bool {
 /// has actions (`__actions`, after it), whose `do` its query parameters may not be, and whether
 /// it said the route's screen answers data (`__data`, after those), for `Route::Data`, which
 /// reads the type from the `RouteData` impl the routes module writes where the type is in scope.
-fn route_prefetch(attrs: &[Group], span: Span) -> Result<(Vec<Group>, TokenStream, bool, bool, bool, bool), Error> {
+type RoutePrefetch = (Vec<Group>, TokenStream, bool, bool, bool, bool);
+
+fn route_prefetch(attrs: &[Group], span: Span) -> Result<RoutePrefetch, Error> {
     let mut prefetch: TokenStream = TokenTree::Ident(Ident::new("true", span)).into();
     let mut patches = false;
     let mut actions = false;
