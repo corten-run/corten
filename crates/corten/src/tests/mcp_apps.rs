@@ -178,6 +178,11 @@ fn a_view_without_corten_or_with_another_origin_is_refused() {
         "https://a..b",
         "https://[zz]",
         "http://127.attacker.example",
+        // A last label that is a number makes an IPv4 address, which these are not.
+        "https://999.0.0.1",
+        "https://1.2.3.4.5",
+        "https://cards.123",
+        "https://cards.0x1",
     ] {
         let error = document("item", origin, &[AppCard], &page(html! { <p>"x"</p> })).err().unwrap();
         assert!(error.contains("the app's origin"), "{origin}: {error}");
@@ -295,6 +300,11 @@ fn markup_that_loads_or_styles_inline_is_refused() {
             "loads \"https://x.example/a\" (attributionsrc)",
         ),
         (r#"<a href="https://cards.example/x" attributionsrc>x</a>"#, "(attributionsrc)"),
+        // A refresh navigates the host's frame, where the policy does not reach.
+        (r#"<meta http-equiv="refresh" content="0;url=https://x.example/">"#, "<meta http-equiv=\"refresh\">"),
+        (r#"<meta HTTP-EQUIV=" Refresh " content="5">"#, "<meta http-equiv=\"refresh\">"),
+        (r#"<meta http-equiv="&#82;efresh" content="5">"#, "<meta http-equiv=\"refresh\">"),
+        (r#"<svg><title><meta http-equiv=refresh content=0></title></svg>"#, "<meta http-equiv=\"refresh\">"),
     ] {
         let error = written(&[], crate::raw(markup)).err().unwrap_or_else(|| panic!("{markup} was not refused"));
         assert!(error.contains(says), "{markup}: {error}");
@@ -309,6 +319,9 @@ fn markup_that_loads_or_styles_inline_is_refused() {
     // A form's address is the one request the check lets stand: the policy refuses its post.
     let form = r#"<form action="https://x.example/f"><button formaction="https://x.example/g">Go</button></form>"#;
     assert!(written(&[], crate::raw(form)).is_ok(), "{:?}", written(&[], crate::raw(form)).err());
+    // Another <meta> is not a refresh.
+    let meta = r#"<meta name="description" content="refresh"><meta http-equiv="content-language" content="en">"#;
+    assert!(written(&[], crate::raw(meta)).is_ok(), "{:?}", written(&[], crate::raw(meta)).err());
 }
 
 /// The markups of \`cases\` that a view's document is not refused for with an error that says its
@@ -568,6 +581,23 @@ fn nested_images_are_read_in_time_in_proportion_to_their_length() {
     assert_eq!(css_loads(&css), None);
     let markup = format!("<svg><rect fill=\"{}\"></rect></svg>", "image-set(".repeat(50_000));
     assert!(written(&[], crate::raw(&markup)).is_ok(), "{:?}", written(&[], crate::raw(&markup)).err());
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
+#[test]
+fn an_animation_is_read_in_time_in_proportion_to_its_length() {
+    // Its target, read once for each part of its values or each value it sets, would take time in
+    // the target's length times theirs.
+    let started = std::time::Instant::now();
+    let target = "x".repeat(100_000);
+    for markup in [
+        format!("<svg><set attributeName=\"{target}\" values=\"{}\"></set></svg>", ";".repeat(100_000)),
+        format!("<svg><set attributeName=\"{target}\"{}></set></svg>", " to=\"1\"".repeat(30_000)),
+    ] {
+        let error = written(&[], crate::raw(&markup)).err();
+        assert!(error.is_none(), "{:?}", error.map(|e| e.chars().take(200).collect::<String>()));
+    }
     let took = started.elapsed();
     assert!(took < Duration::from_secs(5), "took {took:?}");
 }

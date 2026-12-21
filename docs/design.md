@@ -18304,8 +18304,12 @@ rules something out.
     `ClipboardWrite`), so a permission the spec lacks does not build; and `Ui::border` for
     `prefersBorder`. An origin is parsed as the endpoint's own are: `https` and a host, perhaps
     with a non-zero port, `http` only on `localhost` or a loopback address, written lowercase
-    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; anything
-    else panics at startup naming the method and the value. That refuses the spec's wildcard
+    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; a host whose
+    last label is a number (digits, or `0x` and hex digits) is an IPv4 address, read and written as
+    the WHATWG URL parser does (`127.1` is `127.0.0.1`), or refused where that parser fails
+    (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), so no origin is written that `new URL` throws on or
+    that names another host than the browser reads; anything else panics at startup naming the
+    method and the value. That refuses the spec's wildcard
     subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
     scripts in the view, one serving users' uploads included, so each origin is named. The one
     field left unwritten is `domain`, the view's own sandbox origin, whose format each host
@@ -18390,8 +18394,10 @@ rules something out.
     and `&gt;` for such values); in what it checks, a named character reference other than the
     five Corten writes is refused rather than read, since the parser knows some two thousand.
     Each errs toward refusing markup that would load nothing over starting a view whose loads its
-    policy blocks. A `<meta http-equiv="refresh">` is navigation, which the policy does not
-    govern. A top-level `await` in a script is not refused, since Corten does not parse scripts,
+    policy blocks. A `<meta http-equiv="refresh">` (its `http-equiv` in any case, its references
+    read) is refused as `<base>` is: it is navigation, which the policy does not govern, and would
+    send the host's frame anywhere, and a view, whose links open through the host, never needs it.
+    A top-level `await` in a script is not refused, since Corten does not parse scripts,
     and stops every script of the document: a documented limit. A script that talks to the host
     imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):

@@ -244,10 +244,10 @@ pub(crate) fn css_loads(css: &str) -> Option<String> {
     css_refused(css, None)
 }
 
-/// What in `value`, the value of the presentation attribute or the property `property`, its
-/// policy would refuse, as [`css_loads`] reads it.
-fn css_value_loads(property: &str, value: &str) -> Option<String> {
-    css_refused(value, Some(Place::of(property, false)))
+/// What in `value`, the value of a presentation attribute or a property whose URLs stand at
+/// `place`, its policy would refuse, as [`css_loads`] reads it.
+fn css_value_loads(place: Place, value: &str) -> Option<String> {
+    css_refused(value, Some(place))
 }
 
 /// [`css_loads`] for a stylesheet (`fixed` is `None`: each URL stands where its declaration puts
@@ -825,11 +825,29 @@ fn refuse_tag(tag: &str, attrs: &[(&str, &str)], marks: &[(Option<&str>, Option<
             "its <{tag}> has a style attribute, which its policy refuses: style it with its component's stylesheet (class={{..}}), or a custom property (style={{TOKEN.px(..)}})"
         ));
     }
-    // What an animation sets, by the attribute's name, which the parser keeps the first of.
+    if tag == "meta" {
+        // Navigation, which the policy does not govern, and which would send the host's frame
+        // anywhere: refused as a <base> is, since a view never needs it.
+        let refresh =
+            |value: &str| unread_reference(value).is_some() || attribute_value(value).trim().eq_ignore_ascii_case("refresh");
+        if attrs.iter().any(|(a, v)| a.eq_ignore_ascii_case("http-equiv") && refresh(v)) {
+            return Err(
+                "it has a <meta http-equiv=\"refresh\">, which navigates the host's frame, where its policy does not reach: a view's document stays where the host put it, and opens a link with openLink from corten/host"
+                    .into(),
+            );
+        }
+    }
+    // What an animation sets, by the attribute's name, which the parser keeps the first of, read
+    // once for the tag, and where a URL it sets a presentation attribute to stands.
     let animated = ANIMATIONS
         .contains(&tag)
         .then(|| attrs.iter().find(|(a, _)| a.eq_ignore_ascii_case("attributename")).map(|(_, v)| *v))
-        .flatten();
+        .flatten()
+        .map(|name| {
+            let target = attribute_value(name).trim().to_ascii_lowercase();
+            let place = Place::of(&target, false);
+            (target, place)
+        });
     for (attr, value) in attrs {
         let attr = attr.to_ascii_lowercase();
         let takes = takes(tag, &attr);
@@ -849,11 +867,10 @@ fn refuse_tag(tag: &str, attrs: &[(&str, &str)], marks: &[(Option<&str>, Option<
                 return Err(format!("its <{tag}> loads {url:?} ({attr}), which its policy refuses: {}", takes_rule(takes)));
             }
         }
-        if let Some(what) = presentation.then(|| css_value_loads(&attr, &read)).flatten() {
+        if let Some(what) = presentation.then(|| css_value_loads(Place::of(&attr, false), &read)).flatten() {
             return Err(format!("its <{tag}> loads {what} ({attr}), which its policy refuses: {CSS_RULE}"));
         }
-        if sets && attr != "attributename" {
-            let target = attribute_value(animated.unwrap_or_default()).trim().to_ascii_lowercase();
+        if let Some((target, place)) = animated.as_ref().filter(|_| sets && attr != "attributename") {
             // An attribute that loads: what it may name depends on the element the animation
             // sets it on, which the scan does not follow, so no value is held.
             if URL_ATTRS.contains(&target.as_str()) || target == "background" {
@@ -863,7 +880,7 @@ fn refuse_tag(tag: &str, attrs: &[(&str, &str)], marks: &[(Option<&str>, Option<
                 ));
             }
             let parts: Vec<&str> = if attr == "values" { read.split(';').collect() } else { vec![&*read] };
-            if let Some(what) = parts.iter().find_map(|part| css_value_loads(&target, part)) {
+            if let Some(what) = parts.iter().find_map(|part| css_value_loads(*place, part)) {
                 return Err(format!("its <{tag}> sets {target} to {what} ({attr}), which its policy refuses: {CSS_RULE}"));
             }
         }

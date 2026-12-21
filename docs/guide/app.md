@@ -3434,7 +3434,9 @@ host's sandbox origin, which each host chooses (and may vary by conversation), n
 an API it calls with `fetch` must allow that origin by CORS. `frames` names one it shows in an
 `<iframe>` (`frameDomains`), and `base` one its `<base href>` may name (`baseUriDomains`). An
 origin is `https` and a host, perhaps with a port, or `http` on `localhost` or a loopback address,
-and for `connects` `wss` too, or `ws` on loopback; a path, a wildcard (`https://*.example.com`,
+and for `connects` `wss` too, or `ws` on loopback. A host whose last label is a number is an IPv4
+address, written as the browser writes it (`127.1` is `127.0.0.1`), and panics if it is not one
+(`999.0.0.1`, `cards.123`), as `new URL` throws on it; a path, a wildcard (`https://*.example.com`,
 which would let every subdomain run scripts in the view), a keyword (`'self'`) or a scheme alone
 (`data:`) panics when it is given, naming the method. `allow` asks for an `agent::Permission`
 (`Camera`, `Microphone`, `Geolocation` or `ClipboardWrite`, the spec's `permissions`), which a
@@ -3478,8 +3480,10 @@ components has; a handler that takes a format, a field or an upload's progress, 
 does not hold; a script that imports another module than `corten`, `corten/host` and `corten/views`,
 imports from them other than by name, or exports other than `export function` and
 `export async function`; a `<link>`, an `<iframe>` or another element that loads, or a `style`
-attribute; a mark only the whole runtime reads, however it was written; a component's stylesheet
-with an `@import`, named by its component; anything in its markup or stylesheets that would make a
+attribute; a `<meta http-equiv="refresh">`, which would navigate the host's frame where the
+policy does not reach (a view's links open through the host); a mark only the whole runtime reads,
+however it was written; a component's stylesheet with an `@import`, named by its component;
+anything in its markup or stylesheets that would make a
 request the view's policy blocks, but a form's address (`action`, `formaction`), the one exception,
 whose post the policy refuses as it is sent; a link's `ping` and an `attributionsrc`, whatever they
 hold; a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in what
