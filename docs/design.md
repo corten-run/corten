@@ -18799,8 +18799,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
    names
    ([#980 Check at startup that a listed component's styled children are served with it, so the list check runs in every build and covers areas](https://github.com/corten-run/corten/issues/980)).
 10. <a id="limit-tested-browsers"></a>`corten-ui` is tested in Playwright's builds: Chromium
-    160.0.8195.19 (revision 1259), Firefox 162.0 (revision 1586) and WebKit 27.2
-    (revision 2405) in Playwright 1.66.0.
+    161.0.8219.4 (revision 1260), Firefox 162.0.1 (revision 1589) and WebKit 27.2
+    (revision 2413) in Playwright 1.66.1.
     Its popups are placed by the design system's CSS with anchor positioning (Baseline since
     January 2026); a browser without it shows them where `popover` puts them by default, centered.
     Tabs are horizontal.
