@@ -268,16 +268,19 @@ impl Mode {
     fn read(headers: &HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
         // case, and leave the first-line rule to the usual lookups otherwise.
-        let ((asked, accept_text), accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        // `Accept` is looked up only when `corten` names no mode, as `Mode::said` asks for it.
+        let (mut accept, mut more) = (None, false);
+        let (asked, accept_text) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
-            (Mode::said(None, || None), None, false)
+            Mode::said(None, || None)
         } else {
-            let mut accepts = headers.get_all(header::ACCEPT).iter();
-            let first = accepts.next();
-            let more = accepts.next().is_some();
-            let (asked, accept_text) = Mode::said(headers.get(MODE_HEADER), || first);
-            ((asked, accept_text), first, more)
+            Mode::said(headers.get(MODE_HEADER), || {
+                let mut accepts = headers.get_all(header::ACCEPT).iter();
+                accept = accepts.next();
+                more = accepts.next().is_some();
+                accept
+            })
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
