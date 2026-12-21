@@ -2592,7 +2592,7 @@ impl Req {
             (admits_html_for_request(headers, first_accept, true), None)
         } else {
             let deferred_accept = match first_accept {
-                Some(value) if value.as_bytes() == b"application/json" => None,
+                Some(value) if value.as_bytes().len() == crate::api::JSON.len() => None,
                 value => value.cloned(),
             };
             (false, deferred_accept)
