@@ -313,6 +313,88 @@ export async function mcpAppBridge(browser, name, host, item, check) {
             JSON.stringify(found),
           );
         }
+
+        await view.evaluate(() => {
+          const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+          const add = (/** @type {string} */ tag, /** @type {Record<string, string>} */ attrs, into = box) => {
+            const target = document.createElement(tag);
+            for (const [key, value] of Object.entries(attrs)) target.setAttribute(key, value);
+            into.append(target);
+            return target;
+          };
+          add("a", { name: "n%20m", "data-smoke-target": "named-written", tabindex: "-1" }).textContent = "Named written";
+          add("a", { name: "p q", "data-smoke-target": "named-decoded", tabindex: "-1" }).textContent = "Named decoded";
+          add("a", { name: "same", "data-smoke-target": "name-shadow", tabindex: "-1" }).textContent = "Name shadow";
+          add("p", { id: "same", "data-smoke-target": "id-wins", tabindex: "-1" }).textContent = "ID wins";
+          const form = /** @type {HTMLFormElement} */ (add("form", { name: "f", id: "smoke-clobbered-form" }));
+          const input = document.createElement("input");
+          input.name = "localName";
+          input.value = "a";
+          form.append(input);
+          add("a", { href: "#n%20m", id: "smoke-named-written-link" }, document.body).textContent = "Named written";
+          add("a", { href: "#p%20q", id: "smoke-named-decoded-link" }, document.body).textContent = "Named decoded";
+          add("a", { href: "#same", id: "smoke-id-wins-link" }, document.body).textContent = "ID wins";
+          add("a", { href: "#f", id: "smoke-clobbered-form-link" }, document.body).textContent = "Clobbered form";
+        });
+
+        const cases = [
+          { fragment: "n%20m", key: "named-written", ordinaryId: "n%20m", link: "#smoke-named-written-link" },
+          { fragment: "p%20q", key: "named-decoded", ordinaryId: "p q", link: "#smoke-named-decoded-link" },
+          { fragment: "same", key: "id-wins", ordinaryId: "same", link: "#smoke-id-wins-link" },
+          { fragment: "f", key: null, ordinaryId: null, link: "#smoke-clobbered-form-link" },
+        ];
+        for (const current of cases) {
+          const expected = await ordinary.evaluate(({ fragment, ordinaryId, key }) => {
+            document.body.replaceChildren();
+            if (ordinaryId !== null) {
+              const target = document.createElement("p");
+              target.id = ordinaryId;
+              target.dataset.smokeTarget = key;
+              document.body.append(target);
+            } else {
+              const form = document.createElement("form");
+              form.name = "f";
+              const input = document.createElement("input");
+              input.name = "localName";
+              input.value = "a";
+              form.append(input);
+              document.body.append(form);
+            }
+            const link = document.createElement("a");
+            link.href = `#${fragment}`;
+            document.body.prepend(link);
+            link.click();
+            return document.querySelector(":target")?.dataset.smokeTarget ?? null;
+          }, current);
+          await view.evaluate(() => {
+            /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box")).scrollTop = 0;
+          });
+          await view.locator(current.link).click();
+          await page.waitForTimeout(100);
+          const found = await view.evaluate(({ key, expected }) => {
+            const box = /** @type {HTMLElement} */ (document.getElementById("smoke-encoded-box"));
+            const target = key ? document.querySelector(`[data-smoke-target="${key}"]`) : null;
+            const at = box.getBoundingClientRect();
+            const targetBox = target?.getBoundingClientRect();
+            const focused = document.activeElement?.getAttribute("data-smoke-target") ?? null;
+            return {
+              expected,
+              focused,
+              inside: !!targetBox && targetBox.top >= at.top - 1 && targetBox.bottom <= at.bottom + 1,
+              top: box.scrollTop,
+              focusedForm: document.activeElement === document.getElementById("smoke-clobbered-form"),
+              formLocalName: document.getElementById("smoke-clobbered-form")?.localName,
+            };
+          }, { ...current, expected });
+          check(
+            `${name}: ${current.fragment} follows the ordinary page's fragment target`,
+            found.expected === current.key && found.focused === current.key && (current.key === null ? !found.inside && found.top === 0 && !found.focusedForm : found.inside && found.top > 0),
+            JSON.stringify(found),
+          );
+          if (current.key === null) {
+            check(`${name}: a form's localName clobber is not the string a`, found.formLocalName !== "a", String(found.formLocalName));
+          }
+        }
       } finally {
         await ordinary.close();
       }
