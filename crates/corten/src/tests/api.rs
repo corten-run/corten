@@ -1988,7 +1988,10 @@ async fn an_api_answers_the_same_whatever_mode_the_request_names() {
             .flat_map(|line| line.to_str().unwrap().split(','))
             .map(str::trim)
             .collect::<Vec<_>>();
-        assert!(!vary.iter().any(|name| name.eq_ignore_ascii_case("corten") || name.eq_ignore_ascii_case("accept")), "{mode:?} {accept:?}: {vary:?}");
+        assert!(
+            !vary.iter().any(|name| name.eq_ignore_ascii_case("corten") || name.eq_ignore_ascii_case("accept")),
+            "{mode:?} {accept:?}: {vary:?}"
+        );
         answers.push((said(&headers), said(&missing_headers)));
     }
     assert_eq!(answers[0].1[0].as_deref(), Some("application/problem+json"));
