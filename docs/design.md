@@ -3305,8 +3305,9 @@ rules something out.
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
     fixed policy lines directly from bytes compiled from that same slice, and a page scope's
-    answer's too, where no tag stage follows (below); `Cache-Control` stays in the map for
-    compression. Public routers, outer layers, access logging and `corten dev`
+    answer's too, where no tag stage follows (below); `Cache-Control` is in those bytes as well
+    for an answer that brings its type at most, and stays in the map otherwise (below). Public
+    routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
@@ -3380,8 +3381,23 @@ rules something out.
     bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
     uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
     it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`, a coding offered,
-    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken). The
-    pass leaves to the stages every answer they would treat differently (one with a header that
+    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken).
+    Until 2026-12-21 both blocks left the scope's `Cache-Control` to the map, for compression to
+    read and to say where the writer puts the block. Neither holds for an answer that brings its
+    type at most: compression takes what the scope's lines say of coding from startup
+    (`cache::BesideCoding`), and whatever a later stage adds (compression's `Vary`, a
+    `Connection`) goes after them all. So such an answer, an API's or a page scope's, takes a
+    settled block, the same lines with `Cache-Control` at their end, which the writer puts
+    straight after the type (`DeferredPolicy::settled`), and nothing is inserted into its map. An
+    answer with a `Vary` of its own keeps the block without it: the lines go after that `Vary` but
+    before one compression adds, and the map's `Cache-Control` is what says where. A scope whose
+    `Cache-Control` says `no-transform` compiles no block (`Wire::of`), since compression looks
+    for that in the map of an event stream's answer. The answer's own `Content-Type` is not
+    held back: the handler's response has it from the start, where a handler that wraps it, a
+    middleware and compression each read it.
+    `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted` has a
+    middleware read, replace, remove and add each of the two lines, and an outer layer be given
+    both. The pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
@@ -4096,6 +4112,15 @@ rules something out.
     per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
     taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
     is still drawn and written for each request that takes one);
+    measured (an answer's `Cache-Control` in its scope's block, `bench/request-cost`, `6aae965c9e`
+    against `c597889dd2`, a local count, Callgrind 3.26.0, native HTTP/1.1, one window of 1,000:
+    `get` 12,468 to 12,160 instructions a request, 308 fewer, `json` 311 fewer, `text` 299 and
+    `close` 361, `get` and `text` sixteen at a time 304 and 262; `page`, whose document keeps
+    `Cache-Control` in its map, 10 more, `screen-json`, whose `Vary` does, 19, `cookie-path` 8,
+    `unstaged` and `pipeline` 6, and `post`, `text-planned` and `json-read-host` the same);
+    reasoned (no stage after `Applied::ready` reads such an answer's `Cache-Control`: the settle
+    and tag stages do not run for it, a scope that names origins has no block, compression is given
+    `cache::BesideCoding`, and an outer layer, access logging or `corten dev` turns every block off);
     measured (the text write's hosted count at `703f451667` and its declined writes' local
     count at `bac5f499d8`, given with the write plan above, and its wire tests against the
     stages);
@@ -4290,6 +4315,10 @@ rules something out.
     those lines or to put a per-request value among them, the pass comes to take an answer whose
     nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
     at `7e24a4b13c`, Stands on).
+    Revisit a settled block if a stage after `Applied::ready` comes to read `Cache-Control` from
+    the map of an answer that brings its type at most, or to add a line that belongs before the
+    scope's, or if `get` saves fewer than about 80 instructions a request by it (308 at
+    `6aae965c9e`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4307,7 +4336,12 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, a page scope's other answers given its lines as one block, at
+    Last checked: 2026-12-21, an answer's `Cache-Control` in its scope's block, at `6aae965c9e`
+    against `c597889dd2`: the local counts above, and
+    `a_native_api_s_policy_is_identical_with_and_without_deferral`,
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
+    `an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_line_inserted`;
+    2026-12-21, a page scope's other answers given its lines as one block, at
     `7e24a4b13c` against `1f5d4287cd`:
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
     `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and its

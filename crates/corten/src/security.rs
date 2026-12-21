@@ -1418,8 +1418,10 @@ fn ours_first(res: &mut Response, ours: &HeaderValue) {
 const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// A private native API response can defer these ordinary policy fields until its head is
-/// written. Cache-Control stays in the map for compression. A different order or any field
-/// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+/// written: `run`, with [`PolicyIndex::settled`] the same fields and the scope's Cache-Control,
+/// or `run` alone with that line (`cache`) in the map, for an answer with a Vary of its own. A
+/// different order or any field that needs special HTTP framing makes the scope ineligible,
+/// rather than skipping a field.
 #[derive(Clone)]
 pub(crate) struct Wire {
     run: PolicyIndex,
@@ -1590,8 +1592,8 @@ impl Wire {
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                // Compression would look for `no-transform` in the map, and the settled block
-                // keeps the line out of it.
+                // Compression looks for `no-transform` in the map of an event stream's answer,
+                // which a settled block keeps the line out of.
                 if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform([value].into_iter()) {
                     return None;
                 }
@@ -1957,9 +1959,9 @@ impl Applied {
         }
         // The scope's lines before its `Cache-Control` as one block ([`Deferral::ready`]): a page
         // scope's nonce, where it has one, is not taken, so its lines name none (above).
-        // Its `Cache-Control` is in the block too, unless the answer has a `Vary` of its own, which
-        // goes before the lines where one compression adds goes after them: then the map's
-        // `Cache-Control` says where the block goes.
+        // Its `Cache-Control` is in the block too, which no later stage reads from the map, unless
+        // the answer has a `Vary` of its own. That goes before the lines and one compression adds
+        // goes after them, so there the map's `Cache-Control` says where the block goes.
         let block = block.map(|(run, cache)| if varied { (run, Some(cache)) } else { (run.settled(), None) });
         if let Some((run, cache)) = block.filter(|(run, _)| res.body_mut().defer_policy(*run)) {
             debug_assert!(nonce.is_none_or(|slot| slot.taken().is_none()) && !caller);

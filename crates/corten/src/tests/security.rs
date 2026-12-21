@@ -2591,11 +2591,9 @@ async fn an_edit_of_a_staged_answer_s_type_or_cache_line_is_sent_as_with_each_li
     let mut taken = Vec::new();
     for path in ["/closed/text", "/a/text", "/a/json"] {
         for edit in LINE_EDITS {
-            for (version, lines) in [
-                ("1.1", "Connection: close\r\n"),
-                ("1.1", "Accept-Encoding: gzip\r\nConnection: close\r\n"),
-                ("1.0", ""),
-            ] {
+            for (version, lines) in
+                [("1.1", "Connection: close\r\n"), ("1.1", "Accept-Encoding: gzip\r\nConnection: close\r\n"), ("1.0", "")]
+            {
                 let request = format!("GET {path} HTTP/{version}\r\nHost: localhost\r\nX-Edit: {edit}\r\n{lines}\r\n");
                 let (actual, used) = page_wire(direct, &request).await;
                 let (expected, eager_used) = page_wire(eager, &request).await;
