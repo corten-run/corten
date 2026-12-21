@@ -181,7 +181,7 @@ impl Mode {
     /// `page`), in one lookup: a redirect to a place or another site is then named in
     /// `corten-location`, as `fetch` cannot follow one, and the answer is not shared (#1034).
     pub(crate) fn asked(headers: &HeaderMap) -> (Mode, bool) {
-        Self::read(headers, false).0.0
+        Self::read(headers, false).0 .0
     }
 
     /// The mode, and whether the runtime sent the request, from the two headers that say so:
@@ -242,7 +242,11 @@ impl Mode {
     }
 
     #[inline(always)]
-    fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
+    fn for_handler<'a>(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: &'a HeaderMap,
+    ) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
         const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
         if *method == http::Method::CONNECT {
             return (DOCUMENT, None, false);
@@ -272,7 +276,11 @@ impl Mode {
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || accept.is_some_and(|accept| accept.to_str().ok().is_some_and(|accept| accept.starts_with("text/html") || accept.contains("text/html")));
+        let html = || {
+            accept.is_some_and(|accept| {
+                accept.to_str().ok().is_some_and(|accept| accept.starts_with("text/html") || accept.contains("text/html"))
+            })
+        };
         ((asked, check_html && !asked.1 && asked.0 == Mode::Document && html()), accept, more)
     }
 }
