@@ -508,7 +508,6 @@ impl Signal {
     }
 
     /// A staged context with the given limit for a reader tested outside `App`.
-    #[cfg(test)]
     pub(crate) fn with_body_limit(limit: usize) -> Signal {
         use crate::page::{default_error_page, error_page_fn, Shared};
         static SHARED: std::sync::LazyLock<Arc<Shared>> =

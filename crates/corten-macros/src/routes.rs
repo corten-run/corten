@@ -623,7 +623,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
                     fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
-                    fn __call<__A7>(state: Self::State, caller: __A7, args: ::serde_json::Value) -> ::corten::agent::RouteToolFuture
+                    fn __call<__A7>(state: Self::State, caller: __A7, args: ::serde_json::Value, body_limit: usize) -> ::corten::agent::RouteToolFuture
                     where
                         __A7: ::corten::caller::__ProvideCaller,
                     {
@@ -635,6 +635,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                             args,
                             __A11,
                             __A13,
+                            body_limit,
                         )
                     }
                 }",

@@ -439,7 +439,7 @@ impl From<serde_json::Error> for ToolError {
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
 /// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
-type RouteHandler<A> = Arc<dyn Fn(A, Arc<dyn Any + Send + Sync>, Value) -> BoxFuture<String> + Send + Sync>;
+type RouteHandler<A> = Arc<dyn Fn(A, Arc<dyn Any + Send + Sync>, Value, usize) -> BoxFuture<String> + Send + Sync>;
 
 /// The future a generated route tool returns. Not an application-facing implementation point.
 #[doc(hidden)]
@@ -485,7 +485,7 @@ pub trait RouteTool: Sized {
     fn __read_only() -> bool;
     fn __idempotent() -> bool;
     fn __well_formed() -> bool;
-    fn __call<A>(state: Self::State, caller: A, args: Value) -> RouteToolFuture
+    fn __call<A>(state: Self::State, caller: A, args: Value, body_limit: usize) -> RouteToolFuture
     where
         A: crate::caller::__ProvideCaller;
 }
@@ -501,6 +501,7 @@ pub fn __route_call<A, S, K: 'static>(
     _args: Value,
     screen: bool,
     body: Result<(Vec<u8>, &'static str), ToolError>,
+    body_limit: usize,
 ) -> RouteToolFuture
 where
     A: crate::caller::__ProvideCaller,
@@ -516,7 +517,7 @@ where
             .header(http::header::CONTENT_TYPE, content_type)
             .body(crate::http::Body::from(body))
             .map_err(ToolError::internal)?;
-        request.extensions_mut().insert(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT));
+        request.extensions_mut().insert(crate::Signal::with_body_limit(body_limit));
         caller.__provide(request.extensions_mut());
         let response = methods.__tool_call(request, &path).await;
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
@@ -637,7 +638,7 @@ route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15]);
 
 #[doc(hidden)]
-pub fn __route_body_schema<H>(handler: H) -> Value
+pub fn __route_body_schema<H>(_: H) -> Value
 where
     H: crate::answer::Signature<((),)>,
     <H as crate::answer::Signature<((),)>>::Args: RouteToolBodyArgs,
@@ -646,7 +647,7 @@ where
 }
 
 #[doc(hidden)]
-pub fn __route_body<H>(handler: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>
+pub fn __route_body<H>(_: H, args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>
 where
     H: crate::answer::Signature<((),)>,
     <H as crate::answer::Signature<((),)>>::Args: RouteToolBodyArgs,
@@ -673,11 +674,8 @@ fn __route_merge_schema(params: Value, body: Value) -> Value {
         Value::Object(body) => body,
         _ => return Value::Object(params),
     };
-    let properties = params.entry("properties").or_insert_with(|| json!({}));
-    let required = params.entry("required").or_insert_with(|| json!([]));
-    let (Some(properties), Some(required)) = (properties.as_object_mut(), required.as_array_mut()) else {
-        return Value::Object(params);
-    };
+    let mut properties = params.remove("properties").and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    let mut required = params.remove("required").and_then(|value| value.as_array().cloned()).unwrap_or_default();
     if let Some(body_properties) = body.get("properties").and_then(Value::as_object) {
         for (name, schema) in body_properties {
             assert!(!properties.contains_key(name), "route tool input field {name} is both a route parameter and a body field");
@@ -691,8 +689,11 @@ fn __route_merge_schema(params: Value, body: Value) -> Value {
             }
         }
     }
+    params.insert("properties".into(), Value::Object(properties));
     if required.is_empty() {
         params.remove("required");
+    } else {
+        params.insert("required".into(), Value::Array(required));
     }
     Value::Object(params)
 }
@@ -724,7 +725,7 @@ pub fn __route_status_error(status: StatusCode, retry_after: Option<&HeaderValue
 }
 
 #[doc(hidden)]
-pub fn __route_input_schema() -> Value {
+pub fn __route_empty_input_schema() -> Value {
     json!({ "type": "object", "properties": {}, "additionalProperties": false })
 }
 
@@ -1600,12 +1601,12 @@ impl<A: Send + 'static> Tools<A> {
         let name = R::__name();
         let input_schema = R::__input_schema();
         let output_schema = R::__output_schema();
-        let route_handler: RouteHandler<A> = Arc::new(move |caller, state, args| {
+        let route_handler: RouteHandler<A> = Arc::new(move |caller, state, args, body_limit| {
             let Some(state) = state.downcast_ref::<R::State>() else {
                 return Box::pin(std::future::ready(Err(Ran::Corten(ToolError::internal("route tool state has the wrong type")))))
                     as BoxFuture<String>;
             };
-            let future = R::__call(state.clone(), caller, args);
+            let future = R::__call(state.clone(), caller, args, body_limit);
             Box::pin(async move { future.await.map_err(Ran::Tool) })
         });
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
@@ -1697,12 +1698,19 @@ impl<A: Send + 'static> Tools<A> {
             Err(error) => return error.into_response(),
         };
         match crate::extract::whole(body, limit).await {
-            Ok(body) => self.handle(headers, &body, caller, state).await,
+            Ok(body) => self.handle(headers, &body, caller, state, limit).await,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, state: Arc<dyn Any + Send + Sync>) -> Response {
+    async fn handle(
+        &self,
+        headers: HeaderMap,
+        body: &[u8],
+        caller: A,
+        state: Arc<dyn Any + Send + Sync>,
+        body_limit: usize,
+    ) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -1744,7 +1752,7 @@ impl<A: Send + 'static> Tools<A> {
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let result = match method {
-            "tools/call" => match self.call(caller, params, state).await {
+            "tools/call" => match self.call(caller, params, state, body_limit).await {
                 Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, &scope),
                 Err(CallError::Rpc(code, message)) => return rpc_error(id, StatusCode::OK, code, message),
                 // A result the endpoint made in the tool's place: Corten's, as its errors are.
@@ -1896,7 +1904,13 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// The call's `result`, as JSON text, for `caller`.
-    async fn call(&self, caller: A, params: Value, state: Arc<dyn Any + Send + Sync>) -> Result<String, CallError> {
+    async fn call(
+        &self,
+        caller: A,
+        params: Value,
+        state: Arc<dyn Any + Send + Sync>,
+        body_limit: usize,
+    ) -> Result<String, CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -1905,7 +1919,7 @@ impl<A: Send + 'static> Tools<A> {
         }
         // Tool failures are results with isError, so the agent can read them and retry.
         let result = match &tool.handler {
-            ToolHandler::Route(handler) => handler(caller, state, args).await,
+            ToolHandler::Route(handler) => handler(caller, state, args, body_limit).await,
             ToolHandler::Closure(handler) => handler(caller, args).await,
         };
         match result {
