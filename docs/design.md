@@ -3304,8 +3304,9 @@ rules something out.
     once when the router is built. The scope keeps them in an ordered slice, since the pass
     copies every line, including repeats, without looking up a name. The answer's own header
     map does not change. The private native server can instead write a buffered API answer's
-    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
-    in the map for compression. Public routers, outer layers, access logging and `corten dev`
+    fixed policy lines directly from bytes compiled from that same slice, and a page scope's
+    answer's too, where no tag stage follows (below); `Cache-Control` stays in the map for
+    compression. Public routers, outer layers, access logging and `corten dev`
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
@@ -3357,7 +3358,29 @@ rules something out.
     inserted as before. The block's values (`route::HSTS_LINES`) repeat the three that
     `unstaged_headers` inserts: a second list, kept equal by a test rather than derived.
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
-    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
+    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed.
+    Until 2026-12-20 a page scope's answer other than its document had its lines inserted even
+    where the pass took it: the block stood for an API's fixed lines and a page's own document
+    (each a closed case with a test of its own), and a page scope's other answers had no
+    measured cost to set against a third case. Request Cost then showed the inserts as most of
+    what is left of such an answer's stage work (`close`, a page route's short text on a
+    connection that closes: 1,740 of its 20,312 instructions, measured once the change was made). So
+    a page scope's answer the pass takes (`Applied::ready`) now writes the scope's lines
+    before `Cache-Control` from one block too (`Wire::lines`, the same compile as an API's):
+    under the API's gate (the native server, no coding offered, a `200`, no caller read or submit
+    key drawn, a plain whole buffered body), but on a `GET` alone where an API's also takes a
+    `POST`, and on a request that names no tag, as for the document, so a `304` and its tag are
+    made from the whole map. The pass already leaves to the stages a request that took its
+    nonce, a style block's hash and a document or worker's script the policy gives a line of
+    its own, so the block holds no per-request value: a nonce is drawn and written for each
+    request as before. A page scope's deferral holds its two blocks as indexes, with its
+    `Cache-Control` read from the last of the scope's lines, so it takes no more room than an
+    API's (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` compares the native wire
+    bytes with deferral on and off under each policy `a_native_page_s_policy_is_identical_with_and_without_deferral`
+    uses and one with sources of its own, masking only `Date` and a taken nonce, for each answer
+    it takes and each it leaves (a `HEAD`, a `POST`, a tag named and its `304`, a coding offered,
+    a line of the answer's own, another status, a stream, no body, a `Cache` mark, a nonce taken). The
     pass leaves to the stages every answer they would treat differently (one with a header that
     is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
@@ -4060,9 +4083,22 @@ rules something out.
     `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
     +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
     `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
-    no allocation rising and all 114 slots the same); measured (the text write's hosted count
-    at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
-    plan above, and its wire tests against the stages);
+    no allocation rising and all 114 slots the same);
+    measured (a page scope's other answers given its lines as one block, `bench/request-cost`,
+    `7e24a4b13c` against `1f5d4287cd`,
+    [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/50819131940/job/156861897089),
+    Callgrind, rustc 1.100.1, median of three counts: `close`, a page route's short text on a
+    connection that closes, 20,312 to 18,572 instructions a request, 1,740 fewer; the scope's
+    other buffered text, JSON and media answers about 1,765 fewer each; the page's document,
+    which already took its block, 14 to 18 more; no row above +0.112% (`cookie-path`, whose
+    `Set-Cookie` leaves it to the stages), no allocation or idle reading rising, and every
+    answer the same but for the build's shell key); reasoned (a page scope's block holds no
+    per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
+    taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
+    is still drawn and written for each request that takes one);
+    measured (the text write's hosted count at `703f451667` and its declined writes' local
+    count at `bac5f499d8`, given with the write plan above, and its wire tests against the
+    stages);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
@@ -4249,6 +4285,11 @@ rules something out.
     read a document line, a public or kept page is to defer (measure cache hits and invalidation
     first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
     `8953ae2692`, Stands on).
+    Revisit a page scope's block for its other answers if the native writer and the stages
+    disagree on their lines or their order, a stage after `Layer::secure` comes to read one of
+    those lines or to put a per-request value among them, the pass comes to take an answer whose
+    nonce was taken, or `close` saves fewer than about 300 instructions a request by it (1,740
+    at `7e24a4b13c`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -4266,7 +4307,14 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
+    Last checked: 2026-12-21, a page scope's other answers given its lines as one block, at
+    `7e24a4b13c` against `1f5d4287cd`:
+    `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head, and its
+    hosted Request Cost record (`close` 20,312 to 18,572 instructions, a handler's text, JSON
+    and a media answer about 1,765 fewer, a page's document 14 to 18 more, no allocation or
+    idle memory change, every answer the same but for the build's shell key);
+    2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
     again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
     the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
     and the native API deferral tests with a screen's data and a type with one `Vary`;

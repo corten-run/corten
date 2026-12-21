@@ -229,8 +229,12 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             _ if !base.direct => None,
             Some(_) if named => None,
             Some(_) => Wire::of(&scope.lines, policies).map(Deferral::Api),
-            // A page scope's documents, not Corten's own routes, outside `corten dev`.
-            None if !scope.own && !base.dev => Wire::document(&layer.policy, &scope.csp, policies).map(Deferral::Document),
+            // A page scope's documents and its other answers that bring their type at most, not
+            // Corten's own routes, outside `corten dev`.
+            None if !scope.own && !base.dev => {
+                let document = Wire::document(&layer.policy, &scope.csp, policies);
+                Deferral::page(document, Wire::lines(&scope.lines, policies))
+            }
             None => None,
         };
         Stack {
