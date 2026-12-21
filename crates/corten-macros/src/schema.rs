@@ -325,8 +325,11 @@ pub(crate) fn expand(
     let field_names = if side == Side::Read {
         match body {
             Body::Object { fields, .. } => {
-                let names = fields.iter().map(|field| literal(&field.key)).collect::<Vec<_>>();
-                q("const __FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names.into_iter().collect()])
+                let mut names = TokenStream::new();
+                for field in fields {
+                    names.extend(q("__A0,", &[literal(&field.key)]));
+                }
+                q("const __FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names])
             }
             _ => q("const __FIELD_NAMES: &'static [&'static str] = &[];", &[]),
         }

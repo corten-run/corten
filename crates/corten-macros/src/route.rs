@@ -417,8 +417,11 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
     let describe = describe_body(&typed, &in_path)?;
     let mut schema = TokenStream::new();
-    let field_names = fields.iter().map(|field| literal(&field.name)).collect::<Vec<_>>();
-    let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[field_names.into_iter().collect()]);
+    let mut names = TokenStream::new();
+    for field in fields {
+        names.extend(q("__A0,", &[literal(&field.name)]));
+    }
+    let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names]);
     let mut path = TokenStream::new();
     schema.extend(q(
         "fn __tool_schema() -> ::serde_json::Value {
