@@ -3463,7 +3463,9 @@ loads nothing in the host's frame: `loads`, `connects`, `frames` and `base` pani
 given to `Ui::new`). The app's static
 stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
 app's origin, through the host: `http://localhost:8080` in development, the public origin in
-production.
+production. The origin is read as `loads` reads one (`https`, `http` only on `localhost` or a
+loopback address, a port from 1 to 65535) and written lowercase without its default port, so a
+public origin over plain HTTP panics as the app starts rather than send the view's links there.
 
 The host reads the document once, before any call and without the call's arguments, so the server
 draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
@@ -3475,10 +3477,13 @@ no `<Corten />`; a live part (`<corten-live>`), a part to read again
 that none of the listed components has; a handler that takes a format, a field or an upload's
 progress, whose modules a view does not hold; a script that imports another module than `corten`,
 `corten/host` and `corten/views`, imports from them other than by name, or exports other than
-`export function` and `export async function`; an element that loads a URL (`<link>`, `<img
-src>` other than `data:`, `<iframe>`) or has a `style` attribute; a mark only the whole runtime
+`export function` and `export async function`; an element that loads a URL (`<link>`,
+`<iframe>`, an `<img src>` or the `href` of SVG's `<image>`, `<feImage>` or `<use>`, other than
+a `data:` URL or, for an `href`, `#id`) or has a `style` attribute; a mark only the whole runtime
 reads, however it was written; a component's stylesheet with a `url(..)` or `image-set(..)` that
-is not a `data:` URL, or an `@import`, named by its component; and a stylesheet or script with
+is not a `data:` URL or `#id`, or an `@import`, named by its component, and an SVG presentation
+attribute (`fill`, `clip-path` and the rest) with such a `url(..)`, each read as the browser reads
+CSS (`\75 rl(` is a `url(`, a comment or a string is not); and a stylesheet or script with
 `</script`, `</style`, `<!--` or a NUL in it. Line ends are written as `\n`, as the HTML parser
 reads them before it checks the hashes, so a component saved with Windows line ends runs. A
 script with a top-level `await` is not refused (Corten does not parse scripts) but stops the

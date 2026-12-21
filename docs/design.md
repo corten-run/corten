@@ -18343,7 +18343,7 @@ rules something out.
     are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
 
     `Ui::view` writes the document from an `html!` document, an explicit list of components and
-    the app's public origin when the app starts
+    the app's public origin (parsed and written as the origins above are) when the app starts
     ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)):
     one inline `<style>` (the components' stylesheets, `tokens!` files among them, and the values
     the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
@@ -18361,7 +18361,10 @@ rules something out.
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
     modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
     `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
-    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
+    `<!--`, `</style` or a NUL. Loading is read from `html!`'s list of URL attributes (an `href`
+    loads on SVG's `image`, `feImage` and `use`), from an SVG presentation attribute's `url(..)`,
+    and from a stylesheet's CSS Syntax tokens, with the tokenizer the components' stylesheets
+    are compiled with. A top-level `await` in a script is not refused, since Corten does
     not parse scripts, and stops every script of the document: a documented limit. A script that
     talks to the host imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
@@ -18697,7 +18700,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `@layer_other` are not supported. Unknown statements are refused even inside raw bodies.
     Escaped or non-ASCII at-rule and class names are not supported.
 
-   The macro and startup custom-property check share [CSS Syntax Level 3
+   The macro, the startup custom-property check and a view's check of what its stylesheet loads
+   share [CSS Syntax Level 3
    tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization). URL payloads are opaque,
    even with escaped names, and comments between tokens are not spaces. Source spans keep
    the original UTF-8 bytes: for a quoted `url()`, the function span ends at `(` and all

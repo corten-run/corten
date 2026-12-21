@@ -161,11 +161,31 @@ fn a_view_without_corten_or_with_another_origin_is_refused() {
     }
     let error = document("item", ORIGIN, &[AppCard], &Lower).err().unwrap();
     assert!(error.contains("has no <Corten />"), "past the doctype: {error}");
-    for origin in ["cards.example", "https://cards.example/", "https://cards.example/app", "ftp://cards.example", "https://"] {
+    // The origin is read as every other origin of the agent surface is: https and a host with a
+    // non-zero port, http only on localhost or a loopback address.
+    for origin in [
+        "cards.example",
+        "https://cards.example/",
+        "https://cards.example/app",
+        "ftp://cards.example",
+        "https://",
+        "http://cards.example",
+        "https://cards.example:0",
+        "https://cards.example:99999",
+        "https://cards.example:",
+        "https://.",
+        "https://-x",
+        "https://a..b",
+        "https://[zz]",
+        "http://127.attacker.example",
+    ] {
         let error = document("item", origin, &[AppCard], &page(html! { <p>"x"</p> })).err().unwrap();
         assert!(error.contains("the app's origin"), "{origin}: {error}");
     }
     assert!(document("item", "http://127.0.0.1:8080", &[AppCard], &page(html! { <p>"x"</p> })).is_ok());
+    // It is written as that reading writes it: lowercase, without its default port.
+    let html = document("item", "https://CARDS.example:443", &[AppCard], &page(html! { <p>"x"</p> })).unwrap().html;
+    assert!(html.contains("<meta name=\"corten-origin\" content=\"https://cards.example\">"), "{html}");
 }
 
 #[test]
@@ -209,6 +229,13 @@ fn a_stylesheet_that_loads_from_a_url_is_refused() {
         // What a string says is not read, and a string does not start a comment.
         ("a::before{content:\"url(/x.png) @import /*\"}", None),
         ("a::before{content:'/*'} b{background:url(/x.png)}", Some("url(/x.png)")),
+        // An escape in a name is its character, as CSS Syntax reads it.
+        (r"a{background:\75 rl(https://x.example/a.png)}", Some("url(https://x.example/a.png)")),
+        (r"a{background:u\72 l(https://x.example/a.png)}", Some("url(https://x.example/a.png)")),
+        (r#"a{background:\55 RL("https://x.example/a.png")}"#, Some("url(\"https://x.example/a.png\")")),
+        (r"a{background:image-s\65 t('/a.png' 1x)}", Some("image-set('/a.png')")),
+        (r#"@\69mport "theme.css";"#, Some("an @import")),
+        (r"a{background:\75 rl(data:image/png;base64,AA);mask:u\72 l(#mask)}", None),
     ] {
         assert_eq!(css_loads(css).as_deref(), says, "{css}");
     }
@@ -249,6 +276,17 @@ fn markup_that_loads_or_styles_inline_is_refused() {
         (r#"<script>alert(1)</script>"#, "a <script>"),
         (r#"<style>p{}</style>"#, "a <style>"),
         (r#"<template><img src='/a.png' alt=""></template>"#, "(src)"),
+        // In SVG an image, a filter's image and a use load their href, and a presentation
+        // attribute its url(..), as a stylesheet does.
+        (r#"<svg><image href="https://cdn.example/a.png"></image></svg>"#, "loads \"https://cdn.example/a.png\" (href)"),
+        (
+            r#"<svg><filter id="f"><feImage href="https://cdn.example/a.png"></feImage></filter></svg>"#,
+            "loads \"https://cdn.example/a.png\" (href)",
+        ),
+        (r#"<svg><use href="https://cdn.example/s.svg#i"></use></svg>"#, "loads \"https://cdn.example/s.svg#i\" (href)"),
+        (r#"<svg><image xlink:href="/a.png"></image></svg>"#, "loads \"/a.png\" (xlink:href)"),
+        (r#"<svg><rect fill="url(https://cdn.example/p.svg#g)"></rect></svg>"#, "loads url(https://cdn.example/p.svg#g) (fill)"),
+        (r#"<svg><rect stroke="&#117;rl(/p.svg#g)"></rect></svg>"#, "loads url(/p.svg#g) (stroke)"),
     ] {
         let error = written(&[], crate::raw(markup)).err().unwrap_or_else(|| panic!("{markup} was not refused"));
         assert!(error.contains(says), "{markup}: {error}");
@@ -257,6 +295,9 @@ fn markup_that_loads_or_styles_inline_is_refused() {
     let fine =
         r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt=""><!-- <img src="/x"> --><p title="<img src='/x'>">x</p>"#;
     assert!(written(&[], crate::raw(fine)).is_ok());
+    // Nor is SVG's data: image, a reference to the document's own element, or a link's address.
+    let svg = r##"<svg><image href="data:image/png;base64,AA"></image><filter id="f"><feImage href="data:image/png;base64,AA"></feImage></filter><use href="#i"></use><rect fill="url(#g)" stroke="url(&#39;data:image/svg+xml,x&#39;)"></rect><a href="https://cards.example/x"><text title="url(/x)">x</text></a></svg>"##;
+    assert!(written(&[], crate::raw(svg)).is_ok(), "{:?}", written(&[], crate::raw(svg)).err());
 }
 
 #[test]

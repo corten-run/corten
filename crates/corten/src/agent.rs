@@ -842,19 +842,25 @@ impl Ui {
     /// render used into it, inline, with the view runtime and `corten/host`, and a policy that
     /// allows those two elements and nothing else, so the document loads nothing in the host's
     /// frame. Its links open in the user's browser through the host, from `origin`, the app's
-    /// own (`https://cards.example`). Written once, as the app starts.
+    /// own (`https://cards.example`), read as [`Ui::loads`] reads one (`https` and a host with
+    /// perhaps a non-zero port, `http` only on `localhost` or a loopback address) and written
+    /// lowercase without its default port. Written once, as the app starts.
     ///
     /// The host reads the document before any call and without its arguments, so the view is a
     /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
-    /// cannot hold panics here, naming it: a document that does not start with `<!DOCTYPE html>`
-    /// (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
+    /// cannot hold panics here, naming it: another `origin`, a document that does not start with
+    /// `<!DOCTYPE html>` (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
     /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
     /// the render used that none of `components` has, a handler that takes a format, a field or an
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
     /// `corten/views` (or imports from them other than by name), or exports other than
-    /// `export function` and `export async function`, an element that loads from a URL or a
-    /// `style` attribute, a stylesheet with a `url(..)`, `image-set(..)` or `@import` that is not a
-    /// `data:` URL, and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it.
+    /// `export function` and `export async function`, an element that loads from a URL (a `src`,
+    /// `srcset` or `poster`, or the `href` of SVG's `image`, `feImage` and `use`, that is not a
+    /// `data:` URL, or for an `href` a `#id`) or a `style` attribute, a `url(..)` in a stylesheet
+    /// or an SVG presentation attribute (`fill`, `clip-path` and the rest) or an `image-set(..)`
+    /// image in a stylesheet that is not a `data:` URL or a `#id`, and a stylesheet's `@import`
+    /// (each read as CSS Syntax reads it, so `\75 rl(` is a `url(`), and a stylesheet or script
+    /// with `</script`, `</style`, `<!--` or a NUL in it.
     /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
     /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
     /// every script of the document: keep `await` inside functions.

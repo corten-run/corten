@@ -14,11 +14,14 @@
 //! their hashes and nothing else, whatever the host's own allows (the spec's default allows any
 //! inline script).
 //!
-//! Whatever the document cannot hold is refused here, as the app starts, naming it: what needs
-//! the app's server or the whole runtime, a module it does not hold, a script form a function
-//! cannot hold, an element or attribute that loads from a URL or styles inline, and text that
-//! would end an inline element early.
+//! Whatever the document cannot hold is refused here, as the app starts, naming it: an origin
+//! the agent surface would not take, what needs the app's server or the whole runtime, a module
+//! it does not hold, a script form a function cannot hold, an element or attribute that loads
+//! from a URL or styles inline, and text that would end an inline element early.
 
+use std::borrow::Cow;
+
+use crate::style::css_syntax::{decode, decoded_name, lexer, name_is, Kind};
 use crate::{script::Found, Component, Script};
 
 /// The view runtime, `js/embed.js` built by `scripts/build-js.mjs` as an expression, `__corten`.
@@ -52,18 +55,19 @@ pub(crate) struct Written {
 /// `document`, the view `name`'s, written whole: see the module's documentation. `components`
 /// are the view's own, its token files among them: every stylesheet among them goes in, and every
 /// script the render used must be one of theirs. `origin` is the app's own, which the view's
-/// links are opened from (`ui/open-link`).
+/// links are opened from (`ui/open-link`), read as every origin of the agent surface is
+/// (`web_origin`) and written as that reading writes it.
 pub(crate) fn document(
     name: &str,
     origin: &str,
     components: &[Component],
     document: &impl crate::Document,
 ) -> Result<Written, String> {
-    if !app_origin(origin) {
+    let Some(origin) = super::web_origin(origin) else {
         return Err(format!(
-            "the app's origin is a scheme (https, or http), a host and perhaps a port, like https://cards.example, not {origin:?}"
+            "the app's origin is https, a host and perhaps a non-zero port (http only on localhost or a loopback address), like https://cards.example, not {origin:?}"
         ));
-    }
+    };
     let (((mut html, used), vars), at, drew) = crate::page::render_alone(|| {
         crate::style::collect_vars(|| crate::script::collect(|| crate::view::Render::to_html(document)))
     });
@@ -104,7 +108,7 @@ pub(crate) fn document(
     tags.push_str("\"><meta name=\"corten-app\" content=\"");
     crate::view::escape_into(name, &mut tags);
     tags.push_str("\"><meta name=\"corten-origin\" content=\"");
-    crate::view::escape_into(origin, &mut tags);
+    crate::view::escape_into(&origin, &mut tags);
     tags.push_str("\"><style>");
     tags.push_str(&css);
     tags.push_str("</style><script type=\"module\">");
@@ -112,17 +116,6 @@ pub(crate) fn document(
     tags.push_str("</script>");
     html.insert_str(at, &tags);
     Ok(Written { html, csp, modules, css: css.len(), script: script.len(), runtime: EMBED_JS.len(), views })
-}
-
-/// Whether `origin` is `http` or `https`, `://`, a host and perhaps a port, with nothing after:
-/// what a link's path is resolved against.
-fn app_origin(origin: &str) -> bool {
-    let Some(rest) = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://")) else { return false };
-    let (host, port) = rest.rsplit_once(':').filter(|(_, p)| !p.contains(']')).unwrap_or((rest, ""));
-    !host.is_empty()
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-[]:".contains(&b))
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && port.len() <= 5
 }
 
 /// The text of the inline element `<{element}>` as the browser hashes it: the HTML parser reads
@@ -149,100 +142,86 @@ fn what(element: &str) -> &'static str {
 /// What in a component's stylesheet (as written into the document) its policy would refuse: a
 /// `url(..)`, or the image of an `image-set(..)` entry, that is not a `data:` URL or a reference
 /// to the document's own element (`url(#clip)`), or an `@import`. What a comment or a string
-/// (`content: "url("`) says is not read. A view loads nothing, so an image or a font in its
-/// stylesheet is a `data:` URL.
+/// (`content: "url("`) says is not read, and an escape is its character (`\75 rl(` is `url(`):
+/// the stylesheet is read as CSS Syntax tokens, with the tokenizer `#[component(css)]` uses. A
+/// view loads nothing, so an image or a font in its stylesheet is a `data:` URL.
 pub(crate) fn css_loads(css: &str) -> Option<String> {
-    // The stylesheet without its comments, and which of its bytes are inside a string.
-    let (mut text, mut quoted) = (String::with_capacity(css.len()), Vec::with_capacity(css.len()));
-    let mut quote: Option<char> = None;
-    let mut skip_to = 0;
-    let mut chars = css.char_indices();
-    while let Some((at, c)) = chars.next() {
-        if at < skip_to {
-            continue;
-        }
-        match quote {
-            Some(q) => {
-                if c == '\\' {
-                    if let Some((_, next)) = chars.next() {
-                        text.push(c);
-                        text.push(next);
-                        quoted.extend(std::iter::repeat_n(true, c.len_utf8() + next.len_utf8()));
-                    }
-                    continue;
-                }
-                if c == q {
-                    quote = None;
-                }
-            }
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if css[at..].starts_with("/*") => {
-                skip_to = css[at + 2..].find("*/").map_or(css.len(), |end| at + 2 + end + 2);
-                continue;
-            }
-            None => {}
-        }
-        text.push(c);
-        // The closing quote counts as inside, the opening one too.
-        quoted.extend(std::iter::repeat_n(quote.is_some() || c == '"' || c == '\'', c.len_utf8()));
-    }
-    let lower = text.to_ascii_lowercase();
-    let code = |at: usize| !quoted[at];
-    let fine = |value: &str| {
-        let value = value.trim().trim_matches(['"', '\'']).trim_start();
-        value.starts_with('#') || value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+    let tokens: Vec<(Kind, usize, usize)> = lexer(css).filter(|token| !token.0.trivia()).collect();
+    // A string token's value, its escapes read.
+    let string = |kind: Kind, spelling: &str| {
+        let end = spelling.len() - usize::from(kind == Kind::String { closed: true });
+        decode(&spelling[1..end], true)
     };
-    if lower.match_indices("@import").any(|(at, _)| code(at)) {
-        return Some("an @import".into());
-    }
-    for (at, _) in lower.match_indices("url(").filter(|&(at, _)| code(at)) {
-        let inner = &text[at + 4..];
-        let value = match inner.trim_start().chars().next() {
-            Some(q @ ('"' | '\'')) => {
-                let from = inner.len() - inner.trim_start().len() + 1;
-                &inner[..from + inner[from..].find(q).map_or(inner.len() - from, |end| end + 1)]
-            }
-            _ => &inner[..inner.find(')').unwrap_or(inner.len())],
-        };
-        if !fine(value) {
-            return Some(format!("url({})", value.trim()));
-        }
-    }
-    for (at, _) in lower.match_indices("image-set(").filter(|&(at, _)| code(at)) {
-        // Each entry, split at its top-level commas: its image is its first token, a string or a
-        // `url(..)` (read above); what follows (`1x`, `type("image/png")`) is not loaded.
-        let from = at + "image-set(".len();
-        let (mut depth, mut entry) = (0usize, from);
-        let mut entries = Vec::new();
-        for (i, c) in text[from..].char_indices().map(|(i, c)| (from + i, c)) {
-            if quoted[i] {
-                continue;
-            }
-            match c {
-                '(' => depth += 1,
-                ')' if depth == 0 => {
-                    entries.push(&text[entry..i]);
-                    break;
-                }
-                ')' => depth -= 1,
-                ',' if depth == 0 => {
-                    entries.push(&text[entry..i]);
-                    entry = i + 1;
-                }
-                _ => {}
-            }
-        }
-        for entry in entries {
-            let entry = entry.trim_start();
-            if let Some(q @ ('"' | '\'')) = entry.chars().next() {
-                let value = &entry[..1 + entry[1..].find(q).map_or(entry.len() - 1, |end| end + 1)];
-                if !fine(value) {
-                    return Some(format!("image-set({value})"));
+    for (i, &(kind, start, end)) in tokens.iter().enumerate() {
+        let spelling = &css[start..end];
+        match kind {
+            Kind::AtKeyword if name_is(&spelling[1..], "import") => return Some("an @import".into()),
+            // An unquoted `url(..)`: one token, its name (which decodes to `url`, so it holds no
+            // `(`), then the URL and perhaps its `)`.
+            Kind::Url { closed } => {
+                let open = spelling.find('(').map_or(spelling.len(), |open| open + 1);
+                let url = spelling[open..spelling.len() - usize::from(closed)].trim_matches(css_space);
+                if !fine_url(&decode(url, false)) {
+                    return Some(format!("url({url})"));
                 }
             }
+            // A quoted one: its name, then a string.
+            Kind::Function if name_is(&spelling[..spelling.len() - 1], "url") => {
+                if let Some(&(kind @ Kind::String { .. }, start, end)) = tokens.get(i + 1) {
+                    if !fine_url(&string(kind, &css[start..end])) {
+                        return Some(format!("url({})", &css[start..end]));
+                    }
+                }
+            }
+            // Each entry, split at its top-level commas: its image is its first token, a string or
+            // a `url(..)` (read above); what follows (`1x`, `type("image/png")`) is not loaded.
+            Kind::Function if image_set(&spelling[..spelling.len() - 1]) => {
+                let (mut depth, mut first) = (0usize, true);
+                for &(kind, start, end) in &tokens[i + 1..] {
+                    match kind {
+                        Kind::String { .. } if first && !fine_url(&string(kind, &css[start..end])) => {
+                            return Some(format!("image-set({})", &css[start..end]));
+                        }
+                        Kind::Function | Kind::Open => depth += 1,
+                        Kind::Close if depth == 0 => break,
+                        Kind::Close => depth -= 1,
+                        Kind::Comma if depth == 0 => {
+                            first = true;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    first = false;
+                }
+            }
+            _ => {}
         }
     }
     None
+}
+
+/// Whether a function's name (escapes and all) is `image-set` or its `-webkit-` alias.
+fn image_set(name: &str) -> bool {
+    let name = decoded_name(name);
+    name.eq_ignore_ascii_case("image-set") || name.eq_ignore_ascii_case("-webkit-image-set")
+}
+
+/// CSS whitespace, which a URL token may start and end with.
+fn css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+/// Whether `url` (its escapes or references read) loads nothing: a `data:` URL, or a reference
+/// to an element of the document itself (`#clip`), after the spaces and control characters the
+/// URL parser drops from its start.
+fn fine_url(url: &str) -> bool {
+    let url = url.trim_start_matches(|c: char| c <= ' ');
+    url.starts_with('#') || data_url(url)
+}
+
+/// Whether `url` is a `data:` URL, after the spaces and control characters the URL parser drops.
+fn data_url(url: &str) -> bool {
+    url.trim_start_matches(|c: char| c <= ' ').get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
 /// Refuses the text of the inline element `<{element}>` when it holds `</script`, `</style` or
@@ -276,12 +255,73 @@ fn whole_only() -> impl Iterator<Item = (Option<&'static str>, Option<&'static s
 /// Elements whose text is not markup, which the scan skips to their end tag.
 const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title", "xmp", "noembed", "noframes"];
 
+/// The attributes whose value is a URL, as `html!` reads them.
+const URL_ATTRS: &[&str] = corten_macros::__url_attrs!();
+
+/// SVG's presentation attributes whose value may hold a `url(..)`, read as a stylesheet's.
+const URL_PRESENTATION: &[&str] =
+    &["clip-path", "cursor", "fill", "filter", "marker-end", "marker-mid", "marker-start", "mask", "stroke"];
+
+/// Whether `attr` (lowercase), one of [`URL_ATTRS`] on a `<tag>` (lowercase), loads what it
+/// names. A link's or a form's address, and the pings a followed link sends, are where the user
+/// goes, which the host opens (a form's post the policy refuses as it is sent); an `href` loads on
+/// SVG's `image`, `feImage` and `use`.
+fn loads(tag: &str, attr: &str) -> bool {
+    URL_ATTRS.contains(&attr)
+        && match attr {
+            "href" | "xlink:href" => matches!(tag, "image" | "feimage" | "use"),
+            "action" | "formaction" | "ping" => false,
+            _ => true,
+        }
+}
+
+/// An attribute's value as the HTML parser reads its character references, for what the scan
+/// checks: the five [`crate::view::escape_into`] writes, `&apos;` and the numeric ones (`&#117;`,
+/// `&#x75;`). Other named references are read as written.
+fn attribute_value(value: &str) -> Cow<'_, str> {
+    if !value.contains('&') {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (c, len) = reference(rest).unwrap_or(('&', 1));
+        out.push(c);
+        rest = &rest[len..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The character the reference `text` starts with stands for, and its length.
+fn reference(text: &str) -> Option<(char, usize)> {
+    let named = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\'')];
+    if let Some((name, c)) = named.into_iter().find(|(name, _)| text.starts_with(name)) {
+        return Some((c, name.len()));
+    }
+    let rest = text.strip_prefix("&#")?;
+    let (radix, digits) = rest.strip_prefix(['x', 'X']).map_or((10, rest), |digits| (16, digits));
+    let n = digits.bytes().take_while(|b| (*b as char).is_digit(radix)).count();
+    if n == 0 {
+        return None;
+    }
+    // A code point past Unicode's, a surrogate or NUL is U+FFFD.
+    let c = u32::from_str_radix(&digits[..n], radix).ok().and_then(char::from_u32).filter(|&c| c != '\0');
+    let len = text.len() - digits.len() + n + usize::from(digits[n..].starts_with(';'));
+    Some((c.unwrap_or('\u{fffd}'), len))
+}
+
 /// Refuses markup the document cannot hold, as the HTML tokenizer reads start tags (a quoted
 /// value is read to its own quote, comments are skipped): a mark only the whole runtime reads (a
 /// `<corten-live>`, a part to read again or now, `js/marks.js`'s `WHOLE_ONLY`), a `data-patch` form,
 /// an element that loads or styles (`<script>`, `<style>`, `<link>`, frames and embeds, `<base>`),
-/// a `style` attribute, and a `src`, `srcset` or `poster` that is not a `data:` URL. The policy
-/// would refuse each in the host; here the app does not start.
+/// a `style` attribute, an attribute of `html!`'s URL attributes that loads (`src`, `srcset`,
+/// `poster`, an `href` on SVG's `image`, `feImage` and `use`, [`loads`]) and is not a `data:` URL
+/// (or for an `href`, a `#` reference to an element of the document), and a presentation
+/// attribute whose `url(..)` [`css_loads`] refuses. The policy would refuse each in the host;
+/// here the app does not start.
 fn refuse_markup(html: &str) -> Result<(), String> {
     let bytes = html.as_bytes();
     let mut i = 0;
@@ -368,11 +408,21 @@ fn refuse_markup(html: &str) -> Result<(), String> {
             ));
         }
         for (attr, value) in &attrs {
-            let loads = ["src", "srcset", "poster"].iter().any(|a| attr.eq_ignore_ascii_case(a));
-            if loads && !value.trim_start().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+            let attr = attr.to_ascii_lowercase();
+            let read = attribute_value(value);
+            let href = attr == "href" || attr == "xlink:href";
+            if loads(&tag, &attr) && !(data_url(&read) || (href && fine_url(&read))) {
                 return Err(format!(
-                    "its <{tag}> loads {value:?} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL"
+                    "its <{tag}> loads {read:?} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL{}",
+                    if href { " and a reference is to an element of the document (href=\"#id\")" } else { "" }
                 ));
+            }
+            if URL_PRESENTATION.contains(&attr.as_str()) {
+                if let Some(what) = css_loads(&read) {
+                    return Err(format!(
+                        "its <{tag}> loads {what} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL and a reference is to an element of the document (url(#id))"
+                    ));
+                }
             }
         }
         i = at.min(html.len());
