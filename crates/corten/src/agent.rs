@@ -1260,7 +1260,7 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
 /// the route's bytes.
 async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -> Result<String, Ran> {
     let Some(routes) = forward.routes.take() else {
-        return Err(Ran::Corten(ToolError::internal("a route tool's endpoint was not reached through an app's routes, which its route needs")));
+        return Err(Ran::Corten(ToolError::internal("a route tool's endpoint was not reached through an app's routes")));
     };
     let request = route_request(&input, args, forward).map_err(Ran::Corten)?;
     let answering = routes.answer(request, input.pattern).map_err(|why| Ran::Corten(ToolError::internal(why)))?;

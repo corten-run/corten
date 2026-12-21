@@ -1539,7 +1539,7 @@ impl Reentry {
         if &*entry.path != pattern || !whole {
             return Err("the app serves another route at the tool's path");
         }
-        let route = entry.pick(req.method(), &dispatch);
+        let route = entry.pick(req.method(), dispatch);
         req.extensions_mut().insert(matched);
         Ok(match &entry.stages {
             Some(stages) => stages.clone().run(req, route),
