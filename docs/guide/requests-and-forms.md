@@ -390,7 +390,9 @@ The call runs every middleware the route's request meets, the app's and the rout
 API's, and the route's stages (its deadline, the security policy and its `without(..)`). Each
 middleware sees the route's method, URL, body and `MatchedPath`, so one that decides by route or
 method (one that guards `DELETE`, or an admin area's check) decides for the tool's call as for a
-browser's request. The MCP request that asked for the call went through the app's middleware,
+browser's request. The client's `Origin` and `Sec-Fetch-Site` go with the call too, so a route whose
+area refuses another site's write refuses the call from a browser MCP client on another site, as
+the tool's `Forbidden` failure, as it refuses that client's own request. The MCP request that asked for the call went through the app's middleware,
 and its endpoint's area's or API's, before, so a middleware around both the endpoint and the
 route meets one client request twice. The call's request carries `corten::agent::ToolCall` in its
 extensions, which only Corten constructs (no header makes one, and app code cannot, though a
