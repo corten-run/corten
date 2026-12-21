@@ -4116,8 +4116,8 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
     }
 
     #[doc(hidden)]
-    pub fn __tool_call(self, req: crate::http::Request) -> crate::router::Answering {
-        self.0.tool_call(req)
+    pub fn __tool_call(self, req: crate::http::Request, path: &str) -> crate::router::Answering {
+        self.0.tool_call(req, path)
     }
 
     /// Used by `#[corten::routes]`: a route's handlers for two sets of methods, of any kind until

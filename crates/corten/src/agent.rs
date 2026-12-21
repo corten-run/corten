@@ -491,7 +491,7 @@ where
             .body(crate::http::Body::from(body))
             .map_err(ToolError::internal)?;
         caller.__provide(request.extensions_mut());
-        let response = methods.__tool_call(request).await;
+        let response = methods.__tool_call(request, path).await;
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
             return Err(__route_status_error(response.status(), retry_after.as_ref()));
@@ -1925,6 +1925,37 @@ mod tests {
         pong: bool,
     }
 
+    #[derive(Clone)]
+    struct DerivedState;
+
+    #[derive(crate::json::ToJson)]
+    struct DerivedValue {
+        value: bool,
+    }
+
+    async fn derived_get(crate::extract::State(_): crate::extract::State<DerivedState>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: true }))
+    }
+
+    async fn derived_post(crate::extract::State(_): crate::extract::State<DerivedState>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: false }))
+    }
+
+    #[crate::routes(state = DerivedState)]
+    mod derived_routes {
+        #[route("/derived-get", get = derived_get, tool = "derived.get", tool_output = DerivedValue)]
+        pub struct DerivedGet;
+
+        #[route("/derived-post", post = derived_post, tool(idempotent) = "derived.post", tool_output = DerivedValue)]
+        pub struct DerivedPost;
+    }
+
+    fn derived_app() -> Router {
+        let tools =
+            Tools::new("derived", "1.0").from_route::<derived_routes::DerivedGet>().from_route::<derived_routes::DerivedPost>();
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router()
+    }
+
     /// The caller, as its bearer token names it, found for any routes' state. No token is a 401
     /// that says how to send one; `expired` is a 401 that says the one sent is wrong (RFC 6750
     /// 3.1); `banned` is a 403 with a message, `hurried` a 429 and `idp-down` a lookup that
@@ -1968,6 +1999,31 @@ mod tests {
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() })
+    }
+
+    async fn derived_rpc(body: Value) -> Value {
+        let req = Request::post("/mcp").header("content-type", "application/json");
+        let res = derived_app().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn derived_routes_register_and_call_their_existing_handlers() {
+        let listed = derived_rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(listed["result"]["tools"][0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(listed["result"]["tools"][1]["annotations"]["idempotentHint"], true);
+        let get = derived_rpc(
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "derived.get", "arguments": {} } }),
+        )
+        .await;
+        assert_eq!(get["result"]["structuredContent"]["value"], true);
+        let post = derived_rpc(
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "derived.post", "arguments": {} } }),
+        )
+        .await;
+        assert_eq!(post["result"]["structuredContent"]["value"], false);
     }
 
     /// Each of the endpoint's refusals is Corten's, not a handler's: marked so as it is made, so no

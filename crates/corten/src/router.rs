@@ -897,7 +897,10 @@ impl<S: Clone + Send + Sync + 'static> MethodSet<S> {
         }
     }
 
-    pub(crate) fn tool_call(&self, req: Request) -> Answering {
+    pub(crate) fn tool_call(&self, req: Request, path: &str) -> Answering {
+        let matched = MatchedPath::without_params(path, req.uri());
+        let mut req = req;
+        req.extensions_mut().insert(matched);
         let slot = slot_of(req.method()).and_then(|at| self.slots[at].as_ref()).or(self.fallback.as_ref());
         slot.expect("corten: a route-derived tool names a method the route does not serve").call(req)
     }
