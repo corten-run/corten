@@ -4442,7 +4442,8 @@ impl Req {
     pub fn moved<For>(&self, to: &(impl crate::route::Href + ?Sized)) -> crate::Result<HtmlResponse<For>> {
         let value = crate::route::header_value(to).map_err(Error::corten)?;
         if self.mode == Mode::Action || (self.fetched && (has_fragment(&value) || elsewhere(&value))) {
-            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, const { HeaderValue::from_static(MODE_VARY) })));
+            let vary = const { HeaderValue::from_static(MODE_VARY) };
+            return Ok(HtmlResponse::new(redirect(self.mode, self.fetched, value, vary)));
         }
         let headers = [
             (header::LOCATION, value),
