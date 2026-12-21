@@ -203,11 +203,6 @@ impl Identify<ApiState> for Partner {
     }
 }
 
-/// The tokens agents call the tools with (`AGENT_TOKENS`): the MCP routes' state. A real app keeps
-/// a hash of each in its database, or checks a token from an authorization server.
-#[derive(Clone)]
-pub struct Agents(Arc<[String]>);
-
 /// An agent calling the tools, known by the token it sends as a bearer token, found as a route's
 /// caller is. A tool never runs without one: the request is a 401 whose `WWW-Authenticate` says to
 /// send one, and that the one sent is wrong (RFC 6750 3.1).
