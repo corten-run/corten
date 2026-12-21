@@ -4318,9 +4318,7 @@ mod tests {
     /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
     #[tokio::test]
     async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
-        let tools = Tools::<()>::new("beside", "1.0")
-            .from_route::<beside_routes::Beside>()
-            .from_route::<beside_routes::Alone>();
+        let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();
         let router = crate::App::new(beside_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
         let listed = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
