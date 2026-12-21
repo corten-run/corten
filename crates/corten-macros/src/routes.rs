@@ -1768,9 +1768,6 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     cut_args.set_span(attr.span());
     let mut cut = Group::new(Delimiter::Bracket, stream([TokenTree::Ident(name.clone()), TokenTree::Group(cut_args)]));
     cut.set_span(attr.span());
-    if serves.tool.is_some() {
-        eprintln!("route tool cut: {}", cut.stream());
-    }
     Ok(Some((path.to_string(), lit.span(), serves, cut)))
 }
 
