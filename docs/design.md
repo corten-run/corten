@@ -3372,8 +3372,8 @@ rules something out.
     `POST`, and on a request that names no tag, as for the document, so a `304` and its tag are
     made from the whole map. The pass already leaves to the stages a request that took its
     nonce, a style block's hash and a document or worker's script the policy gives a line of
-    its own, so the block holds no per-request value: a nonce is drawn and written for each request as before. A page scope's
-    deferral holds its two blocks as indexes, with its `Cache-Control` read from the last of
+    its own, so the block holds no per-request value: a nonce is drawn and written for each
+    request as before. A page scope's deferral holds its two blocks as indexes, with its `Cache-Control` read from the last of
     the scope's lines, so it takes no more room than an API's
     (`a_page_scope_s_two_blocks_take_no_more_room_than_an_api_s_wire`).
     `a_page_scope_s_answer_is_identical_with_its_lines_as_one_block` compares the native wire
@@ -4096,8 +4096,9 @@ rules something out.
     per-request value: `Applied::lines` builds the scope's lines with a nonce slot no request has
     taken, and the pass leaves to the stages an answer whose request took its nonce, so a nonce
     is still drawn and written for each request that takes one);
-    measured (the text write's hosted count at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
-    plan above, and its wire tests against the stages);
+    measured (the text write's hosted count at `703f451667` and its declined writes' local
+    count at `bac5f499d8`, given with the write plan above, and its wire tests against the
+    stages);
     measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
     connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
     `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
