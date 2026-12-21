@@ -260,6 +260,23 @@ fn css_refused(css: &str, fixed: Option<Place>) -> Option<String> {
         let end = spelling.len() - usize::from(kind == Kind::String { closed: true });
         decode(&spelling[1..end], true)
     };
+    // Where the block each function or open bracket starts ends: at the close that brings the depth
+    // back, whatever bracket it is, or past the last token. Found in one pass, so an `image(..)`'s
+    // entries are read without rereading what it holds (from each of many nested ones, which
+    // would take time in the square of the stylesheet's length).
+    let mut ends = vec![tokens.len(); tokens.len()];
+    let mut open = Vec::new();
+    for (i, &(kind, ..)) in tokens.iter().enumerate() {
+        match kind {
+            Kind::Function | Kind::Open => open.push(i),
+            Kind::Close => {
+                if let Some(at) = open.pop() {
+                    ends[at] = i;
+                }
+            }
+            _ => {}
+        }
+    }
     // For each block the token is in, whether it is an `@font-face` rule's; whether the next one is.
     let (mut font_face, mut font_face_next) = (Vec::new(), false);
     let mut here = fixed.unwrap_or(Place::Elsewhere);
@@ -317,12 +334,13 @@ fn css_refused(css: &str, fixed: Option<Place>) -> Option<String> {
             // its first token, a string, a `url(..)` (read above) or a gradient; what follows (`1x`,
             // `type("image/png")`) is not loaded. An `image(..)`'s strings at its top level are its
             // images. An image taken from a `var()` or an `attr()` is not read, so it is refused.
+            // Its top level is read alone: a block in it is passed to its end.
             Kind::Function if matches!(function().as_str(), "image-set" | "-webkit-image-set" | "image") => {
-                let (name, mut depth, mut first) = (function(), 0usize, true);
+                let (name, mut first, mut at) = (function(), true, i + 1);
                 let every = name == "image";
-                for &(kind, start, end) in &tokens[i + 1..] {
+                while let Some(&(kind, start, end)) = tokens.get(at) {
                     let inner = &css[start..end];
-                    let image = depth == 0 && (first || every);
+                    let image = first || every;
                     match kind {
                         Kind::String { .. } if image && !here.allows(&string(kind, inner)) => {
                             return Some(format!("{name}({inner})"));
@@ -330,16 +348,12 @@ fn css_refused(css: &str, fixed: Option<Place>) -> Option<String> {
                         Kind::Function if image && substitutes(&inner[..inner.len() - 1]) => {
                             return Some(format!("{name}({inner}..)"));
                         }
-                        Kind::Function | Kind::Open => depth += 1,
-                        Kind::Close if depth == 0 => break,
-                        Kind::Close => depth -= 1,
-                        Kind::Comma if depth == 0 => {
-                            first = true;
-                            continue;
-                        }
+                        Kind::Function | Kind::Open => at = ends[at],
+                        Kind::Close => break,
                         _ => {}
                     }
-                    first = false;
+                    first = kind == Kind::Comma;
+                    at += 1;
                 }
             }
             _ => {}
@@ -426,14 +440,16 @@ enum Takes {
     Images,
     /// A reference to an element of the document (`#id`), which fetches nothing.
     Fragment,
-    /// Nothing: what it fetches (a video, an audio track, a text track, an object's data) is not
-    /// an image or a font, so even a `data:` URL is refused.
+    /// Nothing: what it fetches (a video, an audio track, a text track, an object's data, a
+    /// followed link's pings, an attribution source) is not an image or a font, so even a `data:`
+    /// URL is refused, and a `ping` or an `attributionsrc` is refused whatever it holds.
     Nothing,
 }
 
 /// What `attr` (lowercase) on a `<tag>` (lowercase) may name, or `None` when it loads nothing the
-/// policy governs: a link's or a form's address and the pings a followed link sends, which are
-/// where the user goes and the host opens (a form's post the policy refuses as it is sent).
+/// policy governs or is the one exception: a link's address, which is where the user goes and the
+/// host opens, and a form's (`action`, `formaction`), the one request the check lets stand,
+/// since the policy refuses a form's post as it is sent (`form-action 'none'`).
 ///
 /// An image: the `src` of an `<img>` (and `<image>`, which the HTML parser reads as one), an
 /// `<input>` (of type `image`) and MathML's `<mglyph>`, a `poster`, the obsolete `background`
@@ -442,7 +458,8 @@ enum Takes {
 /// on any element but a link (`<a>`, `<area>`) and those two is a reference to an element of the
 /// document (`<use>`, a gradient, a pattern, a text path). Any other `src` (a `<video>`'s, an
 /// `<audio>`'s, a `<source>`'s, a `<track>`'s) and the other attributes `html!` reads as URLs load
-/// what the policy allows no URL for.
+/// what the policy allows no URL for, as do a `ping` (the requests a followed link sends) and an
+/// `attributionsrc` (on any element, whose request the browser sends beside the element's own).
 fn takes(tag: &str, attr: &str) -> Option<Takes> {
     match attr {
         "href" | "xlink:href" => match tag {
@@ -450,7 +467,8 @@ fn takes(tag: &str, attr: &str) -> Option<Takes> {
             "image" | "feimage" => Some(Takes::Image),
             _ => Some(Takes::Fragment),
         },
-        "action" | "formaction" | "ping" => None,
+        "action" | "formaction" => None,
+        "attributionsrc" => Some(Takes::Nothing),
         "srcset" | "imagesrcset" => Some(Takes::Images),
         "poster" | "background" => Some(Takes::Image),
         "src" if matches!(tag, "img" | "image" | "input" | "mglyph") => Some(Takes::Image),
@@ -582,8 +600,11 @@ fn unread_reference(value: &str) -> Option<&str> {
 /// ([`TEXT_IN_HTML`]'s content, a `<![CDATA[`) is read both ways, each reading on to the end:
 /// the scan does not follow which of the two the browser is in, so it refuses what either finds.
 /// Each `<` is read once, by the first reading to reach it, and each reading starts once; where
-/// a comment, a CDATA section or an element's text ends is looked up ([`Ahead`]), so the scan
-/// takes time in proportion to the document's length.
+/// a comment, a CDATA section or an element's text ends is looked up ([`Ahead`]). A tag one
+/// reading reads can still hold, in its quoted values, the tags another reads (in
+/// `<textarea><a title='</textarea>..'>`), and each reading reads those bytes again, so the scan
+/// reads at most [`READS`] times the document's length, its way to each `<` and each tag counted,
+/// and refuses a document that would take more: it takes time in proportion to the length.
 fn refuse_markup(html: &str) -> Result<(), String> {
     let bytes = html.as_bytes();
     let ahead = Ahead::new(html);
@@ -593,11 +614,26 @@ fn refuse_markup(html: &str) -> Result<(), String> {
     let mut gone = vec![false; html.len()];
     let mut started = vec![false; html.len() + 1];
     let mut readings = vec![0];
+    // The bytes read, and how many may be.
+    let (mut read, budget) = (0, READS * html.len() + 1024);
+    let mut spend = |bytes: usize| {
+        read += bytes;
+        if read > budget {
+            return Err(format!(
+                "its markup takes more than {READS} reads of its length to check: what is text in HTML but markup in an <svg> or a <math> (a <textarea>'s, a <title>'s, a <![CDATA[) holds tags whose quoted values run past where that text ends, so each reading reads them again. Write < and > in its attribute values as &lt; and &gt;"
+            ));
+        }
+        Ok(())
+    };
     while let Some(mut i) = readings.pop() {
         if std::mem::replace(&mut started[i], true) {
             continue;
         }
-        while let Some(n) = html.get(i..).and_then(|rest| rest.find('<')) {
+        loop {
+            let rest = html.get(i..).unwrap_or_default();
+            let next = rest.find('<');
+            spend(next.unwrap_or(rest.len()))?;
+            let Some(n) = next else { break };
             i += n;
             if std::mem::replace(&mut gone[i], true) {
                 break;
@@ -611,12 +647,15 @@ fn refuse_markup(html: &str) -> Result<(), String> {
                 readings.push(ahead.past(&ahead.cdata_ends, i + 9, 3));
                 i = ahead.past(&ahead.closes, i + 9, 1);
             } else if rest.starts_with("</") && letter(i + 2) {
-                i = tag(html, i + 2).2;
+                let end = tag(html, i + 2).2;
+                spend(end - i)?;
+                i = end;
             } else if rest.starts_with("<!") || rest.starts_with("<?") || rest.starts_with("</") {
                 // A comment to `>` (`</>` is nothing).
                 i = ahead.past(&ahead.closes, i + 2, 1);
             } else if letter(i + 1) {
                 let (name, attrs, end) = tag(html, i + 1);
+                spend(end - i)?;
                 refuse_tag(&name, &attrs, &marks)?;
                 if let Some(text) = TEXT_IN_HTML.iter().position(|t| *t == name) {
                     readings.push(ahead.past(&ahead.end_tags[text], end, 0));
@@ -629,6 +668,10 @@ fn refuse_markup(html: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// How many times its length [`refuse_markup`] reads a document at most: a document whose
+/// readings read none of it twice reads it once or twice, each `<` once and each tag once.
+const READS: usize = 16;
 
 /// Where in a document each thing the scan looks ahead for starts, found in one pass and in
 /// order, so a look-ahead is a search rather than a read on to the document's end (which, from

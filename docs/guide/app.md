@@ -3480,14 +3480,16 @@ imports from them other than by name, or exports other than `export function` an
 `export async function`; a `<link>`, an `<iframe>` or another element that loads, or a `style`
 attribute; a mark only the whole runtime reads, however it was written; a component's stylesheet
 with an `@import`, named by its component; anything in its markup or stylesheets that would make a
-request the view's policy blocks; a named character reference other than `&amp;`, `&lt;`, `&gt;`,
-`&quot;` and `&apos;` in what is checked (write the character, or a numeric reference such as
-`&#40;`); and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it. The policy
-allows `data:` URLs only for images and fonts, so a `data:` URL is held only as one: the `src` of an
-`<img>`, an `<input type="image">` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the
-old `background` attribute on any element, the `href` of SVG's `<image>` and `<feImage>`, an image
-in CSS (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without
-a `#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is held
+request the view's policy blocks, but a form's address (`action`, `formaction`), the one exception,
+whose post the policy refuses as it is sent; a link's `ping` and an `attributionsrc`, whatever they
+hold; a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` in what
+is checked (write the character, or a numeric reference such as `&#40;`); and a stylesheet or
+script with `</script`, `</style`, `<!--` or a NUL in it. The policy allows `data:` URLs only for
+images and fonts, so a `data:` URL is held only as one: the `src` of an `<img>`, an
+`<input type="image">` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the old
+`background` attribute on any element, the `href` of SVG's `<image>` and `<feImage>`, an image in
+CSS (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+`#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is held
 only where it names an element: an `href` on anything but a link (`<a>` and `<area>`, which are not
 checked) and `<image>` and `<feImage>` (which fetch it as an image), such as `<use href="#icon">` or
 a gradient's, and the `url(..)` of `fill`, `stroke`, `filter`, `clip-path`, a marker or a mask, in a
@@ -3499,11 +3501,14 @@ refuse. CSS is read as the browser reads it (`\75 rl(` is a `url(`, a comment or
 and `src(..)` and `image(..)` name URLs as `url(..)` does). Markup is read as the browser's HTML
 parser reads it; what it reads as text in HTML but as elements in an `<svg>` or a `<math>` (the
 content of a `<title>`, a `<textarea>` or a `<noscript>`) is read both ways, so markup written into
-such text is refused if it would load. Line ends are written as `\n`, as the HTML parser reads them
-before it checks the hashes, so a component saved with Windows line ends runs. A script with a
-top-level `await` is not refused (Corten does not parse scripts) but stops the document's other
-scripts, so keep `await` inside its functions. Card-market's item view (`views::ITEM_APP`) is 26,351
-bytes, 10,021 gzipped, as `resources/read` returned it at `13b361d295`.
+such text is refused if it would load. A quoted value in such text that holds `<` or `>` can hide
+tags another reading reads, so each reading reads them again; markup that would take the check more
+than 16 reads of its length is refused (write those characters as `&lt;` and `&gt;`). Line ends are
+written as `\n`, as the HTML parser reads them before it checks the hashes, so a component saved
+with Windows line ends runs. A script with a top-level `await` is not refused (Corten does not parse
+scripts) but stops the document's other scripts, so keep `await` inside its functions. Card-market's
+item view (`views::ITEM_APP`) is 26,351 bytes, 10,021 gzipped, as `resources/read` returned it at
+`13b361d295`.
 
 With a view, `initialize` names the `resources` capability and the
 `io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)

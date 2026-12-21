@@ -18361,33 +18361,39 @@ rules something out.
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
     modules by name, a `style` attribute, a stylesheet's `@import`, inline text with `</script`,
     `<!--`, `</style` or a NUL, and anything in its markup or stylesheet that would make a request
-    its policy blocks. The policy allows `data:` only for `img-src` and `font-src`, so a `data:`
-    URL is held only where the fetch is an image or a font: the `src` of an `<img>`, an `<input>`
-    or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the obsolete `background` on any
-    element, the `href` of SVG's `image` and `feImage`, a CSS image (`background-image`, `content`,
-    `cursor`, `list-style-image`, `border-image`, a mask without a `#`) and an `@font-face`
-    rule's `src`. A reference to the document's own element (`#id`) is held only where it names an
-    element rather than fetches: an `href` on any element but `<a>` and `<area>` (whose addresses
-    are where the user goes, not loads) and SVG's `image` and `feImage` (which fetch it as an
-    image), as on `<use>` or a gradient, and the `url(..)` of a paint server, filter, clip path,
-    marker or mask (`fill`, `stroke`, `filter`, `clip-path`, `marker-start`, `mask`) in a
-    stylesheet or a presentation attribute. Everything else is refused: any URL in the `src` of a
-    `<video>`, an `<audio>`, a `<source>` or a `<track>` and in `html!`'s other URL attributes, a
-    `data:` URL that names a document (a paint server's, a `<use>`'s), a URL in a custom property
-    or another property (where what it loads is not known), an image a `var()` gives, and an SVG
-    animation (`set`, `animate` and the rest) that sets an attribute that loads, or sets a
-    presentation attribute to a URL its property refuses. A stylesheet is read as CSS Syntax
-    tokens, with the tokenizer the components' stylesheets are compiled with, each URL (of a
+    its policy blocks, with one exception: a form's address (`action`, `formaction`), whose post
+    the policy refuses as it is sent. A link's `ping` and an `attributionsrc`, which make requests
+    of their own, are refused whatever they hold. The policy allows `data:` only for `img-src` and
+    `font-src`, so a `data:` URL is held only where the fetch is an image or a font: the `src` of
+    an `<img>`, an `<input>` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the
+    obsolete `background` on any element, the `href` of SVG's `image` and `feImage`, a CSS image
+    (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+    `#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is
+    held only where it names an element rather than fetches: an `href` on any element but `<a>` and
+    `<area>` (whose addresses are where the user goes, not loads) and SVG's `image` and `feImage`
+    (which fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a paint server,
+    filter, clip path, marker or mask (`fill`, `stroke`, `filter`, `clip-path`, `marker-start`,
+    `mask`) in a stylesheet or a presentation attribute. Everything else is refused: any URL in the
+    `src` of a `<video>`, an `<audio>`, a `<source>` or a `<track>` and in `html!`'s other URL
+    attributes, a `data:` URL that names a document (a paint server's, a `<use>`'s), a URL in a
+    custom property or another property (where what it loads is not known), an image a `var()`
+    gives, and an SVG animation (`set`, `animate` and the rest) that sets an attribute that loads,
+    or sets a presentation attribute to a URL its property refuses. A stylesheet is read as CSS
+    Syntax tokens, with the tokenizer the components' stylesheets are compiled with, each URL (of a
     `url(..)`, a `src(..)`, an `image(..)` or an `image-set(..)`) by the declaration it is in.
     Markup is read as the HTML tokenizer reads it, and where that depends on whether an element is
     HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the check does
-    not follow, it is read both ways and refused if either reading loads, in time in proportion to
-    its length; in what it checks, a named character reference other than the five Corten writes is
-    refused rather than read, since the parser knows some two thousand. Each errs toward refusing
-    markup that would load nothing over starting a view whose loads its policy blocks. A
-    `<meta http-equiv="refresh">` is navigation, which the policy does not govern. A top-level
-    `await` in a script is not refused, since Corten does not parse scripts, and stops every script
-    of the document: a documented limit. A script that talks to the host imports `corten/host`
+    not follow, it is read both ways and refused if either reading loads. A quoted value in a tag
+    one reading reads can hold the tags another reads (`<textarea><a title='</textarea>`), which
+    read again from each would take time in the square of the length, so the check reads at most
+    16 times the markup's length and refuses markup that would need more (its error names `&lt;`
+    and `&gt;` for such values); in what it checks, a named character reference other than the
+    five Corten writes is refused rather than read, since the parser knows some two thousand.
+    Each errs toward refusing markup that would load nothing over starting a view whose loads its
+    policy blocks. A `<meta http-equiv="refresh">` is navigation, which the policy does not
+    govern. A top-level `await` in a script is not refused, since Corten does not parse scripts,
+    and stops every script of the document: a documented limit. A script that talks to the host
+    imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
     promises, a link's click (but a `#fragment`'s, which scrolls in script since a view loaded by
@@ -18722,12 +18728,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Escaped or non-ASCII at-rule and class names are not supported.
 
    The macro, the startup custom-property check and a view's check of what its stylesheet loads
-   share [CSS Syntax Level 3
-   tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization). URL payloads are opaque,
-   even with escaped names, and comments between tokens are not spaces. Source spans keep
-   the original UTF-8 bytes: for a quoted `url()`, the function span ends at `(` and all
-   following whitespace is trivia (including both bytes of CRLF), rather than absorbing
-   all but the last whitespace code point as the spec algorithm does. A comment before
+   share [CSS Syntax Level 3 tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization).
+   URL payloads are opaque, even with escaped names, and comments between tokens are not spaces.
+   Source spans keep the original UTF-8 bytes: for a quoted `url()`, the function span ends at
+   `(` and all following whitespace is trivia (including both bytes of CRLF), rather than
+   absorbing all but the last whitespace code point as the spec algorithm does. A comment before
    the quote takes the unquoted URL path, not the quoted function path. The macro refuses
    mismatched block delimiters, bad strings and bad URLs instead of letting browser recovery
    consume later components. Static CSS is checked as UTF-8, with one leading BOM removed

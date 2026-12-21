@@ -287,6 +287,14 @@ fn markup_that_loads_or_styles_inline_is_refused() {
         (r#"<svg><image xlink:href="/a.png"></image></svg>"#, "loads \"/a.png\" (xlink:href)"),
         (r#"<svg><rect fill="url(https://cdn.example/p.svg#g)"></rect></svg>"#, "loads url(https://cdn.example/p.svg#g) (fill)"),
         (r#"<svg><rect stroke="&#117;rl(/p.svg#g)"></rect></svg>"#, "loads url(/p.svg#g) (stroke)"),
+        // A followed link's pings and an attribution source are requests, whatever they name.
+        (r#"<a href="https://cards.example/x" ping="https://x.example/p">x</a>"#, "loads \"https://x.example/p\" (ping)"),
+        (r#"<a href="https://cards.example/x" PING="">x</a>"#, "loads \"\" (ping)"),
+        (
+            r#"<img src="data:image/png;base64,AA" attributionsrc="https://x.example/a" alt="">"#,
+            "loads \"https://x.example/a\" (attributionsrc)",
+        ),
+        (r#"<a href="https://cards.example/x" attributionsrc>x</a>"#, "(attributionsrc)"),
     ] {
         let error = written(&[], crate::raw(markup)).err().unwrap_or_else(|| panic!("{markup} was not refused"));
         assert!(error.contains(says), "{markup}: {error}");
@@ -298,6 +306,9 @@ fn markup_that_loads_or_styles_inline_is_refused() {
     // Nor is SVG's data: image, a reference to the document's own element, or a link's address.
     let svg = r##"<svg><image href="data:image/png;base64,AA"></image><filter id="f"><feImage href="data:image/png;base64,AA"></feImage></filter><use href="#i"></use><rect fill="url(#g)" stroke="url(&#39;#g&#39;)"></rect><a href="https://cards.example/x"><text title="url(/x)">x</text></a></svg>"##;
     assert!(written(&[], crate::raw(svg)).is_ok(), "{:?}", written(&[], crate::raw(svg)).err());
+    // A form's address is the one request the check lets stand: the policy refuses its post.
+    let form = r#"<form action="https://x.example/f"><button formaction="https://x.example/g">Go</button></form>"#;
+    assert!(written(&[], crate::raw(form)).is_ok(), "{:?}", written(&[], crate::raw(form)).err());
 }
 
 /// The markups of \`cases\` that a view's document is not refused for with an error that says its
@@ -533,6 +544,35 @@ fn a_document_of_many_unclosed_elements_is_read_in_time_in_proportion_to_its_len
     let took = started.elapsed();
     assert!(took < Duration::from_secs(5), "took {took:?}");
 }
+
+#[test]
+fn markup_whose_readings_read_the_same_tags_again_is_refused_in_time() {
+    // Each reading starts after a "]]>" or at a "</textarea" and reads a tag whose quoted values
+    // hide every later one, on to the document's end: in the square of its length, read whole.
+    let started = std::time::Instant::now();
+    for markup in [
+        format!("<![CDATA[><a' z='{}", "]]><![CDATA[><a' z='".repeat(20_000)),
+        "<textarea><a' z='</textarea>".repeat(20_000),
+    ] {
+        let error = written(&[], crate::raw(&markup)).err().unwrap_or_else(|| panic!("{} was not refused", &markup[..40]));
+        assert!(error.contains("reads of its length to check"), "{error}");
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
+#[test]
+fn nested_images_are_read_in_time_in_proportion_to_their_length() {
+    // Each image(..) or image-set(..) read on to its close, past every one nested in it.
+    let started = std::time::Instant::now();
+    let css = format!("a{{background:{}}}", "image(".repeat(50_000));
+    assert_eq!(css_loads(&css), None);
+    let markup = format!("<svg><rect fill=\"{}\"></rect></svg>", "image-set(".repeat(50_000));
+    assert!(written(&[], crate::raw(&markup)).is_ok(), "{:?}", written(&[], crate::raw(&markup)).err());
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
 #[test]
 fn a_script_module_none_of_the_components_has_is_refused() {
     let error = written(&[], html! { <AppCard title="Bolt" /> }).err().unwrap();

@@ -857,26 +857,30 @@ impl Ui {
     /// `export function` and `export async function`, a `style` attribute, a stylesheet's
     /// `@import`, a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it, and
     /// anything in the markup or a stylesheet that would make a request the document's policy
-    /// blocks. The policy allows `data:` only for images and fonts, so a `data:` URL is held only
-    /// as one: an `<img>`'s, an `<input>`'s or a `<mglyph>`'s `src`, a `poster`, each candidate of
-    /// a `srcset`, a `background` (on any element), the `href` of SVG's `image` and `feImage`, a
-    /// CSS image (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a
-    /// mask without a `#`) and an `@font-face` rule's `src`. A reference to the document's own
-    /// element (`#id`) is held only where it names one: an `href` on any element but `<a>` and
-    /// `<area>` (not checked: they are where the user goes) and SVG's `image` and `feImage` (which
-    /// fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a paint server,
-    /// filter, clip path, marker or mask (`fill`, `stroke`, `clip-path`) in a stylesheet or an SVG
-    /// presentation attribute. Anything else is refused: a `<video>`'s, an `<audio>`'s, a
-    /// `<source>`'s or a `<track>`'s `src`, a `data:` URL as a paint server or in a `<use>`, a
-    /// `url(..)` in a custom property, an image a `var()` gives, and an SVG animation (`set`,
-    /// `animate` and the rest) that sets an attribute that loads, or sets a presentation attribute
-    /// to a URL its property refuses. A stylesheet's `url(..)`, `src(..)`, `image(..)` and
-    /// `image-set(..)` are read as CSS Syntax reads them (`\75 rl(` is a `url(`), each by the
+    /// blocks, but for one exception: a form's address (`action`, `formaction`), whose post the
+    /// policy refuses as it is sent. A link's `ping` and an `attributionsrc` are refused whatever
+    /// they hold. The policy allows `data:` only for images and fonts, so a `data:` URL is held
+    /// only as one: an `<img>`'s, an `<input>`'s or a `<mglyph>`'s `src`, a `poster`, each
+    /// candidate of a `srcset`, a `background` (on any element), the `href` of SVG's `image` and
+    /// `feImage`, a CSS image (`background-image`, `content`, `cursor`, `list-style-image`,
+    /// `border-image`, a mask without a `#`) and an `@font-face` rule's `src`. A reference to the
+    /// document's own element (`#id`) is held only where it names one: an `href` on any element but
+    /// `<a>` and `<area>` (not checked: they are where the user goes) and SVG's `image` and
+    /// `feImage` (which fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a
+    /// paint server, filter, clip path, marker or mask (`fill`, `stroke`, `clip-path`) in a
+    /// stylesheet or an SVG presentation attribute. Anything else is refused: a `<video>`'s, an
+    /// `<audio>`'s, a `<source>`'s or a `<track>`'s `src`, a `data:` URL as a paint server or in a
+    /// `<use>`, a `url(..)` in a custom property, an image a `var()` gives, and an SVG animation
+    /// (`set`, `animate` and the rest) that sets an attribute that loads, or sets a presentation
+    /// attribute to a URL its property refuses. A stylesheet's `url(..)`, `src(..)`, `image(..)`
+    /// and `image-set(..)` are read as CSS Syntax reads them (`\75 rl(` is a `url(`), each by the
     /// declaration it is in. A named character reference other than `&amp;`, `&lt;`, `&gt;`,
     /// `&quot;` and `&apos;` in what is checked is refused (write the character or a numeric
     /// reference). Markup is read as the HTML tokenizer reads it, and what it reads as text in HTML
     /// and as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
-    /// `<noscript>`, a `<![CDATA[`) is read both ways.
+    /// `<noscript>`, a `<![CDATA[`) is read both ways. Markup that would take more than 16 reads of
+    /// its length to check (a quoted value in such text that holds `<` or `>`, which each reading
+    /// reads again) is refused.
     /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
     /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
     /// every script of the document: keep `await` inside functions.
