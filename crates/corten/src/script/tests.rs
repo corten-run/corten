@@ -3377,7 +3377,10 @@ fn link_replaces_only_a_string_that_names_a_module() {
         ("const n = 1.\nimport \"corten\";", "const n = 1.\nimport \"/rt.js\";"),
         ("const n = 1_000.\nimport \"corten\";", "const n = 1_000.\nimport \"/rt.js\";"),
         // A name of underscores (`_`, `_1`) is no number: the `.` after it is a member's.
-        ("_.import(\"corten\"); __.import(\"corten\"); _1.import(\"corten\");", "_.import(\"corten\"); __.import(\"corten\"); _1.import(\"corten\");"),
+        (
+            "_.import(\"corten\"); __.import(\"corten\"); _1.import(\"corten\");",
+            "_.import(\"corten\"); __.import(\"corten\"); _1.import(\"corten\");",
+        ),
         // So `_.export` and `_.in` are values, and a `/` after them divides.
         ("const q = _.export / 2, s = \"/\"; import \"corten\";", "const q = _.export / 2, s = \"/\"; import \"/rt.js\";"),
         ("const q = _.in / 2, s = \"/\"; import \"corten\";", "const q = _.in / 2, s = \"/\"; import \"/rt.js\";"),
