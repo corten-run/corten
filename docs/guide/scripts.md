@@ -1635,7 +1635,8 @@ the host's context (its theme, locale and display mode) and each change. Both st
 so they take a `signal` and return nothing. `call(tool, args, { signal })` calls another of the
 app's tools through the host and resolves to its output, or rejects with the text of a result that
 failed; `openLink(url)` asks the host to open a URL, a path read against the app's origin. A
-link's click (an `<a>`'s, an image map's `<area>`'s or an SVG `<a>`'s, by `href` or `xlink:href`)
+link's click (an `<a href>`'s, an image map's `<area href>`'s, or an SVG `<a>`'s by its `href` or
+`xlink:href`)
 does that by itself, but for a `#fragment` of the view, which scrolls it in script
 (a host may load the view with `srcdoc`, where the browser would leave the document for it): to
 the element with that id or `<a name>`, or the top for `#` and `#top`, focusing the target when it
