@@ -930,8 +930,9 @@ impl BesideCoding {
 /// `res` compressed for what the request accepts when it is worth it: a body compressed before
 /// ([`Stored`]) is sent in the form made for it. Otherwise only held bytes and explicitly
 /// supported streams can be encoded.
-/// `given` is only supplied for an answer that brought no line but its type, received its
-/// scope's default lines, and did not go through the page tag stage. CORS adds no coding blockers.
+/// `given` is only supplied for an answer that brought no line but its type and a `Vary`,
+/// neither of which blocks coding, received its scope's default lines, and did not go through
+/// the page tag stage. CORS adds no coding blockers.
 pub(crate) fn finish(
     mut res: Response,
     accepts: Accepts,

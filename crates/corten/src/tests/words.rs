@@ -65,6 +65,9 @@ mod words_pages {
 
     #[route("/figure-plain", get = words_figure, without(error_pages))]
     pub struct FigurePlain;
+
+    #[route("/held-html", get = words_held_html, without(error_pages))]
+    pub struct HeldHtml;
 }
 
 /// A JSON route's failure.
@@ -80,6 +83,32 @@ async fn words_figure() -> &'static str {
 /// A failure: the error's own plain text without the error page, the app's page with it.
 async fn words_gone() -> Result<&'static str, crate::Error> {
     Err(crate::Error::new("a failure the visitor is not shown").with_status(StatusCode::NOT_FOUND))
+}
+
+/// A handler-made failure with an opaque held body, not a `Failed` marker or plain text.
+struct HeldHtml(crate::response::Response);
+
+impl crate::response::IntoResponse for HeldHtml {
+    fn into_response(self) -> crate::response::Response {
+        self.0
+    }
+}
+
+impl crate::answer::Answer for HeldHtml {
+    const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    const KEEPS_STAGES: bool = false;
+    type Inputs = crate::answer::AnyInputs;
+    type Rows = crate::answer::NotAFeed;
+    type Kind = crate::answer::AnyAnswer;
+}
+
+async fn words_held_html() -> HeldHtml {
+    let response = crate::response::Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(http::header::CONTENT_TYPE, "text/html")
+        .body(crate::body::Body::from("<p>opaque failure</p>"))
+        .unwrap();
+    HeldHtml(response)
 }
 
 /// A handler for any route with a parameter.
@@ -557,6 +586,21 @@ async fn a_json_route_without_the_error_page_keeps_its_json_failure() {
     assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
 }
 
+/// A JSON route's failure is the same JSON whatever the request asked for, so its `Vary` names
+/// neither the mode header nor `Accept`, as a data client's failure from a page route does (#3532).
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn a_json_routes_failure_varies_on_neither_mode_nor_accept() {
+    let router = words_app();
+    for accept in ["application/json", "text/html"] {
+        let (status, headers, _) = words_call(&router, "GET", "/figure", &[("accept", accept)]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{accept}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{accept}");
+        let vary = headers.get_all("vary").iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>().join(", ");
+        assert!(!vary.contains("corten") && !vary.split(", ").any(|name| name == "accept"), "{accept}: {vary}");
+    }
+}
+
 /// A request for data (`Accept: application/json`) is answered a failure in problem JSON with the
 /// page or without it, as a JSON route is: the word takes the page, which such a request is never
 /// drawn, and nothing else.
@@ -569,6 +613,47 @@ async fn a_request_for_data_gets_the_same_json_failure_without_the_error_page() 
     assert_eq!(plain.0, StatusCode::NOT_FOUND);
     assert!(plain.1["content-type"].to_str().unwrap().contains("json"), "{:?}: {}", plain.1, plain.2);
     assert_eq!((plain.0, plain.1["content-type"].clone(), plain.2), (kept.0, kept.1["content-type"].clone(), kept.2));
+}
+
+/// On a route without the error page, a data client's Problem Details and the failure as made
+/// that any other client gets in its place were chosen by the mode header and `Accept`, so each
+/// names them in `Vary` once (#3532): a handler's `Error`, a panic and the router's `501` for a
+/// method no route has. A failure every client gets alike, a JSON route's, names neither.
+#[tokio::test]
+async fn a_failure_without_the_error_page_varies_where_a_data_client_gets_json() {
+    let router = words_app();
+    let names = |headers: &http::HeaderMap, name: &str| {
+        headers
+            .get_all("vary")
+            .iter()
+            .flat_map(|line| line.to_str().unwrap().split(','))
+            .filter(|each| each.trim() == name)
+            .count()
+    };
+    let mut cases = vec![("GET", "/gone-plain", 404), ("GET", "/boom-plain", 500), ("POST", "/gone-plain", 501)];
+    if cfg!(feature = "json") {
+        cases.push(("GET", "/figure-plain", 404));
+    }
+    for (method, path, status) in cases {
+        for accept in ["application/json", "text/html", "*/*"] {
+            let at = format!("{method} {path} {accept}");
+            let (got, headers, body) = words_call(&router, method, path, &[("accept", accept)]).await;
+            assert_eq!(got.as_u16(), status, "{at}: {body}");
+            let ty = headers["content-type"].to_str().unwrap();
+            let json_route = path == "/figure-plain";
+            let problem = accept == "application/json" || json_route;
+            assert_eq!(ty == "application/problem+json", problem, "{at}: {headers:?}");
+            assert!(problem || ty.starts_with("text/plain"), "{at}: {headers:?}");
+            let once = usize::from(!json_route);
+            assert_eq!((names(&headers, "corten"), names(&headers, "accept")), (once, once), "{at}: {headers:?}");
+        }
+    }
+    for accept in ["application/json", "text/html"] {
+        let at = format!("GET /held-html {accept}");
+        let (status, headers, body) = words_call(&router, "GET", "/held-html", &[("accept", accept)]).await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, "<p>opaque failure</p>"), "{at}");
+        assert_eq!((names(&headers, "corten"), names(&headers, "accept")), (0, 0), "{at}: {headers:?}");
+    }
 }
 
 /// A failure Corten makes with no body, here the router's `501` for a method no route has, says its
