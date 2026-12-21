@@ -2191,7 +2191,8 @@ impl<A: Send + 'static> Tools<A> {
     async fn answer(&self, parts: http::request::Parts, body: crate::http::Body, caller: A) -> Response {
         // What a route tool's call forwards, read before the head is dropped; nothing for an
         // endpoint without one.
-        let forward = self.routes.then(|| Forward::of(&parts));
+        // Boxed, so an endpoint without one does not carry a head's worth of state in its futures.
+        let forward = self.routes.then(|| Box::new(Forward::of(&parts)));
         // Only the headers go on: the rest of the head is dropped before the body is read,
         // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
         let (limit, headers) = {
@@ -2208,7 +2209,7 @@ impl<A: Send + 'static> Tools<A> {
         }
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, forward: Option<Forward>) -> Response {
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A, forward: Option<Box<Forward>>) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -2404,7 +2405,7 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// The call's `result`, as JSON text, for `caller`.
-    async fn call(&self, caller: A, params: Value, forward: Option<Forward>) -> Result<String, CallError> {
+    async fn call(&self, caller: A, params: Value, forward: Option<Box<Forward>>) -> Result<String, CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -2415,7 +2416,7 @@ impl<A: Send + 'static> Tools<A> {
         let result = match &tool.handler {
             ToolHandler::Closure(handler) => handler(caller, args).await,
             // An endpoint with a route tool forwards for every call.
-            ToolHandler::Route(handler) => handler(args, forward.expect("an endpoint with a route tool forwards")).await,
+            ToolHandler::Route(handler) => handler(args, *forward.expect("an endpoint with a route tool forwards")).await,
         };
         match result {
             Ok(output) => {
