@@ -18178,9 +18178,8 @@ rules something out.
     refusal that is not a 401 (a 403, a 429, a 503) is that HTTP status, not a tool result with
     `isError`, and an endpoint with no tools
     names its caller, `Tools::<()>::new`. Deriving the tool from the route
-    (`#[route(.., tool = "..")]`, so each action is written once) is the rest of
-    [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
-    not this Choice.
+    (`#[route(.., tool = "..")]`, so each action is written once) is
+    [Choice 95](#choice-route-tools), not this one.
 
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, 1,200 calls less 200 over 1,000, two runs of each case at `c628fc8d6c` and at
@@ -18386,50 +18385,79 @@ rules something out.
     spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
     in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
 
-95. <a id="choice-route-tools"></a>**A route-derived MCP tool reuses the route's existing handler, while the endpoint's Tools<A> remains authoritative for its caller.**
-    A static route may name tool = "name" for a read-only GET, or
-    tool(idempotent) = "name" for one non-GET; tool_output = T names the JSON object the
-    handler returns. Tools::from_route registers the generated descriptor, and the endpoint's
-    Tools<A> still decides whether the call is for anyone or takes the one Caller<T> found by
-    the endpoint's route state ([Choice 93](#choice-tool-caller)). The route's successful JSON
-    response is the tool result; when the response is a screen, the tool returns its data member.
-    The input is the object merge of Params<Route> and the selected handler's Json<T> or Form<T>
-    schema. Path and query values fill the URL; the rest becomes the corresponding JSON or
-    urlencoded body, and an inputless route uses the empty object. A duplicate name is rejected by
-    the generated const check. A form is never taught to read JSON. A mixed answer names lazy
-    patch, page and data sides explicitly, as [Choice 55](#choice-screen-read) requires; patch_or
-    does not answer Screen<T> implicitly.
-    The status table is one framework mapping: 400, 404 and 422 are Invalid; 401 is Internal
-    because the endpoint already identified its caller before the route ran; 403 is
-    Forbidden; 409, 410, 412 and 429 are Refused (retaining Retry-After for 429); 502, 503 and
-    504 are Upstream; redirects and other 4xx are Invalid; and every other status is Internal.
-    There is no new ToolError variant. The adapter uses the mounted endpoint's existing body limit
-    for both request and response bodies, not a new fixed tool bound. Screen extraction retains the
-    data as the existing raw JSON value, so it does not parse and re-serialize the screen's data
-    merely to return it.
-    Not chosen: a second authorization closure beside Tools<A>; making patch_or infer Screen<T>;
-    inventing a tool-specific error variant for 429; or keeping the attribute spelling as
-    tool_name or idempotent_tool instead of tool =, tool_output = T and tool(idempotent) =.
+95. <a id="choice-route-tools"></a>**A route can be an MCP tool, and a call to it is a request to the route through the app's own routes and stages.**
+    A route names its tool, `tool = "name"` on a `GET` (read-only) or `tool(idempotent) = "name"`
+    on its one other method (`POST`, `PUT`, `PATCH` or `DELETE`, which says a retried call is
+    safe), and `Tools::from_route::<R>()` adds it to an endpoint. The input is the route's path and
+    query parameters (a `#[route(query)]` set's each, by its own name; a `#[route(prefix = ..)]`
+    family, whose names are data, is left out) with each field's doc comment, then the fields of the
+    handler's last argument, a `Json<T>` or a `Form<T>`. The output is what the handler answers a
+    data client: a `Json<T>`, a screen's `data` ([Choice 55](#choice-screen-read)), or `Mixed<T>`
+    from `Req::patch_or_with_data`, whose page, patch and data sides are each written, so
+    `patch_or` never answers `Screen<T>` by itself. The build refuses what cannot be one tool: a
+    handler for another method that reads its body another way, a path or query parameter with a
+    body field's wire name (its serde rename), a handler whose data is not the named output, an
+    `unstaged` route, another method, two writes on one route, a write that does not say a retry
+    is safe, and a route generic over a type. A call writes the arguments into the route's URL and
+    body, refusing as invalid one the input does not have, a missing one and an object where the
+    URL takes text, and is sent through the app's own routes (`Reentry` in
+    `crates/corten/src/router.rs`, set when `App::router` makes them): the path must reach the
+    same route, which then runs its entry's stages as a client's request does: the app's and its
+    area's or API's middleware, deadline, policy and the route's `without(..)`, with the app's
+    shared state. It runs inside the app's tower layers and access log, which have seen the MCP
+    request, not through them again; no plan answers it, since a plan reads what Corten's
+    connection noted of a head this request does not have. The call carries the MCP request's
+    HTTP version, scheme and authority, its headers but those that frame, encode, negotiate or
+    make conditional the MCP request's own body and answer and those of MCP and Corten's runtime,
+    and the client's `PeerAddr` and `ConnectionInfo` (as `serve_wrapped_with` gives it), so the
+    route's own `Identify` finds its caller as over HTTP, in each extractor form (`Caller<T>`,
+    `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. The endpoint's
+    `Tools<A>` still decides who may call the endpoint at all ([Choice 93](#choice-tool-caller)).
+    The route's status is the tool's failure, with its Problem Details `detail` as the message:
+    401 and 403 are `Forbidden` (the route refused the caller it found); 409, 410, 412 and 429
+    are `Refused` (429 keeps `Retry-After`); 502, 503 and 504 are `Upstream`; a redirect and any
+    other 4xx are `Invalid`; anything else is `Internal`, logged, not sent. A route the
+    endpoint's app does not serve at the tool's path is `Internal` for each call. The answer is
+    read whole, as a closure tool's output is, and a call's result is personal
+    (`cache::Personal`), since the route answered its caller.
+    Not chosen: calling the handler with a method set of its own and a test signal, which skipped
+    every stage, so an area's middleware that checks a caller did not run for the tool (Value 4:
+    no route reaches the app another way); an override that hands the route the endpoint's
+    caller, which only the required `Caller<T>` read, which app code could forge, and which would
+    make a route's caller depend on the surface; going through the tower layers again, which would
+    log and count one client request twice; keeping two closures, a tool's and a route's, for one
+    action; a failure kind of its own for the tool (`ToolError` has the kinds the table needs);
+    and the endpoint's body limit on the route's answer, which no closure tool's output has.
 
-    Stands on: reasoned (calling the existing route handler removes the second action closure
-    while Tools<A> continues to make authentication and authorization one typed endpoint decision,
-    and [Choice 55](#choice-screen-read) keeps the screen/data boundary explicit); measured (the existing MCP
-    call-cost harness and the first-slice route controls, with the derived-route counts recorded
-    outside the repository); platform (HTTP status classes and MCP tool result/error envelopes);
-    bet (a static JSON route with no input can be exposed without changing its existing handler,
-    and a later mixed answer can add lazy sides without changing this route contract); value
-    (Value 5's one caller and one refusal path, Value 8's one server surface).
+    Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    preloaded, 1,200 calls less 200 over 1,000, allocations as calls into the allocator, at
+    `34825cb719` and at `be498765aa`: a call to a closure tool is 24,379.1 instructions and 51
+    allocations against 24,240.0 and 51 before, 139.1 (0.6%) more, one whose tool takes the caller
+    27,592.4 and 57 against 27,450.5 and 57, and a refused call 27,118.1 and 56 against 26,988.0 and
+    56, which callgrind puts in what the compiler inlined differently into the endpoint's answer,
+    not in work a closure tool's call does; a route alone is 10,479.8 and 20 against 10,456.8 and
+    20; a call to a route tool is a closure tool's call and a request to its route: 33,935.4 and 65
+    for a `GET`, 39,243.2 and 81 for a JSON `POST` and 40,065.1 and 81 for a form's, about 9,560
+    instructions and 14 allocations over a closure tool's `GET` (one of them the box that keeps what
+    a call forwards out of the future of an endpoint without a route tool); the Request Cost kit's
+    `page`, `json`, `screen-json`, `post`, `text`, `get-browser` and `page-browser` were within one
+    instruction and the same allocations, `34825cb719` against `401b55c928`, whose request path
+    `be498765aa` leaves as it was); reasoned (a tool call that reaches its route as a request does
+    keeps one set of stages, one caller lookup and one refusal path for each action, and the build
+    refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
+    envelopes, RFC 9457's `detail`); value (Value 4, no route reached another way and mistakes
+    caught at build; Value 5, one way to find a caller; Value 8, one server for every surface).
 
-    Revisit when: a route-derived tool needs path or query input, a form or JSON body, a route
-    output that is not one JSON object, or a non-idempotent route whose retry semantics need a
-    different declaration; the MCP error contract gains a status-specific error the table cannot
-    represent; patch_or is given an explicit mixed answer that can prove its page, patch and
-    data sides independently; or a measured call-cost comparison shows the route path exceeds the
-    accepted hand-written tool cost.
+    Revisit when: a route tool needs an input that is not one JSON object of named values (a
+    `#[route(prefix = ..)]` family, a body that is not a struct, a streamed body), or an output
+    that is not one JSON value; a route generic over a type should be a tool; MCP defines a
+    per-call idempotency key or a status-specific error the table cannot say; a plan should answer
+    a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
+    unsafe to forward; or a route tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-20, commit `f4e0e9f938`, the route-tool macro, endpoint dispatch and status-table tests in
-    crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
-    and crates/corten/src/router.rs, and the first-slice guide and architecture wording.
+    Last checked: 2026-12-21, at `be498765aa`, the route-tool tests in `crates/corten/src/agent.rs`
+    (`derived_routes`, the doctests on `RouteTool`), `Reentry` in `crates/corten/src/router.rs`,
+    the generation in `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`.
 
 ## Rules
 
