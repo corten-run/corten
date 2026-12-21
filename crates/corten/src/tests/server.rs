@@ -23,7 +23,8 @@ fn own_tcp_listener_inodes(port: u16) -> std::collections::HashSet<u64> {
             let local_port = fields.get(1)?.rsplit_once(':')?.1;
             let state = fields.get(3)?;
             let inode = fields.get(9)?.parse().ok()?;
-            (u16::from_str_radix(local_port, 16).ok() == Some(port) && *state == "0A" && sockets.contains(&inode)).then_some(inode)
+            (u16::from_str_radix(local_port, 16).ok() == Some(port) && *state == "0A" && sockets.contains(&inode))
+                .then_some(inode)
         })
         .collect()
 }
