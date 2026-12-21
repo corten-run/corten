@@ -270,13 +270,16 @@ does not: there `?` on `Errors` does not compile, and the form answers with `req
 
 A route outside the prefix, or one without a handler, does not compile. An endpoint built from a
 value (the MCP endpoint) is added with `Api::route`: `mcp::api(routes).route::<mcp::Mcp>(tools.route())`.
-Its check reads the token with `corten::caller::bearer(headers)` (`.auth(|headers| ..)`), as an
-API key's `Identify` does. Its tokens from an OAuth server: `Tools::new(..).authorization(Authorization::new::<mcp::Mcp>(&origin, issuer))`,
-and Corten serves the RFC 9728 metadata and names it in the 401; the token check compares the
-audience with `authorization.resource()`; a token missing a scope is
+A tool takes its caller as a route's handler does, `|Caller(agent): Caller<Agent>, input: In|`,
+found by `Agent`'s `Identify` (reading `corten::caller::bearer(&parts.headers)`) with the routes'
+state: `tools.route::<S>().with_state(state)`. Every tool of an endpoint takes the same caller (or
+`()` for anyone), it is found once for every request, `tools/list` included, and its `Refused` is
+the answer. Its tokens from an OAuth server: `Tools::new(..).authorization(Authorization::new::<mcp::Mcp>(&origin, issuer))`,
+and Corten serves the RFC 9728 metadata and adds it to the `Identify`'s 401 challenge; the
+`Identify` compares the audience with `authorization.resource()`; a token missing a scope is
 `ToolError::InsufficientScope("a b".into())`, a 403. A request other than `initialize` whose
-`MCP-Protocol-Version` names a revision outside `agent::PROTOCOL_VERSIONS` is a 400 before its
-token is checked; one without the header is read as `2025-03-26`.
+`MCP-Protocol-Version` names a revision outside `agent::PROTOCOL_VERSIONS` is a 400 once its
+caller is found; one without the header is read as `2025-03-26`.
 
 `Json` is the prelude's `corten::Json`: a reader that refuses as axum's did (415, 400, 422, 413
 over the body limit, 2 MiB unless `App`, `Area` or `Api::body_limit` sets one, each a

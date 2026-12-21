@@ -657,6 +657,8 @@ mod layout;
 mod live;
 #[cfg(feature = "log")]
 mod logging;
+#[cfg(feature = "agent")]
+mod mcp_apps;
 mod pages;
 mod patches;
 mod security;

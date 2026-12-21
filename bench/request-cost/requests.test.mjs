@@ -479,6 +479,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-encoded": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4093)}%4a:8123\r\n\r\n`, "*"],
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
+    "get-ip": ["api", "GET /baseline11?a=1&b=2 HTTP/1.1\r\nHost: 127.0.0.1:8123\r\n\r\n"],
+    "get-ip-other": ["api", "GET /baseline11?a=1&b=2 HTTP/1.1\r\nHost: 10.0.0.7:8123\r\n\r\n"],
     "unstaged-fields": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\r\n`],
     "unstaged-hsts": ["api-hsts", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "pipeline-hsts": ["api-hsts", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
@@ -612,6 +614,11 @@ test("each case is its request, byte for byte, to its configuration", () => {
   assert.equal(name("unstaged-subdomain").slice(0, -".localhost".length).length, 11);
   // An app with Corten's default names, which answers to a name under `localhost`.
   assert.equal(cases["unstaged-subdomain"]?.hosts, undefined);
+  // The IPv4 loopback address and an address on a private network, to the same app.
+  assert.equal(name("get-ip"), "127.0.0.1");
+  assert.equal(cases["get-ip"]?.hosts, undefined);
+  assert.equal(name("get-ip-other"), "10.0.0.7");
+  assert.equal(cases["get-ip-other"]?.hosts, undefined);
   // Host last of eight: seven browser lines before it.
   assert.equal(cases["get-any-last"]?.request(8123).latin1Slice().split("\r\n").slice(1, -2).indexOf("Host: localhost:8123"), 7);
 });
@@ -799,6 +806,8 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "unstaged-any-encoded": "3",
     "unstaged-any-short": "3",
     "unstaged-subdomain": "3",
+    "get-ip": "3",
+    "get-ip-other": "3",
     "unstaged-fields": "3",
     "get-own": "3",
     "post-own": "23",

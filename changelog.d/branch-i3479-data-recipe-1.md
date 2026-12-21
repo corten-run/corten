@@ -1,1 +1,0 @@
-- Added a [data integration recipe](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#data) for app-owned database reads, writes, cancellation, live data and tests, resolving [#3479 Publish persistence integration recipes before choosing an ORM](https://github.com/corten-run/corten/issues/3479).

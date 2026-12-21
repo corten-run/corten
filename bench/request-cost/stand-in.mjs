@@ -52,6 +52,7 @@
 //   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
 //   STAND_IN_CONNECT            old or current response for the release turnover control
 //   STAND_IN_BODY_RESET=1       serve the incomplete upload and synthesize its syscall trace
+//   STAND_IN_MISSING_RESET=<n>  drop connection n's reset read from the synthesized reset-own trace
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
@@ -265,7 +266,14 @@ function serve() {
       });
       return;
     }
-    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
+    if (trace) {
+      // reset-own's driver holds each request until the serving thread's second blocked
+      // epoll_wait after a would-block read, so the trace parks the way the probe does.
+      const poll = "SYSCALL[7,1](232) sys_epoll_wait ( 6, 0x10, 1024, -1 ) --> [async] ...";
+      appendFileSync(trace, ["SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)",
+        "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, 2560, 0, 0x0, 0x0 ) [sync] --> Failure(0xb)",
+        poll, "SYSCALL[7,1](232) ... [async] --> Success(0x1)", poll, ""].join("\n"));
+    }
     let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {

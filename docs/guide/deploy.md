@@ -864,6 +864,13 @@ takes it off when it is told to (nginx's `proxy_set_header Accept-Encoding ""`),
 compresses for the app may be set to: HAProxy's `compression offload` takes it off each request
 that accepts a coding HAProxy is set to use, as a browser's does.
 
+A proxy that compresses names its coding in `Vary` itself. The app names `accept-encoding` only
+on an answer whose coding the offer can change, so not on one under 1,024 bytes, which it never
+compresses ([design Choice 95](../design.md#choice-short-answer-vary)), nor on any answer of an
+app built without the feature. nginx's gzip names it only with `gzip_vary on` (off by default)
+and compresses from 20 bytes, so with `gzip on` set `gzip_vary on` too; Caddy's `encode` names
+it itself.
+
 The tag is half of it: for a page the proxy does not answer from a store of its own, the `304`
 needs the browser's `If-None-Match` to reach the app too. nginx takes it off in a `location`
 that has `proxy_cache`, which is why the [configuration above](#nginx) leaves `proxy_cache` off

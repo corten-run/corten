@@ -743,11 +743,156 @@ async fn a_screen_answered_as_json_records_its_datas_size() {
     assert_eq!(crate::json::start_size::<Recorded>(), 1_011 + 1_011 / 8);
 }
 
+/// A page without data answers a data client's `GET` or `HEAD` with the document only when its
+/// `Accept` admits `text/html`; otherwise with 406 as Problem Details, the form its failures take
+/// (#3525). The most specific range that names HTML decides.
 #[tokio::test]
-async fn page_answers_data_requests_with_the_document() {
-    let (_, headers, body) = call_with(app(routes(), None), "GET", "/", None, Some("application/json")).await;
-    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+async fn a_page_without_data_answers_a_data_client_with_the_document_only_if_it_accepts_html() {
+    let router = app(routes(), None);
+    let refused = [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/json, text/html;q=0",
+        "application/json, text/*;q=0, */*",
+        "application/json, */*;q=0",
+        "application/json, text/html;q=0, */*",
+        "application/json, image/*, text/plain",
+        "application/json, text/html;q=x",
+        "application/json, text/html;level=1",
+        "application/json, text/html;charset=iso-8859-1",
+        "application/json, text/html;level=1, text/*;q=0",
+        "application/json, text/html, text/html;charset=utf-8;q=0",
+        "application/json, text/*;charset=iso-8859-1, */*;q=0",
+        "application/json, */*;level=1",
+        "application/json, text/html; charset = utf-8",
+        "application/json, text/html;charset=\"utf-8",
+        "application/json, text/html;charset=utf-8 x",
+        "application/json, text/html; charset=utf-8 q=0.5, */*;q=0",
+        "application/json, text/html;charset=\"utf-8\"x",
+    ];
+    for accept in refused {
+        for method in ["GET", "HEAD"] {
+            let (status, headers, body) = call_with(router.clone(), method, "/", None, Some(accept)).await;
+            assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{method} {accept}: {body}");
+            assert_eq!(headers["content-type"], "application/problem+json", "{method} {accept}");
+            // Like every failure, no cache may reuse it without asking again.
+            assert_eq!(headers["cache-control"], "private, no-cache", "{method} {accept}");
+            if method == "GET" {
+                assert!(body.contains(r#""status":406"#), "{accept}: {body}");
+                assert!(body.contains("text/html"), "the detail says what to ask for: {body}");
+            } else {
+                assert!(body.is_empty(), "{accept}: {body}");
+            }
+        }
+    }
+    let admitted = [
+        "application/json, text/html",
+        "application/json,text/html;q=0.1",
+        "application/json, text/*",
+        "application/json, */*",
+        "application/json, */*;q=0.01, text/plain",
+        "application/json, text/*;q=0, text/html",
+        "application/json, TEXT/HTML;CHARSET=UTF-8",
+        "application/json, Text/Html",
+        "application/json, text/html; charset=\"utf-8\"",
+        "application/json, text/html;level=1, text/*",
+        "application/json, text/html;q=0, text/html;charset=utf-8",
+        "application/json, text/html;charset=utf-8;q=0.5, */*;q=0",
+        "application/json, text/html;",
+        "application/json, text/html; charset=\"utf\\-8\"",
+        "application/json, text/*;charset=utf-8, text/*;q=0",
+        "application/json, */*;charset=utf-8;q=0.2, */*;q=0",
+    ];
+    for accept in admitted {
+        let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "{accept}: {body}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{accept}");
+        assert!(body.starts_with("<!DOCTYPE html>"), "{accept}: {body}");
+        let (status, headers, body) = call_with(router.clone(), "HEAD", "/", None, Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "HEAD {accept}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "HEAD {accept}");
+        assert!(body.is_empty(), "HEAD {accept}: {body}");
+    }
+    // A browser's request is unchanged.
+    let (status, _, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::OK);
     assert!(body.starts_with("<!DOCTYPE html>"));
+}
+
+/// The refusal follows the client's own `Accept`: a handler that sets `req.mode` itself, to data
+/// or away from it, gets the document (#3525).
+#[tokio::test]
+async fn a_handler_that_sets_the_mode_itself_gets_the_document() {
+    let router = app(
+        Table::new()
+            .route(
+                "/to-data",
+                get(|mut req: Req| async move {
+                    req.mode = crate::Mode::Data;
+                    req.page::<ForOne>(Shell { req: &req, title: "Data", head: "", children: demo("") })
+                }),
+            )
+            .route(
+                "/to-document",
+                get(|mut req: Req| async move {
+                    req.mode = crate::Mode::Document;
+                    req.page::<ForOne>(Shell { req: &req, title: "Doc", head: "", children: demo("") })
+                }),
+            ),
+        None,
+    );
+    for (path, accept) in [("/to-data", "text/plain"), ("/to-document", "application/json")] {
+        let (status, headers, body) = call_with(router.clone(), "GET", path, None, Some(accept)).await;
+        assert_eq!(status, StatusCode::OK, "{path} {accept}: {body}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+    }
+}
+
+/// A page answered at a failure's status gives a data client that takes no HTML that failure, at
+/// that status, as Problem Details; a write's own page goes to it as the document, as the write has
+/// happened (#3525).
+#[tokio::test]
+async fn a_data_client_gets_a_failure_page_as_its_failure_and_a_writes_page_as_the_document() {
+    let router = app(
+        Table::new()
+            .route(
+                "/",
+                get(|req: Req| async move {
+                    req.page_with_status::<ForOne>(
+                        StatusCode::NOT_FOUND,
+                        Shell { req: &req, title: "Gone", head: "", children: demo("") },
+                    )
+                })
+                .post(|req: Req| async move {
+                    req.page::<ForOne>(Shell { req: &req, title: "Saved", head: "", children: demo("") })
+                }),
+            )
+            .route(
+                "/down",
+                get(|req: Req| async move {
+                    req.page_with_status::<ForOne>(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Shell { req: &req, title: "Down", head: "", children: demo("") },
+                    )
+                }),
+            ),
+        None,
+    );
+    let (status, headers, body) = call_with(router.clone(), "GET", "/down", None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert!(body.contains(r#""status":503"#), "{body}");
+    let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert!(body.contains(r#""status":404"#), "{body}");
+    let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    let (status, headers, body) = call_with(router, "POST", "/", None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(body.starts_with("<!DOCTYPE html>"), "{body}");
 }
 
 /// Outside `corten dev`, a handler's own error keeps its message out of the error page: only the
@@ -798,9 +943,11 @@ async fn an_error_page_that_fails_keeps_the_pages_detail_about_the_apps_code_in_
         )
         .route("/secret", get(|| async { Err::<Response, _>(Error::new("database password wrong")) }));
     let router = App::new(Routes::from(routes)).dev(false).error_page(broken, ()).router();
-    let (status, _, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
+    let (status, headers, body) = call_with(router.clone(), "GET", "/", None, Some("text/html")).await;
     assert_eq!(status, 500, "{body}");
     assert!(body.starts_with("The page could not be shown.") && body.contains("the page draws Meter"), "{body}");
+    // A data client gets Problem Details in its place, so it varies as the page would (#3532).
+    assert_eq!(mode_and_accept(&headers), (1, 1), "{headers:?}");
     let (status, _, body) = call_with(router, "GET", "/secret", None, Some("text/html")).await;
     assert_eq!((status.as_u16(), body.as_str()), (500, "The page could not be shown."));
 }
@@ -829,6 +976,205 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
     let (status, _, body) = call_with(app(failing(), None), "GET", "/missing", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("<title>Not found</title>"));
+}
+
+/// A page route's failure is the error page for a browser and Problem Details for a data client,
+/// chosen by the `corten` header and `Accept`, so both say so in `Vary` (RFC 9110, 12.5.5): a
+/// handler's 404 and 500, an unknown URL's 404 and the 406 a page without data gives a data client
+/// (#3532).
+#[tokio::test]
+async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
+    let vary =
+        |headers: &http::HeaderMap| headers.get_all("vary").iter().map(|v| v.to_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let failing = || app(failing(), None);
+    for (router, path, status) in [
+        (failing(), "/missing", StatusCode::NOT_FOUND),
+        (failing(), "/", StatusCode::INTERNAL_SERVER_ERROR),
+        (failing(), "/nowhere", StatusCode::NOT_FOUND),
+        (app(routes(), None), "/", StatusCode::NOT_ACCEPTABLE),
+    ] {
+        let (got, headers, body) = call_with(router.clone(), "GET", path, None, Some("application/json")).await;
+        assert_eq!(got, status, "{path}: {body}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{path}");
+        assert_eq!(headers["cache-control"], "private, no-cache", "{path}");
+        assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+        if status != StatusCode::NOT_ACCEPTABLE {
+            let (got, headers, body) = call_with(router, "GET", path, None, Some("text/html")).await;
+            assert_eq!(got, status, "{path}: {body}");
+            assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"), "{path}");
+            assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
+        }
+    }
+    // A failure that brought its own `Vary` keeps it, with the page's names beside it.
+    let own = app(
+        Table::new().route(
+            "/own",
+            get(|| async { (StatusCode::NOT_FOUND, [(http::header::VARY, "Cookie, Accept")], "gone").into_response() }),
+        ),
+        None,
+    );
+    let (status, headers, body) = call_with(own, "GET", "/own", None, Some("application/json")).await;
+    assert_eq!(
+        (status, headers["content-type"].to_str().unwrap()),
+        (StatusCode::NOT_FOUND, "application/problem+json"),
+        "{body}"
+    );
+    let names: Vec<String> =
+        vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
+    assert!(names.starts_with(&["cookie".into(), "accept".into()]), "{names:?}");
+    assert_eq!(names.iter().filter(|name| *name == "corten" || *name == "accept").count(), 2, "{names:?}");
+}
+
+/// The names a failure's `Vary` lines give, in lower case.
+fn vary_names(headers: &http::HeaderMap) -> Vec<String> {
+    headers
+        .get_all("vary")
+        .iter()
+        .flat_map(|line| line.to_str().unwrap().split(',').map(|name| name.trim().to_ascii_lowercase()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// A failure's `Vary` lines, as sent.
+fn vary_lines(headers: &http::HeaderMap) -> Vec<&str> {
+    headers.get_all("vary").iter().map(|line| line.to_str().unwrap()).collect()
+}
+
+/// How many times a failure's `Vary` names the mode header and `Accept`.
+fn mode_and_accept(headers: &http::HeaderMap) -> (usize, usize) {
+    let names = vary_names(headers);
+    (names.iter().filter(|name| *name == "corten").count(), names.iter().filter(|name| *name == "accept").count())
+}
+
+/// A page route's failure names `corten, accept` in `Vary` exactly where those headers chose
+/// between answers at its URL (#3532): Problem Details for a data client (asked for by `Accept`,
+/// whatever unknown mode the `corten` header names), the error page for a browser and for the
+/// runtime's navigation, the plain text a client that asks for neither is sent, and the redirect a
+/// sign-in is, for a handler's failure, a rejection, a panic, the deadline, an unknown URL and a
+/// refusal. A failure every client gets alike, one sent as it is or with a body that is not plain
+/// text, names neither.
+#[tokio::test]
+async fn a_failure_names_corten_and_accept_where_they_chose_its_answer() {
+    use crate::http::header::CONTENT_TYPE;
+    async fn must_sign_in() -> crate::Result<&'static str> {
+        Err(crate::Refused::sign_in(&caller_url::SignIn))?;
+        Ok("never")
+    }
+    async fn panics() -> &'static str {
+        if true {
+            panic!("a page that panics")
+        } else {
+            "never"
+        }
+    }
+    let routes = Table::new()
+        .route("/missing", get(|| async { Err::<Response, _>(Error::status(StatusCode::NOT_FOUND)) }))
+        .route("/rejected", get(|| async { (StatusCode::BAD_REQUEST, "no such page number") }))
+        .route("/panic", get(panics))
+        .route("/slow", get(std::future::pending::<&'static str>))
+        .route("/mine", get(must_sign_in))
+        .route(
+            "/mine-varied",
+            get(|| async {
+                let mut res = crate::Refused::sign_in(&caller_url::SignIn).into_response();
+                res.headers_mut().insert(http::header::VARY, http::HeaderValue::from_static("Accept, Cookie"));
+                res
+            }),
+        )
+        .route(
+            "/as-is",
+            get(|| async {
+                let mut res = (StatusCode::NOT_FOUND, "gone").into_response();
+                res.extensions_mut().insert(crate::page::AsIs);
+                res
+            }),
+        )
+        .route("/html", get(|| async { (StatusCode::NOT_FOUND, [(CONTENT_TYPE, "text/html")], "<p>gone</p>") }));
+    let router =
+        App::new(Routes::from(routes)).error_page(test_error_page, ()).deadline(std::time::Duration::from_millis(50)).router();
+    let json = Some("application/json");
+    for (path, status) in [("/missing", 404), ("/rejected", 400), ("/panic", 500), ("/slow", 503), ("/nowhere", 404)] {
+        for (mode, accept, ty) in [
+            (None, json, "application/problem+json"),
+            (Some("data"), json, "application/problem+json"),
+            (None, Some("text/html"), "text/html"),
+            (Some("nav"), json, "text/html"),
+            (None, Some("*/*"), if path == "/rejected" { "text/plain" } else { "text/html" }),
+        ] {
+            let at = format!("{path} {mode:?} {accept:?}");
+            let (got, headers, body) = call_with(router.clone(), "GET", path, mode, accept).await;
+            assert_eq!(got.as_u16(), status, "{at}: {body}");
+            assert!(headers[CONTENT_TYPE].to_str().unwrap().starts_with(ty), "{at}: {headers:?}");
+            assert_eq!(mode_and_accept(&headers), (1, 1), "{at}: {headers:?}");
+        }
+    }
+    // A sign-in: a data client is told 401, a browser is sent to sign in, on the one line a page's
+    // answer has rather than the redirect's `corten` and a line of its own for `accept`.
+    for (accept, status) in [(json, 401), (Some("text/html"), 303), (None, 303)] {
+        let (got, headers, _) = call_with(router.clone(), "GET", "/mine", None, accept).await;
+        assert_eq!(got.as_u16(), status, "{accept:?}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{accept:?}: {headers:?}");
+        if status == 303 {
+            assert_eq!(vary_lines(&headers), ["corten, accept"], "{accept:?}");
+        }
+    }
+    // A refusal that brought its own `Vary` adds only the names that line lacks, once each.
+    for (accept, status) in [(json, 401), (Some("text/html"), 303)] {
+        let (got, headers, _) = call_with(router.clone(), "GET", "/mine-varied", None, accept).await;
+        assert_eq!(got.as_u16(), status, "{accept:?}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{accept:?}: {headers:?}");
+        assert_eq!(vary_names(&headers).iter().filter(|name| *name == "cookie").count(), 1, "{accept:?}: {headers:?}");
+        if status == 303 {
+            assert_eq!(vary_lines(&headers), ["corten, accept", "Cookie"], "{accept:?}");
+        }
+    }
+    // Sent as it is, and a body that is not plain text: every client's.
+    for (path, ty) in [("/as-is", "text/plain"), ("/html", "text/html")] {
+        for (mode, accept) in [(None, json), (None, Some("text/html")), (Some("nav"), None), (None, Some("*/*"))] {
+            let at = format!("{path} {mode:?} {accept:?}");
+            let (got, headers, body) = call_with(router.clone(), "GET", path, mode, accept).await;
+            assert_eq!(got, StatusCode::NOT_FOUND, "{at}: {body}");
+            assert!(headers[CONTENT_TYPE].to_str().unwrap().starts_with(ty), "{at}: {headers:?}");
+            assert_eq!(mode_and_accept(&headers), (0, 0), "{at}: {headers:?}");
+        }
+    }
+}
+
+/// A redirect the error page gives (`Req::redirect`, `Req::moved`) names `corten, accept`, since a
+/// data client gets Problem Details in its place (#3532), on the one line a page's answer has in
+/// place of the redirect's `corten`. A page of its own is not looked through: `Req::page` names
+/// both, and one the app made without a `Vary` goes out as it made it. A data client's failure
+/// names them once.
+#[tokio::test]
+async fn a_redirect_from_the_error_page_names_corten_and_accept() {
+    use crate::http::header::CONTENT_TYPE;
+    let routes = || Table::new().route("/missing", get(|| async { Err::<Response, _>(Error::status(StatusCode::NOT_FOUND)) }));
+    let redirects = App::new(Routes::from(routes()))
+        .error_page(|_: Failure, req: Req| async move { req.redirect(&caller_url::SignIn) }, ())
+        .router();
+    let moves = App::new(Routes::from(routes()))
+        .error_page(|_: Failure, req: Req| async move { req.moved(&caller_url::SignIn) }, ())
+        .router();
+    let bare = App::new(Routes::from(routes()))
+        .error_page(
+            |_: Failure| async {
+                let res = (StatusCode::OK, [(CONTENT_TYPE, "text/html; charset=utf-8")], "<p>gone</p>").into_response();
+                Ok::<_, Error>(crate::answer::HtmlResponse::new(res))
+            },
+            (),
+        )
+        .router();
+    for (router, status) in [(redirects, 303), (moves, 301), (bare, 404)] {
+        let (got, headers, body) = call_with(router.clone(), "GET", "/missing", None, Some("text/html")).await;
+        assert_eq!(got.as_u16(), status, "{body}");
+        if status == 404 {
+            assert_eq!(mode_and_accept(&headers), (0, 0), "{headers:?}");
+        } else {
+            assert_eq!(vary_lines(&headers), ["corten, accept"], "{status}: {headers:?}");
+        }
+        let (got, headers, body) = call_with(router, "GET", "/missing", None, Some("application/json")).await;
+        assert_eq!((got, headers[CONTENT_TYPE].to_str().unwrap()), (StatusCode::NOT_FOUND, "application/problem+json"), "{body}");
+        assert_eq!(mode_and_accept(&headers), (1, 1), "{status}: {headers:?}");
+    }
 }
 
 #[tokio::test]

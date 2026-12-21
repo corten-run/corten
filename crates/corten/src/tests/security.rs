@@ -1265,7 +1265,8 @@ where
 {
     let mut req = Request::get(path);
     match mode {
-        Some("data") => req = req.header("accept", "application/json"),
+        // A data client that takes HTML too: one that does not gets 406 from a page without data.
+        Some("data") => req = req.header("accept", "application/json, text/html"),
         Some(mode) => req = req.header("corten", mode),
         None => {}
     }
@@ -1424,7 +1425,7 @@ async fn a_full_document_denies_powerful_features_and_an_area_allows_one() {
     assert_eq!(
         features(&router, "/", Some("data")).await.as_deref(),
         Some(DENIED),
-        "a data client asked a page, which answers the document"
+        "a data client that takes HTML asked a page, which answers the document"
     );
     let pay = DENIED.replace("payment=(), ", "");
     assert_eq!(features(&router, "/pay/card", None).await, Some(pay.clone()));
@@ -2020,7 +2021,7 @@ struct WalledAnswer<'a> {
 }
 
 /// Every answer [`lines_answer`] makes.
-const LINES_KINDS: [&str; 49] = [
+const LINES_KINDS: [&str; 51] = [
     "text",
     "created",
     "missing",
@@ -2041,6 +2042,8 @@ const LINES_KINDS: [&str; 49] = [
     "vary",
     "vary-coding",
     "vary-all",
+    "screen",
+    "problem",
     "policy",
     "report-only-policy",
     "no-referrer",
@@ -2122,6 +2125,17 @@ fn lines_answer(kind: &str) -> Response {
         "vary" => own("vary", "origin"),
         "vary-coding" => own("vary", "Accept-Encoding"),
         "vary-all" => own("vary", "*"),
+        // A screen's data, and a data client's Problem Details from a page route: a type and the
+        // page's `Vary` (#3532).
+        "screen" => {
+            ([("content-type", "application/json"), ("vary", "corten, accept")], r#"{"title":"A","data":1}"#).into_response()
+        }
+        "problem" => (
+            StatusCode::NOT_FOUND,
+            [("content-type", "application/problem+json"), ("vary", "corten, accept")],
+            r#"{"type":"about:blank","title":"Not Found","status":404}"#,
+        )
+            .into_response(),
         "policy" => own("content-security-policy", "sandbox"),
         "report-only-policy" => own("content-security-policy-report-only", "default-src 'self'"),
         "no-referrer" => own("referrer-policy", "no-referrer"),
@@ -2384,8 +2398,10 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
                 assert_eq!(one.extensions().len(), each.extensions().len(), "{said}: what is left on it");
                 // Room is left for one more line (`Vary`, where the answer is compressed), as the
-                // stages leave it, so the map does not grow again for it.
-                assert!(one.headers().capacity() > one.headers().len(), "{said}: room for one more line");
+                // stages leave it, so the map does not grow again for it: compression adds to a
+                // `Vary` the answer brought.
+                let varied = lines_answer(kind).headers().contains_key(header::VARY);
+                assert!(varied || one.headers().capacity() > one.headers().len(), "{said}: room for one more line");
                 given += 1;
                 true
             };
@@ -2409,6 +2425,11 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 "png",
                 "nothing",
                 "teapot",
+                "vary",
+                "vary-coding",
+                "vary-all",
+                "screen",
+                "problem",
                 "keyed",
                 "unshared-bare",
                 "personal-bare",
@@ -2420,7 +2441,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 // A page's request that took its nonce names it in the policy.
                 assert_eq!(ready(kind, true, false, anyone()), !page && given, "{name}, {scope}: {kind}, its nonce taken");
             }
-            for kind in ["two", "no-store", "vary", "policy", "cookie", "alone", "relayed", "bare-no-store", "bare-public"] {
+            for kind in ["two", "no-store", "policy", "cookie", "alone", "relayed", "bare-no-store", "bare-public"] {
                 assert!(!ready(kind, false, false, anyone()), "{name}, {scope}: {kind}");
             }
             // A document gets lines of its own after the policy's, unless the policy has none for it.
@@ -2575,6 +2596,9 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("CORS scope", get("/open/text"), ok, 0),
         ("HEAD", head.into(), ok, 0),
         ("header of its own", get("/closed/no-referrer"), ok, 0),
+        // Its type and a `Vary`: the policy goes after the `Vary`, before `Cache-Control`.
+        ("a Vary of its own", get("/closed/vary"), ok, 1),
+        ("a screen's data", get("/closed/screen"), ok, 1),
         ("stream", get("/closed/stream"), ok, 0),
         ("unboxed empty body", get("/closed/nothing"), ok, 0),
         ("buffered 201", get("/closed/created"), &[201], 0),
@@ -2733,6 +2757,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
             ("data", get("/", "Accept: application/json\r\n"), None, 0),
+            ("data that takes HTML", get("/", "Accept: application/json, text/html\r\n"), None, 0),
             ("public page", get("/inline", ""), Some(ok), 0),
             ("shared page", get("/shared", ""), Some(ok), 0),
             ("redirect", get("/moved", ""), None, 0),
@@ -3070,7 +3095,7 @@ async fn lines_sent(router: &Router, method: &str, path: &str, headers: &[(&str,
 }
 
 /// The requests each path of a [`lines_app`] is asked with: a method and header lines.
-const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
+const LINES_REQUESTS: [(&str, &[(&str, &str)]); 15] = [
     ("GET", &[]),
     (
         "GET",
@@ -3086,6 +3111,8 @@ const LINES_REQUESTS: [(&str, &[(&str, &str)]); 14] = [
     ("HEAD", &[]),
     ("GET", &[("corten", "nav"), ("accept-encoding", "br")]),
     ("GET", &[("accept", "application/json")]),
+    // A data client that takes HTML too: a page without data answers it the document.
+    ("GET", &[("accept", "application/json, text/html")]),
     ("GET", &[("cookie", "viewer=ann")]),
     ("GET", &[("authorization", "Bearer t"), ("accept-encoding", "zstd")]),
     ("GET", &[("origin", "https://partner.example"), ("accept-encoding", "br")]),

@@ -68,6 +68,7 @@ import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from
 import { discardPlan, DISCARD_SEQUENCE, witnessedTask } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
+import { RESET_OWN_SEQUENCE, resetOwnPlan } from "./reset-own.mjs";
 import { witnessedQuiet } from "./fin-reply.mjs";
 
 /** Idle readings taken on each build, and the counts of a case `count.mjs` takes in a run. */
@@ -182,7 +183,12 @@ export function figure(text, expect, refused) {
   const witnessed = (/** @type {any} */ reading) => {
     const refusal = reading.refusalClose;
     const connections = WARM + found.requests;
-    if (turnover === "reset") return refusal === undefined && reading.resetReads === connections;
+    if (turnover === "reset") {
+      const receipt = reading.resetReads;
+      return refusal === undefined && receipt?.case === expect.case && validPort(receipt.port) &&
+        receipt.sequence === RESET_OWN_SEQUENCE && receipt.requestBytes === scenario.request(receipt.port).length &&
+        receipt.connections === connections;
+    }
     if (!scenario?.bodyReset && reading.resetReads !== undefined) return false;
     if (scenario?.parkedFin) {
       return refusal?.case === expect.case && validPort(refusal.port) &&
@@ -598,7 +604,7 @@ export function compare(base, head, { description = "", names = { base: "base", 
     };
     if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
-    if (cases[name]?.bodyReset) {
+    if (cases[name]?.bodyReset || cases[name]?.turnover === "reset") {
       const wide = SIDES.flatMap((side) => {
         const counts = (side === "base" ? b : h).counts;
         const span = Math.max(...counts) - Math.min(...counts);

@@ -1,10 +1,10 @@
 # mixed-production
 
-Measured commit: `12de6b2574ff49873b0ce25ebfdee0931e84972d`
+Measured commit: `2c95a9b3685aabba3949a72c9735b6ed451403a6`
 
-Host: `c-8` (sfo2), CPU: `unknown`, architecture: `unknown`
+Host: `c-8` (sfo2), CPU: `Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz`, architecture: `x86_64`
 
-Started (UTC): 2026-12-13T05:04:19Z
+Started (UTC): 2026-12-20T04:58:49Z
 
 Runner exit: 0
 
@@ -14,12 +14,12 @@ Rates are attempted primary operations per second over elapsed time including dr
 
 | Adapter | Functional checks | Functional findings | Fixture ops/s | HTTP-upstream ops/s |
 |---|---|---|---|---|
-| corten | Pass: 53/53 | — | 7.969 [7.933–7.986] (3/3 recorded; 3 accepted) | 1.361 [1.360–1.362] (3/3 recorded; 3 accepted) |
-| aspnet | Pass: 53/53 | — | 8.086 [8.034–8.103] (3/3 recorded; 3 accepted) | 1.365 [1.363–1.366] (3/3 recorded; 3 accepted) |
-| spring | Pass: 53/53 | — | 7.640 [7.637–7.662] (3/3 recorded; 3 accepted) | 1.339 [1.338–1.344] (3/3 recorded; 3 accepted) |
-| django | Pass: 53/53 | — | 7.242 [7.196–7.251] (3/3 recorded; 3 accepted) | 1.344 [1.343–1.345] (3/3 recorded; 3 accepted) |
-| express | Pass: 53/53 | — | 8.062 [8.041–8.094] (3/3 recorded; 3 accepted) | 1.359 [1.357–1.360] (3/3 recorded; 3 accepted) |
-| fastapi | Pass: 53/53 | — | 7.767 [7.748–7.861] (3/3 recorded; 3 accepted) | 1.355 [1.338–1.355] (3/3 recorded; 3 accepted) |
-| topcoat | Pass: 53/53 | — | 8.057 [8.027–8.103] (3/3 recorded; 3 accepted) | 1.362 [1.361–1.365] (3/3 recorded; 3 accepted) |
-| gin | Pass: 53/53 | — | 8.113 [8.100–8.140] (3/3 recorded; 3 accepted) | 1.363 [1.363–1.364] (3/3 recorded; 3 accepted) |
-| drogon | Pass: 53/53 | — | 8.129 [8.115–8.156] (3/3 recorded; 3 accepted) | 1.361 [1.359–1.361] (3/3 recorded; 3 accepted) |
+| corten | Pass: 53/53 | — | 8.609 [8.533–8.621] (3/3 recorded; 3 accepted) | 1.371 [1.368–1.372] (3/3 recorded; 3 accepted) |
+| aspnet | Pass: 53/53 | — | 8.660 [8.628–8.780] (3/3 recorded; 3 accepted) | 1.371 [1.369–1.373] (3/3 recorded; 3 accepted) |
+| spring | Pass: 53/53 | — | 8.273 [8.187–8.322] (3/3 recorded; 3 accepted) | 1.348 [1.347–1.350] (3/3 recorded; 3 accepted) |
+| django | Pass: 53/53 | — | 7.482 [7.458–7.667] (3/3 recorded; 3 accepted) | 1.348 [1.345–1.349] (3/3 recorded; 3 accepted) |
+| express | Pass: 53/53 | — | 8.746 [8.637–8.864] (3/3 recorded; 3 accepted) | 1.370 [1.367–1.373] (3/3 recorded; 3 accepted) |
+| fastapi | Pass: 53/53 | — | 8.299 [8.211–8.304] (3/3 recorded; 3 accepted) | 1.363 [1.361–1.363] (3/3 recorded; 3 accepted) |
+| topcoat | Pass: 53/53 | — | 8.678 [8.666–8.706] (3/3 recorded; 3 accepted) | 1.372 [1.370–1.374] (3/3 recorded; 3 accepted) |
+| gin | Pass: 53/53 | — | 8.698 [8.604–8.734] (3/3 recorded; 3 accepted) | 1.374 [1.370–1.374] (3/3 recorded; 3 accepted) |
+| drogon | Pass: 53/53 | — | 8.656 [8.563–8.742] (3/3 recorded; 3 accepted) | 1.369 [1.369–1.372] (3/3 recorded; 3 accepted) |

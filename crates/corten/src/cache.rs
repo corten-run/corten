@@ -966,8 +966,9 @@ pub(crate) struct Unrepeatable;
 /// though its size said less fails as read (#3120).
 ///
 /// `given` is what the answer's scope's lines say of themselves ([`BesideATag`]) when it was
-/// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` at
-/// most, and every other line it has is one of those. Where none of them leaves an answer
+/// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` and
+/// a `Vary` at most, neither of which leaves it untagged and only the first of which is part of a
+/// tag, and every other line it has is one of those. Where none of them leaves an answer
 /// untagged or is part of a tag, its lines are not searched for one that does and its tag is made
 /// from its type alone: the answer and the tag the search would give. Any other answer is
 /// searched. It is handed over where the scope keeps it, not copied: with the byte itself for an

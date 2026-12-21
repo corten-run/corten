@@ -211,26 +211,26 @@ rules something out.
    what to find, [Choice 57](#choice-field-arguments)), since it claims nothing the call does not
    check);
    platform (apps require TypeScript 6.0 or later for the runtime's Navigation API DOM types;
-   TypeScript 7.0.2 is pinned for framework CI to match npm's newest stable release installed by
+   TypeScript 7.1.2 is pinned for framework CI to match npm's newest stable release installed by
    the getting-started guide. It checks JSDoc types as it checks annotations, except where
    JavaScript infers a type, in the cases probed so far: a property first given after an empty
    object literal, which a JSDoc type on the object catches; a value whose type nothing fixes (an
    untyped `new Promise` or `new Set()`, a type parameter no argument decides), `any` in JavaScript
    and `unknown` in TypeScript, which a JSDoc type fixes; a function called with `new` that sets
    `this`'s properties, and extra arguments to a function reading `arguments`: 6.x accepts these
-   in JavaScript and 7.0.2 refuses them (a class and a rest parameter fix them); and a property
+   in JavaScript and 7.1.2 refuses them (a class and a rest parameter fix them); and a property
    a class's constructor or method sets first, which JavaScript takes as declared even when the
    class declares its fields, so a misspelled write is
    flagged only when `this` is retyped to a typedef that repeats the fields (`@this` on a method, a
    cast in the constructor), and a read of the misspelled name only when a method other than the
    constructor set it and `undefined` is not accepted, and a field declared with no value that the
-   constructor writes only through such a typedef is refused under `strict` by 7.0.2 (TS2564) and
+   constructor writes only through such a typedef is refused under `strict` by 7.1.2 (TS2564) and
    accepted in JavaScript by 6.0.3, so it is declared with a first value; TypeScript 5.8 added
    `erasableSyntaxOnly`.
-   TypeScript 7.0.2 exports no stable parsing entry point: its root exports only `version` and
-   `versionMajorMinor`, and its parser and AST entry points are all under `typescript/unstable/`.
-   The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
-   `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
+   TypeScript 7.1.2 exports its native parser through `typescript/sync`, `typescript/fs` and
+   `typescript/ast`; its root still exports only `version` and `versionMajorMinor`. The
+   repository's AST checks import those three entry points, with the root dependency pinned exactly
+   to `7.1.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
    as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
@@ -249,11 +249,13 @@ rules something out.
    rather than a typedef of its fields, are not seen, and review holds those; the classes it
    generates, one per view (the macro writes them) and one per typed event (`assets.rs` writes
    them), are typed by the declarations written beside them; each of the runtime's untyped `new Promise`s and `new Set()`s
-   was read, and none's value is used as a type it is not; the unstable parser API lets
+   was read, and none's value is used as a type it is not; the compiler's own parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
-   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The exact pin and negative parser fixtures bound this dependency, but do not make the API
-   stable); measured (deck-builder's and
+   maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency. Since 7.1
+   that API is released under `typescript/sync`, `typescript/fs` and `typescript/ast`, no longer
+   under `typescript/unstable/` (only `typescript/wasm` is marked experimental); 7.0 to 7.1 still
+   renamed its snapshot and filesystem calls, so the root stays pinned exactly and the negative
+   parser fixtures stay, and a compiler update is a change of its own); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -277,11 +279,12 @@ rules something out.
    `arguments`; or TypeScript stops reading a JSDoc form the scripts use (7.0 dropped several,
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
-   show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or the
+   show; or a TypeScript 7.x update changes or removes the sync, filesystem or AST APIs they use,
+   or TypeScript commits to keeping them compatible across minor releases (then a version range
+   could replace the exact pin); or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
-   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
+   needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.1.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
@@ -325,8 +328,8 @@ rules something out.
    The [HTML checkbox activation steps](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox))
    were read for the plain `input` event (no interface override);
    2026-11-14, TypeScript 7.0.2's installed `package.json` export map, `lib/version.cjs` and
-   root module exports inspected at `e8d4165cd`: only version information is stable, and all
-   parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
+   root module exports inspected at `e8d4165cd`: only version information was stable, and all
+   parsing entry points were explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
    2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
@@ -365,7 +368,15 @@ rules something out.
    (TS2564), 6.0.3 accepted them;
    2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
    parser removed the last benchmark harness import of the classic API. Its separate package
-   and install steps are gone. The framework still checks both supported compilers.
+   and install steps are gone. The framework still checks both supported compilers;
+   2026-12-21, reopened for TypeScript 7.1.2 on `34825cb71` and the change: the
+   [7.1 release notes](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) list
+   `typescript/sync`, `typescript/fs` and `typescript/ast` as the release's API and mark only
+   `typescript/wasm` experimental, and 7.1.2's installed export map has no `./unstable/*` entry,
+   so the condition that TypeScript ship a stable parsing API is met and removed. The AST checks
+   moved to those entry points, `createSnapshot` and `getConfiguredProject` replacing 7.0's
+   `updateSnapshot` and `getProject`, which is why the exact pin stays. Their negative parser
+   fixtures and `npm run check` pass on 7.1.2.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -2572,13 +2583,16 @@ rules something out.
     refused request, which an app's tests send; [Rule 8](#rule-compile-errors) gives way here
     because Corten has no startup point for an app's challenges, and a `const` form would be a
     second way to write one: an app whose realm comes from configuration builds its `Challenge`
-    once at startup and clones it, which fails at startup). The MCP endpoint builds its own from
-    its origin and scopes when it is mounted, and without an `Authorization` names itself as the
-    realm, or `mcp` when its name, which is also its `serverInfo` and may be any text, is empty
-    or not printable ASCII. It takes `Bearer` with no token after it as no token, so the client is
-    told where to get one (RFC 6750 2.1 does not allow an empty token, and 3.1 would let it be
-    `invalid_request`; with an `Authorization`, a check that wants that 400 returns
-    `ToolError::Invalid`, and without one a check's `Invalid` is the tool call's result). A 401
+    once at startup and clones it, which fails at startup). The MCP endpoint answers with the
+    challenge its caller's `Identify` refused with, adding its `Authorization`'s
+    `resource_metadata`, and its scopes to a `Bearer` one ([Choice 93](#choice-tool-caller)); for a
+    caller sent to sign in, which an agent cannot follow, it builds its own from its origin and
+    scopes when it is mounted, and without an `Authorization` names itself as the realm, or `mcp`
+    when its name, which is also its `serverInfo` and may be any text, is empty or not printable
+    ASCII.
+    `caller::bearer` takes `Bearer` with no token after it as no token, so an `Identify` that
+    asks for one tells the client where to get one (RFC 6750 2.1 does not allow an empty token,
+    and 3.1 would let it be `invalid_request`, a 400 no `Refused` makes). A 401
     sends one challenge, with parameters and no token68 (`Negotiate <data>`); a client offered two
     schemes at once (RFC 9110 11.6.1 allows a list) is not one an app has needed.
     Of the 401s `Refused` makes, `sign_in`'s to a data client is the one that falls short of
@@ -2589,10 +2603,11 @@ rules something out.
     challenges `Bearer`. Corten reads the credentials it tells every API to take, with
     `caller::bearer` (the scheme in any case, RFC 9110 11.1; an empty token, a value outside
     visible ASCII or two `Authorization` lines, which RFC 9110 5.3 does not let a client send,
-    none), so no app parses `Authorization` by hand; the MCP endpoint's check reads the token with
-    it, and the endpoint's 401 names a token invalid whenever the request used the bearer method
-    (an `Authorization` line that is `Bearer` and something other than whitespace), readable or
-    not, since RFC 6750 3.1 leaves the error out only for a request without bearer credentials.
+    none), so no app parses `Authorization` by hand; an MCP tool's `Identify` reads the token with
+    it as a route's does, and the endpoint's 401 with a `Bearer` challenge that names no error
+    names a token invalid whenever the request used the bearer method (an `Authorization` line
+    that is `Bearer` and something other than whitespace), readable or not, since RFC 6750 3.1
+    leaves the error out only for a request without bearer credentials.
     Not chosen for the type: `unauthorized()` sending `Bearer` by default, which would have
     kept every caller compiling but named a scheme for an app that takes another; a `BEARER`
     constant with no parameter, which RFC 6750 (3) does not allow; a method per RFC 6750 error
@@ -2994,7 +3009,7 @@ rules something out.
     outside it. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer, which leaves
     the `Vary` line, the last, out of an answer too short to code, as the stages do
-    ([Choice 93](#choice-short-answer-vary)). The plan reuses
+    ([Choice 95](#choice-short-answer-vary)). The plan reuses
     the request's emptied header storage instead of allocating a response map or cloning the
     compiled fields into one, while that storage has no more room than a staged answer's map
     starts with (`APP_HEADERS`, twelve slots). The connection decodes its next request in it, so
@@ -3057,8 +3072,8 @@ rules something out.
     from another app whose answer a middleware relays inline, under any status a middleware gives
     it, in place or by moving the answer's parts. An answer the cache rule finds to be one visitor's
     (it sets a cookie, read a caller, has the request's nonce, is a `Cache` answer to a request with
-    credentials, or is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller, or
-    with `Tools::authorization` too any answer that check let through) carries a second mark
+    credentials, or is any answer from an MCP endpoint whose tools take a `Caller`, which found
+    one for the request, [Choice 93](#choice-tool-caller)) carries a second mark
     (`cache::Personal`), so another app that relays it inline, as it is or changed in place (its
     cookie taken off included), settles it as personal too, and a middleware there cannot give it a
     CDN's lifetime, though that app's own request read no caller. The full stages keep a caller
@@ -3281,8 +3296,10 @@ rules something out.
     measured cases; no word takes a document's security headers or its deadline.
     Where the declaration shows an answer cannot use a group, leave out that work case by case,
     each in its own change with its own measured cost. One case is taken where the answer shows
-    it, at the last stage: an answer that brings no header, or its `Content-Type` alone, is
-    given its scope's lines (the security headers and `Cache-Control`) in one pass
+    it, at the last stage: an answer that brings no header, its `Content-Type` alone, or its
+    `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details
+    from a page route), is given its scope's lines (the security headers and `Cache-Control`)
+    in one pass
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
@@ -3304,7 +3321,8 @@ rules something out.
     negotiates; without it, any coding but identity the request names at a positive weight, a
     wildcard included), a status other than `200`, a request marked personal or that drew a
     submit key, an answer with a cache mark, a header map that before the policy is added holds
-    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    anything but nothing, one `Content-Type` value, or one `Content-Type` value and then one
+    `Vary` value, and any body but a plain whole buffered one.
     A new wrapper around the native router must build it with deferral off so the wrapper gets a
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
@@ -3343,7 +3361,7 @@ rules something out.
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
     bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
     pass leaves to the stages every answer they would treat differently (one with a header that
-    is not its type, a request that took its nonce,
+    is neither its type nor one `Vary` after it, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
@@ -3358,7 +3376,8 @@ rules something out.
     same: the counts in [the app guide](guide/app.md#the-request-path) show that it is. An
     answer the pass does not take pays the test that tells it apart (a page and a 404 page 6
     to 27 instructions, Stands on). The stage after the pass reads that it was taken: an
-    answer given its scope's lines brought its `Content-Type` at most, so its tag
+    answer given its scope's lines brought its `Content-Type` and a `Vary` at most (a `Vary`
+    neither leaves an answer untagged nor is part of its tag), so its tag
     ([Limit 21](#limit-etag)) is made without a search of its lines for one that leaves it
     untagged and without a walk over them for the ones a tag is made from, where the scope's
     lines say that none of them does either. What they say is read from the lines themselves
@@ -3384,7 +3403,8 @@ rules something out.
     Buffered compression uses the same one-pass proof when the answer did not go through page
     tagging, which may replace it. Each scope checks its default lines for `no-transform`,
     `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
-    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    brought no line but its type and a `Vary`, these fields can only have come from those
+    defaults. CORS adds
     neither a coding blocker nor a type. Compression still checks the final type and status,
     leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
     the same place, including eligible responses too small to encode. A lone, nonsensitive
@@ -4045,6 +4065,42 @@ rules something out.
     no allocation rising and all 114 slots the same); measured (the text write's hosted count
     at `703f451667` and its declined writes' local count at `bac5f499d8`, given with the write
     plan above, and its wire tests against the stages);
+    measured (an answer's type and one `Vary` given in the pass, `bench/request-cost` on its own
+    connection, `528e39c9ca` against `34825cb719`, Callgrind, median of three counts:
+    `screen-json`, a screen's data, 18,612 to 17,796 instructions a request; a data client's
+    `406` from a page route and a screen's `404`, counted with two cases outside the kit, which
+    carry `Vary` only after the change, 23,604 to 24,025 and 17,453 to 17,886; `json`, `text`
+    and `get-browser` 10 or 11 more (not profiled), `post` 1, `page` and
+    `page-browser` the same; allocations a request the same in all nine);
+    measured (again, with the names added only where a failure is replaced in JSON and given to
+    the answer another client gets in its place, #3532: `3b5bb1d83d` against `34825cb719`, the
+    same way: `screen-json` 18,597 to 17,780; the `406` and the `404` 23,584 to 23,995 and
+    17,438 to 17,861; `json`, `text`, `get-browser` and `page-browser` 8 or 9 more, `page` 3
+    fewer, `post` the same; a screen's `404` page to a browser and to an `Accept: */*` client,
+    two more cases outside the kit, 1 fewer each; allocations a request the same in all eleven);
+    measured (again, after the second review for
+    [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532):
+    a sign-in redirect's `Vary` written as one line, a redirect the error page gives and its
+    plain fallback named, a page route's plain text told a failure without reading its text and
+    `Vary` looked up once, `fc023bf36f` against
+    `34825cb719`, the same way, both built in one directory, with eight cases outside the kit:
+    `screen-json` 18,612 to 17,796; to a data client, the `406` 23,604 to 23,999, a screen's
+    `404` 19,681 to 20,076 and a `without(error_pages)` route's `404` 17,928 to 18,321; that
+    route's plain-text `404` to a browser 21,748 to 22,187; a typed parameter's plain-text `400`
+    to an `Accept: text/plain` client 21,038 to 21,759 (22,100 at `c8c81bf8c8`, which read the
+    text to tell it); the error page's plain fallback when that page fails 35,011 to 35,388; a
+    sign-in redirect to a browser 23,912 to 23,962 (at `1ab20f42c9`, whose second `Vary` line
+    this replaces, 25,311 and 21 allocations against 23,929 and 19 in another build); a screen's
+    `404` page to a browser and to an `Accept: */*` client 1 and 2 fewer; `json`, `text` and
+    `get-browser` 9 more, `post` 1, `page` 2 fewer, `page-browser` 54 more (its count had 268
+    instructions on other threads); allocations a request the same in all sixteen. The rows of
+    `crates/corten/tests/router_cost.rs` at the same commits, glibc then jemalloc, median of
+    three: a route with a parameter 10,473 to 10,492 and 9,879 to 9,898, under an API 7,835 to
+    7,851 and 7,265 to 7,281, a `POST` 10,704 to 10,726 and 10,121 to 10,140, the 404 page
+    16,646 to 16,644 and 16,002 to 16,000, unstaged 4,514 and 4,530 both sides; the 16 to 22
+    more are the pass's test of a second line (`Applied::give`, 21 a request in the profile at
+    `da40b8df74`), and a test that looked for `Vary` on every error page, at that commit, cost
+    the 404 page 153 and was taken out);
     measured (a head's field lines held outside its map behind a planned answer,
     `bench/request-cost` both parts, `5c931ffa3b` against its merge base `2f2f139a92`, Callgrind
     3.24.0, rustc 1.100.1, median of three 1,000-request windows a case: the figures given with
@@ -4197,7 +4253,11 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-19, the field lines a connection holds outside a head's map, at
+    Last checked: 2026-12-21, an answer's type and one `Vary` given in the pass, at `528e39c9ca`,
+    again at `3b5bb1d83d` and at `fc023bf36f` with `router_cost`:
+    the counts above, and `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert`
+    and the native API deferral tests with a screen's data and a type with one `Vary`;
+    2026-12-19, the field lines a connection holds outside a head's map, at
     `5c931ffa3b` against `2f2f139a92` (the counted figures above, with `main` merged in), the
     counts at `6b3b19365c` against `3fcc18ca9f` and at `aaa1d76b1a` against `5c80bf6485`, the
     plan-2 placement reading at `1dc8d812aa` and the plan-3 readings at `aaa1d76b1a`;
@@ -5036,12 +5096,15 @@ rules something out.
     at `25acd6a7`.
 
 34. <a id="choice-listen-backlog"></a>**A listener asks the system to queue 1,024 completed
-    TCP connections for each worker that takes from it.** `corten::listeners`, and so `serve`,
-    asks for that depth for connections whose handshake is done and that the server has not yet
-    accepted, times the CPUs the process may use below 32, where every connection comes through
-    that one socket (the default runtime, `App::per_core`'s workers, one per CPU, and
-    `App::max_connections`); from 32 on Linux it asks for 1,024, sized for `per_core`, where each
-    worker has a socket of its own ([Choice 79](#choice-per-core)) that asks for 1,024. Off
+    TCP connections for each worker that takes from it.** `corten::listeners` asks for that depth
+    before it knows the app's worker mode; `serve` raises its framework-owned shared listener to
+    that depth per worker when the app makes the sharing decision. It asks for connections whose
+    handshake is done and that the server has not yet accepted, times the CPUs the process may use
+    below 32, where every connection comes through that one socket (the default runtime,
+    `App::per_core`'s workers, one per CPU, and `App::max_connections`); from 32 on Linux it asks
+    for 1,024 initially, then `serve` raises the shared socket to 1,024 per worker for the default
+    runtime, `App::max_connections` and `per_core_sockets(false)`. `per_core_sockets(true)` keeps
+    1,024 on each socket of its own ([Choice 79](#choice-per-core)). Off
     Linux, where no worker has a socket of its own, it is 1,024 per CPU at any count.
     `TcpListener::bind` asks for 128 (mio's and the standard library's number).
     Investigating round r17's page timeouts and dropped load iterations
@@ -5075,7 +5138,9 @@ rules something out.
     128 before), macOS at `kern.ipc.somaxconn` (128 by default, so a larger queue needs a raised
     setting). Windows 11 held 200 and refused the next connection in one loopback run asking for
     511; Windows with a requested depth of 1,024 was not tested. A listener of the app's own
-    (`serve_on`) sets its own backlog.
+    (`serve_on`) sets its own backlog. `Server::serve_tcp` also leaves each supplied listener at
+    the depth chosen by its owner; Corten only resizes the framework-owned sockets opened by
+    `serve`.
     Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 for one
     queue (neither held a measured burst that 1,024 did not, but full-queue memory was about twice
     and four times as high, respectively; the 2026-12-18 revisit below sizes the shared queue by
@@ -5264,16 +5329,15 @@ rules something out.
     - 1,024 was the smallest depth that held a 1,024-client burst on one queue; the arena's
       bursts above scale with CPUs, and each queue a worker drains alone keeps 1,024.
 
-    The depth is chosen when `listeners` binds, which takes only a port, by the CPU count
-    the per-core pool also uses (`std::thread::available_parallelism`), which is also how many
-    threads Tokio's default runtime starts unless told otherwise. So from 32 CPUs on Linux the
-    listener asks for 1,024 for `per_core`'s sockets of their own, and the default runtime,
-    `App::max_connections` and `per_core_sockets(false)`, which share it among every worker
-    there, get 1,024 in all, as before this rule. That gap is deferred, not forced: `serve`
-    holds the app when it calls `listeners`, so it knows whether the socket will be shared and
-    could size it by its workers there. Doing so would extend the trade above to those hosts,
-    so it is left to a separate change with a measurement on such a host
-    ([#3455 From 32 CPUs on Linux, size the shared listening socket by the workers that drain it](https://github.com/corten-run/corten/issues/3455)).
+    The depth is initially chosen when `listeners` binds, which takes only a port, by the CPU count
+    the per-core pool uses (`std::thread::available_parallelism`). `serve` then uses the workers
+    that actually drain the shared socket: the calling Tokio runtime's `Handle::metrics().num_workers()`
+    for the default runtime and `App::max_connections`, the started worker-handle count for a
+    successful `per_core`, and the calling runtime's count when per-core startup falls back. It
+    raises only, so a larger bind-time depth stays. `per_core_sockets(true)` keeps 1,024 on each
+    socket of its own. The measurement above found the shared queue prevents the main arm's
+    overflows and retries, but moves work onto established clients; the maintainer accepted that
+    32-worker plain-HTTP cost on 2026-12-20 ([decision](https://github.com/corten-run/corten/pull/3498#issuecomment-7887349180)).
     With `App::per_core_sockets(true)` below 32 the first worker's socket keeps the shared depth; under `App::max_connections` a full queue can hold up to the CPU
     count times the memory above while the cap holds off accepts. Not chosen: reading
     `somaxconn` (above); resizing a supplied listener when workers start (`listen` again can
@@ -5282,7 +5346,39 @@ rules something out.
     default kernel caps there anyway, and no deeper full-queue memory was measured); a setting
     on `App` (as above).
 
-    Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
+    Revisited 2026-12-19: the shared-socket change was measured on one c-48 (48 vCPUs) in
+    `sfo2`, Ubuntu Linux `7.0.0-48-generic`, with 32 server CPUs and the remaining CPUs for
+    clients. The main arm was `671c6c722b`; the head was `ba7ff5fca3074fefd7a4f6959cdd1fbbbb29a147`.
+    Eight interleaved rounds used a fresh server per trial, 192 established HTTP clients, and
+    synchronized newcomer bursts of 1,024, 4,096 and 16,384. `net.core.somaxconn` was 65,535;
+    `ss` read back 1,024 for main and 32,768 for the head. All 96 trials finished, and every
+    newcomer issue window was at most 37.8 ms. The table is median [min-max] over eight rounds;
+    ratios are head/main geometric means of per-round ratios with 95% intervals. `p99/1s` is
+    established-client p99 during the burst's first second, `p99/run` the same over the whole
+    trial; `ready` is newcomer time to ready.
+
+    | Mode, newcomers | ListenOverflows main/head | ListenDrops main/head | SYN retries main/head | p99/1s ratio | p99/run ratio | Ready ratio | Peak memory ratio |
+    |---|---:|---:|---:|---:|---:|---:|---:|
+    | default, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.102 [0.837-1.451] | 1.102 [0.837-1.451] | 0.990 [0.923-1.063] | 0.994 [0.970-1.019] |
+    | default, 4,096 | 4,240 [4,235-4,465] / 0 [0-0] | 4,240 [4,235-4,465] / 0 [0-0] | 3,246 [3,069-3,733] / 2 [0-4] | 1.081 [0.912-1.281] | 0.294 [0.171-0.506] | 0.038 [0.035-0.040] | 1.222 [1.155-1.292] |
+    | default, 16,384 | 28,032 [26,651-35,961] / 0 [0-0] | 28,032 [26,651-35,961] / 0 [0-0] | 16,038 [15,217-28,593] / 16 [3-22] | 4.849 [2.928-8.031] | 0.679 [0.438-1.054] | 0.097 [0.081-0.117] | 3.016 [2.359-3.855] |
+    | `App::max_connections`, 1,024 | 0 / 0 | 0 / 0 | 0 / 0 | 1.113 [0.915-1.353] | 1.113 [0.915-1.353] | 0.985 [0.901-1.076] | 1.001 [0.965-1.038] |
+    | `App::max_connections`, 4,096 | 4,240 [4,238-4,240] / 0 [0-0] | 4,240 [4,238-4,240] / 0 [0-0] | 3,264 [3,016-4,122] / 2 [0-16] | 1.076 [0.910-1.274] | 0.346 [0.228-0.527] | 0.039 [0.036-0.042] | 1.183 [1.055-1.326] |
+    | `App::max_connections`, 16,384 | 28,556 [23,551-35,989] / 0 [0-0] | 28,556 [23,551-35,989] / 0 [0-0] | 16,070 [15,317-28,137] / 10 [6-31] | 4.741 [3.339-6.732] | 0.683 [0.477-0.977] | 0.092 [0.077-0.110] | 2.749 [2.056-3.676] |
+
+    In the 4,096 and 16,384 bursts the main queue overflowed and dropped connections, while
+    the deeper queue did not; the small head SYN-retry counts remained. The deeper queue moved
+    that wait to established clients: its first-second p99 rose about 1.08 to 1.11 times at
+    4,096 and 4.74 to 4.85 times at 16,384 (from about 0.6 ms to 2.8 to 3.2 ms). Over the whole
+    trial their p99 fell instead, to 0.29 to 0.35 times at 4,096 and about 0.68 times at 16,384,
+    because the main arm's dropped newcomers kept retrying after the first second. This was plain HTTP rather than TLS, so TLS-specific
+    handshake cost was not measured. **Maintainer decision: accepted** on 2026-12-20
+    ([decision](https://github.com/corten-run/corten/pull/3498#issuecomment-7887349180)): the established-client cost at 32 workers is taken for ending the
+    overflows, drops and retries.
+
+    Stands on: measured (the 2026-12-19 c-48 shared-socket run above, 96 trials in eight rounds,
+    receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`; Linux
+    7.0.0, three interleaved trials per depth for each arrival type,
     TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
     full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
     the earlier k6 and Windows loopback runs above; for the depth per CPU, ten interleaved
@@ -5297,31 +5393,37 @@ rules something out.
     c-8 with a Xeon Platinum 8280, tag `evidence/handshake-turns-run-3`); platform (Linux admits backlog plus one in these tests; the caps above;
     `std::thread::available_parallelism` counts the CPUs the affinity mask and the cgroup's CPU
     quota allow, on Linux 7.0 with cgroup v2 and Rust 1.100.1: 4,096 under a 4-CPU cpuset and
-    2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool and Tokio's
-    default runtime start one worker per CPU, and every connection comes through the one socket
-    below 32; that accepts wait while a shared descriptor table grows; that a queued socket is charged to the
+    2,048 under a 2-CPU quota, read back with `ss`); reasoned (the per-core pool uses those CPUs,
+    while the default runtime's actual worker count is read from Tokio's metrics, and every
+    connection comes through the one socket below 32; that accepts wait while a shared descriptor
+    table grows; that a queued socket is charged to the
     container's memory only once accepted; that the synchronized bursts were bound by the
     server's handshakes); value (avoid a second-long connect under a burst, Values 1, as a
-    default with no setting to find, Values 7, at the established clients' cost measured above,
-    which the maintainer accepted).
+    default with no setting to find, Values 7, at the established clients' cost measured in the
+    accepted 4-CPU TLS trade above and the 32-worker plain-HTTP trade the maintainer accepted on
+    2026-12-20).
 
     Revisit when: a round or app sees listen overflows at 1,024 per worker in a burst the server
     should take; the tested full-queue memory cost or delay to established clients is shown to
     outweigh the benefit in a deploy; a like burst measures the established clients' p99 ratio
-    above the 95% interval of a figure the maintainer accepted (above 2.01 or 3.09 times on the
+    above the 95% interval of the accepted 4-CPU TLS figure (above 2.01 or 3.09 times on the
     default runtime, or 1.87 or 3.78 times on `per_core`, at 2,048 or 4,096 newcomers on 4
-    CPUs); the shared socket from 32 CPUs (the
-    default runtime, `App::max_connections`, `per_core_sockets(false)`) is measured under a
-    burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
+    CPUs); a like burst of 16,384 newcomers on 32 workers measures the established clients'
+    first-second p99 ratio above the 95% interval of the accepted 32-worker figure (above 8.03
+    times on the default runtime or 6.73 times under `App::max_connections`), or sees the
+    shared queue overflow or drop at 4,096 or 16,384; `per_core_sockets(false)`'s shared socket
+    from 32 CPUs, which that run did not take, is measured under a burst; the per-core pool's size or the 32-worker threshold for sockets of their own changes;
     `available_parallelism` stops counting the cgroup quota or affinity; a descriptor table
     grown before serving is shown not to cost the `per_core` rate on a host like the 8168 (the
     drop is measured on one such host, its absence on one 8358), or the kernel grows a table
     threads share without making them wait; or a
     platform's cap changes or is shown to need a different default.
 
-    Last checked: 2026-12-19, the established clients' cost with handshakes taking turns, as
-    [Choice 92](#choice-handshake-turns) records it (`7e8e34301b` against `main` `076bcf5b5a`,
-    tag `evidence/handshake-turns-run-3`); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
+    Last checked: 2026-12-19, the c-48 shared-socket run above (sfo2, Linux 7.0.0-48-generic,
+    96 trials, receipt sha256 `4760fc93c5886e12090bfb8b72808fbeb0e855eb406bb20214d0b97f434db2ab`,
+    accepted by the maintainer on 2026-12-20); 2026-12-19, the established clients' cost with handshakes taking
+    turns, as [Choice 92](#choice-handshake-turns) records it (`7e8e34301b` against `main`
+    `076bcf5b5a`, tag `evidence/handshake-turns-run-3`); 2026-12-19, the p99.9 at 2x `async` and growing the descriptor table first on
     Linux 7.0.0 (a c-8, Xeon Platinum 8168, the server on 4 CPUs, `net.core.somaxconn` raised to
     65,535), the arena entry without PGO at `main` `7d599f84ca`, at #3458's head `24c2e6581f` and
     at the cap build `0de93185c5` (tag `evidence/fd-pregrow-arms`), gcannon
@@ -5896,7 +5998,10 @@ rules something out.
     with a compiler probe requiring TS18048 for an unguarded read;
     2026-11-14, at `630ceb703` and the change: dialog and toaster use lib.dom's Navigation
     types rather than hand-declared shapes, with an optional boundary for older browsers.
-    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass).
+    Their scripts and the runtime checked with TypeScript 6.0.3 and 7.0.2 (both pass);
+    2026-12-21, TypeScript 7.1.2 on `34825cb71` and the change: its DOM library still declares
+    `navigation` always present, `NavigateEvent.info` as `any` and `NavigationResult`'s promises
+    optional, and the runtime type-checks with it and with 6.0.3.
 
 41. <a id="choice-tcp-nodelay"></a>**Each TCP connection Corten accepts has Nagle's algorithm off.** Corten's
     `Listener` for tokio's `TcpListener`, which `serve`, `serve_on` and `serve_wrapped` accept
@@ -12878,7 +12983,9 @@ rules something out.
     tracks the matched comparison against the prior row's head, not a subtraction of rows.
     The runner now compares the standing workloads in the same run, with a separate pilot and
     A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
-    The runner skips the comparison when the head is unchanged; the
+    The runner skips the comparison when the head is unchanged, and when the previous head is
+    the release's own commit it reads the release pair under both thresholds instead of
+    measuring the same two commits again; the
     [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
     interval, so a later row cannot clear an earlier flag or unread result.
     Extra workloads come back only on the condition under Revisit when. For the original coverage gap, see
@@ -16044,6 +16151,12 @@ rules something out.
     blocked in their own epoll woke one (Linux 7.0): the flag takes effect only for a thread
     waiting in that epoll itself.
 
+    Revisited 2026-12-19 ([Choice 34](#choice-listen-backlog)): the shared-socket backlog
+    measurement changed no [Choice 79](#choice-per-core) premise: it used the default shared runtime and
+    `App::max_connections`, not `per_core_sockets(true)`, and tested queue admission rather than
+    the per-worker socket throughput crossover. [Choice 79](#choice-per-core) still governs giving each worker its
+    own socket from 32 workers.
+
     Revisited 2026-12-18 ([Choice 34](#choice-listen-backlog)): the sweep above measured one
     socket asking for a queue of 1,024 at every worker count, and the listener now asks for
     1,024 for each CPU below 32 (8,192 with 8 workers and 16,384 with 16 where `somaxconn`
@@ -18081,7 +18194,260 @@ rules something out.
     0340a23dff7ed04dba8aa2ceb94dddfde5bc4f9312816b0964159f0749397c3a, tag
     `evidence/handshake-turns-run-4`.
 
-93. <a id="choice-short-answer-vary"></a>**An answer too short to code names no coding in
+93. <a id="choice-tool-caller"></a>**An MCP tool finds who is calling as a route's handler does: it takes a `Caller<T>`, found by the app's `Identify` once for every request to the endpoint, and the refusal is that `Refused`.**
+    `Tools<A>` is typed by the first argument every tool takes, `()` for anyone or one
+    `Caller<T>` (sealed in `agent::ToolCaller<S>`), and `Tools::route::<S>()` takes it only where
+    `T: Identify<S>` for the state `S` its route is made for (`.with_state(state)`). So a key or
+    token looked up in a store, async and with the routes' state, serves the tools as it serves the
+    API routes that read it ([Choice 27](#choice-caller-types)), and a rule the tools share with
+    routes is a caller type over the token-reading one that reads it with `Caller::find`. `T` reads
+    the request's own credentials (`caller::bearer`), not a session cookie: tools found by a page's
+    session would let a page on an origin the app allows call them with its visitor's cookies, and
+    a cookie-only `Identify` that answers `Refused::sign_in` gives an agent a `Bearer` challenge it
+    cannot meet. An `Identify` for another state, or tools of
+    one endpoint taking different callers, does not compile (the `compile_fail` doctests in
+    `crates/corten/src/agent.rs`). The endpoint finds the caller from the request's head before it
+    reads the body, as a route's `Caller` is found, on every request (`initialize`, `tools/list`
+    and `ping` too), and every answer it then gives is that caller's (`cache::personal`). A
+    refusal is answered in JSON-RPC's envelope with a `null` id, since the body that holds the id
+    was not read (JSON-RPC 2.0, 5): the refusal's status and message (or the status's), its
+    `Retry-After`, and its challenge, to which an `Authorization` adds RFC 9728's
+    `resource_metadata`, and to a `Bearer` one its scopes (RFC 6750 3), unless the challenge names
+    them, and to a `Bearer` 401 for a request that sent bearer credentials `error="invalid_token"`
+    unless it names an error (RFC 6750 3.1). A caller sent to sign in, which an agent cannot follow,
+    gets the endpoint's own challenge, and one that cannot be looked up now a 503 whose error is
+    logged and not sent, as a route's is. The mismatch the issue names, a header closure next to
+    the route's `Identify`, ends: the refusal comes from one place for both surfaces.
+    Not chosen: keeping `Tools::auth(|headers| ..)` beside it, a second way to find a caller
+    (Value 5) that is synchronous and sees only the headers, not the routes' state, so a key in a
+    store is a blocking call or a cache of the app's own, and whose refusal was a 401 with no
+    message (`ToolError::Unauthorized`) or a tool result, never a 429 or a 503; a deprecation
+    period for it, which Corten has not kept before 1.0 (a breaking change ships with its changelog
+    note); finding the caller per tool call rather than per request, which leaves `initialize` and
+    `tools/list` open (the old `Authorization` path already checked every request) and reads the
+    body before a refusal a route would give unread; a caller per tool (`Option<Caller<T>>`, or two
+    types on one endpoint), which would look up per tool and is not one an app has needed: tools
+    open to anyone go on an endpoint of their own; and reading the id from the body to put on the
+    refusal; refusing a caller type that reads a cookie, which Corten cannot see from outside the
+    app's `Identify`, and which a check of the request's headers would get wrong both ways (an API
+    key in a header of the app's own, a browser that sends cookies beside its token): the guide and
+    `agent`'s documentation say it instead. What an app sees change: `tools/list`, `initialize` and `ping` without credentials are a 401
+    on an endpoint whose tools take a caller, a refusal's id is `null`, a request is refused for
+    its caller before its `MCP-Protocol-Version` is read (which is still a 400 when unsupported),
+    a token check that answered `ToolError::Invalid` (a 400 `invalid_request`) is now its `Refused`
+    401, a lookup that fails is a 503 (was a 500), on an endpoint without `Tools::authorization` a
+    refusal that is not a 401 (a 403, a 429, a 503) is that HTTP status, not a tool result with
+    `isError`, and an endpoint with no tools
+    names its caller, `Tools::<()>::new`. Deriving the tool from the route
+    (`#[route(.., tool = "..")]`, so each action is written once) is the rest of
+    [#692 An MCP tool is a second handler next to its route, with its own auth closure instead of Identify, so each action is written once per surface and drifts](https://github.com/corten-run/corten/issues/692),
+    not this Choice.
+
+    Stands on: measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    preloaded, 1,200 calls less 200 over 1,000, two runs of each case at `c628fc8d6c` and at
+    `79506a72d4`, which agreed within 1.2 instructions, the first shown: a call to an endpoint
+    whose tool takes the caller is 27,061.8 instructions and 58 allocations against 25,420.5 and
+    55 with `Tools::auth`'s closure, 1,641.3 (6.5%) and 3 more, and a call to an endpoint for
+    anyone 23,751.9 and 51 against 23,673.0 and 51. A route's handler that takes the same
+    `Caller` is 12,900.0 and 27 against 9,969.6 and 20 for the same handler without it, 2,930.4
+    and 7 more, where the endpoint whose tool takes it is 3,309.9 and 7 more than the endpoint for
+    anyone. Callgrind puts the endpoint's 3 allocations over `Tools::auth`'s in the lookup a
+    route's `Caller` makes as well: the cell for it and the list of cells on the request's
+    `Signal`, which keep it for the request's other readers (`Caller::find`, the error page), and
+    the copy the tool takes while the cell keeps its own. So the endpoint pays about what a route
+    pays to read a caller, and 1,641.3 instructions and 3 allocations a call more than the closure
+    it replaces, a cost the maintainer accepted for one way to find a caller on 2026-12-20
+    ([decision](https://github.com/corten-run/corten/pull/3499#issuecomment-7887349576)). These
+    counts were read before
+    [#3502 Keep the first value a request stores on its Signal inline](https://github.com/corten-run/corten/pull/3502),
+    which keeps a request's first kept value inline and so removes the list's allocation for a
+    request that keeps one. Counted again with it on 2026-12-20 the same way, two runs of each, with
+    rustc 1.100.0 and `--features agent` (so not comparable digit for digit with the counts
+    above), at `7339283315` and, with [Choice 94](#choice-mcp-apps)'s views, at `d0c7cda9e3`: the
+    endpoint whose tool takes the caller is 26,916.6 instructions and 57 allocations against
+    23,724.9 and 51 for the endpoint for anyone, 3,191.7 and 6 more, and 26,909.7 and 57 against
+    23,719.8 and 51, 3,189.9 and 6 more; the runs of each agreed within 0.1); platform (RFC 9728 5.1 for
+    `resource_metadata` in `WWW-Authenticate`, RFC 6750 3 and 3.1, JSON-RPC 2.0 5 for a `null` id
+    when the request's cannot be read, and the MCP 2025-11-25 authorization spec, whose server
+    answers a request without a valid token with a 401 naming its metadata); reasoned (one lookup per request, made before the body
+    as a route's `Caller` is, is the same `Identify` and `Caller::find` a route runs, so a route
+    and a tool cannot disagree on who is asking or how a refusal reads); bet (an app's tools share
+    one caller type, as a routes module's `caller = T` does); value (one way to find a caller, Value
+    5, ahead of keeping the closure for convenience; security first in the order: every request to
+    a checked endpoint is identified, and its answers are never shared).
+
+    Revisit when: an app needs tools for anyone and tools for a caller on one endpoint, or a caller
+    per tool; MCP specifies an error id or envelope for a request refused before its body is read;
+    an app's tool needs a refusal `Refused` cannot say (a 400 for a malformed token); or a call to
+    an endpoint whose tool takes the caller, counted as above, costs more than 5% above 3,309.9
+    instructions, or more than 7 allocations, over the same call to the endpoint for anyone.
+
+    Last checked: 2026-12-19, the tests and `compile_fail` doctests in `crates/corten/src/agent.rs`,
+    the cache tests in `crates/corten/src/tests/cache.rs` and card-market's MCP test at
+    `79506a72d4`, and the callgrind counts above; 2026-12-20, the callgrind counts taken again at
+    `7339283315` and `d0c7cda9e3`, and the tests in `crates/corten/src/agent.rs` and the MCP cache
+    tests at `d0c7cda9e3`.
+
+94. <a id="choice-mcp-apps"></a>**An MCP tool's view is an MCP Apps UI resource: the endpoint serves `ui://` documents with `resources/list` and `resources/read` and names a tool's in `_meta.ui`, as the extension's 2026-01-26 revision specifies.**
+    A view is an `agent::Ui` (the type named for the spec's `_meta.ui`), a name and a whole HTML
+    document given to `Tools::ui`, served at `ui://{endpoint}/{name}` as
+    `text/html;profile=mcp-app`. `Ui::shows(tool)` links a tool the agent and the view both call,
+    written in `tools/list` as `_meta.ui.resourceUri` alone (the spec's default visibility,
+    `["model", "app"]`), and `Ui::owns(tool)` one only the view calls, with `visibility: ["app"]`;
+    several tools may show one view, a tool shows one, and a view shows one at least.
+    `resources/list` names each view once, its `name` the URI's segment (MCP's identifier for
+    programs) and its `title`, for people, only when `Ui::title` gives one. `resources/read`
+    answers one content item whose `_meta.ui` carries what the view declares and nothing empty,
+    in the spec's own lists, one method each: `Ui::loads(origin)` for `resourceDomains`,
+    documented as allowing scripts too, since hosts apply that one list to scripts, stylesheets,
+    images, fonts and media alike; `Ui::connects` for `connectDomains`; `Ui::frames` for
+    `frameDomains`; `Ui::base` for `baseUriDomains`; `Ui::allow(Permission)` for `permissions`,
+    an `agent::Permission` of the spec's four (`Camera`, `Microphone`, `Geolocation`,
+    `ClipboardWrite`), so a permission the spec lacks does not build; and `Ui::border` for
+    `prefersBorder`. An origin is parsed as the endpoint's own are: `https` and a host, perhaps
+    with a non-zero port, `http` only on `localhost` or a loopback address, written lowercase
+    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; anything
+    else panics at startup naming the method and the value. That refuses the spec's wildcard
+    subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
+    scripts in the view, one serving users' uploads included, so each origin is named. The one
+    field left unwritten is `domain`, the view's own sandbox origin, whose format each host
+    defines and a server must read from that host's documents; it waits for an app that targets
+    one host. The answers to both methods are written once when the route is made and sent as
+    written, and go through the path `tools/list` does: an endpoint whose tools take a `Caller`
+    finds it first and answers that caller alone ([Choice 93](#choice-tool-caller)). Only an
+    endpoint with a view adds `resources` and `extensions["io.modelcontextprotocol/ui"]` to
+    `initialize`'s capabilities, for every revision it agrees, and answers `resources/*` (an empty
+    `resources/templates/list` too, since its views are fixed URIs); one without answers every
+    method as before, `-32601` for those included. A read of a URI it does not serve, matched
+    exactly, is `-32002` with the URI in `data`, as 2025-11-25 says, one without a URI `-32602`.
+    A view that shows no tool, one the endpoint lacks or one twice, two views at one URI, a tool
+    two views show, a view name that is not one lowercase path segment (no `%` and no capitals,
+    so the URI a host reads is the one written) and an endpoint name that cannot be a lowercase
+    URI authority (a host may lowercase it) each panic at startup, naming them, so no link
+    dangles. The extension is the standard ([Rule 10](#rule-standard-formats)): Corten adds no
+    format of its own, and a host that does not render views still gets the call's text and
+    `structuredContent`, unchanged. The endpoint departs from one of the spec's SHOULDs: servers
+    should check a client's capabilities before listing tools with views, and this endpoint lists
+    the same tools, `_meta.ui` included, and the same views to every client, since it keeps no
+    session, so `tools/list` cannot know what an earlier `initialize` said.
+    Not chosen: mcp-ui's pre-standard embedded resources (a `ui://` resource with the HTML in every
+    tool result), which the extension replaced with templates a host can review and cache before a
+    call, and whose packages now implement it; OpenAI's Apps SDK (`window.openai` and its
+    `openai/` `_meta` keys), one host's API, which that host now reads MCP Apps beside; the flat
+    `_meta["ui/resourceUri"]` key, which the spec deprecates and drops before general availability;
+    a session to keep each client's capabilities for that SHOULD, which the endpoint does not have
+    for anything else; taking the `security::Sources` a part of the app's pages is declared with,
+    which has a list per directive where the spec has one `resourceDomains` for scripts and the
+    rest alike, so an origin given as `img_src` would have let the view run scripts from it without
+    a word, and a page's keywords and schemes (`'self'`, `data:`) would have needed refusing one by
+    one; taking `security::Feature` for permissions, which names a dozen features the spec cannot
+    ask for and not `clipboardWrite`; and linking a tool to its view at compile time, when tools
+    are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
+
+    `Ui::view` writes the document from an `html!` document, an explicit list of components and
+    the app's public origin when the app starts
+    ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)):
+    one inline `<style>` (the components' stylesheets, `tokens!` files among them, and the values
+    the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
+    the handlers runtime with `corten/host`, then `corten/views` when a script imports it, then
+    each script the render used as a function registered by name), and a
+    `<meta http-equiv="Content-Security-Policy">` that allows the two by their sha256 hashes
+    (of the text with its line ends as `\n`, as the HTML parser reads it before hashing), images
+    and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
+    nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
+    on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
+    and its own together. What it cannot hold panics at startup, naming the view: live parts,
+    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    `data-patch` forms (they need the app's server), script forms a function body cannot be
+    (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
+    functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
+    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
+    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
+    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
+    not parse scripts, and stops every script of the document: a documented limit. A script that
+    talks to the host imports `corten/host`
+    ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
+    `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
+    promises, a link's click (but a `#fragment`'s, which scrolls in script since a view loaded by
+    `srcdoc` would leave its document for one) becomes `ui/open-link` read against the app's
+    origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
+    writes. On a page the module is served like `corten/keys` and does nothing, since only the
+    embed build talks to a host: a page another site frames posts nothing to its parent.
+    Not chosen either: a document that loads the app's assets from its origin (`resourceDomains`
+    naming the app), which needs the app reachable from the host's network and a list each host
+    must approve, and hands the view's scripts to a second copy of the page's runtime; the
+    official `App` class of `@modelcontextprotocol/ext-apps` in the view, whose build with its
+    dependencies (`app-with-deps.js`, 2.2.0) is 264,627 bytes, 70,591 gzipped, about twelve times
+    the view's whole runtime gzipped; and the host's own `ui/message`,
+    `ui/update-model-context` and display modes, which wait for an app that needs them.
+
+    Stands on: platform (MCP Apps 2026-01-26, `specification/2026-01-26/apps.mdx`, status Stable:
+    `_meta.ui.resourceUri` and `visibility`, `text/html;profile=mcp-app`, `resources/read`'s
+    `_meta.ui` with `csp` (one `resourceDomains` for scripts, styles, images, fonts and media,
+    wildcard subdomains allowed, and `connectDomains`, `frameDomains` and `baseUriDomains`),
+    `permissions` (`camera`, `microphone`, `geolocation`, `clipboardWrite`), `domain`, whose
+    format is host-dependent, and `prefersBorder`, the extension's identifier, the rule that a host
+    renders a view when "`ui.resourceUri` is present and host supports MCP Apps", which no server
+    declaration gates, and Server Behavior's "Servers SHOULD check client capabilities"; MCP
+    2025-11-25 Resources: the `resources` capability, `name` and `title`, `resources/list`,
+    `resources/read`, `resources/templates/list` and `-32002` for a resource not found, which MCP
+    2026-07-28 makes `-32602`; the `ServerCapabilities` of MCP 2025-11-25, 2025-06-18 and
+    2025-03-26, which "is not a closed set:
+    any server can define its own, additional capabilities", so the `extensions` key that MCP
+    2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
+    2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
+    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
+    of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
+    first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
+    against 23,724.9 and 51 before, and to one whose tool takes the caller 26,909.7 and 57 against
+    26,916.6 and 57, so a tool call pays nothing measurable for views; the endpoint in that test
+    has none, and a call to one with a view, or a read, was not counted; `46a8cf52c9` and
+    `04f5ef19fa` change only how views are checked and written at startup, not the path a call
+    takes, so they were not counted again; card-market's item view document as `resources/read`
+    returns it at `13b361d295` is 26,351 bytes, 10,021 gzipped, and
+    `examples/card-market/smoke.mjs` draws it in a host made with
+    `@modelcontextprotocol/ext-apps` 2.2.0's `AppBridge`, behind a sandbox proxy on a second
+    origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
+    tool's input and result, a failed result and a failed call, a second tool called, a cancelled
+    and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
+    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    fragment link scrolled to and focusing its target in script, with the view written by the proxy
+    and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
+    no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
+    checked against the tools when the route is made, so a read costs a map lookup and a tool
+    call takes the path it took; resources go through the path `tools/list` takes, which
+    [Choice 93](#choice-tool-caller) identifies and keeps private); bet (a 2025-11-25, 2025-06-18
+    or 2025-03-26 client tolerates a capability it does not know, the `extensions` entry, and a
+    client that does not render MCP Apps is unharmed by `_meta.ui` on a tool and `ui://`
+    documents in `resources/list` it never negotiated, ignoring the one and listing or skipping
+    the other); value (standards first, Value 2, and one server for every surface, Value 8: the
+    tool's result and its view come from one handler).
+
+    Revisit when: a later dated MCP Apps revision is Stable; the spec adds `externalUrl` (a view
+    that is a remote page, so a Corten page could be the view as it is, and the inlined document
+    is no longer the only way); hosts keep a view's state across reloads (`ui/set-view-state`,
+    which `@modelcontextprotocol/ext-apps` 2.2.0 already has), so a view could hold more than
+    `keep` gives it; Corten speaks MCP
+    2026-07-28 (`agent::PROTOCOL_VERSIONS`), where the server's `extensions` capability is defined
+    and a resource not found is `-32602`, not `-32002` (its clients should still accept `-32002`),
+    so the code moves with the revision a request names; a client fails or misrenders on
+    `_meta.ui` or `ui://` resources it did not negotiate, or the endpoint gains a session, either
+    of which brings the SHOULD back; an app needs `domain` or a wildcard origin; or a host an app
+    targets renders a view only from the flat key or a host-specific `_meta`.
+
+    Last checked: 2026-12-20, `specification/2026-01-26/apps.mdx` as
+    `modelcontextprotocol/ext-apps@298e884ec3` wrote it, unchanged since; 2026-12-20, the
+    2025-11-25 and 2026-07-28 Resources pages, the 2025-11-25 Lifecycle page and the 2025-03-26,
+    2025-06-18, 2025-11-25, 2026-07-28 and draft schemas at
+    `modelcontextprotocol/modelcontextprotocol@4f01812225`;
+    2026-12-20, the callgrind counts above at `7339283315` and `d0c7cda9e3`; 2026-12-20, the
+    tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
+    `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
+    spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
+
+95. <a id="choice-short-answer-vary"></a>**An answer too short to code names no coding in
     `Vary`.** Compression names `accept-encoding` in an answer's `Vary` only where the request's
     `Accept-Encoding` can change what is sent: a type it codes, without `no-transform`, unless the
     body is held whole and is under 1,024 bytes, the size it starts coding at
@@ -18109,6 +18475,18 @@ rules something out.
     `Vary`, as it already is for every answer Corten sends with no `Vary` (an image, a
     `no-transform` answer, a route that says `without(compression)`). A handler whose content
     depends on `Accept-Encoding` itself names the header in `Vary` as it would any header it reads.
+    Common compression layers do: tower-http's `CompressionLayer`, the one a tower app reaches
+    for, appends `Vary: accept-encoding` to every answer it decides to code
+    ([`compression/future.rs`, tower-http 0.7.1](https://github.com/tower-rs/tower-http/blob/c9414514a421b07b6520e040a3fd6a579b0c5e1b/tower-http/src/compression/future.rs#L77-L88)),
+    and Caddy's `encode` to every answer it may code
+    ([`encode.go`](https://github.com/caddyserver/caddy/blob/5e8b49ad6fd12e6509f48b92b66b8c1416917f09/modules/caddyhttp/encode/encode.go#L541-L546)).
+    nginx's gzip module names it only under `gzip_vary on`, which is off by default
+    ([`ngx_http_core_module.c`](https://github.com/nginx/nginx/blob/b4cf1d277be301a7d2df170eeab65d469230ba21/src/http/ngx_http_core_module.c#L4071),
+    [`ngx_http_header_filter_module.c`](https://github.com/nginx/nginx/blob/b4cf1d277be301a7d2df170eeab65d469230ba21/src/http/ngx_http_header_filter_module.c#L409-L416)),
+    and codes from 20 bytes: an app built with compression behind nginx with `gzip on` and
+    without `gzip_vary on` has its answers of 20 to 1,023 bytes coded by nginx with no `Vary`,
+    where before they kept Corten's line. The [deploy guide](guide/deploy.md#response-compression) says
+    to set it.
 
     Considered and not taken. Keeping the line on every such answer, as before: it costs a header
     a short answer, and it tells a cache to keep copies apart that are the same bytes. Leaving it
@@ -18121,16 +18499,20 @@ rules something out.
     reasoned (compression is Corten's last stage and codes no held body under 1,024 bytes, and no
     streamed `Media` that states a shorter length, whatever the offer; the tag stage reads the
     body compression reads; nothing of Corten's after compression codes); bet (an app's own layer
-    that codes names its coding in `Vary`, as it must for the answers Corten already sends without
-    one); value (standards first and a fast request path, Values 2 and 1: `Vary` as HTTP defines
+    or a proxy that codes names its coding in `Vary`, as it must for the answers Corten already
+    sends without one, as tower-http's and Caddy's do and nginx's does under `gzip_vary on`); value (standards first and a fast request path, Values 2 and 1: `Vary` as HTTP defines
     it, and no header a short answer does not need).
 
     Revisit when: Corten codes after the compression stage, codes a body under 1,024 bytes, or
     makes the size it starts at depend on the request; the tag stage and compression come to
     read different bodies; or a cache in front of Corten is shown to give a client a coding it
-    did not offer from a URL whose answers change between naming a coding in `Vary` and not.
+    did not offer from a URL whose answers change between naming a coding in `Vary` and not; or
+    tower-http's compression stops naming the coding it adds, or nginx's `gzip_vary` comes to be
+    on by default (then the deploy guide's line goes).
 
-    Last checked: 2026-12-20, RFC 9110 and RFC 9111 read, and the stages' order, the compression
+    Last checked: 2026-12-21, tower-http 0.7.1's compression (`c9414514a4`), Caddy's `encode`
+    (`5e8b49ad6f`) and nginx's gzip filter and `gzip_vary` (`b4cf1d277b`) read at the commits
+    linked above; 2026-12-20, RFC 9110 and RFC 9111 read, and the stages' order, the compression
     stage and the tag stage read, at `fae63b21aa`.
 
 ## Rules
