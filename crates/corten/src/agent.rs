@@ -560,6 +560,7 @@ pub trait RouteTool: Sized {
 /// Calls a generated route through its ordinary handler machinery. This is hidden because the
 /// route macro is the only caller that can construct the checked method set and output marker.
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
 pub fn __route_call<A, S, R: crate::Route + 'static, K: 'static>(
     methods: crate::Methods<S, K>,
     method: http::Method,
