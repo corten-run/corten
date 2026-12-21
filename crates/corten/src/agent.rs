@@ -1926,10 +1926,10 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct DerivedState;
+    pub struct DerivedState;
 
     #[derive(crate::json::ToJson)]
-    struct DerivedValue {
+    pub struct DerivedValue {
         value: bool,
     }
 
