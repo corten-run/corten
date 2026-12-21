@@ -267,7 +267,7 @@ impl Mode {
         let ((asked, accept_text), accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
-            ((Mode::said(None, || None), ""), None, false)
+            (Mode::said(None, || None), None, false)
         } else {
             let mut accepts = headers.get_all(header::ACCEPT).iter();
             let first = accepts.next();
