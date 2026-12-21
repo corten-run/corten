@@ -10359,7 +10359,7 @@ async fn a_staged_head_of_its_host_alone_is_answered_as_with_another_line() {
         let served = Served::start(app(), own).await;
         for path in ["/api/rates", "/text"] {
             // The asked head, then one that closes the connection: the first answer is the asked one's.
-            let ask = |lines: &str| {
+            let ask = |lines: &'static str| {
                 let request = format!(
                     "GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}\r\nGET /api/items HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
                 );
