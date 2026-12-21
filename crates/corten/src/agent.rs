@@ -550,6 +550,7 @@ pub trait RouteTool: Sized {
     fn __output_schema() -> Value;
     fn __read_only() -> bool;
     fn __idempotent() -> bool;
+    fn __screen() -> bool;
     fn __well_formed() -> bool;
     fn __call<A>(state: Self::State, caller: A, args: Value, body_limit: usize) -> RouteToolFuture
     where
@@ -809,17 +810,38 @@ where
 }
 
 #[doc(hidden)]
-pub trait RouteToolOutput<T: ?Sized> {}
+pub trait RouteToolOutput<T: ?Sized> {
+    const __SCREEN: bool;
+}
 
 #[cfg(feature = "json")]
-impl<T: crate::json::ToJson> RouteToolOutput<T> for crate::Json<T> {}
+impl<T: crate::json::ToJson> RouteToolOutput<T> for crate::Json<T> {
+    const __SCREEN: bool = false;
+}
 
 #[cfg(feature = "json")]
-impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::JsonError> {}
+impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::JsonError> {
+    const __SCREEN: bool = A::__SCREEN;
+}
 
-impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Screen<T>> {}
-impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Mixed<T>> {}
-impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::Error> {}
+impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Screen<T>> {
+    const __SCREEN: bool = true;
+}
+impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Mixed<T>> {
+    const __SCREEN: bool = true;
+}
+impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::Error> {
+    const __SCREEN: bool = A::__SCREEN;
+}
+
+#[doc(hidden)]
+pub const fn __route_output_screen<H, T, S>(_: H) -> bool
+where
+    H: Copy + crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    <H as crate::answer::Signature<T>>::Out: RouteToolOutput<T>,
+{
+    <<H as crate::answer::Signature<T>>::Out as RouteToolOutput<T>>::__SCREEN
+}
 
 #[doc(hidden)]
 pub const fn __route_output_check<H, T, S, D: ?Sized>(_: H)

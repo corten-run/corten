@@ -606,10 +606,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
             let args = route.args.as_deref().map(route_tool_type_args).unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
-            let screen = if method.to_string() != "get" || route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
             let name = proc_macro::Literal::string(tool);
-            let screen = Ident::new(screen, *at);
             let idempotent = if method.to_string() == "get" || *explicit_idempotent { "true" } else { "false" };
             let idempotent = Ident::new(idempotent, *at);
             feeds.extend(q(
@@ -624,6 +622,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     fn __output_schema() -> ::serde_json::Value { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
+                    fn __screen() -> bool { ::corten::agent::__route_output_screen::<_, _, Self::State>(__A9) }
                     fn __well_formed() -> bool { ::corten::agent::__route_well_formed::<__A4>() }
                     fn __call<__A7>(state: Self::State, caller: __A7, args: ::serde_json::Value, body_limit: usize) -> ::corten::agent::RouteToolFuture
                     where
@@ -638,7 +637,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                                 __path,
                                 caller,
                                 args,
-                                __A11,
+                                Self::__screen(),
                                 __body,
                                 body_limit,
                             ).await
@@ -657,7 +656,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     TokenTree::Ident(function).into(),
                     handler.clone(),
                     TokenTree::Ident(method_name).into(),
-                    TokenTree::Ident(screen).into(),
+                    
                     if method.to_string() == "get" {
                         q("<Self as ::corten::route::FromUrl>::__tool_schema()", &[])
                     } else {
