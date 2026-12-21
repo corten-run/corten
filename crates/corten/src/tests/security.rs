@@ -2127,8 +2127,9 @@ fn lines_answer(kind: &str) -> Response {
         "vary-all" => own("vary", "*"),
         // A screen's data, and a data client's Problem Details from a page route: a type and the
         // page's `Vary` (#3532).
-        "screen" => ([("content-type", "application/json"), ("vary", "corten, accept")], r#"{"title":"A","data":1}"#)
-            .into_response(),
+        "screen" => {
+            ([("content-type", "application/json"), ("vary", "corten, accept")], r#"{"title":"A","data":1}"#).into_response()
+        }
         "problem" => (
             StatusCode::NOT_FOUND,
             [("content-type", "application/problem+json"), ("vary", "corten, accept")],
