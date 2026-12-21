@@ -1228,8 +1228,9 @@ A draft pull request is not counted: the job skips its preparation and readings,
 ready for review, which starts a run of its own.
 
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
-`request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
-stay together on one runner; all turnover readings use the other.
+`request-cost` verdict. Base and head still share a CPU for each row. Kept and idle readings,
+plus every other turnover allocation in turnover-plan order, stay together on one runner; all
+turnover instructions and the remaining turnover allocations use the other.
 
 1. Preparation uses [`job.sh`](job.sh) to build the probe against the merge base and then against the head, in one directory, with
    the kit of the pull request's merge, so the probe's source is the same for both. The head
@@ -1243,9 +1244,12 @@ stay together on one runner; all turnover readings use the other.
    `job.sh read --reuse-identical --part` to take its answers and the readings
    [`compare.mjs`](compare.mjs) names, pairing base then head for distinct probes, or reading
    just one set for matching binaries and capabilities. Kept takes kept instructions (three windows
-   each), five depth-16 rows, kept allocations and the six idle readings. Turnover takes turnover
-   instructions and allocations. A failed answer capture leaves later cases eligible for capture.
-   A kept answer is saved only after the socket closes with no bytes left over.
+   each), five depth-16 rows, kept allocations, the six idle readings and the allocations of the
+   first, third, fifth and so on turnover cases in plan order. Turnover takes all turnover
+   instructions and the remaining turnover allocations. The moved allocation runs need no answer
+   capture; turnover answers are still captured just before the turnover part's first instruction.
+   A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
+   after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
    past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent
