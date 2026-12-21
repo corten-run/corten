@@ -241,6 +241,9 @@ impl Mode {
         }
     }
 
+    /// [`Mode::for_request`] for a handler's [`Req`], without the HTML check, with the first
+    /// `Accept` line it read and whether more follow, so [`Req::new`] need not look `Accept` up
+    /// again to decide whether a data client takes the HTML document.
     #[inline(always)]
     fn for_handler<'a>(
         method: &http::Method,
@@ -259,7 +262,8 @@ impl Mode {
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
-    /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
+    /// `Accept` that names HTML; with the first `Accept` line it read and whether another follows
+    /// ([`Mode::for_handler`]). A directly dispatched kept route can reuse this reading;
     /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
@@ -285,15 +289,6 @@ impl Mode {
 #[inline]
 fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
-}
-
-#[inline(always)]
-fn admits_html_for_request(headers: &HeaderMap, first: Option<&HeaderValue>, more: bool) -> bool {
-    if !more {
-        return first.is_some_and(|value| may_name_html(value.as_bytes()) && admits_html(Some(value), std::iter::empty()));
-    }
-    let mut values = headers.get_all(header::ACCEPT).iter();
-    admits_html(values.next(), values)
 }
 
 /// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
@@ -2591,8 +2586,11 @@ impl Req {
         let takes_html = if write || mode != Mode::Data {
             true
         } else if more_accept {
-            admits_html_for_request(headers, first_accept, true)
+            let mut values = headers.get_all(header::ACCEPT).iter();
+            admits_html(values.next(), values)
         } else {
+            // A data client's one `Accept` line as long as `application/json` is that type
+            // alone (`Mode::said`), which admits no HTML: the usual request skips the read.
             first_accept.is_some_and(|value| {
                 value.as_bytes().len() != crate::api::JSON.len() && admits_html(Some(value), std::iter::empty())
             })
