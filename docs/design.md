@@ -18513,7 +18513,8 @@ rules something out.
     origin under the spec's default policy, in Chromium, Firefox and WebKit: the handshake, the
     tool's input and result, a failed result and a failed call, a second tool called, a cancelled
     and an aborted call, a context changed later, the host's ping and teardown, the frame's height,
-    the view drawn in standards mode (`compatMode`), links and `openLink` through the host, a
+    the view drawn in standards mode (`compatMode`), links (an `<a>`'s, an `<area>`'s and an
+    SVG `<a>`'s by `href` and by `xlink:href`) and `openLink` through the host, a
     fragment link scrolled to and focusing its target in script, with the view written by the proxy
     and with it loaded by `srcdoc` (the frame keeping its document), a form's and a dialog's submit,
     no policy violation, and `corten/host` inert on an ordinary framed page); reasoned (each answer is written once and its links
@@ -18551,7 +18552,9 @@ rules something out.
     at `1d73cf122d`, the origin rule ported to JavaScript against Node's WHATWG `URL` on 277,499
     random hosts of digits, `a` to `g`, `x` and dots, with no disagreement, and the markup scan
     traced against the HTML tokenizer's states and CSS Syntax, with no input found that loads past
-    it (the CSP premises were reasoned from the specification, not run in a browser for this change).
+    it (the CSP premises were reasoned from the specification, not run in a browser for this change);
+    2026-12-21, at `7c59f0427e`, the `<area>` and SVG links in `examples/card-market/smoke.mjs`, in
+    Chromium, Firefox and WebKit.
 
 ## Rules
 
