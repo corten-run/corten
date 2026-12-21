@@ -296,7 +296,7 @@ fn markup_that_loads_or_styles_inline_is_refused() {
         r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt=""><!-- <img src="/x"> --><p title="<img src='/x'>">x</p>"#;
     assert!(written(&[], crate::raw(fine)).is_ok());
     // Nor is SVG's data: image, a reference to the document's own element, or a link's address.
-    let svg = r##"<svg><image href="data:image/png;base64,AA"></image><filter id="f"><feImage href="data:image/png;base64,AA"></feImage></filter><use href="#i"></use><rect fill="url(#g)" stroke="url(&#39;data:image/svg+xml,x&#39;)"></rect><a href="https://cards.example/x"><text title="url(/x)">x</text></a></svg>"##;
+    let svg = r##"<svg><image href="data:image/png;base64,AA"></image><filter id="f"><feImage href="data:image/png;base64,AA"></feImage></filter><use href="#i"></use><rect fill="url(#g)" stroke="url(&#39;#g&#39;)"></rect><a href="https://cards.example/x"><text title="url(/x)">x</text></a></svg>"##;
     assert!(written(&[], crate::raw(svg)).is_ok(), "{:?}", written(&[], crate::raw(svg)).err());
 }
 
@@ -410,6 +410,129 @@ fn a_comment_ends_where_the_tokenizer_ends_it() {
     assert_eq!(refused(&fine), Vec::<String>::new());
 }
 
+#[test]
+fn a_data_url_loads_only_where_the_policy_allows_an_image() {
+    // The policy allows data: only as an image or a font: not a video, an audio or a text track,
+    // an object's data, or a document an href or a paint server names.
+    let missed = not_refused(&[
+        (r#"<video src="data:video/mp4;base64,AA"></video>"#, "loads \"data:video/mp4;base64,AA\" (src)"),
+        (r#"<audio src="data:audio/wav;base64,AA"></audio>"#, "(src)"),
+        (r#"<video><source src="data:video/mp4;base64,AA"></video>"#, "(src)"),
+        (r#"<video><track src="data:text/vtt,WEBVTT"></video>"#, "(src)"),
+        // A <source> in a <picture> loads its srcset, never its src.
+        (r#"<picture><source src="data:image/png;base64,AA"><img alt=""></picture>"#, "(src)"),
+        (r#"<div data="data:image/png;base64,AA"></div>"#, "(data)"),
+        (r#"<svg><use href="data:image/svg+xml,x#i"></use></svg>"#, "(href)"),
+        (r#"<svg><linearGradient id="g" xlink:href="data:image/svg+xml,x#g"></linearGradient></svg>"#, "(xlink:href)"),
+        // An image's href is fetched as an image, so a reference is not one.
+        (r##"<svg><image href="#x"></image></svg>"##, "loads \"#x\" (href)"),
+        (r##"<svg><filter id="f"><feImage href="#x"></feImage></filter></svg>"##, "(href)"),
+        // A paint server, a filter, a clip path or a marker names an element, not an image.
+        (r#"<svg><rect fill="url(data:image/svg+xml,x#g)"></rect></svg>"#, "loads url(data:image/svg+xml,x#g) (fill)"),
+        (r#"<svg><rect stroke="url(&#39;data:image/svg+xml,x&#39;)"></rect></svg>"#, "(stroke)"),
+        (r#"<svg><rect filter="url(data:image/svg+xml,x#f)"></rect></svg>"#, "(filter)"),
+        (r#"<svg><rect clip-path="url(data:image/svg+xml,x#c)"></rect></svg>"#, "(clip-path)"),
+        (r#"<svg><path marker-start="url(data:image/svg+xml,x#m)"></path></svg>"#, "(marker-start)"),
+        // A mask with a fragment names a <mask> in another document; a cursor is an image.
+        (r#"<svg><rect mask="url(data:image/svg+xml,x#m)"></rect></svg>"#, "(mask)"),
+        (r#"<svg><rect cursor="url(#c)"></rect></svg>"#, "(cursor)"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let fine = [
+        r#"<img src="data:image/png;base64,AA" alt=""><input type="image" src="data:image/png;base64,AA" alt="Go">"#,
+        r#"<math><mglyph src="data:image/png;base64,AA"></mglyph></math><video poster="data:image/png;base64,AA"></video>"#,
+        r#"<picture><source srcset="data:image/png;base64,AA 2x"><img alt=""></picture><div background="data:image/png;base64,AA"></div>"#,
+        r##"<svg><image href="data:image/png;base64,AA"></image><filter id="f"><feImage xlink:href="data:image/png;base64,AA"></feImage></filter><use href="#i"></use><linearGradient id="h" href="#g"></linearGradient><rect fill="url(#g)" stroke="url(#g)" filter="url(#f)" clip-path="url(#c)" marker-start="url(#m)" mask="url(data:image/png;base64,AA)" cursor="url(data:image/png;base64,AA)"></rect></svg>"##,
+    ];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn what_an_svg_animation_sets_is_read_as_the_attribute_it_sets() {
+    let missed = not_refused(&[
+        // What an href may name depends on its element, which the check does not follow.
+        (
+            r#"<svg><image href="data:image/png;base64,AA"><set attributeName="href" to="https://x.example/a.png"></set></image></svg>"#,
+            "sets href",
+        ),
+        (
+            r##"<svg><use href="#a"><animate attributeName="xlink:href" values="#a;https://x.example/s.svg#b"></animate></use></svg>"##,
+            "sets xlink:href",
+        ),
+        (
+            r#"<svg><rect><animate attributeName="fill" from="url(#a)" to="url(https://x.example/p.svg#g)"></animate></rect></svg>"#,
+            "sets fill to url(https://x.example/p.svg#g) (to)",
+        ),
+        (r#"<svg><rect><animate attributeName="fill" by="url(data:image/svg+xml,x#g)"></animate></rect></svg>"#, "(by)"),
+        (
+            r#"<svg><rect><animate attributeName="stroke" values="red;url(/p.svg#g);blue"></animate></rect></svg>"#,
+            "sets stroke to url(/p.svg#g) (values)",
+        ),
+        (r#"<svg><rect><set attributeName="filter" from="url(&#47;f.svg#f)"></set></rect></svg>"#, "(from)"),
+        (r#"<svg><rect><animateColor attributeName="fill" to="url(/p.svg#g)"></animateColor></rect></svg>"#, "(to)"),
+        (r#"<svg><rect><animateTransform attributeName="mask" to="url(/m.svg#m)"></animateTransform></rect></svg>"#, "(to)"),
+        (r#"<svg><rect><set attributeName="fill" to="url&lpar;/p.svg#g)"></set></rect></svg>"#, "&lpar; in to"),
+    ]);
+    assert!(missed.is_empty(), "not refused: {missed:#?}");
+    let fine = [
+        r##"<svg><rect><animate attributeName="fill" values="red;url(#g);blue"></animate><set attributeName="x" to="10"></set><animateTransform attributeName="transform" type="rotate" from="0" to="360"></animateTransform><animateMotion path="M0 0 L10 10"></animateMotion><animate attributeName="cursor" to="url(data:image/png;base64,AA)"></animate><set href="#r" attributeName="width" to="5"></set></rect></svg>"##,
+    ];
+    assert_eq!(refused(&fine), Vec::<String>::new());
+}
+
+#[test]
+fn a_stylesheet_url_is_read_by_the_property_it_is_in() {
+    for (css, says) in [
+        // A paint server, a filter, a clip path or a marker names an element, not an image.
+        ("a{fill:url(data:image/svg+xml,x#g)}", Some("url(data:image/svg+xml,x#g)")),
+        ("a{stroke:url(\"data:image/svg+xml,x#g\")}", Some("url(\"data:image/svg+xml,x#g\")")),
+        ("a{filter:url(data:image/svg+xml,x#f)}", Some("url(data:image/svg+xml,x#f)")),
+        ("a{-webkit-clip-path:url(data:image/svg+xml,x#c)}", Some("url(data:image/svg+xml,x#c)")),
+        ("a{marker-end:url(data:image/svg+xml,x#m)}", Some("url(data:image/svg+xml,x#m)")),
+        (r"a{fill:u\72 l(data:image/svg+xml,x#g)}", Some("url(data:image/svg+xml,x#g)")),
+        ("a{mask:url(data:image/svg+xml,x#m)}", Some("url(data:image/svg+xml,x#m)")),
+        // An image is fetched as one, so a reference is not one.
+        ("a{background-image:url(#x)}", Some("url(#x)")),
+        ("@font-face{font-family:F;src:url(#f)}", Some("url(#f)")),
+        // A custom property's value goes wherever a var() puts it.
+        ("a{--icon:url(data:image/png;base64,AA)}", Some("url(data:image/png;base64,AA)")),
+        // src() and image() name a URL as url() does, and one a var() gives is not read.
+        ("a{background:src(\"https://x.example/a.png\")}", Some("src(\"https://x.example/a.png\")")),
+        ("a{background:src(var(--u))}", Some("src(var(..)")),
+        ("a{background:image(\"https://x.example/a.png\")}", Some("image(\"https://x.example/a.png\")")),
+        ("a{background:image(ltr \"/a.png\", red)}", Some("image(\"/a.png\")")),
+        ("a{background:image-set(var(--u) 1x)}", Some("image-set(var(..)")),
+    ] {
+        assert_eq!(css_loads(css).as_deref(), says, "{css}");
+    }
+    for css in [
+        "@font-face{font-family:F;src:url(data:font/woff2;base64,AA) format(\"woff2\")}",
+        "a{background-image:url(data:image/png;base64,AA);list-style:url(data:image/png;base64,AA);cursor:url(data:image/png;base64,AA),auto}",
+        "a{content:url(data:image/png;base64,AA);border-image-source:url(data:image/png;base64,AA)}",
+        "a{fill:url(#g);stroke:url(\"#g\");filter:url(#f);clip-path:url(#c);marker:url(#m);mask:url(#m);mask-image:url(data:image/png;base64,AA)}",
+        "a:hover{background:image(\"data:image/png;base64,AA\", red);background:src(\"data:image/png;base64,AA\")}",
+        "@media (min-width:1px){a{background:url(data:image/png;base64,AA)}}a{color:red;&:hover{fill:url(#g)}}",
+    ] {
+        assert_eq!(css_loads(css), None, "{css}");
+    }
+}
+
+#[test]
+fn a_document_of_many_unclosed_elements_is_read_in_time_in_proportion_to_its_length() {
+    // Each of these read on to the document's end from every element, in the square of its length.
+    let started = std::time::Instant::now();
+    for markup in [
+        "<textarea>".repeat(20_000),
+        "<![CDATA[>".repeat(20_000),
+        "<svg><title>".repeat(10_000),
+        "<!-- -->".repeat(20_000),
+        format!("{}{}", "<textarea><p>".repeat(10_000), "</textarea>".repeat(10_000)),
+    ] {
+        assert!(written(&[], crate::raw(&markup)).is_ok(), "{}", &markup[..40]);
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
 #[test]
 fn a_script_module_none_of_the_components_has_is_refused() {
     let error = written(&[], html! { <AppCard title="Bolt" /> }).err().unwrap();

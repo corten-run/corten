@@ -854,18 +854,28 @@ impl Ui {
     /// the render used that none of `components` has, a handler that takes a format, a field or an
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
     /// `corten/views` (or imports from them other than by name), or exports other than
-    /// `export function` and `export async function`, an element that loads from a URL (a `src`,
-    /// a `poster`, a `background`, any candidate of a `srcset`, or an `href` on any element but
-    /// `<a>` and `<area>`, as on SVG's `image`, `feImage` and `use`, that is not a `data:` URL, or
-    /// for an `href` a `#id`) or a `style` attribute, a `url(..)` in a stylesheet or an SVG
-    /// presentation attribute (`fill`, `clip-path` and the rest) or an `image-set(..)` image in a
-    /// stylesheet that is neither a `data:` URL nor a reference to the document's own element
-    /// (`url(#id)`), a stylesheet's `@import` (each read as CSS Syntax reads it, so `\75 rl(` is
-    /// a `url(`), a named character reference other than `&amp;`, `&lt;`, `&gt;`, `&quot;` and
-    /// `&apos;` in an attribute that loads or a presentation attribute (write the character or a
-    /// numeric reference), and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL
-    /// in it. Markup is read as the HTML tokenizer reads it, and what it reads as text in HTML and
-    /// as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
+    /// `export function` and `export async function`, a `style` attribute, a stylesheet's
+    /// `@import`, a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it, and
+    /// anything in the markup or a stylesheet that would make a request the document's policy
+    /// blocks. The policy allows `data:` only for images and fonts, so a `data:` URL is held only
+    /// as one: an `<img>`'s, an `<input>`'s or a `<mglyph>`'s `src`, a `poster`, each candidate of
+    /// a `srcset`, a `background` (on any element), the `href` of SVG's `image` and `feImage`, a
+    /// CSS image (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a
+    /// mask without a `#`) and an `@font-face` rule's `src`. A reference to the document's own
+    /// element (`#id`) is held only where it names one: an `href` on any element but `<a>` and
+    /// `<area>` (not checked: they are where the user goes) and SVG's `image` and `feImage` (which
+    /// fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a paint server,
+    /// filter, clip path, marker or mask (`fill`, `stroke`, `clip-path`) in a stylesheet or an SVG
+    /// presentation attribute. Anything else is refused: a `<video>`'s, an `<audio>`'s, a
+    /// `<source>`'s or a `<track>`'s `src`, a `data:` URL as a paint server or in a `<use>`, a
+    /// `url(..)` in a custom property, an image a `var()` gives, and an SVG animation (`set`,
+    /// `animate` and the rest) that sets an attribute that loads, or sets a presentation attribute
+    /// to a URL its property refuses. A stylesheet's `url(..)`, `src(..)`, `image(..)` and
+    /// `image-set(..)` are read as CSS Syntax reads them (`\75 rl(` is a `url(`), each by the
+    /// declaration it is in. A named character reference other than `&amp;`, `&lt;`, `&gt;`,
+    /// `&quot;` and `&apos;` in what is checked is refused (write the character or a numeric
+    /// reference). Markup is read as the HTML tokenizer reads it, and what it reads as text in HTML
+    /// and as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
     /// `<noscript>`, a `<![CDATA[`) is read both ways.
     /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
     /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops

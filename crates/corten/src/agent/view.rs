@@ -139,21 +139,159 @@ fn what(element: &str) -> &'static str {
     }
 }
 
-/// What in a component's stylesheet (as written into the document) its policy would refuse: a
-/// `url(..)`, or the image of an `image-set(..)` entry, that is not a `data:` URL or a reference
-/// to the document's own element (`url(#clip)`), or an `@import`. What a comment or a string
-/// (`content: "url("`) says is not read, and an escape is its character (`\75 rl(` is `url(`):
-/// the stylesheet is read as CSS Syntax tokens, with the tokenizer `#[component(css)]` uses. A
-/// view loads nothing, so an image or a font in its stylesheet is a `data:` URL.
+/// Where a URL stands in CSS, which decides what it may be: the document's policy allows a
+/// `data:` URL only as an image (`img-src`) or a font (`font-src`), and nothing else.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    /// An image a property draws: a `data:` URL.
+    Image,
+    /// A mask, an image or the document's own `<mask>`: a `data:` URL without a `#` (with one,
+    /// it names an element of another document, which is not an image), or `#id`.
+    Mask,
+    /// A paint server, a filter, a clip path, a marker or a path, which names an element: the
+    /// document's own (`#id`), since a `data:` URL there is a document, not an image.
+    Reference,
+    /// A font, in an `@font-face` rule's `src`: a `data:` URL.
+    Font,
+    /// Anywhere else (a custom property, whose value goes wherever a `var()` puts it, another
+    /// property, an at-rule's prelude): nothing, since what it would load there is not known.
+    Elsewhere,
+}
+
+/// The properties whose `url(..)` is an image.
+const IMAGE_PROPERTIES: &[&str] = &[
+    "background",
+    "background-image",
+    "border-image",
+    "border-image-source",
+    "content",
+    "cursor",
+    "list-style",
+    "list-style-image",
+    "mask-border",
+    "mask-border-source",
+    "shape-outside",
+    "-webkit-border-image",
+    "-webkit-mask-box-image",
+    "-webkit-mask-box-image-source",
+];
+
+/// The properties whose `url(..)` is an image or the document's own `<mask>`.
+const MASK_PROPERTIES: &[&str] = &["mask", "mask-image", "-webkit-mask", "-webkit-mask-image"];
+
+/// The properties whose `url(..)` names an element: a paint server, a filter, a clip path, a
+/// marker or a path.
+const REFERENCE_PROPERTIES: &[&str] = &[
+    "backdrop-filter",
+    "clip-path",
+    "fill",
+    "filter",
+    "marker",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "offset-path",
+    "stroke",
+    "-webkit-backdrop-filter",
+    "-webkit-clip-path",
+    "-webkit-filter",
+];
+
+impl Place {
+    /// Where a URL in a declaration of `property`, or in the presentation attribute of that name,
+    /// stands, in an `@font-face` rule or not.
+    fn of(property: &str, font_face: bool) -> Self {
+        let property = property.to_ascii_lowercase();
+        let property = property.as_str();
+        if font_face && property == "src" {
+            Self::Font
+        } else if IMAGE_PROPERTIES.contains(&property) {
+            Self::Image
+        } else if MASK_PROPERTIES.contains(&property) {
+            Self::Mask
+        } else if REFERENCE_PROPERTIES.contains(&property) {
+            Self::Reference
+        } else {
+            Self::Elsewhere
+        }
+    }
+
+    /// Whether `url` (its escapes read) may stand here.
+    fn allows(self, url: &str) -> bool {
+        match self {
+            Self::Image | Self::Font => data_url(url),
+            Self::Mask => fragment(url) || (data_url(url) && !url.contains('#')),
+            Self::Reference => fragment(url),
+            Self::Elsewhere => false,
+        }
+    }
+}
+
+/// What a view's CSS may load where, for the errors that refuse it.
+pub(crate) const CSS_RULE: &str = "a view's document loads nothing from a URL, so in CSS an image (background, content, \
+     cursor, list-style, border-image) or a font (@font-face src) is a data: URL, a paint server, filter, clip-path or \
+     marker (fill, stroke) is a reference to the document's own element (url(#id)), a mask either (a data: URL \
+     without a #), and anywhere else, as in a custom property, there is no url(..)";
+
+/// What in a component's stylesheet (as written into the document) its policy would refuse: an
+/// `@import`, or a URL in a `url(..)` or a `src(..)`, a string in an `image(..)` or the image of an
+/// `image-set(..)` entry, that does not stand where it may ([`Place`]), by the declaration it is
+/// in; a `src(..)` that does not hold a string, and an `image(..)` or `image-set(..)` image taken
+/// from a `var()` or an `attr()`, are refused. What a comment or a string (`content: "url("`) says
+/// is not read, and an escape is its character (`\75 rl(` is `url(`): the stylesheet is read as CSS
+/// Syntax tokens, with the tokenizer `#[component(css)]` uses.
 pub(crate) fn css_loads(css: &str) -> Option<String> {
+    css_refused(css, None)
+}
+
+/// What in `value`, the value of the presentation attribute or the property `property`, its
+/// policy would refuse, as [`css_loads`] reads it.
+fn css_value_loads(property: &str, value: &str) -> Option<String> {
+    css_refused(value, Some(Place::of(property, false)))
+}
+
+/// [`css_loads`] for a stylesheet (`fixed` is `None`: each URL stands where its declaration puts
+/// it) or a value whose URLs all stand at `fixed`.
+fn css_refused(css: &str, fixed: Option<Place>) -> Option<String> {
     let tokens: Vec<(Kind, usize, usize)> = lexer(css).filter(|token| !token.0.trivia()).collect();
+    let text = |i: usize| tokens.get(i).map_or("", |&(_, start, end)| &css[start..end]);
     // A string token's value, its escapes read.
     let string = |kind: Kind, spelling: &str| {
         let end = spelling.len() - usize::from(kind == Kind::String { closed: true });
         decode(&spelling[1..end], true)
     };
+    // For each block the token is in, whether it is an `@font-face` rule's; whether the next one is.
+    let (mut font_face, mut font_face_next) = (Vec::new(), false);
+    let mut here = fixed.unwrap_or(Place::Elsewhere);
     for (i, &(kind, start, end)) in tokens.iter().enumerate() {
         let spelling = &css[start..end];
+        if fixed.is_none() {
+            match kind {
+                Kind::AtKeyword => {
+                    font_face_next = name_is(&spelling[1..], "font-face");
+                    here = Place::Elsewhere;
+                }
+                Kind::Open if spelling == "{" => {
+                    font_face.push(std::mem::take(&mut font_face_next));
+                    here = Place::Elsewhere;
+                }
+                Kind::Close if spelling == "}" => {
+                    font_face.pop();
+                    here = Place::Elsewhere;
+                }
+                Kind::Semicolon => {
+                    font_face_next = false;
+                    here = Place::Elsewhere;
+                }
+                // A declaration's name, where one starts, then its `:`. A selector such as
+                // `a:hover` reads as one until its `{`, and holds no URL.
+                Kind::Ident if (i == 0 || matches!(text(i - 1), "{" | "}" | ";")) && text(i + 1) == ":" => {
+                    here = Place::of(&decoded_name(spelling), font_face.last() == Some(&true));
+                }
+                _ => {}
+            }
+        }
+        let function = || decoded_name(&spelling[..spelling.len() - 1]).to_ascii_lowercase();
         match kind {
             Kind::AtKeyword if name_is(&spelling[1..], "import") => return Some("an @import".into()),
             // An unquoted `url(..)`: one token, its name (which decodes to `url`, so it holds no
@@ -161,26 +299,36 @@ pub(crate) fn css_loads(css: &str) -> Option<String> {
             Kind::Url { closed } => {
                 let open = spelling.find('(').map_or(spelling.len(), |open| open + 1);
                 let url = spelling[open..spelling.len() - usize::from(closed)].trim_matches(css_space);
-                if !fine_url(&decode(url, false)) {
+                if !here.allows(&decode(url, false)) {
                     return Some(format!("url({url})"));
                 }
             }
-            // A quoted one: its name, then a string.
-            Kind::Function if name_is(&spelling[..spelling.len() - 1], "url") => {
-                if let Some(&(kind @ Kind::String { .. }, start, end)) = tokens.get(i + 1) {
-                    if !fine_url(&string(kind, &css[start..end])) {
-                        return Some(format!("url({})", &css[start..end]));
+            // A quoted `url(..)` or a `src(..)`: its name, then a string (or for a `src(..)`, a
+            // `var()` the check does not read).
+            Kind::Function if matches!(function().as_str(), "url" | "src") => match tokens.get(i + 1) {
+                Some(&(kind @ Kind::String { .. }, start, end)) => {
+                    if !here.allows(&string(kind, &css[start..end])) {
+                        return Some(format!("{}({})", function(), &css[start..end]));
                     }
                 }
-            }
-            // Each entry, split at its top-level commas: its image is its first token, a string or
-            // a `url(..)` (read above); what follows (`1x`, `type("image/png")`) is not loaded.
-            Kind::Function if image_set(&spelling[..spelling.len() - 1]) => {
-                let (mut depth, mut first) = (0usize, true);
+                _ => return Some(format!("{}({}..)", function(), text(i + 1))),
+            },
+            // An `image-set(..)`'s entries, split at its top-level commas: each entry's image is
+            // its first token, a string, a `url(..)` (read above) or a gradient; what follows (`1x`,
+            // `type("image/png")`) is not loaded. An `image(..)`'s strings at its top level are its
+            // images. An image taken from a `var()` or an `attr()` is not read, so it is refused.
+            Kind::Function if matches!(function().as_str(), "image-set" | "-webkit-image-set" | "image") => {
+                let (name, mut depth, mut first) = (function(), 0usize, true);
+                let every = name == "image";
                 for &(kind, start, end) in &tokens[i + 1..] {
+                    let inner = &css[start..end];
+                    let image = depth == 0 && (first || every);
                     match kind {
-                        Kind::String { .. } if first && !fine_url(&string(kind, &css[start..end])) => {
-                            return Some(format!("image-set({})", &css[start..end]));
+                        Kind::String { .. } if image && !here.allows(&string(kind, inner)) => {
+                            return Some(format!("{name}({inner})"));
+                        }
+                        Kind::Function if image && substitutes(&inner[..inner.len() - 1]) => {
+                            return Some(format!("{name}({inner}..)"));
                         }
                         Kind::Function | Kind::Open => depth += 1,
                         Kind::Close if depth == 0 => break,
@@ -200,10 +348,12 @@ pub(crate) fn css_loads(css: &str) -> Option<String> {
     None
 }
 
-/// Whether a function's name (escapes and all) is `image-set` or its `-webkit-` alias.
-fn image_set(name: &str) -> bool {
-    let name = decoded_name(name);
-    name.eq_ignore_ascii_case("image-set") || name.eq_ignore_ascii_case("-webkit-image-set")
+/// Whether a function (its name, escapes and all) puts another value in its place: `var()`,
+/// `attr()`, `env()`, `if()`, `inherit()` or a custom function (`--f()`), which the check does
+/// not follow.
+fn substitutes(name: &str) -> bool {
+    let name = decoded_name(name).to_ascii_lowercase();
+    matches!(name.as_str(), "var" | "attr" | "env" | "if" | "inherit") || name.starts_with("--")
 }
 
 /// CSS whitespace, which a URL token may start and end with.
@@ -211,19 +361,16 @@ fn css_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 
-/// Whether `url` (its escapes or references read) loads nothing: a `data:` URL, or a reference
-/// to an element of the document itself (`#clip`), after the spaces and control characters the
-/// URL parser drops from its start.
-fn fine_url(url: &str) -> bool {
-    let url = url.trim_start_matches(|c: char| c <= ' ');
-    url.starts_with('#') || data_url(url)
-}
-
 /// Whether `url` is a `data:` URL, after the spaces and control characters the URL parser drops.
 fn data_url(url: &str) -> bool {
     url.trim_start_matches(|c: char| c <= ' ').get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
+/// Whether `url` is a reference to an element of the document itself (`#clip`), after the spaces
+/// and control characters the URL parser drops.
+fn fragment(url: &str) -> bool {
+    url.trim_start_matches(|c: char| c <= ' ').starts_with('#')
+}
 /// Refuses the text of the inline element `<{element}>` when it holds `</script`, `</style` or
 /// `<!--` in any case: the parser ends a `<style>` or `<script>` at its end tag wherever it
 /// stands, and a script that has `<!--` (then `<script`) reads on past its own.
@@ -260,37 +407,80 @@ const TEXT_IN_HTML: &[&str] = &["textarea", "title", "xmp", "noembed", "noframes
 /// The attributes whose value is a URL, as `html!` reads them.
 const URL_ATTRS: &[&str] = corten_macros::__url_attrs!();
 
-/// SVG's presentation attributes whose value may hold a `url(..)`, read as a stylesheet's.
+/// SVG's presentation attributes whose value may hold a `url(..)`, read as a stylesheet's
+/// declaration of the property of that name.
 const URL_PRESENTATION: &[&str] =
     &["clip-path", "cursor", "fill", "filter", "marker-end", "marker-mid", "marker-start", "mask", "stroke"];
 
-/// Whether `attr` (lowercase) on a `<tag>` (lowercase) loads what it names: one of
-/// [`URL_ATTRS`], but a link's or a form's address and the pings a followed link sends, which are
-/// where the user goes and the host opens (a form's post the policy refuses as it is sent), and
-/// the obsolete `background` of `<body>`, `<table>` and its rows and cells, which `html!` does not
-/// read as a URL and the scan reads on any element. An `href` loads on any element but a link
-/// (`<a>`, `<area>`): SVG's `image`, `feImage` and `use`, and the gradients, patterns and paths
-/// that name another document's.
-fn loads(tag: &str, attr: &str) -> bool {
+/// SVG's animation elements, whose `to`, `from`, `by` and `values` set the attribute their
+/// `attributeName` names.
+const ANIMATIONS: &[&str] = &["animate", "animatecolor", "animatemotion", "animatetransform", "set"];
+
+/// What an attribute that loads may name, by what it fetches: the document's policy allows a
+/// `data:` URL only as an image (`img-src`) or a font (`font-src`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Takes {
+    /// An image: a `data:` URL.
+    Image,
+    /// A `srcset`'s candidates, each an image.
+    Images,
+    /// A reference to an element of the document (`#id`), which fetches nothing.
+    Fragment,
+    /// Nothing: what it fetches (a video, an audio track, a text track, an object's data) is not
+    /// an image or a font, so even a `data:` URL is refused.
+    Nothing,
+}
+
+/// What `attr` (lowercase) on a `<tag>` (lowercase) may name, or `None` when it loads nothing the
+/// policy governs: a link's or a form's address and the pings a followed link sends, which are
+/// where the user goes and the host opens (a form's post the policy refuses as it is sent).
+///
+/// An image: the `src` of an `<img>` (and `<image>`, which the HTML parser reads as one), an
+/// `<input>` (of type `image`) and MathML's `<mglyph>`, a `poster`, the obsolete `background`
+/// (which `html!` does not read as a URL, read here on any element) and the `href` of SVG's
+/// `<image>` and `<feImage>`; images, each candidate of a `srcset` or an `imagesrcset`. An `href`
+/// on any element but a link (`<a>`, `<area>`) and those two is a reference to an element of the
+/// document (`<use>`, a gradient, a pattern, a text path). Any other `src` (a `<video>`'s, an
+/// `<audio>`'s, a `<source>`'s, a `<track>`'s) and the other attributes `html!` reads as URLs load
+/// what the policy allows no URL for.
+fn takes(tag: &str, attr: &str) -> Option<Takes> {
     match attr {
-        "href" | "xlink:href" => !matches!(tag, "a" | "area"),
-        "action" | "formaction" | "ping" => false,
-        "background" => true,
-        _ => URL_ATTRS.contains(&attr),
+        "href" | "xlink:href" => match tag {
+            "a" | "area" => None,
+            "image" | "feimage" => Some(Takes::Image),
+            _ => Some(Takes::Fragment),
+        },
+        "action" | "formaction" | "ping" => None,
+        "srcset" | "imagesrcset" => Some(Takes::Images),
+        "poster" | "background" => Some(Takes::Image),
+        "src" if matches!(tag, "img" | "image" | "input" | "mglyph") => Some(Takes::Image),
+        _ => URL_ATTRS.contains(&attr).then_some(Takes::Nothing),
     }
 }
 
-/// The URL in `read`, the value of `attr` (lowercase, one that [`loads`]), that the policy
-/// refuses: one that is not a `data:` URL, but for an `href` a `#` reference to an element of the
-/// document. Each candidate of a `srcset` is read.
-fn refused_url<'a>(attr: &str, read: &'a str) -> Option<&'a str> {
-    match attr {
-        "srcset" | "imagesrcset" => srcset_urls(read).into_iter().find(|url| !data_url(url)),
-        "href" | "xlink:href" => (!fine_url(read)).then_some(read),
-        _ => (!data_url(read)).then_some(read),
+/// The URL in `read`, the value of an attribute that [`takes`] what `takes` says, that the policy
+/// refuses. Each candidate of a `srcset` is read.
+fn refused_url(takes: Takes, read: &str) -> Option<&str> {
+    match takes {
+        Takes::Images => srcset_urls(read).into_iter().find(|url| !data_url(url)),
+        Takes::Image => (!data_url(read)).then_some(read),
+        Takes::Fragment => (!fragment(read)).then_some(read),
+        Takes::Nothing => Some(read),
     }
 }
 
+/// Why the policy refuses what an attribute that [`takes`] what `takes` says names.
+fn takes_rule(takes: Takes) -> &'static str {
+    match takes {
+        Takes::Image | Takes::Images => "a view's document loads nothing from a URL, so an image is a data: URL",
+        Takes::Fragment => {
+            "a view's document loads nothing from a URL, so this href is a reference to an element of the document (href=\"#id\")"
+        }
+        Takes::Nothing => {
+            "a view's document loads nothing from a URL, and its policy allows a data: URL only for an image or a font"
+        }
+    }
+}
 /// The URLs of a `srcset`'s candidates, as the HTML parser splits them: past spaces and commas a
 /// URL runs to the next space, and commas at its end end the candidate; otherwise its descriptors
 /// run to a comma outside parentheses.
@@ -383,21 +573,30 @@ fn unread_reference(value: &str) -> Option<&str> {
 /// a mark only the whole runtime reads (a `<corten-live>`, a part to read again or now,
 /// `js/marks.js`'s `WHOLE_ONLY`), a `data-patch` form, an element that loads or styles
 /// (`<script>`, `<style>`, `<link>`, frames and embeds, `<base>`), a `style` attribute, an
-/// attribute that loads ([`loads`]: `src`, each candidate of a `srcset`, `poster`, `background`,
-/// an `href` but a link's) a URL that is not a `data:` URL (or for an `href`, a `#` reference to
-/// an element of the document), a presentation attribute whose `url(..)` [`css_loads`] refuses,
-/// and in those a named character reference the scan does not read. The policy would refuse each
-/// in the host; here the app does not start.
+/// attribute that loads ([`takes`]) what its policy refuses, a presentation attribute, or a value
+/// an SVG animation sets one to, whose URL [`css_loads`] refuses for its property, an animation
+/// that sets an attribute that loads, and in those a named character reference the scan does not
+/// read. The policy would refuse each in the host; here the app does not start.
 ///
 /// What the tokenizer reads as text in an HTML document and as markup in an `<svg>` or a `<math>`
 /// ([`TEXT_IN_HTML`]'s content, a `<![CDATA[`) is read both ways, each reading on to the end:
 /// the scan does not follow which of the two the browser is in, so it refuses what either finds.
+/// Each `<` is read once, by the first reading to reach it, and each reading starts once; where
+/// a comment, a CDATA section or an element's text ends is looked up ([`Ahead`]), so the scan
+/// takes time in proportion to the document's length.
 fn refuse_markup(html: &str) -> Result<(), String> {
     let bytes = html.as_bytes();
-    // The `<`s a reading has gone from: a reading reads on from one the same way any other does.
+    let ahead = Ahead::new(html);
+    let marks: Vec<_> = whole_only().collect();
+    // The `<`s a reading has gone from, and where a reading has started: a reading reads on from
+    // either the same way any other does.
     let mut gone = vec![false; html.len()];
+    let mut started = vec![false; html.len() + 1];
     let mut readings = vec![0];
     while let Some(mut i) = readings.pop() {
+        if std::mem::replace(&mut started[i], true) {
+            continue;
+        }
         while let Some(n) = html.get(i..).and_then(|rest| rest.find('<')) {
             i += n;
             if std::mem::replace(&mut gone[i], true) {
@@ -405,22 +604,22 @@ fn refuse_markup(html: &str) -> Result<(), String> {
             }
             let rest = &html[i..];
             let letter = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_alphabetic);
-            if let Some(comment) = rest.strip_prefix("<!--") {
-                i += 4 + comment_end(comment);
+            if rest.starts_with("<!--") {
+                i = ahead.comment_end(html, i + 4);
             } else if rest.starts_with("<![CDATA[") {
                 // Text to `]]>` in an `<svg>` or a `<math>`; in HTML a comment to `>`.
-                readings.push(past(html, i + 9, "]]>"));
-                i = past(html, i + 9, ">");
+                readings.push(ahead.past(&ahead.cdata_ends, i + 9, 3));
+                i = ahead.past(&ahead.closes, i + 9, 1);
             } else if rest.starts_with("</") && letter(i + 2) {
                 i = tag(html, i + 2).2;
             } else if rest.starts_with("<!") || rest.starts_with("<?") || rest.starts_with("</") {
                 // A comment to `>` (`</>` is nothing).
-                i = past(html, i + 2, ">");
+                i = ahead.past(&ahead.closes, i + 2, 1);
             } else if letter(i + 1) {
                 let (name, attrs, end) = tag(html, i + 1);
-                refuse_tag(&name, &attrs)?;
-                if TEXT_IN_HTML.contains(&name.as_str()) {
-                    readings.push(end_tag(html, end, &name));
+                refuse_tag(&name, &attrs, &marks)?;
+                if let Some(text) = TEXT_IN_HTML.iter().position(|t| *t == name) {
+                    readings.push(ahead.past(&ahead.end_tags[text], end, 0));
                 }
                 i = end;
             } else {
@@ -431,38 +630,75 @@ fn refuse_markup(html: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Where what follows a comment's `<!--` ends as the HTML tokenizer reads it, past its end: at a
-/// `>` or `->` right after it, else at the first `-->` or `--!>`.
-fn comment_end(text: &str) -> usize {
-    if text.starts_with('>') {
-        return 1;
+/// Where in a document each thing the scan looks ahead for starts, found in one pass and in
+/// order, so a look-ahead is a search rather than a read on to the document's end (which, from
+/// each of many unclosed `<textarea>`s, would take time in the square of the document's length).
+struct Ahead {
+    /// The document's length, where a look-ahead that finds nothing ends.
+    end: usize,
+    /// Each `>`.
+    closes: Vec<usize>,
+    /// Each `]]>`.
+    cdata_ends: Vec<usize>,
+    /// Each `-->` and `--!>`, and where it ends.
+    comment_ends: Vec<(usize, usize)>,
+    /// For each of [`TEXT_IN_HTML`], each of its end tags: `</` and its name in any case, then a
+    /// space, `/` or `>`.
+    end_tags: Vec<Vec<usize>>,
+}
+
+impl Ahead {
+    fn new(html: &str) -> Self {
+        let bytes = html.as_bytes();
+        let mut ahead = Ahead {
+            end: html.len(),
+            closes: Vec::new(),
+            cdata_ends: Vec::new(),
+            comment_ends: Vec::new(),
+            end_tags: vec![Vec::new(); TEXT_IN_HTML.len()],
+        };
+        for (i, &byte) in bytes.iter().enumerate() {
+            let at = &bytes[i..];
+            match byte {
+                b'>' => ahead.closes.push(i),
+                b']' if at.starts_with(b"]]>") => ahead.cdata_ends.push(i),
+                b'-' if at.starts_with(b"-->") => ahead.comment_ends.push((i, i + 3)),
+                b'-' if at.starts_with(b"--!>") => ahead.comment_ends.push((i, i + 4)),
+                b'<' if at.starts_with(b"</") => {
+                    for (name, ends) in TEXT_IN_HTML.iter().zip(&mut ahead.end_tags) {
+                        let name = name.as_bytes();
+                        if at.get(2..2 + name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+                            && matches!(at.get(2 + name.len()), Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
+                        {
+                            ends.push(i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        ahead
     }
-    if text.starts_with("->") {
-        return 2;
+
+    /// Where the first of `starts` at or after `from` starts, plus `width`, or the document's end.
+    fn past(&self, starts: &[usize], from: usize, width: usize) -> usize {
+        starts.get(starts.partition_point(|&at| at < from)).map_or(self.end, |at| at + width)
     }
-    let close = text.find("-->").map(|at| at + 3);
-    let bang = text.find("--!>").map(|at| at + 4);
-    close.into_iter().chain(bang).min().unwrap_or(text.len())
-}
 
-/// Where in `html` the first `end` at or after `from` ends, or its end.
-fn past(html: &str, from: usize, end: &str) -> usize {
-    html.get(from..).and_then(|rest| rest.find(end)).map_or(html.len(), |at| from + at + end.len())
+    /// Where a comment whose `<!--` ends at `from` ends, past its end, as the HTML tokenizer reads
+    /// it: at a `>` or `->` right after its `<!--`, else at the first `-->` or `--!>`.
+    fn comment_end(&self, html: &str, from: usize) -> usize {
+        let rest = &html[from..];
+        if rest.starts_with('>') {
+            from + 1
+        } else if rest.starts_with("->") {
+            from + 2
+        } else {
+            let ends = &self.comment_ends;
+            ends.get(ends.partition_point(|&(at, _)| at < from)).map_or(self.end, |&(_, end)| end)
+        }
+    }
 }
-
-/// Where the end tag of a `<{name}>` whose content is text starts, at or after `from`: `</` and
-/// its name in any case, then a space, `/` or `>`; another `</` is text.
-fn end_tag(html: &str, from: usize, name: &str) -> usize {
-    let bytes = html.as_bytes();
-    (from..html.len())
-        .find(|&j| {
-            bytes[j..].starts_with(b"</")
-                && bytes.get(j + 2..j + 2 + name.len()).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
-                && matches!(bytes.get(j + 2 + name.len()), Some(b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
-        })
-        .unwrap_or(html.len())
-}
-
 /// The tag whose name starts at `at`, as the HTML tokenizer reads it: its name (lowercase), its
 /// attributes (a quoted value read to its own quote, a name that may start with `=`) and where it
 /// ends, past its `>`.
@@ -518,9 +754,10 @@ fn tag(html: &str, mut at: usize) -> (String, Vec<(&str, &str)>, usize) {
 }
 
 /// Refuses the start tag `<{tag}>` with `attrs` when the document cannot hold it ([`refuse_markup`]).
-fn refuse_tag(tag: &str, attrs: &[(&str, &str)]) -> Result<(), String> {
+/// `marks` are [`whole_only`]'s.
+fn refuse_tag(tag: &str, attrs: &[(&str, &str)], marks: &[(Option<&str>, Option<&str>)]) -> Result<(), String> {
     let has = |name: &str| attrs.iter().any(|(a, _)| a.eq_ignore_ascii_case(name));
-    if let Some(mark) = whole_only().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
+    if let Some(mark) = marks.iter().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
         return Err(format!(
             "it has a <{tag}>{}, which only the whole runtime reads, from the app's server: a view's document holds the handlers runtime and reaches no server",
             mark.1.map(|a| format!(" with {a}")).unwrap_or_default()
@@ -545,10 +782,17 @@ fn refuse_tag(tag: &str, attrs: &[(&str, &str)]) -> Result<(), String> {
             "its <{tag}> has a style attribute, which its policy refuses: style it with its component's stylesheet (class={{..}}), or a custom property (style={{TOKEN.px(..)}})"
         ));
     }
+    // What an animation sets, by the attribute's name, which the parser keeps the first of.
+    let animated = ANIMATIONS
+        .contains(&tag)
+        .then(|| attrs.iter().find(|(a, _)| a.eq_ignore_ascii_case("attributename")).map(|(_, v)| *v))
+        .flatten();
     for (attr, value) in attrs {
         let attr = attr.to_ascii_lowercase();
-        let (loads, presentation) = (loads(tag, &attr), URL_PRESENTATION.contains(&attr.as_str()));
-        if !loads && !presentation {
+        let takes = takes(tag, &attr);
+        let presentation = URL_PRESENTATION.contains(&attr.as_str());
+        let sets = animated.is_some() && matches!(attr.as_str(), "attributename" | "to" | "from" | "by" | "values");
+        if takes.is_none() && !presentation && !sets {
             continue;
         }
         if let Some(name) = unread_reference(value) {
@@ -557,22 +801,32 @@ fn refuse_tag(tag: &str, attrs: &[(&str, &str)]) -> Result<(), String> {
             ));
         }
         let read = attribute_value(value);
-        if let Some(url) = loads.then(|| refused_url(&attr, &read)).flatten() {
-            let href = attr == "href" || attr == "xlink:href";
-            return Err(format!(
-                "its <{tag}> loads {url:?} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL{}",
-                if href { " and a reference is to an element of the document (href=\"#id\")" } else { "" }
-            ));
+        if let Some(takes) = takes {
+            if let Some(url) = refused_url(takes, &read) {
+                return Err(format!("its <{tag}> loads {url:?} ({attr}), which its policy refuses: {}", takes_rule(takes)));
+            }
         }
-        if let Some(what) = presentation.then(|| css_loads(&read)).flatten() {
-            return Err(format!(
-                "its <{tag}> loads {what} ({attr}), which its policy refuses: a view's document loads nothing from a URL, so an image is a data: URL and a reference is to an element of the document (url(#id))"
-            ));
+        if let Some(what) = presentation.then(|| css_value_loads(&attr, &read)).flatten() {
+            return Err(format!("its <{tag}> loads {what} ({attr}), which its policy refuses: {CSS_RULE}"));
+        }
+        if sets && attr != "attributename" {
+            let target = attribute_value(animated.unwrap_or_default()).trim().to_ascii_lowercase();
+            // An attribute that loads: what it may name depends on the element the animation
+            // sets it on, which the scan does not follow, so no value is held.
+            if URL_ATTRS.contains(&target.as_str()) || target == "background" {
+                return Err(format!(
+                    "its <{tag}> sets {target} to {:?} ({attr}), which the check cannot hold: what an attribute that loads may name depends on its element, so a view's document does not animate one",
+                    read.trim()
+                ));
+            }
+            let parts: Vec<&str> = if attr == "values" { read.split(';').collect() } else { vec![&*read] };
+            if let Some(what) = parts.iter().find_map(|part| css_value_loads(&target, part)) {
+                return Err(format!("its <{tag}> sets {target} to {what} ({attr}), which its policy refuses: {CSS_RULE}"));
+            }
         }
     }
     Ok(())
 }
-
 /// The document's one script: the view runtime, the views module when a script imports
 /// `corten/views`, then each script module `used` names, each in a function of its own; the
 /// modules in it, and the views module's length.

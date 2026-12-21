@@ -18354,26 +18354,40 @@ rules something out.
     and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
     nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
     on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
-    and its own together. What it cannot hold panics at startup, naming the view: live parts,
-    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    and its own together. What it cannot hold panics at startup, naming the view: live parts, parts
+    to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
     `data-patch` forms (they need the app's server), script forms a function body cannot be
     (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
-    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`
-    or `image-set(..)` image that is neither a `data:` URL nor a reference to the document's own
-    element (`url(#id)`), its `@import`, and inline text with `</script`, `<!--`, `</style` or a
-    NUL. Loading is read from `html!`'s list of URL attributes (every candidate of a `srcset`, and
-    an `href` loads on any element but `<a>` and `<area>`, as on SVG's `image`, `feImage` and
-    `use`), the obsolete `background` attribute, an SVG presentation attribute's `url(..)`, and a
-    stylesheet's CSS Syntax tokens, with the tokenizer the components' stylesheets are compiled
-    with. Markup is read as the HTML tokenizer reads it, and where that depends on whether an
-    element is HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the
-    check does not follow, it is read both ways and refused if either reading loads; in what it
-    checks, a named character reference other than the five Corten writes is refused rather than
-    read, since the parser knows some two thousand. Each errs toward refusing markup that would
-    load nothing over starting a view whose loads its policy blocks. A top-level `await` in a script is not refused, since Corten does
-    not parse scripts, and stops every script of the document: a documented limit. A script that
-    talks to the host imports `corten/host`
+    modules by name, a `style` attribute, a stylesheet's `@import`, inline text with `</script`,
+    `<!--`, `</style` or a NUL, and anything in its markup or stylesheet that would make a request
+    its policy blocks. The policy allows `data:` only for `img-src` and `font-src`, so a `data:`
+    URL is held only where the fetch is an image or a font: the `src` of an `<img>`, an `<input>`
+    or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the obsolete `background` on any
+    element, the `href` of SVG's `image` and `feImage`, a CSS image (`background-image`, `content`,
+    `cursor`, `list-style-image`, `border-image`, a mask without a `#`) and an `@font-face`
+    rule's `src`. A reference to the document's own element (`#id`) is held only where it names an
+    element rather than fetches: an `href` on any element but `<a>` and `<area>` (whose addresses
+    are where the user goes, not loads) and SVG's `image` and `feImage` (which fetch it as an
+    image), as on `<use>` or a gradient, and the `url(..)` of a paint server, filter, clip path,
+    marker or mask (`fill`, `stroke`, `filter`, `clip-path`, `marker-start`, `mask`) in a
+    stylesheet or a presentation attribute. Everything else is refused: any URL in the `src` of a
+    `<video>`, an `<audio>`, a `<source>` or a `<track>` and in `html!`'s other URL attributes, a
+    `data:` URL that names a document (a paint server's, a `<use>`'s), a URL in a custom property
+    or another property (where what it loads is not known), an image a `var()` gives, and an SVG
+    animation (`set`, `animate` and the rest) that sets an attribute that loads, or sets a
+    presentation attribute to a URL its property refuses. A stylesheet is read as CSS Syntax
+    tokens, with the tokenizer the components' stylesheets are compiled with, each URL (of a
+    `url(..)`, a `src(..)`, an `image(..)` or an `image-set(..)`) by the declaration it is in.
+    Markup is read as the HTML tokenizer reads it, and where that depends on whether an element is
+    HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the check does
+    not follow, it is read both ways and refused if either reading loads, in time in proportion to
+    its length; in what it checks, a named character reference other than the five Corten writes is
+    refused rather than read, since the parser knows some two thousand. Each errs toward refusing
+    markup that would load nothing over starting a view whose loads its policy blocks. A
+    `<meta http-equiv="refresh">` is navigation, which the policy does not govern. A top-level
+    `await` in a script is not refused, since Corten does not parse scripts, and stops every script
+    of the document: a documented limit. A script that talks to the host imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
     promises, a link's click (but a `#fragment`'s, which scrolls in script since a view loaded by
