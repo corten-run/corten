@@ -55,9 +55,10 @@ mod items {
     #[route("/items")]
     pub struct Items;
 
-    /// An item's page, where `view` says which of its offers it shows, and its price alert: email
-    /// the user when the item's lowest price drops below a target.
-    #[route("/items/{id}", get = app::show, post = app::create_alert, tool = "alerts.create", tool_output = crate::app::AlertSet)]
+    /// An item's page, where `view` says which of its offers it shows, and its price alert.
+    #[route("/items/{id}", get = app::show, post = app::create_alert, tool = "alerts.create",
+        tool_description = "Email the user when an item's lowest price drops below a target.",
+        tool_output = crate::app::AlertSet)]
     #[derive(Default)]
     pub struct Item<'a> {
         /// Item id, like item_17.

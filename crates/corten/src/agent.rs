@@ -771,7 +771,8 @@ fn forwarded(name: &HeaderName) -> bool {
 /// # fn main() {}
 /// ```
 ///
-/// (with `tool_output = Answer`, or none, so the route's `data` is the output, it compiles:)
+/// (with `tool_output = Answer`, or none, so the route's `data` is the output, it compiles; the
+/// tool's description is its route's doc comment, or its own `tool_description`:)
 ///
 /// ```
 /// use corten::prelude::*;
@@ -785,7 +786,27 @@ fn forwarded(name: &HeaderName) -> bool {
 ///
 /// #[corten::routes]
 /// mod routes {
-///     #[route("/page", get = page, data = Answer, tool = "page")]
+///     #[route("/page", get = page, data = Answer, tool = "page", tool_description = "Reads the page.")]
+///     pub struct Page;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A description on a route that names no tool describes nothing, so it does not compile:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// pub struct Answer { ok: bool }
+///
+/// async fn page(req: Req) -> HtmlResult<corten::Screen<Answer>> {
+///     req.screen(&Answer { ok: true }, html! { <html><head><title>"Page"</title><Corten /></head><body><main>"Page"</main></body></html> })
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/page", get = page, data = Answer, tool_description = "Reads the page.")]
 ///     pub struct Page;
 /// }
 /// # fn main() {}
@@ -794,13 +815,16 @@ fn forwarded(name: &HeaderName) -> bool {
 pub trait RouteTool: crate::Route {
     /// The tool's name.
     const __NAME: &'static str;
-    /// The route's doc comment.
+    /// `tool_description = ".."`, or the route's doc comment.
     const __DESCRIPTION: &'static str;
     /// The name its input's type is declared by (`ItemInput` for `Item`).
     const __INPUT_NAME: &'static str;
     /// A `GET`'s, or one marked `tool(idempotent)`; another is idempotent when its input requires
     /// a [`crate::SubmitKey`], as a closure tool's is.
     const __IDEMPOTENT: bool;
+    /// It is the write of a route that also has a `get`, whose page the route's optional query
+    /// parameters are for, so the tool's input leaves them out.
+    const __BESIDE_GET: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
     /// Each path and query field's doc comment, by the name the input gives it.
@@ -1071,11 +1095,16 @@ fn pieces(written: &'static str) -> Vec<Piece> {
 /// `R`'s input as one object, its definitions in `generator`, where each of its properties goes,
 /// and whether its body is a form: its path's and query's parameters as `FromUrl` describes them
 /// (a `#[route(query)]` set's each, by its own name), each with its field's doc comment, then its
-/// body's fields. A `#[route(prefix)]` family, whose names are data, is not in it: the call sends
-/// none. Panics where two have one name (a flattened body field's, which the build's check does not
+/// body's fields. A `#[route(prefix)]` family, whose names are data, is not in it, nor, for a write
+/// beside a `get`, is a query parameter a request may leave out, which the page reads: the call
+/// sends neither. Panics where two have one name (a flattened body field's, which the build's check does not
 /// see).
 fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
-    let mut parameters = crate::route::__private::Parameters { generator: std::mem::take(generator), ..Default::default() };
+    let mut parameters = crate::route::__private::Parameters {
+        generator: std::mem::take(generator),
+        required_only: R::__BESIDE_GET,
+        ..Default::default()
+    };
     R::__describe(&mut parameters);
     *generator = std::mem::take(&mut parameters.generator);
     let mut properties = serde_json::Map::new();
@@ -4233,6 +4262,87 @@ mod tests {
 
         #[route("/items/new", get = sibling_new, tool = "items.new", tool_output = DerivedValue)]
         pub struct SiblingNew;
+    }
+
+    /// What the page of [`beside_routes::Beside`] answers.
+    async fn beside_get(crate::Params(item): crate::Params<beside_routes::Beside>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?}", item.id, item.offers) }))
+    }
+
+    async fn beside_post(
+        crate::Params(item): crate::Params<beside_routes::Beside>,
+        crate::Json(body): crate::Json<DerivedBody>,
+    ) -> crate::JsonResult<DerivedValue> {
+        let value = format!("{} v{} {:?} {:?} {}", item.id, item.version, item.offers, item.tag, body.note);
+        Ok(crate::Json(DerivedValue { value }))
+    }
+
+    async fn beside_alone(
+        crate::Params(item): crate::Params<beside_routes::Alone>,
+        crate::Json(body): crate::Json<DerivedBody>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?} {}", item.id, item.quiet, body.note) }))
+    }
+
+    /// A page with a write, which is the tool, and a write alone, for
+    /// [`a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query`].
+    #[crate::routes]
+    mod beside_routes {
+        /// An item's page.
+        #[route("/beside/{id}", get = beside_get, post = beside_post, tool = "beside.save",
+            tool_description = "Saves a \"note\" on an item.", tool_output = DerivedValue)]
+        pub struct Beside {
+            pub id: String,
+            /// Which offers the page shows.
+            pub offers: Option<super::BesideOffers>,
+            pub tag: Vec<String>,
+            /// The version the write replaces.
+            pub version: u32,
+        }
+
+        /// Saves a note alone.
+        #[route("/beside/{id}/alone", post = beside_alone, tool = "beside.alone", tool_output = DerivedValue)]
+        pub struct Alone {
+            pub id: String,
+            pub quiet: Option<bool>,
+        }
+    }
+
+    #[derive(crate::UrlValue, Clone, Copy, Debug, PartialEq)]
+    pub enum BesideOffers {
+        All,
+    }
+
+    /// The tool of a write on a page's route says what the write does, not what the page is, and
+    /// does not take what the page reads: a query parameter a request may leave out is the page's,
+    /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
+    #[tokio::test]
+    async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
+        let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();
+        let router = crate::App::new(beside_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let listed = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("{name}: {listed}"));
+        let names = |name: &str| {
+            let mut names: Vec<&String> = tool(name)["inputSchema"]["properties"].as_object().unwrap().keys().collect();
+            names.sort();
+            names
+        };
+        let save = tool("beside.save");
+        assert_eq!(save["description"], "Saves a \"note\" on an item.");
+        assert_eq!(names("beside.save"), ["count", "id", "note", "version"], "{save}");
+        assert_eq!(save["inputSchema"]["required"], json!(["id", "version", "note"]), "{save}");
+        assert_eq!(save["inputSchema"]["properties"]["version"]["description"], "The version the write replaces.");
+        assert_eq!(tool("beside.alone")["description"], "Saves a note alone.");
+        assert_eq!(names("beside.alone"), ["count", "id", "note", "quiet"]);
+
+        let got = derived_rpc(&router, call("beside.save", json!({ "id": "7", "version": 3, "note": "n" })), &[]).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "7 v3 None [] n", "{got}");
+        let paged = json!({ "id": "7", "version": 3, "note": "n", "offers": "all" });
+        let got = derived_rpc(&router, call("beside.save", paged), &[]).await;
+        assert_eq!(got["result"]["content"][0]["text"], "invalid arguments: unknown argument `offers`", "{got}");
+        let got = derived_rpc(&router, call("beside.alone", json!({ "id": "7", "quiet": true, "note": "n" })), &[]).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "7 Some(true) n", "{got}");
     }
 
     /// Arguments that give a path another of the app's routes answers are the caller's to

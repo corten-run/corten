@@ -1541,8 +1541,7 @@ mod tests {
             let res = call.await;
             (res.status(), res.headers().clone(), res.text().to_string())
         }
-        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "offers": "all", "email": "a@b.c", "target_price": "1" } } });
-        // Every argument fits the input the tool lists (below), the route's query's `offers` too.
+        let alert = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1" } } });
         let (_, _, body) = send(call(Some("dev-token"), alert.clone())).await;
         let res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
@@ -1592,10 +1591,11 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
         assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
-        // An argument the input does not have is refused, as its schema says.
-        let extra = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1", "view": {} } } });
+        // An argument the input does not have is refused, as its schema says: `offers` is the
+        // page's, in the route's query.
+        let extra = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "item_9", "email": "a@b.c", "target_price": "1", "offers": "all" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), extra)).await.2).unwrap();
-        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: unknown argument `view`", "{res}");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: unknown argument `offers`", "{res}");
         // Listing the tools takes a token too: the endpoint finds its caller for every request.
         let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" });
         let (status, ..) = send(call(None, list.clone())).await;
@@ -1603,6 +1603,7 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), list)).await.2).unwrap();
         let create = &res["result"]["tools"][0];
         assert_eq!(create["name"], "alerts.create");
+        assert_eq!(create["description"], "Email the user when an item's lowest price drops below a target.");
         assert_eq!(
             create["inputSchema"],
             json!({
@@ -1610,14 +1611,13 @@ mod tests {
                 "properties": {
                     "email": { "description": "The email address to send the alert to.", "type": "string" },
                     "id": { "description": "Item id, like item_17.", "type": "string" },
-                    "offers": { "enum": ["all"], "type": "string" },
                     "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
                     "title": { "default": "", "description": "The item's title as the form shows it; the message uses the item's own, so it may be left out.", "type": "string" },
                 },
                 "required": ["id", "email", "target_price"],
                 "type": "object",
             }),
-            "the input is the route's path and query parameters and the form's fields, as their types read them"
+            "the input is the route's path parameter and the form's fields, as their types read them, not the page's query"
         );
         assert_eq!(
             create["outputSchema"],

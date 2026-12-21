@@ -35,7 +35,6 @@ export interface ItemInput {
   email: string;
   /** Item id, like item_17. */
   id: string;
-  offers?: "all";
   /** Decimal dollars, like 4.50. */
   target_price: string;
   /** The item's title as the form shows it; the message uses the item's own, so it may be left out. */
