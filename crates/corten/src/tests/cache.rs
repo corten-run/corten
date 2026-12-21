@@ -9678,6 +9678,34 @@ struct CostFound {
     id: String,
 }
 
+#[cfg(feature = "agent")]
+async fn cost_derived_get() -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: "7".into() }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_json(crate::Json(item): crate::Json<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+async fn cost_derived_form(crate::Form(item): crate::Form<CostItem>) -> crate::JsonResult<CostFound> {
+    Ok(crate::Json(CostFound { id: item.id }))
+}
+
+#[cfg(feature = "agent")]
+#[crate::routes]
+mod cost_derived_routes {
+    #[route("/derived-get", get = super::cost_derived_get, tool = "derived.get", tool_output = super::CostFound)]
+    pub struct Get;
+
+    #[route("/derived-json", post = super::cost_derived_json, tool(idempotent) = "derived.json", tool_output = super::CostFound)]
+    pub struct Json;
+
+    #[route("/derived-form", post = super::cost_derived_form, tool(idempotent) = "derived.form", tool_output = super::CostFound)]
+    pub struct Form;
+}
+
 /// What an MCP tool call costs a request: `MCP_REQUESTS` (200) `POST`s to an app's MCP endpoint
 /// (`App::api` with `Tools::route`, one read tool), in process, one at a time. `MCP_CASE` is the
 /// message: `call` (the default), a call the tool answers (its result, the tool's own answer);
@@ -9689,6 +9717,8 @@ struct CostFound {
 /// set the endpoint's against: `route`, a handler for the same `POST` that takes the request and
 /// answers JSON, and `route-checked`, the same handler taking the same `Caller<McpBearer>` too, so
 /// what `checked` adds to `call` compares with what reading a caller adds to a route. With
+/// `derived-get`, `derived-json` and `derived-form`, the same endpoint is built from route
+/// descriptors, respectively a GET control, a JSON body and a form body. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9720,12 +9750,12 @@ fn what_an_mcp_call_costs() {
         other => panic!("MCP_CDN is kept or dropped, not {other:?}"),
     });
     let message = match case.as_str() {
-        "call" | "checked" | "route" | "route-checked" => {
+        "call" | "checked" | "route" | "route-checked" | "derived-get" | "derived-json" | "derived-form" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"id":"7"}}}"#
         }
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
-        other => panic!("MCP_CASE is call, checked, unfit, unknown, route or route-checked, not {other:?}"),
+        other => panic!("MCP_CASE is call, checked, unfit, unknown, route, route-checked, derived-get, derived-json or derived-form, not {other:?}"),
     };
     let checked = case == "checked" || case == "route-checked";
     let route = match case.as_str() {
@@ -9744,6 +9774,9 @@ fn what_an_mcp_call_costs() {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
+        "derived-get" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-json" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
+        "derived-form" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
         _ => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
             .route(),
@@ -9769,6 +9802,9 @@ fn what_an_mcp_call_costs() {
                 "checked" => assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"ann:7\""#), "{body}"),
                 "route" => assert_eq!(body, r#"{"id":"7"}"#),
                 "route-checked" => assert_eq!(body, r#"{"id":"ann:7"}"#),
+                "derived-get" | "derived-json" | "derived-form" => {
+                    assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
+                }
                 "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
                 _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
             }

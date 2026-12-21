@@ -18376,7 +18376,11 @@ rules something out.
     data sides independently; or a measured call-cost comparison shows the route path exceeds the
     accepted hand-written tool cost.
 
-    Last checked: 2026-12-20, commit `cadf40bf3e`, the route-tool macro, endpoint dispatch and status-table tests in
+    The adapter uses the mounted endpoint's existing body limit for both request and response bodies,
+    not a new fixed tool bound. Screen extraction retains the data as the existing raw JSON value,
+    so it does not parse and re-serialize the screen's data merely to return it.
+
+    Last checked: 2026-12-20, commit `bf17c038ce`, the route-tool macro, endpoint dispatch and status-table tests in
     crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
     and crates/corten/src/router.rs, and the first-slice guide and architecture wording.
 

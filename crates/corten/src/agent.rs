@@ -518,6 +518,27 @@ pub type RouteToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>
 ///     pub struct Save;
 /// }
 /// ```
+///
+/// A form or page tool's declared output must match the data type in its `Screen<T>` answer.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[derive(ToJson)]
+/// struct Answer { ok: bool }
+/// #[derive(ToJson)]
+/// struct Other { no: bool }
+///
+/// async fn page(req: Req) -> HtmlResult<Screen<Answer>> {
+///     req.screen(&Answer { ok: true }, "Page")
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/page", get = page, data = Answer, tool = "page", tool_output = Other)]
+///     pub struct Page;
+/// }
+/// ```
 pub trait RouteTool: Sized {
     type State: Clone + Send + Sync + 'static;
     const __INPUT_CHECK: ();
@@ -820,7 +841,13 @@ fn __route_merge_schema(params: Value, body: Value) -> Value {
     let mut required = params.remove("required").and_then(|value| value.as_array().cloned()).unwrap_or_default();
     if let Some(body_properties) = body.get("properties").and_then(Value::as_object) {
         for (name, schema) in body_properties {
-            assert!(!properties.contains_key(name), "route tool input field {name} is both a route parameter and a body field");
+            // `RouteTool::__INPUT_CHECK` rejects this for generated routes at compile time. Keep
+            // schema construction total as well, so a manually implemented descriptor cannot
+            // turn tools/list into a panic. The route property remains authoritative on this
+            // impossible path.
+            if properties.contains_key(name) {
+                continue;
+            }
             properties.insert(name.clone(), schema.clone());
         }
     }
