@@ -1260,14 +1260,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 0
             }
         };
-        let built = if declines != 0 {
+        let mut built = if declines != 0 {
             FIELDS.with_borrow_mut(|fields| {
                 head::build_held(bytes, scanned, &self.indices, &mut self.cached, &mut body, fields, declines)
             })
         } else {
             head::build_mapped(bytes, scanned, &self.indices, &mut self.cached, &mut body)
         };
-        let mut head = built.map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // The head is read where it was built, and only its parts are moved from there, into the
+        // request.
+        let head = match &mut built {
+            Ok(head) => head,
+            Err(refusal) => return Err((*refusal).after_taken_head(self.inbox.data())),
+        };
         #[cfg(test)]
         DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(head.held));
         // The thread's spare map, which a request before this one gave back. One the head already
@@ -1283,7 +1288,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else if let Some(said) = &mut body {
             said.switches = false;
         }
-        let Head { parts, keep_alive, .. } = head;
+        // A refused head returned above; the arm for one is that answer again, not a panic.
+        let (parts, keep_alive) = match built {
+            Ok(Head { parts, keep_alive, .. }) => (parts, keep_alive),
+            Err(refusal) => return Err(refusal.after_taken_head(self.inbox.data())),
+        };
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {

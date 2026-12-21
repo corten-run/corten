@@ -20,12 +20,13 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@playwright/test": "1.66.0",
     "@seriousme/openapi-schema-validator": "2.12.0",
     "esbuild": "0.28.2",
     "semver": "7.8.6",
     "terser": "5.51.4",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "yaml": "2.9.1"
   }
 }

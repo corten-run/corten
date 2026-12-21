@@ -9,6 +9,7 @@ import { shortcut } from "corten/keys";
 import { read, ReadError } from "corten/read";
 import { field } from "../crates/corten/js/field.js";
 import { PickedRow, rows, view } from "corten/views";
+import { call as callTool, shown } from "corten/host";
 // @ts-expect-error noUncheckedSideEffectImports: an import run only for its effects names a module that exists.
 import "./no-such-module.js";
 // @ts-expect-error The unreleased prototype name is not a second public API.
@@ -299,4 +300,26 @@ export function beyondStrict(names, counts, kind) {
   return n;
   // @ts-expect-error allowUnreachableCode: code after a return never runs.
   n += 3;
+}
+
+// corten/host types a tool's name, arguments and output from the server's own types: the `Tools`
+// interface corten::types writes (Types::tools, examples/card-market/types/app.d.ts).
+export async function hostTools() {
+  // @ts-expect-error The server has no tool of that name.
+  await callTool("items.gone", { id: "item_9" });
+  // @ts-expect-error The tool's input reads its id as a string.
+  await callTool("items.get", { id: 9 });
+  // @ts-expect-error The tool's input requires each field it reads.
+  await callTool("alerts.create", { id: "item_9", email: "a@b.c" });
+  const set = await callTool("alerts.create", { id: "item_9", email: "a@b.c", target_price: "4.50" });
+  // @ts-expect-error The tool's output has no such field.
+  set.sent;
+  shown("items.get", {
+    // @ts-expect-error The result is the tool's output, an item, which has no such field.
+    result: (item) => item.name.trim(),
+    // @ts-expect-error A failed call is told the error's text, not the tool's output.
+    failed: (/** @type {{ title: string }} */ item) => item.title,
+  });
+  // @ts-expect-error A view is shown for a tool of the server's.
+  shown("items.gone", {});
 }

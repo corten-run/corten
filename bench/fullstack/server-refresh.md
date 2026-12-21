@@ -5,6 +5,22 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Rust challenger locks, 2026-12-20
+
+The Live Leptos and Topcoat locks and the Fullstack axum + Maud, Leptos, ntex,
+proa and Topcoat locks were refreshed with Cargo 1.100.1, whose
+`global-min-publish-age = "3 days"` setting limits each move to the newest
+compatible version published at least three days earlier. No manifest changed.
+Live Leptos and Topcoat move from hyper 1.12.0 to 1.13.1 and tokio 1.54.1 to
+1.54.2, with h2, http, socket2, mio and the compression crates; ntex moves its
+`ntex-*` crates (for example `ntex-tls` 4.12.5 and `ntex-net` 4.15.1); proa moves
+its framework crates to 0.4.4; the other locks take patch releases such as
+brotli 9.1.6 and zlib-rs 0.6.10. Newer releases still inside the wait (for
+example smallvec 1.16.7 and libc 0.2.192) stay for a later refresh. The HTTP/2
+probe keeps its registry pins for its recorded results. Each app passes
+`cargo check --locked`. Earlier results keep their measured inputs; this changes
+future build inputs only and makes no performance claim.
+
 ## Laravel 13.48.0, 2026-12-19
 
 Both Laravel benchmark apps move `laravel/framework` to

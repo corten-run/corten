@@ -202,9 +202,9 @@ const stories = "section[aria-labelledby] > h2";
  * the first one after that element, clicked. Returns the address it had and the scroll position it
  * was followed from.
  * @param {import("@playwright/test").Page} page @param {string} name @param {string} selector
- * @param {{ href?: string, from?: string }} [how]
+ * @param {{ href?: string, from?: string, scroll?: number | "bottom" }} [how]
  */
-async function follow(page, name, selector, { href, from } = {}) {
+async function follow(page, name, selector, { href, from, scroll = 100 } = {}) {
   const to = await driverStep(`${name}: prepare the link`, page.$eval(selector, (el, [href, first]) => {
     const link = /** @type {HTMLAnchorElement} */ (el);
     if (first) link.tabIndex = 1;
@@ -213,11 +213,11 @@ async function follow(page, name, selector, { href, from } = {}) {
   }, /** @type {[string | undefined, boolean]} */ ([href, !from])));
   if (from) await driverStep(`${name}: click before the link`, page.click(from));
   await driverStep(`${name}: Tab to the link`, page.keyboard.press("Tab"));
-  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate((selector) => {
+  const before = await driverStep(`${name}: scroll away from the focused link`, page.evaluate(([selector, scroll]) => {
     if (document.activeElement !== document.querySelector(selector)) throw Error("Tab missed the link");
-    scrollTo(0, 100);
+    scrollTo(0, scroll === "bottom" ? document.scrollingElement?.scrollHeight ?? 0 : scroll);
     return scrollY;
-  }, selector));
+  }, [selector, scroll]));
   await driverStep(`${name}: follow the link`, page.keyboard.press("Enter"));
   return { to, before };
 }
@@ -251,7 +251,156 @@ function holdNews(routes, name, wait) {
 }
 
 /** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
+/**
+ * Makes News a page whose second story's sector link is a nav link (\`data-nav\`) at the far end of
+ * a row wider than its list, so drawing News again (Back) marks the link current and the runtime
+ * scrolls the list sideways to bring it into view. \`window.smokeView()\` then reads that link.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ * @param {Parameters<Parameters<typeof withRoutes>[2]>[0]} routes
+ */
+async function overflowingResults(page, name, routes) {
+  await routes.install((url) => url.pathname === "/news" && !url.search, async (route) => {
+    if (!route.request().headers().corten) return route.fallback();
+    const response = await route.fetch({ headers: { ...route.request().headers(), "accept-encoding": "identity" } });
+    const headers = { ...response.headers() };
+    delete headers["content-encoding"];
+    delete headers["content-length"];
+    const body = await response.text();
+    await route.fulfill({
+      status: response.status(),
+      headers,
+      body: body.replaceAll(' aria-current="page"', "").replaceAll(' href="/news?sector=', ' data-nav href="/news?sector='),
+    });
+  });
+  await routes.install((url) => url.pathname === "/smoke-traversal.css", (route) => route.fulfill({
+    contentType: "text/css",
+    body: "#stories { width: 12rem !important; overflow-x: auto !important; } #stories > li { min-width: 50rem !important; } #stories > li p:last-child a { margin-left: 40rem !important; }",
+  }));
+  await driverStep(`${name}: install an overflowing result row`, page.evaluate(() => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/smoke-traversal.css";
+    document.head.append(link);
+    /** @type {any} */ (window).smokeView = () => {
+      const link = document.querySelector("#stories > li:nth-child(2) p a");
+      const list = document.querySelector("#stories");
+      if (!link || !list) return null;
+      const [at, box] = [link.getBoundingClientRect(), list.getBoundingClientRect()];
+      return { focused: document.activeElement === link, inView: at.left >= box.left && at.right <= box.right,
+        left: at.left, right: at.right, scroll: list.scrollLeft, current: link.getAttribute("aria-current") };
+    };
+  }));
+  await driverStep(`${name}: wait for the overflowing result row`, page.waitForFunction(() =>
+    Array.from(document.styleSheets).some((sheet) => sheet.href?.endsWith("/smoke-traversal.css"))));
+}
+
+/**
+ * Holds the page's animation frames until \`smokeFrames.run()\` runs them, and records how the next
+ * back or forward ends (\`smokeEnded\`: "finished" or its error's name, with the link as it was
+ * then). The list on screen is marked, so its replacement shows News drawn again.
+ * @param {import("@playwright/test").Page} page @param {string} name
+ */
+const holdFrames = (page, name) => driverStep(`${name}: hold animation frames`, page.evaluate(() => {
+  const w = /** @type {any} */ (window);
+  document.querySelector("#stories")?.setAttribute("data-smoke-left", "");
+  const [request, cancel] = [requestAnimationFrame, cancelAnimationFrame];
+  /** @type {(FrameRequestCallback | null)[]} */
+  const held = [];
+  w.requestAnimationFrame = (/** @type {FrameRequestCallback} */ run) => held.push(run);
+  w.cancelAnimationFrame = (/** @type {number} */ id) => void (held[id - 1] = null);
+  w.smokeFrames = {
+    held: () => held.some(Boolean),
+    // The frames held, then two of the browser's own, and the link as it is after them.
+    run: () => new Promise((done) => {
+      w.requestAnimationFrame = request;
+      w.cancelAnimationFrame = cancel;
+      for (const run of held.splice(0)) run?.(performance.now());
+      request(() => request(() => done({ view: w.smokeView(), ended: w.smokeEnded })));
+    }),
+  };
+  navigation.addEventListener("currententrychange", (event) => {
+    if (event.navigationType !== "traverse") return;
+    navigation.transition?.finished.then(
+      () => (w.smokeEnded = { how: "finished", view: w.smokeView() }),
+      (/** @type {Error} */ error) => (w.smokeEnded = { how: error.name, view: w.smokeView() }));
+  }, { once: true });
+}));
+
+// News drawn again by Back with its link marked current, and its frame not yet run.
+const drawnAgain = () => !!document.querySelector("#stories:not([data-smoke-left])") &&
+  document.querySelector("#stories > li:nth-child(2) p a")?.getAttribute("aria-current") === "page";
+
+/** @type {Array<[string, (page: import("@playwright/test").Page, name: string) => Promise<void>]>} */
 const backToLinkCases = [
+  ["navigation.transition.finished includes final traversal geometry", async (page, name) => {
+    await withRoutes(page, name, async (routes) => {
+      await overflowingResults(page, name, routes);
+      await driverStep(`${name}: install the app's traversal observer`, page.evaluate(() => {
+        const w = /** @type {any} */ (window);
+        navigation.addEventListener("currententrychange", (event) => {
+          if (event.navigationType !== "traverse") return;
+          navigation.transition?.finished.then(() => {
+            const finished = w.smokeView();
+            requestAnimationFrame(() => requestAnimationFrame(() => (w.traverseGeometry = { finished, after: w.smokeView() })));
+          });
+        });
+      }));
+      const { to, before } = await follow(page, name, story(2, "p"), { scroll: "bottom" });
+      await reach(page, name, "the sector's page", onSector);
+      await driverStep(`${name}: go back`, page.goBack());
+      await reach(page, name, "News", onNews);
+      await driverStep(`${name}: wait for the app's settled geometry`, page.waitForFunction(() => /** @type {any} */ (window).traverseGeometry));
+      const geometry = await driverStep(`${name}: read the app's settled geometry`, page.evaluate(() => /** @type {any} */ (window).traverseGeometry));
+      const { finished, after } = geometry ?? {};
+      check(name, before > 0 && finished?.focused && finished.inView && after?.focused &&
+        finished.left === after.left && finished.right === after.right && finished.scroll === after.scroll,
+      JSON.stringify({ before, to, geometry }));
+    });
+  }],
+  // A newer navigation (here a fragment's) takes Back's place after News is drawn and before the
+  // frame that brings its current link into view: that frame moves nothing, and nothing is focused.
+  ["Back left after its draw moves nothing in the next frame", async (page, name) => {
+    await withRoutes(page, name, async (routes) => {
+      await overflowingResults(page, name, routes);
+      await follow(page, name, story(2, "p"), { scroll: "bottom" });
+      await reach(page, name, "the sector's page", onSector);
+      await holdFrames(page, name);
+      await driverStep(`${name}: go back`, page.evaluate(() => history.back()));
+      await driverStep(`${name}: wait for News drawn again`, page.waitForFunction(drawnAgain, null, { polling: 50 }));
+      await driverStep(`${name}: navigate to a fragment before the frame`, page.evaluate(() => { location.hash = "smoke-elsewhere"; }));
+      const after = await driverStep(`${name}: run the held frame`, page.evaluate(() => /** @type {any} */ (window).smokeFrames.run()));
+      const { view, ended } = after ?? {};
+      check(name, ended?.how === "AbortError" && view?.scroll === 0 && !view.inView && !view.focused, JSON.stringify(after));
+    });
+  }],
+  // A hidden tab gets no animation frame, whether it was hidden when the page was drawn or is
+  // hidden while Back waits for one: Back still ends, with the link in view and focused.
+  ...[false, true].map((later) => /** @type {(typeof backToLinkCases)[number]} */ ([
+    later ? "Back ends without a frame once its tab is hidden" : "Back in a hidden tab ends without a frame",
+    async (page, name) => {
+      await withRoutes(page, name, async (routes) => {
+        await overflowingResults(page, name, routes);
+        await follow(page, name, story(2, "p"), { scroll: "bottom" });
+        await reach(page, name, "the sector's page", onSector);
+        await holdFrames(page, name);
+        // Hidden as the page sees it; the browser still runs the frames, which are held instead.
+        const hide = () => void Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+        if (!later) await driverStep(`${name}: hide the tab`, page.evaluate(hide));
+        await driverStep(`${name}: go back`, page.evaluate(() => history.back()));
+        if (later) {
+          await driverStep(`${name}: wait for News drawn again`, page.waitForFunction(drawnAgain, null, { polling: 50 }));
+          await driverStep(`${name}: hide the tab`, page.evaluate(() => {
+            Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }));
+        }
+        // A Back that never ends is this case's failure, not a stalled step.
+        await driverStep(`${name}: wait for Back to end`, page.waitForFunction(() => /** @type {any} */ (window).smokeEnded, null, { polling: 50, timeout: 3000 }).then(() => true, () => false));
+        const ended = await driverStep(`${name}: read how Back ended`, page.evaluate(() => /** @type {any} */ (window).smokeEnded));
+        check(name, ended?.how === "finished" && ended.view?.inView && ended.view.focused && ended.view.scroll > 0, JSON.stringify(ended));
+      });
+    },
+  ])),
   ["Back restores focus and scroll, and Tab goes on to the next story", async (page, name) => {
     const link = story(2, "p");
     const { to, before } = await follow(page, name, link);

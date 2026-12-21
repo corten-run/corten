@@ -147,6 +147,8 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-encoded` | `api`, `HOSTS=*` | As `unstaged` to a name of 4,093 `a` and `%4a` and the port | `3` |
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
+| `get-ip` | `api` | As `get` to `Host: 127.0.0.1` and the port, as a load generator on the same host names it (HttpArena's connection profiles send this host): an IPv4 address, which an app that names its hosts answers to as it is written | `3` |
+| `get-ip-other` | `api` | As `get` to `Host: 10.0.0.7` and the port, an address on a private network, as a client in another container or on the same LAN names it: read as an address a part at a time, where `127.0.0.1` is matched alone | `3` |
 | `unstaged-fields` | `api` | As `unstaged` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: two names the connection leaves to `http` to read | `3` |
 | `unstaged-hsts`, `pipeline-hsts` | `api-hsts`: `api` with `Policy::hsts` | As `unstaged` and `pipeline` | As `unstaged` and `pipeline`, with one `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
@@ -383,6 +385,13 @@ In a counted run the driver waits for the serving thread's syscall trace to show
 accepted socket read the complete request, received `ECONNRESET` instead of EOF, and closed
 before opening the next socket. The reset is inside the window, not a way to clean up after
 it. Like `close-own`, the case counts one request per connection, with no pipeline or idle run.
+The driver parks each client until the serving thread has entered its second blocked
+`epoll_wait` after an initial would-block read. The final witness (`parked-reset-own/v1`)
+requires the same listener accept, two ready reactor turns, complete request read, answer,
+`ECONNRESET`, failed write-side shutdown, epoll removal and close on every warm and counted
+socket. Clock samples and unrelated maintenance-thread calls are not part of this socket
+sequence; a different serving-thread sequence refuses the window, and an instruction spread
+over the +0.5% budget is inconclusive rather than averaged.
 
 `unsendable-head-own` counts an answer head that Corten's own connection refuses to send,
 not a refused request head. It uses a separate route tree and sends an ordinary GET without
@@ -419,7 +428,9 @@ that reader is given. An app that names its hosts matches `localhost` and its ow
 are written; a name it holds subdomains under is matched at the end, and what is before it is
 read as a name (a name it matches no way is read whole before its 421):
 `unstaged-subdomain` counts the subdomain's read, of `seller-desk` in `seller-desk.localhost`, 11 bytes,
-which are read in line. Every answer is checked
+which are read in line. `get-ip` counts the match of `127.0.0.1`, which is matched alone as
+`localhost` is, and `get-ip-other` the read of another IPv4 address, `10.0.0.7`, a part at a time.
+Every answer is checked
 against the table: the status, the encoding or none, and the response bytes, which for the page
 are the whole of it from its doctype to its last row. The compressed page is decompressed (with
 Node's own zstd) and checked as the page is. `count.mjs --depth 16` writes 16 requests at a time,
@@ -1411,10 +1422,10 @@ not merge until such a run has read the line and passed. Under `measured`, the f
 set the hosted job's status; an ordinary head build failure still fails the job. A green job
 is not a pass in review: the original counted miss remains in the description, and a cycle
 pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
-unaffected-case exception is not available until this kit prints a reach map. Until the fix for
-[#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-lands, measured cycles decide a `body-reset-own` instruction row made inconclusive by the
-window span rule. This is not a waiver for a decided counted miss.
+unaffected-case exception is not available until this kit prints a reach map. For
+`body-reset-own` or `reset-own`, measured cycles decide an instruction row made inconclusive
+by the window span rule. This is not a waiver for a decided counted miss; [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)
+keeps the reset-own client and serving-thread work aligned before this rule is reached.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

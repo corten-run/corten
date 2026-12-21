@@ -28,7 +28,7 @@ async fn extractors_reject_a_router_missing_its_stages() {
         .route("/json", crate::router::post(|_: Json<i32>| async { "handler ran" }))
         .route("/violations", crate::router::post(|_: crate::security::Violations| async { "handler ran" }));
     #[cfg(feature = "agent")]
-    let routes = routes.route("/mcp", crate::agent::Tools::new("test", "1.0").route().0);
+    let routes = routes.route("/mcp", crate::agent::Tools::<()>::new("test", "1.0").route().0);
     let router = Router::from(routes);
 
     let cases = [

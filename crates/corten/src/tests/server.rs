@@ -4,8 +4,103 @@ use super::*;
 const PER_CORE_WAIT: Duration = Duration::from_secs(5);
 
 #[cfg(target_os = "linux")]
+fn own_tcp_listener_inodes(port: u16) -> std::collections::HashSet<u64> {
+    let sockets: std::collections::HashSet<_> = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = std::fs::read_link(entry.path()).ok()?;
+            let path = path.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
+            path.parse::<u64>().ok()
+        })
+        .collect();
+    std::fs::read_to_string("/proc/self/net/tcp")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let local_port = fields.get(1)?.rsplit_once(':')?.1;
+            let state = fields.get(3)?;
+            let inode = fields.get(9)?.parse().ok()?;
+            (u16::from_str_radix(local_port, 16).ok() == Some(port) && *state == "0A" && sockets.contains(&inode))
+                .then_some(inode)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn listener_is_listening(listener: &std::net::TcpListener) -> bool {
+    socket2::SockRef::from(listener).is_listener().unwrap()
+}
+
+#[cfg(target_os = "linux")]
 async fn worker_answer(stream: &mut tokio::net::TcpStream) -> (String, String) {
     tokio::time::timeout(PER_CORE_WAIT, read_answer(stream)).await.expect("worker answered")
+}
+
+#[cfg(target_os = "linux")]
+fn small_tcp_listener(backlog: i32) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into())?;
+    socket.listen(backlog)?;
+    socket.set_nonblocking(true)?;
+    tokio::net::TcpListener::from_std(socket.into())
+}
+
+#[cfg(target_os = "linux")]
+fn backlog_probe_supported(probe: usize, name: &str) -> bool {
+    let somaxconn = match std::fs::read_to_string("/proc/sys/net/core/somaxconn") {
+        Ok(value) => match value.trim().parse::<usize>() {
+            Ok(value) => value,
+            Err(error) => {
+                println!("skipping {name}: invalid somaxconn value: {error}");
+                return false;
+            }
+        },
+        Err(error) => {
+            println!("skipping {name}: cannot read somaxconn: {error}");
+            return false;
+        }
+    };
+    let open_files = match std::fs::read_to_string("/proc/self/limits").ok().and_then(|limits| {
+        limits
+            .lines()
+            .find(|line| line.starts_with("Max open files"))
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|limit| limit.parse::<usize>().ok())
+    }) {
+        Some(value) => value,
+        None => {
+            println!("skipping {name}: process open-file limit is unavailable");
+            return false;
+        }
+    };
+    if open_files < probe + 8 {
+        println!("skipping {name}: process open-file limit {open_files} is below the {probe}-connection probe");
+        return false;
+    }
+    if somaxconn < probe {
+        println!("skipping {name}: somaxconn {somaxconn} is below the {probe}-connection probe");
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "linux")]
+async fn connect_backlog_probe(addr: std::net::SocketAddr, probe: usize, name: &str) -> Vec<tokio::net::TcpStream> {
+    let wait = Duration::from_millis(900);
+    let mut clients = Vec::with_capacity(probe);
+    for n in 1..=probe {
+        clients.push(
+            tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
+                .await
+                .unwrap_or_else(|_| panic!("{name}: connection {n}/{probe} was not held by the raised queue"))
+                .unwrap_or_else(|error| panic!("{name}: connection {n}/{probe} failed: {error}")),
+        );
+    }
+    clients
 }
 
 pub(super) fn on_per_core_worker() -> bool {
@@ -52,6 +147,52 @@ async fn public_server_serves_a_plain_service() {
     }
     stop.send(()).unwrap();
     tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+}
+
+/// `Server::serve_tcp` owns supplied listeners for shutdown, but must not resize their queue.
+/// The first request holds the one connection permit, so the supplied listener remains in the
+/// shared path while the test watches for an attempted resize. The old preparation called the
+/// resize helper here even though `Server` did not bind this listener.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn public_server_keeps_the_supplied_shared_listener_backlog() {
+    use crate::http::{Request, Response};
+    use std::convert::Infallible;
+    use tokio::io::AsyncWriteExt;
+
+    const BIND_DEPTH: i32 = 1_024;
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
+    let addr = listener.local_addr().unwrap();
+    crate::app::test_watch_backlog_raise(&listener);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let service = tower::service_fn({
+        let started = started.clone();
+        let release = release.clone();
+        move |_request: Request| {
+            started.notify_one();
+            let release = release.clone();
+            async move {
+                release.notified().await;
+                Ok::<_, Infallible>(Response::new("ok".into()))
+            }
+        }
+    });
+    let service = tower::util::BoxCloneService::new(service);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::Server::default().per_core().max_connections(1).serve_tcp(vec![listener], service, async {
+        let _ = stopped.await;
+    }));
+    let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+    held.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+
+    assert!(!crate::app::test_backlog_raise_attempted(), "Server::serve_tcp resized a supplied listener");
+    stop.send(()).unwrap();
+    release.notify_one();
+    drop(held);
+    server.await.unwrap().unwrap();
+    crate::app::test_clear_backlog_raise_watch();
 }
 
 /// The wait for shutdown a server is given is polled when it wakes, not at each connection the
@@ -1490,6 +1631,9 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         let handles = pool.handles.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let listener = listener.into_std().unwrap();
+        let probe = listener.try_clone().unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let run = async move {
             serve_per_core(
@@ -1516,10 +1660,10 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         } else {
             tokio::spawn(run)
         };
-        (addr, stop, server)
+        (addr, probe, stop, server)
     };
     // Only the workers have a Tokio time driver, and the only worker will be blocked.
-    let (idle, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
+    let (idle, idle_probe, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
     let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let mut stream = tokio::net::TcpStream::connect(idle).await.unwrap();
     stream.write_all(ask).await.unwrap();
@@ -1543,7 +1687,7 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
             }
         }),
     );
-    let (busy, stop_busy, busy_server) = serve(routes, false).await;
+    let (busy, _busy_probe, stop_busy, busy_server) = serve(routes, false).await;
     let mut busy = tokio::net::TcpStream::connect(busy).await.unwrap();
     busy.write_all(ask).await.unwrap();
     tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
@@ -1559,7 +1703,7 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("the connection close count may be incomplete"), "{logs}");
     }
-    assert!(tokio::net::TcpStream::connect(idle).await.is_err(), "even its duplicate TCP socket stopped listening");
+    assert!(!listener_is_listening(&idle_probe), "even its duplicate TCP socket stopped listening");
     release.send(()).expect("the worker was still blocked when the idle server returned");
     assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
     stop_busy.send(()).unwrap();
@@ -1640,10 +1784,11 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
     let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(Duration::from_millis(50));
     let server = tokio::spawn(crate::serve(app));
     let port = tokio::time::timeout(PER_CORE_WAIT, handler.recv()).await.unwrap().unwrap();
+    let inodes = own_tcp_listener_inodes(port);
+    assert!(!inodes.is_empty(), "the public server did not expose its own listening socket");
     crate::shutdown();
     tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
-    let error = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(own_tcp_listener_inodes(port).is_disjoint(&inodes), "the public server's own socket still listens");
     release.send(()).expect("the worker had not returned when the socket stopped listening");
 }
 
@@ -1703,13 +1848,22 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
     use crate::app::{
         bind, plain, prepare_owned_tcp, prepare_owned_tcp_with, serve_per_core, Connections, Drain, WorkerListener, WorkerPool,
     };
-    use std::io::ErrorKind;
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
     let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
     let mut listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
     listeners.extend(bind(Some("127.0.0.1"), 0).await.unwrap());
-    let addresses: Vec<_> = listeners.iter().map(|socket| socket.local_addr().unwrap()).collect();
+    let mut probes = Vec::with_capacity(listeners.len());
+    let listeners = listeners
+        .into_iter()
+        .map(|listener| {
+            let listener = listener.into_std().unwrap();
+            let address = listener.local_addr().unwrap();
+            probes.push((address, listener.try_clone().unwrap()));
+            tokio::net::TcpListener::from_std(listener).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let addresses: Vec<_> = probes.iter().map(|(address, _)| *address).collect();
     let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
     let grace = Duration::from_millis(50);
     let (stop, stopped) = oneshot::channel();
@@ -1760,17 +1914,9 @@ async fn check_per_core_stops_owned_sockets(fallback: bool, abort: bool) {
         stop.send(()).unwrap();
         timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
     }
-    for address in addresses {
+    for (address, probe) in probes {
         timeout(PER_CORE_WAIT, async {
-            loop {
-                let error = TcpStream::connect(address).await.expect_err("the owned socket still accepts connections");
-                match error.kind() {
-                    ErrorKind::ConnectionRefused => break,
-                    // An in-flight handshake may reset as a listener closes.
-                    ErrorKind::ConnectionReset => tokio::time::sleep(Duration::from_millis(10)).await,
-                    _ => panic!("{address}: unexpected connect error: {error}"),
-                }
-            }
+            assert!(!listener_is_listening(&probe), "the owned socket still listens");
             bind(Some("127.0.0.1"), address.port()).await.expect("can rebind while the worker is blocked");
         })
         .await
@@ -1881,13 +2027,11 @@ async fn per_core_sockets_gives_each_worker_a_listening_socket_of_its_own() {
     // `SO_REUSEPORT` admits only a socket that sets it too: a second copy of the app is refused.
     let refused = bind(Some("127.0.0.1"), address.port()).await.expect_err("a second server took the address");
     assert_eq!(refused.kind(), ErrorKind::AddrInUse);
+    let inodes = own_tcp_listener_inodes(address.port());
+    assert_eq!(inodes.len(), 2, "one listening socket for each worker");
     stop.send(()).unwrap();
     timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
-    // Several tries, each from a new port, so any queue the address could hash to is reached.
-    for _ in 0..16 {
-        let error = timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().expect_err("a socket still listens");
-        assert!(matches!(error.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset), "{error}");
-    }
+    assert!(own_tcp_listener_inodes(address.port()).is_disjoint(&inodes), "a worker socket still listens");
 }
 
 /// On a listener the app supplies, [`App::per_core_sockets`] gives the second worker a socket of
@@ -1954,7 +2098,7 @@ async fn per_core_sockets_stops_its_own_sockets_beside_a_supplied_listener() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_shares_one_queue_unless_asked_and_under_a_connection_limit() {
-    use crate::app::{bind, plain, prepare_owned_tcp, serve_per_core, Connections, Drain, WorkerListener, WorkerPool};
+    use crate::app::{bind, plain, prepare_owned_tcp_for_serve, serve_per_core, Connections, Drain, WorkerListener, WorkerPool};
     use tokio::{io::AsyncWriteExt, net::TcpStream, sync::oneshot, time::timeout};
 
     let grace = Duration::from_millis(50);
@@ -1980,7 +2124,7 @@ async fn per_core_shares_one_queue_unless_asked_and_under_a_connection_limit() {
             |_| Ok(handles),
             |listeners, workers, watch, queues| {
                 assert!(!queues, "one queue");
-                let plan = prepare_owned_tcp(listeners, workers, watch, queues);
+                let plan = prepare_owned_tcp_for_serve(listeners, workers, watch, queues);
                 assert!(plan.siblings.is_empty(), "no socket beside the listener");
                 assert!(plan.listeners.iter().all(|listener| matches!(listener, WorkerListener::Local(_))));
                 plan
@@ -2093,13 +2237,11 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
     assert!(!own_sockets(None, 64, true), "a connection limit");
 }
 
-/// A listener asks for 1,024 queued connections for each worker that would take from it: every
-/// worker below 32, one from 32 on Linux, where `per_core` gives each worker a socket of its own
-/// with 1,024. The default runtime and a connection limit share that one socket from 32 too
-/// (`docs/design.md#choice-listen-backlog`).
+/// `serve` raises a framework-owned shared socket for 32 or more Linux workers, while sockets of
+/// their own keep one 1,024-depth queue each (`docs/design.md#choice-listen-backlog`).
 #[test]
 fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
-    use crate::app::backlog;
+    use crate::app::{backlog, serve_backlog, Connections};
     assert_eq!(backlog(0), 1_024, "at least one worker");
     assert_eq!(backlog(1), 1_024);
     assert_eq!(backlog(4), 4_096);
@@ -2107,6 +2249,255 @@ fn a_listeners_queue_is_sized_by_the_workers_that_drain_it() {
     let own = if cfg!(target_os = "linux") { 1_024 } else { 32 * 1_024 };
     assert_eq!(backlog(32), own, "from 32, on Linux, each per-core worker's socket is its own");
     assert_eq!(backlog(usize::MAX), if cfg!(target_os = "linux") { 1_024 } else { u32::MAX });
+    let expected_shared = 32 * 1_024;
+    assert_eq!(serve_backlog(&Connections::default(), 32), expected_shared);
+    assert_eq!(serve_backlog(&Connections { max: Some(1), ..Connections::default() }, 32), expected_shared);
+    assert_eq!(
+        serve_backlog(&Connections { per_core: true, sockets: Some(false), ..Connections::default() }, 32),
+        expected_shared
+    );
+    assert_eq!(serve_backlog(&Connections { per_core: true, sockets: Some(true), ..Connections::default() }, 32), own);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_runtime_worker_count_matches_a_current_thread_runtime() {
+    assert_eq!(crate::app::runtime_workers(), 1);
+}
+
+/// A framework-owned listener really holds the raised queue, not only the policy value. The
+/// listener starts with a deliberately small queue, then a four-worker raise must hold a burst
+/// that would overflow that bind-time depth without accepting anything first.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_framework_listener_raises_its_shared_queue() {
+    const BIND_DEPTH: i32 = 8;
+    const WORKERS: usize = 4;
+    const PROBE: usize = 32;
+    let somaxconn = match std::fs::read_to_string("/proc/sys/net/core/somaxconn") {
+        Ok(value) => match value.trim().parse::<usize>() {
+            Ok(value) => value,
+            Err(error) => {
+                println!("skipping raised backlog probe: invalid somaxconn value: {error}");
+                return;
+            }
+        },
+        Err(error) => {
+            println!("skipping raised backlog probe: cannot read somaxconn: {error}");
+            return;
+        }
+    };
+    let open_files = match std::fs::read_to_string("/proc/self/limits").ok().and_then(|limits| {
+        limits
+            .lines()
+            .find(|line| line.starts_with("Max open files"))
+            .and_then(|line| line.split_whitespace().nth(3))
+            .and_then(|limit| limit.parse::<usize>().ok())
+    }) {
+        Some(value) => value,
+        None => {
+            println!("skipping raised backlog probe: process open-file limit is unavailable");
+            return;
+        }
+    };
+    if open_files < PROBE + 8 {
+        println!("skipping raised backlog probe: process open-file limit {open_files} is below the {PROBE}-connection probe");
+        return;
+    }
+    if somaxconn < PROBE {
+        println!("skipping raised backlog probe: somaxconn {somaxconn} is below the {PROBE}-connection probe");
+        return;
+    }
+    let listener = match (|| -> std::io::Result<_> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&"127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap().into())?;
+        socket.listen(BIND_DEPTH)?;
+        socket.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(socket.into())
+    })() {
+        Ok(listener) => listener,
+        Err(error) => {
+            println!("skipping raised backlog probe: cannot create the small listener: {error}");
+            return;
+        }
+    };
+    let listeners = [listener];
+    let raised = crate::app::shared_backlog(WORKERS);
+    crate::app::raise_shared_backlog(&listeners, WORKERS, BIND_DEPTH as u32).unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    println!("raised backlog probe: bind={BIND_DEPTH}, workers={WORKERS}, requested={raised}, connections={PROBE}");
+    let wait = Duration::from_millis(900);
+    let mut clients = Vec::with_capacity(PROBE);
+    for n in 1..=PROBE {
+        clients.push(
+            tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
+                .await
+                .unwrap_or_else(|_| panic!("{addr}: connection {n}/{PROBE} was not held by the raised queue"))
+                .unwrap_or_else(|error| panic!("{addr}: connection {n}/{PROBE} failed: {error}")),
+        );
+    }
+    for n in 1..=PROBE {
+        tokio::time::timeout(wait, listeners[0].accept())
+            .await
+            .unwrap_or_else(|_| panic!("{addr}: queued connection {n}/{PROBE} was not accepted"))
+            .unwrap();
+    }
+    println!("raised backlog probe: held and accepted {PROBE} connections without overflow");
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_framework_listener_raises_its_shared_queue() {
+    println!("skipping raised backlog probe: Linux listen backlog resizing is unavailable");
+}
+
+/// The post-bind tail used by [`crate::serve`] raises both the default shared listener and the
+/// shared listener behind [`App::max_connections`] before serving requests.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn serve_raises_the_shared_listener_before_default_and_limited_serving() {
+    const BIND_DEPTH: i32 = 8;
+
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::app::serve_after_bind(
+        vec![listener],
+        App::new(Routes::from(Table::new().route("/", get(|| async { "ok" })))).shutdown_grace(Duration::from_millis(50)),
+        async {
+            let _ = stopped.await;
+        },
+        BIND_DEPTH as u32,
+    ));
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client, b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(read_answer(&mut client).await.1.ends_with("ok"));
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+
+    const PROBE: usize = 32;
+    if !backlog_probe_supported(PROBE, "serve max_connections backlog") {
+        return;
+    }
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let routes = Table::new().route(
+        "/",
+        get({
+            let started = started.clone();
+            let release = release.clone();
+            move || {
+                let (started, release) = (started.clone(), release.clone());
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    "ok"
+                }
+            }
+        }),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::app::serve_after_bind(
+        vec![listener],
+        App::new(Routes::from(routes)).header_timeout(None).max_connections(1).shutdown_grace(Duration::from_millis(50)),
+        async {
+            let _ = stopped.await;
+        },
+        BIND_DEPTH as u32,
+    ));
+    let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut held, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let queued = connect_backlog_probe(addr, PROBE, "serve max_connections backlog").await;
+    stop.send(()).unwrap();
+    release.notify_one();
+    drop(held);
+    drop(queued);
+    server.await.unwrap().unwrap();
+}
+
+/// The owned-listener preparation raises the original socket when duplication chooses the
+/// shared-accept fallback, rather than only selecting shared [`WorkerListener`] values.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_owned_tcp_shared_preparation_raises_the_listener() {
+    const BIND_DEPTH: i32 = 8;
+    const PROBE: usize = 32;
+    if !backlog_probe_supported(PROBE, "per-core shared preparation backlog") {
+        return;
+    }
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
+    let workers = vec![tokio::runtime::Handle::current(); crate::app::cores().min(31).saturating_add(1)];
+    let (_, stopped) = tokio::sync::watch::channel(None);
+    let mut plan = crate::app::prepare_owned_tcp_for_serve(vec![listener], &workers, stopped, false);
+    assert!(!plan.own);
+    assert!(plan.siblings.is_empty());
+    let addr = plan.owned[0].local_addr().unwrap();
+    let clients = connect_backlog_probe(addr, PROBE, "per-core shared preparation backlog").await;
+    for _ in 0..PROBE {
+        tokio::time::timeout(PER_CORE_WAIT, crate::Listener::accept(&mut plan.listeners[0]))
+            .await
+            .expect("the raised queue accepted a connection");
+    }
+    drop(clients);
+}
+
+/// A per-core worker-start failure uses the same shared-listener raise before its caller-runtime
+/// fallback begins accepting.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn per_core_fallback_raises_the_shared_listener() {
+    const BIND_DEPTH: i32 = 8;
+    const PROBE: usize = 32;
+    if !backlog_probe_supported(PROBE, "per-core fallback backlog") {
+        return;
+    }
+    let listener = small_tcp_listener(BIND_DEPTH).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let routes = Table::new().route(
+        "/",
+        get({
+            let started = started.clone();
+            let release = release.clone();
+            move || {
+                let (started, release) = (started.clone(), release.clone());
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    "ok"
+                }
+            }
+        }),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let drain = crate::app::Drain { grace: Duration::from_millis(50), most: Duration::from_millis(50), each: false };
+    let server = tokio::spawn(crate::app::serve_per_core_with_fallback(
+        vec![listener],
+        crate::app::plain,
+        App::new(Routes::from(routes)).router(),
+        crate::app::Connections { drain, max: Some(1), ..crate::app::Connections::default() },
+        async {
+            let _ = stopped.await;
+        },
+        |_| Err(std::io::Error::other("test worker-start failure")),
+        crate::app::prepare_owned_tcp,
+        |listeners, workers| crate::app::raise_shared_backlog_after_per_core_fallback(listeners, workers, BIND_DEPTH as u32),
+    ));
+    let mut held = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut held, b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+    tokio::time::timeout(PER_CORE_WAIT, started.notified()).await.unwrap();
+    let queued = connect_backlog_probe(addr, PROBE, "per-core fallback backlog").await;
+    stop.send(()).unwrap();
+    release.notify_one();
+    drop(held);
+    drop(queued);
+    server.await.unwrap();
 }
 
 /// `serve_per_core` makes that choice by its number of workers: 31 share the listener, 32 each

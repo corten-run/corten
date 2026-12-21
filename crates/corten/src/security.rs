@@ -1847,8 +1847,12 @@ impl Applied {
 
     /// Adds each of its scope's `lines` ([`Applied::lines`]) to `res`, in one pass, in place of
     /// [`Applied::headers`], [`Applied::document`] and [`crate::cache::settle`], when those would
-    /// leave the same lines in the same order: an answer with no header, or its `Content-Type`
-    /// alone, that is not a document or a worker's script those give lines of its own, on a
+    /// leave the same lines in the same order: an answer with no header, its `Content-Type` alone,
+    /// or its `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem
+    /// Details from a page route). Those stages add each line after the answer's own, and give an
+    /// unmarked answer's `Vary` no thought (`settle` names the cookie in it on a marked answer
+    /// alone), so such a `Vary` keeps its place and the lines are an empty answer's. It is not a
+    /// document or a worker's script those give lines of its own, on a
     /// request that took no nonce and drew no style block, and without a [`crate::cache::Cache`]
     /// mark (one whose header a middleware took out is settled by its mark). `nonce` and `csp`
     /// are what [`Applied::headers`] is given, and `caller` whether something read a [`crate::Caller`]: such
@@ -1865,11 +1869,17 @@ impl Applied {
         caller: bool,
         block: Option<(PolicyIndex, &HeaderValue)>,
     ) -> bool {
+<<<<<<< HEAD
         // A page brings more than its type: it is told apart here, without a call.
         res.headers().len() <= 1 && self.give(res, lines, nonce, csp, caller, block)
+=======
+        // A page brings more than its type and `Vary` (its shell key): it is told apart here,
+        // without a call.
+        res.headers().len() <= 2 && self.give(res, lines, nonce, csp, caller, wire)
+>>>>>>> origin/main
     }
 
-    /// The ready path, for an answer with one header at most.
+    /// The ready path, for an answer with two header lines at most.
     #[inline(never)]
     fn give(
         &self,
@@ -1880,9 +1890,17 @@ impl Applied {
         caller: bool,
         block: Option<(PolicyIndex, &HeaderValue)>,
     ) -> bool {
-        let kind = match res.headers().iter().next() {
+        let mut fields = res.headers().iter();
+        let kind = match fields.next() {
             None => None,
             Some((name, kind)) if name == header::CONTENT_TYPE => Some(kind),
+            Some(_) => return false,
+        };
+        // Beside the type, one `Vary` line at most: the stages give it no thought, and their
+        // lines go after it.
+        let varied = match fields.next() {
+            None => false,
+            Some((name, _)) if name == header::VARY => true,
             Some(_) => return false,
         };
         // A `Cache` answer whose header a middleware took out is settled by its mark.
@@ -1917,8 +1935,9 @@ impl Applied {
             return true;
         }
         let headers = res.headers_mut();
-        // Room for them and one more (`Vary`), as `headers` reserves: the map grows at most once.
-        headers.reserve(lines.0.len() + 1);
+        // Room for them and one more (`Vary`) unless it has one, as `headers` reserves: the map
+        // grows at most once.
+        headers.reserve(lines.0.len() + usize::from(!varied));
         for (name, value) in &lines.0 {
             headers.append(name, value.clone());
         }
@@ -2853,10 +2872,15 @@ fn among(host: &[u8], names: &[String]) -> Asked {
     }
     let name = without_port(host);
     let bare = name.strip_suffix(b".").unwrap_or(name);
-    if localhost(bare) {
+    if localhost(bare) || loopback_word(bare) {
         return Asked::Here;
     }
-    // An IPv4 address: digits and dots, which no DNS name a browser resolves is.
+    // An IPv4 address: digits and dots, which no DNS name a browser resolves is. One is read in
+    // line, and digits and dots it does not find one are read again by the standard library's
+    // parser below, so an address that parser takes is never refused.
+    if dotted_quad(bare) {
+        return Asked::Here;
+    }
     if !bare.is_empty() && bare.iter().all(|&b| b.is_ascii_digit() || b == b'.') {
         if std::str::from_utf8(bare).is_ok_and(|n| n.parse::<std::net::Ipv4Addr>().is_ok()) {
             return Asked::Here;
@@ -2896,6 +2920,45 @@ fn localhost(name: &[u8]) -> bool {
         Some((first, [last])) => (u64::from_ne_bytes(*first) | CASE) == u64::from_ne_bytes(*b"localhos") && (last | 0x20) == b't',
         _ => false,
     }
+}
+
+/// Whether `name` is `127.0.0.1`, the loopback address a local client names most, read as
+/// [`localhost`] reads its name: the first eight bytes in one word, and the ninth.
+#[inline(always)]
+fn loopback_word(name: &[u8]) -> bool {
+    match name.split_first_chunk::<8>() {
+        Some((first, [b'1'])) => u64::from_ne_bytes(*first) == u64::from_ne_bytes(*b"127.0.0."),
+        _ => false,
+    }
+}
+
+/// Whether `name` is an IPv4 address as [`std::net::Ipv4Addr`]'s parser reads one: four parts
+/// split by dots, each a number of one to three digits no larger than 255 and with no leading
+/// zero (`0` itself is one). Read a part at a time, each by its first three bytes, and given up at
+/// the first byte that is none of an address's, which in a name is most often the first.
+#[inline(always)]
+fn dotted_quad(name: &[u8]) -> bool {
+    let digit = |byte: u8| u32::from(byte - b'0');
+    let mut rest = name;
+    for part in 0..4 {
+        let (value, tail) = match rest {
+            [a @ b'1'..=b'9', b @ b'0'..=b'9', c @ b'0'..=b'9', tail @ ..] => {
+                (digit(*a) * 100 + digit(*b) * 10 + digit(*c), tail)
+            }
+            [a @ b'1'..=b'9', b @ b'0'..=b'9', tail @ ..] => (digit(*a) * 10 + digit(*b), tail),
+            [a @ b'0'..=b'9', tail @ ..] => (digit(*a), tail),
+            _ => return false,
+        };
+        if value > 255 {
+            return false;
+        }
+        rest = match tail {
+            [] if part == 3 => return true,
+            [b'.', tail @ ..] if part < 3 => tail,
+            _ => return false,
+        };
+    }
+    false
 }
 
 fn ends_with(name: &[u8], suffix: &[u8]) -> bool {
@@ -3773,7 +3836,8 @@ mod tests {
 
     /// Every verdict near `localhost`, in an app that names its hosts and in one that answers to
     /// any: `localhost` in any case, with and without a port or the root's dot, names one byte
-    /// from it, names under it, addresses and hosts that are none.
+    /// from it, names under it, `127.0.0.1` and addresses and names one part or byte from it,
+    /// other addresses and hosts that are none.
     #[test]
     fn a_host_near_localhost_gets_the_verdict_it_always_had() {
         use Asked::{Elsewhere, Here, Malformed};
@@ -3807,9 +3871,29 @@ mod tests {
             (".localhost", Elsewhere, Here),
             ("127.0.0.1", Here, Here),
             ("127.0.0.1:3000", Here, Here),
+            ("127.0.0.1:", Here, Here),
+            ("127.0.0.1.", Here, Here),
+            ("127.0.0.1.:3000", Here, Here),
+            ("127.0.0.1..", Elsewhere, Here),
+            ("127.0.0.0", Here, Here),
+            ("127.0.0.2", Here, Here),
+            ("127.0.0.10", Here, Here),
+            ("127.0.0.11:3000", Here, Here),
+            ("127.0.0.01", Elsewhere, Here),
+            ("0127.0.0.1", Elsewhere, Here),
+            ("127.0.0.", Elsewhere, Here),
+            ("127.0.0", Elsewhere, Here),
+            ("127.0.0.1.1", Elsewhere, Here),
+            ("127.0.0.1x", Elsewhere, Here),
+            ("x127.0.0.1", Elsewhere, Here),
+            ("127.0.0.1:abc", Malformed, Malformed),
             ("10.0.0.7.", Here, Here),
+            ("0.0.0.0", Here, Here),
+            ("255.255.255.255", Here, Here),
+            ("256.0.0.1", Elsewhere, Here),
             ("999.1.1.1", Elsewhere, Here),
             ("1.2.3", Elsewhere, Here),
+            ("1.2.3.4.5", Elsewhere, Here),
             ("[::1]", Here, Here),
             ("[::1]:3000", Here, Here),
             ("[2001:db8::7]:443", Here, Here),
@@ -3845,6 +3929,55 @@ mod tests {
             same(&word[..len]);
             same(&word[word.len() - len..]);
         }
+    }
+
+    /// [`loopback_word`] finds what a comparison a byte at a time finds: for every byte in every
+    /// place of `127.0.0.1`, and for every length near its own.
+    #[test]
+    fn loopback_word_is_found_as_a_byte_at_a_time_comparison_finds_it() {
+        let word = *b"127.0.0.1";
+        let same = |name: &[u8]| assert_eq!(loopback_word(name), name == word, "{name:?}");
+        for at in 0..word.len() {
+            for byte in 0..=u8::MAX {
+                let mut name = word;
+                name[at] = byte;
+                same(&name);
+            }
+        }
+        for name in ["", "1", "127.0.0.", "127.0.0.10", "127.0.0.1.", "127.0.0.1:3000", "127.0.0.1\0", "0127.0.0.1"] {
+            same(name.as_bytes());
+        }
+        for len in 0..=word.len() {
+            same(&word[..len]);
+            same(&word[word.len() - len..]);
+        }
+    }
+
+    /// [`dotted_quad`] finds what `Ipv4Addr`'s parser finds: for every name of up to seven bytes
+    /// of `0`, `1`, `2`, `5`, `6`, `9`, `.` and `a`; for every name of one to four parts from a
+    /// list of parts near each edge; and for each four-part name of that list with a fifth part
+    /// that is empty, `0`, `1` or `255`.
+    #[test]
+    fn a_dotted_quad_is_found_as_ipv4_addr_finds_it() {
+        let same = |name: &str| assert_eq!(dotted_quad(name.as_bytes()), name.parse::<std::net::Ipv4Addr>().is_ok(), "{name:?}");
+        let bytes = ["0", "1", "2", "5", "6", "9", ".", "a"];
+        let mut names = vec![String::new()];
+        same("");
+        for _ in 0..7 {
+            names = names.iter().flat_map(|name| bytes.iter().map(move |byte| format!("{name}{byte}"))).collect();
+            names.iter().for_each(|name| same(name));
+        }
+        let parts = [
+            "", "0", "00", "000", "1", "01", "001", "9", "10", "99", "100", "199", "200", "249", "250", "255", "256", "260",
+            "299", "300", "999", "0255", "1000", "2555", "1a", "a",
+        ];
+        let mut names: Vec<String> = parts.iter().map(|part| part.to_string()).collect();
+        for _ in 1..4 {
+            names.iter().for_each(|name| same(name));
+            names = names.iter().flat_map(|name| parts.iter().map(move |part| format!("{name}.{part}"))).collect();
+        }
+        names.iter().for_each(|name| same(name));
+        names.iter().for_each(|name| ["", "0", "1", "255"].iter().for_each(|part| same(&format!("{name}.{part}"))));
     }
 
     /// RFC 9110 7.2's `uri-host [ ":" port ]` with RFC 3986 3.2.2's host and Corten's two

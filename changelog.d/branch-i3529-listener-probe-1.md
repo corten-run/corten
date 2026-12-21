@@ -1,0 +1,1 @@
+- [#3529 Stopped-listener tests fail when another socket takes the released port](https://github.com/corten-run/corten/issues/3529) makes the server tests inspect Corten's own listener sockets after shutdown instead of probing a released address.

@@ -1381,16 +1381,16 @@ socket, or a socket a supervisor hands over, is a listener of the app's own.
 Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
 TCP handshake but have not been accepted for each CPU the process may use, rather than the
 standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
-so 4 CPUs ask for 4,096: there every connection comes through that one queue, on the default
-runtime, on `App::per_core` and with `App::max_connections`. From 32 on Linux it asks for 1,024,
-sized for `per_core`, which gives each worker a socket of its own there, each asking for 1,024.
-`listeners` takes only a port, not the app, so from 32 the default runtime,
-`App::max_connections` and `per_core_sockets(false)` share that one queue of 1,024 among every
-worker. `serve` holds the app and could size that socket by its workers; that is deferred to a
-later change measured on such a host. Until then, an app on such a host that sees bursts
-overflow it can open its own listener with a deeper backlog. Off Linux it is 1,024 for each CPU
-at any count. A burst that fits can wait in the queue rather than about a second for a TCP
-retry. The newcomers that would have retried are let in at once, and when they come over TLS
+so 4 CPUs ask for 4,096. `serve` then sizes its framework-owned shared listener by the workers
+that drain it on Linux: the default runtime and `App::max_connections` use Tokio's actual
+calling-runtime worker count, a successful `App::per_core` uses its started worker count, and a
+per-core startup fallback uses the calling runtime's count. It raises only, so a bind-time depth
+larger than that count stays. From 32 on Linux `listeners` initially asks for 1,024, sized for
+`per_core`, which gives each worker a socket of its own there, each asking for 1,024;
+`per_core_sockets(true)` keeps one queue of 1,024 per worker. `serve_on`, `serve_wrapped` and
+`Server::serve_tcp` leave an app-supplied listener at its own depth. Off Linux it is 1,024 for
+each CPU at any count. A burst that fits can wait in the queue rather than about a second for a
+TCP retry. The newcomers that would have retried are let in at once, and when they come over TLS
 their handshakes fill the server's CPUs. The handshakes take turns
 ([Your own listeners](#your-own-listeners)), so the requests of clients already connected are
 answered between them: in the measured bursts of 2,048 and 4,096 on 4 CPUs, the established
@@ -1402,6 +1402,10 @@ deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`,
 by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
 Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
 depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
+The maintainer accepted that earlier 4-CPU TLS trade, and the 32-worker plain-HTTP trade measured
+in [Choice 34](../design.md#choice-listen-backlog): at 16,384 newcomers the shared queue ends the
+drops and retries, and established clients' p99 in the burst's first second rises from about 0.6
+to about 3 ms.
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
@@ -1541,7 +1545,8 @@ rely on the same-origin check.
 
 `Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
 an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
-close their copies of supplied listeners. The wrapped variants run a handshake under the same
+close their copies of supplied listeners, and none of these APIs resizes a supplied listener's
+backlog. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.
@@ -1735,9 +1740,12 @@ their own cost:
 The sockets Corten opens take your listener's address, its IPv6-only setting and the device it
 is bound to (`SO_BINDTODEVICE`, as a VRF or systemd's `BindToDevice=` sets), and Corten's
 backlog of 1,024 (capped by `net.core.somaxconn`). They do not take your listener's backlog,
-`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened keeps the depth it
-asked for by the number of CPUs alone (1,024 for each below 32, 1,024 from 32), whichever way
-`per_core_sockets` is set. With `App::max_connections`, every worker accepts from the
+`TCP_DEFER_ACCEPT` or `TCP_FASTOPEN`. A listener `corten::listeners` opened asks for the depth
+determined by the number of CPUs alone, but `serve` raises its framework-owned shared listener
+on Linux to 1,024 per actual draining worker, and never lowers the bind-time depth.
+`per_core_sockets(true)` keeps a 1,024 queue on each worker's socket, while
+`App::max_connections` and `per_core_sockets(false)` share the deeper queue. With
+`App::max_connections`, every worker accepts from the
 one socket, because a worker takes its permit before it accepts. Where Linux refuses the
 sockets, as for a systemd socket created as root for a service that runs as another user, or a
 port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your listener's
@@ -1925,10 +1933,12 @@ on the wire and the reservation for staged answers do not change.
 The last stage used to give every answer each security header and its `Cache-Control` by a
 lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
 answer that brings none of them, made once when the router is built. The scope stores them in
-order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
-be given those lines in one pass without looking up their names in the scope; any other answer
-(a page, an answer with a header of its own), and any answer the stages would treat
-differently (one whose request took a nonce, for example), has each inserted as before. When
+order, including repeated fields. An answer with no header, its `Content-Type` alone, or its
+`Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details from
+a page route) can be given those lines in one pass without looking up their names in the
+scope; any other answer (a page, an answer with a header of its own), and any answer the
+stages would treat differently (one whose request took a nonce, for example), has each
+inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map. The plain buffered body has
 room for a policy index, so deferring the lines needs no second box. The wire order and bytes
@@ -1938,8 +1948,9 @@ and never uses this deferral; one it declines takes the ordinary stages and can 
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
 excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
-request marked personal, and an answer with any header but one `Content-Type` before the policy
-is added. A page's own document takes the same deferral when served directly: the page
+request marked personal, and an answer with any header but one `Content-Type`, or one
+`Content-Type` and then one `Vary`, before the policy is added. A page's own document takes
+the same deferral when served directly: the page
 `Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
 `If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
@@ -1967,8 +1978,9 @@ tells it apart, 21 to 27 instructions here. The first three rows are also what s
 pass is taken. What is sent is the same either way, so no test of answers fails when it is not:
 a change to the last stage counts these rows again.
 
-An answer given its scope's lines this way brought its `Content-Type` at most, and none of the
-scope's lines is part of an `ETag` or leaves an answer without one, so its
+An answer given its scope's lines this way brought its `Content-Type` and a `Vary` at most, and
+neither `Vary` nor any of the scope's lines is part of an `ETag` or leaves an answer without
+one, so its
 [`ETag`](#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
 its body and its type, as it did. Any other answer's lines are searched as before, and the tag
 is the same bytes either way. Counted over a socket with
@@ -2652,8 +2664,8 @@ the next: `CDN-Cache-Control` (RFC 9213), `Cloudflare-CDN-Cache-Control`,
 `Vercel-CDN-Cache-Control`, `Surrogate-Control`, Akamai's `Edge-Control` and nginx's
 `X-Accel-Expires`. Such an answer read a caller, sets a cookie (an unstaged route's too), has the
 request's nonce or draws a submit key, or is a `Public` answer to a request with credentials, or
-is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (with
-`Tools::authorization` too, any answer that check let through, the list of tools included). The
+is any answer from an MCP endpoint whose tools take a `Caller` (the list of tools and
+`initialize` included). The
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
@@ -3286,43 +3298,83 @@ An endpoint built from a value rather than a function, the MCP endpoint (`agent:
 added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`.
 Corten's `get` and the others check its handlers as a routes module does.
 
+A tool finds who is calling the way a route's handler does: it takes a `Caller<T>` as its first
+argument, found by `T`'s `Identify` with the state its route is made for
+(`tools.route::<S>().with_state(state)`, [Who is asking](#who-is-asking)), so a key or token
+looked up in a store serves the tools as it serves the API routes that read it. `T` reads the
+request's own credentials (`caller::bearer`), not a session cookie: tools found by a page's
+session would let a page on an origin the app allows call them with its visitor's cookies, and a
+cookie-only `Identify` that answers `Refused::sign_in` gives an agent a `Bearer` challenge it
+cannot meet, since that `Identify` never reads a token. A rule the tools share with routes (who
+may change stock) is a caller type over the token-reading one, whose `Identify` reads it with
+`Caller::<Agent>::find(parts, state)` and checks the rule, so one lookup serves both. The
+endpoint looks the caller up once for each request, from its head and
+before its body is read, and a refusal is answered from that one `Refused`, in JSON-RPC's
+envelope with a `null` id (the table under [Who is asking](#who-is-asking) has its column). Every
+tool of an endpoint takes the same first argument, `()` for anyone or one `Caller<T>`, so mixing
+them does not compile, and an endpoint whose tools take a `Caller` identifies every request to it,
+`initialize` and `tools/list` included, and answers each privately:
+
+```rust,ignore
+impl Identify<Agents> for Agent {
+    async fn identify(parts: &Parts, agents: &Agents) -> Result<Self, Refused> {
+        let challenge = Challenge::bearer("card-market");
+        match caller::bearer(&parts.headers) {
+            Some(token) => agents.find(token).await.map_err(Refused::unavailable)?
+                .ok_or_else(|| Refused::unauthorized(challenge.param("error", "invalid_token"))),
+            None => Err(Refused::unauthorized(challenge)),
+        }
+    }
+}
+
+let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
+    .tool("alerts.create", "Set a price alert", |Caller(agent): Caller<Agent>, input: CreateAlert| async move { .. });
+let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agents>().with_state(agents)));
+```
+
 When the endpoint's tokens come from an OAuth authorization server, `Tools::authorization` says
 which one, as the MCP authorization spec asks of a server that checks tokens:
 
 ```rust,ignore
 let authorization = Authorization::new::<mcp::Mcp>(&origin, "https://auth.example").scopes(&["inventory:read"]);
-let audience = authorization.resource().to_string(); // https://cards.example/mcp
+// https://cards.example/mcp: the audience the caller's `Identify` takes a token for.
+let audience = Audience(authorization.resource().to_string());
 let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
     .authorization(authorization)
-    .auth(move |headers| caller::bearer(headers).and_then(|token| check_token(token, &audience)).ok_or(ToolError::Unauthorized));
+    .read_tool("inventory.get", "An item's stock", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. });
+let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Audience>().with_state(audience)));
 ```
 
 Corten then serves the endpoint's protected-resource metadata (RFC 9728) at
 `/.well-known/oauth-protected-resource/mcp`, the path RFC 9728 makes from the route's, and
-every 401 from the endpoint names it:
-`WWW-Authenticate: Bearer resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp", scope="inventory:read"`.
+every 401 from the endpoint names it: the challenge the caller's `Identify` refused with gets
+`resource_metadata`, and the scopes when it is `Bearer`, unless it names them itself, as in
+`WWW-Authenticate: Bearer realm="card-market", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp", scope="inventory:read"`.
 A client that is refused reads the authorization server from there, gets a token for the
-resource `https://cards.example/mcp`, and calls again. The token check takes only tokens
-issued for that resource, as the spec requires: `Authorization::resource` is the one Corten
-publishes, so the check and the document cannot disagree. With an `Authorization`, the check
-runs once on every request to the endpoint, so a client without a token is refused at
-`initialize` and learns where to get one before its session starts; any other failure of the
-check answers too (400 for `Invalid`, a malformed token, 403 for `Forbidden`, 503 for `Upstream`
-when the identity provider is down, 500 for `Internal`), so no method answers past it. An endpoint in an area (`Area::route`, behind
-the area's middleware) has its metadata served the same way, outside the area. A call whose token lacks a scope answers
-`Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`: a 403 with
-`error="insufficient_scope"` and those scopes, so the client asks for them. The origin is the
-one clients reach (from the environment, since it differs in each deployment); the path comes
-from the route type, and one with a parameter or a trailing slash does not compile; mounting the
-endpoint at another route panics at startup. The origin and each issuer must be `https` (or
-`http` on `localhost` or a loopback address), checked when given. Without `authorization`, a
-401 names `Bearer` and the endpoint's name as its realm (`mcp` when the name is empty or not
-printable ASCII), for tokens handed out by hand, and tokens are checked per tool call as
-before. Either way a 401 for a request that sent a token adds `error="invalid_token"`: one with an
+resource `https://cards.example/mcp`, and calls again. The `Identify` takes only tokens issued
+for that resource, as the spec requires: `Authorization::resource` is the one Corten publishes,
+so the check and the document cannot disagree. Since the caller is found for every request, a
+client without a token is refused at `initialize` and learns where to get one before its session
+starts. A caller sent to sign in (`Refused::sign_in`, a page's refusal, which an `Identify` that
+reads a token has no reason to give) is a 401 with the endpoint's own challenge, since an agent
+has no page to sign in on; `forbidden` is
+a 403, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error is logged and
+not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
+area's middleware) has its metadata served the same way, outside the area. A call whose token
+lacks a scope answers `Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`:
+a 403 with `error="insufficient_scope"` and those scopes, so the client asks for them. The origin
+is the one clients reach (from the environment, since it differs in each deployment); the path
+comes from the route type, and one with a parameter or a trailing slash does not compile;
+mounting the endpoint at another route panics at startup. The origin and each issuer must be
+`https` (or `http` on `localhost` or a loopback address), checked when given. Without
+`authorization`, a 401 carries the challenge the `Identify` gave, and a caller sent to sign in is
+told `Bearer` and the endpoint's name as its realm (`mcp` when the name is empty or not printable
+ASCII), for tokens handed out by hand. Either way a 401 with a `Bearer` challenge for a request
+that sent a token adds `error="invalid_token"` unless the challenge names an error: one with an
 `Authorization` line that is `Bearer ` and something other than whitespace, whether or not
 `corten::caller::bearer` can read it (RFC 6750 3.1 leaves the error out only for a request without
 bearer credentials); `Bearer` with nothing after it counts as no token, so the client is told
-where to get one. The check reads the token with `caller::bearer(headers)`.
+where to get one. The `Identify` reads the token with `caller::bearer(&parts.headers)`.
 
 The endpoint speaks the MCP revisions in `agent::PROTOCOL_VERSIONS` (`2025-11-25`, `2025-06-18`
 and `2025-03-26`). A request whose `MCP-Protocol-Version` header names another, or that sends the
@@ -3333,9 +3385,10 @@ request without the header is read as `2025-03-26`, which they say to assume. An
 request is not checked: a client sends it before a revision is agreed, and the header is for the
 requests after it (an `initialize` without an `id` is a notification, and is checked). A body that
 is not JSON, or a batch, gets its usual JSON-RPC error (`-32700` or `-32600`), with a 400 rather
-than a 200 when the header names a revision the endpoint does not speak. The header is checked
-before the token: a request in a revision the endpoint does not speak cannot be served whoever
-sends it, and an `initialize` is still told where to get a token. The code is JSON-RPC's
+than a 200 when the header names a revision the endpoint does not speak. The caller is found
+before the header is checked, from the request's head as a route's is: a request without a token
+is told where to get one whatever revision it names, an `initialize` included, and one whose
+caller is found is then refused a revision the endpoint does not speak. The code is JSON-RPC's
 own rather than one a later revision defines (`-32022` in `2026-07-28`), so a client that tries a
 later revision first reads the 400 as an earlier server's, as that revision says, and falls back
 to `initialize`.
@@ -3343,6 +3396,113 @@ to `initialize`.
 For a JSON-RPC request with an `id`, send `"jsonrpc": "2.0"`. A missing, numeric,
 or different version is an invalid request (`-32600`, with the request's `id`).
 This is the message version, not the separate `MCP-Protocol-Version` header.
+
+A tool can have a view, which a host that renders
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+shows for its result in a sandboxed frame: an `agent::Ui` (named for the spec's `_meta.ui`), a
+name and a whole HTML document, given
+to `Tools::ui` and served at `ui://{endpoint}/{name}`
+([design Choice 94](../design.md#choice-mcp-apps)):
+
+```rust,ignore
+let card = Ui::new("item", ITEM_CARD)
+    .title("Item card")
+    .description("An item and its price, as a card")
+    .shows("items.get")
+    .owns("items.refresh")
+    .border(true)
+    .loads("https://cdn.cards.example")
+    // Its API allows the host's sandbox origin by CORS: each host chooses it.
+    .connects("https://api.cards.example")
+    .allow(Permission::ClipboardWrite);
+let tools = Tools::new("card-market", env!("CARGO_PKG_VERSION"))
+    .read_tool("items.get", "An item and its price", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .read_tool("items.refresh", "The item's price now", |Caller(agent): Caller<Agent>, input: ItemId| async move { .. })
+    .ui(card);
+```
+
+`tools/list` names the view in each tool's `_meta.ui.resourceUri`. `shows` links a tool the agent
+and the view both call; `owns` one only the view calls (a refresh, a page of results), marked
+`visibility: ["app"]`, which hosts keep out of the agent's list. It is still listed to every
+client and answered to any caller that calls it, so it is no more private than the others: its
+handler checks what any tool's does. Several tools may show one view, a tool shows one, and a
+view shows one at least.
+
+The host builds the frame's policy from what the view declares, in the spec's lists, and the
+frame loads nothing from another origin that is not named. `loads` names an origin for static
+resources (`resourceDomains`), which hosts allow for scripts, stylesheets, images, fonts and media
+alike: the spec has one list for all of them, so an origin named for its images may also run
+scripts in the view, and only an origin the app trusts with its scripts goes there. `connects`
+names one the view's `fetch` and `WebSocket` reach (`connectDomains`). The view runs on the
+host's sandbox origin, which each host chooses (and may vary by conversation), not the app's, so
+an API it calls with `fetch` must allow that origin by CORS. `frames` names one it shows in an
+`<iframe>` (`frameDomains`), and `base` one its `<base href>` may name (`baseUriDomains`). An
+origin is `https` and a host, perhaps with a port, or `http` on `localhost` or a loopback address,
+and for `connects` `wss` too, or `ws` on loopback; a path, a wildcard (`https://*.example.com`,
+which would let every subdomain run scripts in the view), a keyword (`'self'`) or a scheme alone
+(`data:`) panics when it is given, naming the method. `allow` asks for an `agent::Permission`
+(`Camera`, `Microphone`, `Geolocation` or `ClipboardWrite`, the spec's `permissions`), which a
+host may refuse, so the view checks before it uses one. `border` asks the host to draw a border,
+or not; left out, the host decides. `title` is a name for people, beside the view's `name`. The
+spec's `domain`, the view's own sandbox origin, is not written: its format is each host's.
+
+`Ui::new` takes a document written by hand. `Ui::view` writes one from an `html!` document, the
+components whose stylesheets and scripts it holds, and the app's own origin, as the app starts:
+
+```rust,ignore
+let item = Ui::view("item", "https://cards.example", views::ITEM_APP, views::item_app_document(Msg::default()))
+    .title("Item")
+    .shows("items.get");
+```
+
+The document is a page's (`<!DOCTYPE html>`, `<html lang>`, a `<title>`, `<Corten />` in the `<head>`, one `<main>`).
+At `<Corten />` Corten writes the view's policy, one `<style>` with the listed components'
+stylesheets (their `tokens!` files among them) and the values the render wrote, and one
+`<script type="module">` with the view runtime, `corten/host` and the scripts the render used,
+each a function rather than a module ([Scripts](scripts.md#in-an-agents-host)). The policy is a
+`<meta http-equiv="Content-Security-Policy">` that allows those two elements by their hashes,
+images and fonts only as `data:` URLs, no `<base>`, no form posts, and Trusted Types, so the view
+loads nothing in the host's frame: `loads`, `connects`, `frames` and `base` panic on a view
+`Ui::view` wrote, since its own policy would refuse what they allow (they stay for a document
+given to `Ui::new`). The app's static
+stylesheet (`static/`) is not in it; list the components a view needs. Its links open from the
+app's origin, through the host: `http://localhost:8080` in development, the public origin in
+production.
+
+The host reads the document once, before any call and without the call's arguments, so the server
+draws a shell (titles, labels, empty tables, a `<template>` of a row) and the script fills it from
+the tool's result. What a document cannot hold panics as the app starts, naming the view and what
+it found: a document that does not start with `<!DOCTYPE html>`, which a browser would draw in
+quirks mode (where the root is as tall as the frame, so the view could grow but not shrink), or has
+no `<Corten />`; a live part (`<corten-live>`), a part to read again
+(`ReadAgain`) or a `data-patch` form, which need the app's server; a script module the render used
+that none of the listed components has; a handler that takes a format, a field or an upload's
+progress, whose modules a view does not hold; a script that imports another module than `corten`,
+`corten/host` and `corten/views`, imports from them other than by name, or exports other than
+`export function` and `export async function`; an element that loads a URL (`<link>`, `<img
+src>` other than `data:`, `<iframe>`) or has a `style` attribute; a mark only the whole runtime
+reads, however it was written; a component's stylesheet with a `url(..)` or `image-set(..)` that
+is not a `data:` URL, or an `@import`, named by its component; and a stylesheet or script with
+`</script`, `</style`, `<!--` or a NUL in it. Line ends are written as `\n`, as the HTML parser
+reads them before it checks the hashes, so a component saved with Windows line ends runs. A
+script with a top-level `await` is not refused (Corten does not parse scripts) but stops the
+document's other scripts, so keep `await` inside its functions. Card-market's item view
+(`views::ITEM_APP`) is 26,351 bytes, 10,021 gzipped, as `resources/read` returned it at `13b361d295`.
+
+With a view, `initialize` names the `resources` capability and the
+`io.modelcontextprotocol/ui` extension, and the endpoint answers `resources/list` (each view once)
+and `resources/read` (the document as `text/html;profile=mcp-app`, with what it declares), written
+once when the route is made. They go through the same path as `tools/list`: an endpoint whose
+tools take a `Caller` finds it first and answers that caller alone. A read of a URI the endpoint
+does not serve is `-32002` with the URI in `data`. An endpoint without a view answers as before,
+and `resources/*` there are methods it does not have (`-32601`). A host that does not render
+views, or a client that never names the extension, calls the tool as any other and reads its
+text and `structuredContent`, so a view adds to a tool and never replaces its result. The route
+panics when it is made, naming them, for a view that shows no tool, one the endpoint lacks or
+one twice, two views with one name, a tool two views show, a view name that is not one segment of
+a URI's path (lowercase letters, digits and `-._~!$&'()*+,;=:@`, no `%`), or an endpoint name
+that cannot be the URI's authority (lowercase letters, digits and `-._~` are safe), since a read
+matches the URI exactly and a host may lowercase the authority.
 
 APIs nest as areas do, so each feature owns its JSON routes as it owns its pages. A feature's
 module has a prefix under the app's (`/api/forecast-calibration` in `/api`), and both are
@@ -4280,14 +4440,14 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 # let _ = App::new(url::router()).router();
 ```
 
-| `identify` says | Page, or a form post without JavaScript | Form patch | Data client, JSON route |
-|---|---|---|---|
-| `Ok(caller)` | the handler runs | the handler runs | the handler runs |
-| `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` |
-| `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` |
-| `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 |
-| `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` |
-| `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 |
+| `identify` says | Page, or a form post without JavaScript | Form patch | Data client, JSON route | MCP tool (JSON-RPC, `null` id) |
+|---|---|---|---|---|
+| `Ok(caller)` | the handler runs | the handler runs | the handler runs | the tool runs |
+| `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` | 401, with the endpoint's own `WWW-Authenticate` |
+| `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` | 401, with `WWW-Authenticate` (and `resource_metadata` with `Tools::authorization`) |
+| `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 | 403 |
+| `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` | 429, with `Retry-After` |
+| `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 | 503, the error logged |
 
 1. Only a handler that takes a `Caller` pays for the lookup: a public landing page, static
    files and the health checks never touch the session store. Several readers in one request

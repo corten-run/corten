@@ -51,11 +51,11 @@ the framework itself.
 
 ## Tooling
 
-Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.0.2,
-npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with TypeScript
+Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescript` to 7.1.2,
+npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with TypeScript
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
-7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
+7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned
@@ -995,13 +995,15 @@ establish a general ranking.
       without a figure fails the hosted check for two distinct binaries with `Request path: counted`;
       the check names the row. Run the job again first to fill the missing row, not to replace a
       decided miss. A change that really allocates unevenly takes the measured way.
-      For `body-reset-own`, if either build's instruction windows span more than the
+      For `body-reset-own` or `reset-own`, if either build's instruction windows span more than the
       same +0.5% budget against the base median, the row is inconclusive: it cannot pass as
       counted even when the medians are close. Keep the figures and take the measured way,
-      not another collection to find a favorable spread. Until the fix for
-      [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
-      lands, measured cycles decide this inconclusive instruction row as before. This is not a
-      waiver for a decided counted miss.
+      not another collection to find a favorable spread. Measured cycles decide this
+      inconclusive instruction row; this is not a waiver for a decided counted miss. The kit
+      checks each window's serving-thread sequence
+      ([#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097),
+      [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)),
+      so a wide spread should be rare.
       Requested and usable allocator bytes and native syscall counts by name are separate,
       report-only readings after the verdict. None adds a budget or changes a retry, and the
       hosted job decides nothing from them, but the review reads the syscall totals, since the
@@ -1146,7 +1148,9 @@ establish a general ranking.
 
       The release comparison can miss a step after earlier savings and cannot separate one
       merge from another. The same run compares the standing workloads with the newest
-      previous row's exact head when it differs, with a separate pilot and A/A for that pair.
+      previous row's exact head when it differs, with a separate pilot and A/A for that pair;
+      when that head is the release's own commit, the release pair is that comparison, read
+      under both rules.
       A lower bound strictly above +0.5% flags release readiness, not a pull request. Do not
       subtract two release-relative rows or call an unavailable comparison clear.
       The maintainer investigates a flagged step; when its row-over-row lower bound is at

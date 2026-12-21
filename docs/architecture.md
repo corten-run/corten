@@ -140,14 +140,26 @@ with a test that drives an example through it (surface rule 6, below).
    agents see are generated from `Input` and `Output` by the derives that read and write them
    (`FromJson`, `ToJson`), so derived ones cannot drift from the code (a schema written by hand is
    kept in step by its author), and bad arguments are refused
-   before the handler runs. `Tools::auth` checks every call once and hands the proven caller to
-   the tool; `ToolError::Unauthorized` is HTTP 401, `InsufficientScope` is HTTP 403 with
+   before the handler runs. A tool takes the caller as a route's handler does, a `Caller<T>` found
+   by the app's `Identify` with the routes' state, once for every request to the endpoint and
+   before its body is read; the refusal is the `Refused` a route answers (401 with the app's
+   challenge, 403, 429, 503), in JSON-RPC's envelope. `InsufficientScope` is HTTP 403 with
    `error="insufficient_scope"`, and `Forbidden` and `Invalid` are tool results with `isError`.
    `Tools::authorization` names the authorization server: Corten serves the endpoint's RFC 9728
-   metadata next to it, names it in every 401, and checks the token on every request to the
-   endpoint.
-3. Agent UIs: chat clients that render HTML UI from tools can embed Corten's server-rendered
-   fragments as they are, because they are plain HTML; their handlers need only the runtime.
+   metadata next to it and names it in every 401.
+3. Agent UIs (the endpoint built, no example app yet): a tool can have a view, an `agent::Ui` the
+   endpoint serves as an
+   [MCP Apps](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx)
+   `ui://` resource and names in the tool's `_meta.ui`, which a host that renders MCP Apps shows
+   in a sandboxed frame; a host that does not still reads the
+   tool's text and `structuredContent` ([design Choice 94](design.md#choice-mcp-apps)). The
+   endpoint is built and tested in the crate, and the example app serves a view: card-market
+   shows `items.get`'s result in one, checked through the app and in a browser host.
+   `Ui::view` writes the document from an `html!` document and its components as the app starts:
+   one file holding its stylesheet, its scripts and a policy that lets it load nothing, with a
+   runtime of its own (`embed.js`). Its scripts reach the host through `corten/host`: the tool's
+   input and result, the host's context, the app's other tools and links, typed from the
+   endpoint's tools by `corten::types`.
 4. Agents in the browser (WebMCP, not built): a page offering tools to an agent running in the
    browser. When it was reviewed (Corten `e9cb241`) it was a W3C Community Group draft, not on
    the Standards Track; only Chrome shipped it, behind an origin trial; its API had moved during
@@ -186,7 +198,7 @@ with a test that drives an example through it (surface rule 6, below).
       script, calls `document.modelContext.registerTool(tool, { signal })`, so the tool goes
       away with the component. On a plain page the tool was listed after the call, answered a
       call with what its `execute` returned, and was gone once the signal aborted. Nothing in
-      Corten needs to change for that. TypeScript 7.0.2's DOM types have no `modelContext`, so
+      Corten needs to change for that. TypeScript 7.1.2's DOM types have no `modelContext`, so
       the script declares it or casts `document`.
    2. A form as a tool: a `<form>` with `toolname` and `tooldescription`, which are plain
       attributes to `html!`, is listed as a tool with no script. The browser writes the tool's
@@ -316,7 +328,7 @@ production marketplace app:
 | Identity and authentication | Framework: `Identify`, `Caller`, cookie helpers and the request-mode refusal; app: users, credentials, session storage and identity provider; how a handler asks who is asking is in the [app guide](guide/app.md#who-is-asking); recipe tracked in [Define a first-party identity and authentication seam without owning identity storage](https://github.com/corten-run/corten/issues/3478) | Corten guarantees caller requirements are checked before the handler reads the body and that an unauthorized answer uses the request mode (redirect or `corten-location`, HTML error, JSON 401, patch or tool error). The app must not hold a request body or its `Signal` past the answer, or assume a caller can be read after it or that a kept or `Public` answer was drawn for one caller. |
 | Persistence | App: database, driver, pool, migrations and models; no database dependency in `corten`; [data integration recipe](guide/app.md#data); existing database examples are `examples/auction-room` and `examples/listings-feed` | Corten guarantees request cancellation and deadlines through `corten::Signal` and the request deadline, and field errors through `Errors`. A persistence integration must not hold the request body or its `Signal` past the answer, and must not assume a kept or `Public` answer is for one caller. |
 | Background jobs, queues and workers | App, outside the request runtime; no companion crate now; work started by a request that must outlive its handler uses `corten::Signal` | Corten guarantees that `Signal::finish` gives finishing work its own signal, forwards client, deadline and shutdown cancellation, and lets `serve` wait for it within `App::shutdown_grace`. `App::task` gives app tasks a shutdown signal. An integration must not assume durable retries, scheduling or dead letters, or that request work can keep the body or request signal after the answer. See [design Choice 89](design.md#choice-background-work-app). |
-| MCP and agent tools | Framework: the MCP endpoint `corten::agent::Tools` serves, each tool's JSON Schema from its input and output types, the `idempotentHint` for a tool whose input takes a `SubmitKey`, the 401 and, with `Tools::authorization`, the protected-resource metadata; app: each tool's closure, the caller check in `Tools::auth`, and storing a submit key so a retry is answered once ([Agents](#agents)) | Corten guarantees a tool's arguments are read into its input type before the closure runs and that a tool runs only after `Tools::auth` returns a caller for the request. A tool is its own closure: Corten does not run the app's route handler for the same action or its `Identify`, so an integration must not assume a route's caller check covers its tool, or that the framework drops a repeated submit key. Have each tool call the same domain function the route's handler calls, so there is one business-logic path. |
+| MCP and agent tools | Framework: the MCP endpoint `corten::agent::Tools` serves, each tool's JSON Schema from its input and output types, the `idempotentHint` for a tool whose input takes a `SubmitKey`, the 401 and, with `Tools::authorization`, the protected-resource metadata, and with `Tools::ui` the MCP Apps `ui://` resources and each tool's `_meta.ui`; app: each tool's closure, each view's document and what it loads, the caller type's `Identify` (reading the request's token, as its API routes' does, not a session cookie), and storing a submit key so a retry is answered once ([Agents](#agents)) | Corten guarantees a tool's arguments are read into its input type before the closure runs and that a tool taking a `Caller<T>` runs only after `T`'s `Identify` found one for the request, refused as a route's caller is. A tool is its own closure: Corten does not run the app's route handler for the same action, so an integration must not assume a check a route's handler makes itself covers its tool, or that the framework drops a repeated submit key. Have each tool call the same domain function the route's handler calls, so there is one business-logic path. |
 | Native clients | Framework surface in [Native apps (next, not built)](#native-apps-next-not-built); native client and UI are not built | Corten guarantees the same routes, JSON screens and feeds can serve a native client when that surface is built. An integration must not hold a request body or its `Signal` past the answer, or assume a `corten-native` crate, generated client or native UI exists today. |
 | Mail and notifications | App: recipients, templates, provider, delivery and retry policy; the framework only provides the browser push entry point through `Pwa::import_script` | Corten guarantees the request boundary and cancellation signals, not delivery. An integration must not hold a request body or its `Signal` past the answer, or assume Corten stores recipients, sends mail or notifications, or retries a provider call after the answer. |
 | Return addresses (`?next=`) | Framework: `Local`, `Req::serves` | A check that a path stays on the site has to know how browsers read `//`, `/\` and dot segments, and whether the app has a page there has to match the route the router picks, which only the framework holds. Where to send a user without one is the app's. |

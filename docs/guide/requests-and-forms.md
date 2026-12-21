@@ -80,6 +80,7 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 | `POST` with `corten: action` and `Prefer: corten-draws=whole`, answered with a page | runtime, a write that draws its own page (a refused form, a partial result) | `req.page(doc)`: the whole document, its layout reads started, as without JavaScript (`<main>` alone for a runtime that does not prefer it) | swaps the page and draws its layout again |
 | `POST`, no header | a form without JavaScript | `req.page(..)` or `req.redirect(&route)` | renders the page |
 | any method except `CONNECT`, `Accept: application/json` | native screen, agent, a page's script ([`read()`](scripts.md#a-screens-data)), test | `req.screen(&data, doc)` (`data` a `ToJson`): `{"title", "data"}`, the title from the document's `<title>` | renders natively, or reasons over it |
+| `GET` or `HEAD`, `Accept: application/json`, on a page without data | a native client or an agent pointed at a page route | `req.page(doc)`: the document only if `Accept` admits `text/html` too (`application/json, text/html`), else `406 Not Acceptable` as Problem Details; a write's own page is the document whatever it accepts | reads the status and content type; asks a route with data (`req.screen`) for JSON |
 | any, under an `App::api` prefix | a webhook, a service, a partner's site | JSON (`corten::Json`), errors as Problem Details (`application/problem+json`) | reads the JSON |
 | SSE | `<corten-live src>` | `corten::live(stream_of_views)` | applies each like a patch |
 | `GET {feed}`, `{feed}/live` | a handler's `subscribe()`, or `Replica` | `feed.snapshot()`, `feed.live(since)` | snapshot, then ordered patches |
@@ -87,6 +88,20 @@ service is a server of the test's own, not Corten ([Testing an app](app.md#testi
 For a page request without a recognized `corten` mode, put `application/json` first in
 `Accept` to ask for data. The media type ignores ASCII case: `Application/JSON` asks for the
 same data, but `text/html, application/json` still asks for the document.
+A data client's success and failures share one form: a page without data does not answer its
+`GET` or `HEAD` with HTML it did not ask for, and when `req.page_with_status` answers at a 4xx or 5xx,
+the data client gets that status as Problem Details instead of the page.
+A page route's failure names `corten, accept` in `Vary` wherever those headers chose its answer
+over another client's at the same URL, so a cache tells them apart. That is a data client's
+Problem Details and what anyone else gets in their place: the error page (the page `req.page`
+makes names both; a redirect it gives, and its plain text when it fails, are given them; any
+other answer of its own keeps the `Vary` it made), the failure as the handler made it on a route
+`without(error_pages)`, the plain text sent where a browser gets the page to a client that asks
+for neither HTML nor JSON, and the redirect a sign-in is (a data client is told `401`). A
+redirect's answer says `corten, accept` on one line, as a page's does, with any names the
+failure's own `Vary` adds after it. A failure every client gets alike names neither: a
+relayed answer, one Corten sends as it is (`/favicon.ico`'s `404`), a body of the handler's that
+is not plain text, and any failure of a JSON route.
 A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
@@ -269,6 +284,16 @@ focus while the page comes back, even in the page it replaces, or something else
 the runtime leaves focus there. A link counts once its page's address has changed, including when
 the server sends it on (`corten-location`), and comes back once: the next return to that page
 leaves focus alone.
+
+With the Navigation API, when the runtime draws the page that Back or forward returns to, the
+navigation ends only once the page is in, its current nav links are in view (after the next frame,
+or at once in a hidden tab, which gets no frames), the browser has restored the entry's scroll
+position and focus is back on the followed link. So `navigation.transition.finished` and
+`navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
+wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
+more is scrolled or focused for the one it replaced. When the runtime loads the page in full
+instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
+browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user

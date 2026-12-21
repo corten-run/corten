@@ -74,16 +74,44 @@
 //! A form's input struct (`#[derive(Fields)]`, which is a `FromJson` too) can be the tool's input
 //! as is, so the browser and the agent share one definition and one set of rules.
 //!
-//! Agents authenticate the way any other client does: a bearer token, never ambient cookies.
-//! The check given to [`Tools::auth`] runs once per call (read the token with
-//! [`crate::caller::bearer`]), and its result is handed to the tool:
+//! Agents authenticate with credentials they send themselves, a bearer token, and never with a
+//! browser's cookies. A tool finds who is calling the way a route's handler does: it takes a
+//! [`Caller<T>`](crate::Caller), found by `T`'s [`Identify`](crate::Identify) with the routes'
+//! state (a key looked up in a store, a token checked against its issuer), once per request and
+//! before the body is read. So `T` reads the request's own credentials
+//! ([`caller::bearer`](crate::caller::bearer)), not a session cookie: tools found by a page's
+//! session would let a page on an origin the app allows call them with its visitor's cookies, and
+//! a cookie-only `Identify` that answers [`Refused::sign_in`](crate::Refused::sign_in) gives an
+//! agent a `Bearer` challenge it cannot meet, since that `Identify` never reads a token. A rule
+//! the tools share with routes is a caller type over the token-reading one (below). A refusal is
+//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 429, or 503 when who
+//! is asking cannot be known now), its message, and its `WWW-Authenticate` or `Retry-After`, in
+//! JSON-RPC's envelope. Every tool of an endpoint takes the same first argument, `()` for anyone or
+//! a `Caller<T>`, and an endpoint whose tools take one identifies every request to it
+//! (`initialize` and `tools/list` too), as a routes module with `caller = T` does for its routes:
 //!
 //! ```
-//! use corten::{agent::{ToolError, Tools}, caller, prelude::*};
+//! use corten::{agent::Tools, caller, http::request::Parts, prelude::*};
 //!
 //! /// Who the token says is calling.
-//! #[derive(Clone)]
+//! #[derive(Clone, Hash)]
 //! struct User { name: String }
+//!
+//! /// What the tools' routes share: here the tokens agents are given.
+//! #[derive(Clone)]
+//! struct Tokens;
+//!
+//! impl Identify<Tokens> for User {
+//!     async fn identify(parts: &Parts, _tokens: &Tokens) -> Result<Self, Refused> {
+//!         // A real app looks the token up in its store here.
+//!         match caller::bearer(&parts.headers) {
+//!             Some("dev-token") => Ok(User { name: "dev".into() }),
+//!             // No token: say how to send one. A wrong one: say it is wrong (RFC 6750 3.1).
+//!             None => Err(Refused::unauthorized(Challenge::bearer("inventory"))),
+//!             Some(_) => Err(Refused::unauthorized(Challenge::bearer("inventory").param("error", "invalid_token"))),
+//!         }
+//!     }
+//! }
 //!
 //! #[derive(corten::FromJson)]
 //! struct Adjust { id: String, delta: i64 }
@@ -97,23 +125,165 @@
 //!     pub struct Mcp;
 //! }
 //!
-//! let tools = Tools::new("card-market", "1.0")
-//!     // A real app looks the token up in its store here.
-//!     .auth(|headers| match caller::bearer(headers) {
-//!         Some("dev-token") => Ok(User { name: "dev".into() }),
-//!         _ => Err(ToolError::Unauthorized),
-//!     })
-//!     .tool("inventory.adjust", "Change the quantity of an inventory item", |user: User, input: Adjust| async move {
+//! let tools = Tools::new("card-market", "1.0").tool(
+//!     "inventory.adjust",
+//!     "Change the quantity of an inventory item",
+//!     |Caller(user): Caller<User>, input: Adjust| async move {
 //!         Ok(Adjusted { id: input.id, quantity: input.delta, by: user.name })
-//!     });
-//! let app = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()));
+//!     },
+//! );
+//! // The routes' state the caller is found with: `route::<Tokens>()`, given its value.
+//! let methods = tools.route::<Tokens>().with_state(Tokens);
+//! let app = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(methods));
 //! # let _ = app.router();
+//! ```
+//!
+//! A rule the tools share with routes (who may change stock) is written once, as a caller type
+//! over the token-reading one that reads it with [`Caller::find`](crate::Caller::find), so the
+//! request's one lookup serves both; an API route that reads the same token takes it too:
+//!
+//! ```
+//! use corten::{agent::Tools, caller, http::request::Parts, prelude::*};
+//!
+//! /// Who the token says is calling.
+//! #[derive(Clone, Hash)]
+//! struct User { name: String, clerk: bool }
+//!
+//! impl<S: Sync> Identify<S> for User {
+//!     async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+//!         // A real app looks the token up in its store here.
+//!         match caller::bearer(&parts.headers) {
+//!             Some("dev-token") => Ok(User { name: "dev".into(), clerk: true }),
+//!             None => Err(Refused::unauthorized(Challenge::bearer("inventory"))),
+//!             Some(_) => Err(Refused::unauthorized(Challenge::bearer("inventory").param("error", "invalid_token"))),
+//!         }
+//!     }
+//! }
+//!
+//! /// A user who may change stock.
+//! #[derive(Clone, Hash)]
+//! struct Clerk(User);
+//!
+//! impl<S: Sync> Identify<S> for Clerk {
+//!     async fn identify(parts: &Parts, state: &S) -> Result<Self, Refused> {
+//!         let Caller(user) = Caller::<User>::find(parts, state).await?;
+//!         if user.clerk { Ok(Clerk(user)) } else { Err(Refused::forbidden()) }
+//!     }
+//! }
+//!
+//! #[derive(corten::FromJson)]
+//! struct Adjust { id: String, delta: i64 }
+//!
+//! #[derive(corten::ToJson)]
+//! struct Adjusted { id: String, quantity: i64, by: String }
+//!
+//! let tools = Tools::new("card-market", "1.0").tool(
+//!     "inventory.adjust",
+//!     "Change the quantity of an inventory item",
+//!     |Caller(Clerk(user)): Caller<Clerk>, input: Adjust| async move {
+//!         Ok(Adjusted { id: input.id, quantity: input.delta, by: user.name })
+//!     },
+//! );
+//! # #[corten::routes(api = Mcp)]
+//! # mod mcp {
+//! #     #[route("/mcp")]
+//! #     pub struct Mcp;
+//! # }
+//! # let _ = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route())).router();
+//! ```
+//!
+//! The caller type's `Identify` is for the state the endpoint's route is made for, so one for
+//! another state does not mount:
+//!
+//! ```compile_fail,E0277
+//! use corten::{agent::Tools, http::request::Parts, prelude::*};
+//!
+//! #[derive(Clone, Hash)]
+//! struct User;
+//!
+//! #[derive(Clone)]
+//! struct Agents;
+//!
+//! impl Identify<Agents> for User {
+//!     async fn identify(_parts: &Parts, _agents: &Agents) -> Result<Self, Refused> {
+//!         Ok(User)
+//!     }
+//! }
+//!
+//! #[derive(corten::FromJson)]
+//! struct Nothing {}
+//! #[derive(corten::ToJson)]
+//! struct Done { ok: bool }
+//!
+//! #[corten::routes(api = Mcp)]
+//! mod mcp {
+//!     #[route("/mcp")]
+//!     pub struct Mcp;
+//! }
+//!
+//! let tools = Tools::new("t", "1").tool("adjust", "Adjust", |_: Caller<User>, _: Nothing| async { Ok(Done { ok: true }) });
+//! let _ = App::new(Routes::new()).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()));
+//! ```
+//!
+//! Nor does an endpoint whose tools take different callers, since one lookup serves the request:
+//!
+//! ```compile_fail,E0631
+//! use corten::{agent::Tools, prelude::*};
+//!
+//! #[derive(Clone, Hash)]
+//! struct User;
+//!
+//! #[derive(corten::FromJson)]
+//! struct Nothing {}
+//! #[derive(corten::ToJson)]
+//! struct Done { ok: bool }
+//!
+//! let _ = Tools::new("t", "1")
+//!     .read_tool("list", "List", |(), _: Nothing| async { Ok(Done { ok: true }) })
+//!     .tool("adjust", "Adjust", |_: Caller<User>, _: Nothing| async { Ok(Done { ok: true }) });
 //! ```
 //!
 //! An endpoint whose tokens come from an OAuth authorization server says which one with
 //! [`Tools::authorization`], as the MCP authorization spec asks: Corten serves the endpoint's
 //! protected-resource metadata (RFC 9728) and names it in every 401, so a client that is refused
 //! finds where to get a token from the refusal.
+//!
+//! A tool can have a view, which a host that renders [MCP Apps] shows for its result: a [`Ui`], an
+//! HTML document the endpoint serves as a `ui://` resource and names in the tool's
+//! `_meta.ui.resourceUri`. A host that does not render them reads the same result, as text and
+//! `structuredContent`. Several tools may show one view, and a tool only the view calls is
+//! [`Ui::owns`]'s, which hosts keep out of the agent's list:
+//!
+//! ```
+//! use corten::agent::{Tools, Ui};
+//!
+//! #[derive(corten::FromJson)]
+//! struct ItemId { id: String }
+//!
+//! #[derive(corten::ToJson)]
+//! struct Item { id: String, price: String }
+//!
+//! let card = Ui::new("item", "<!doctype html><title>Item</title><main id=item></main>")
+//!     .title("Item card")
+//!     .description("An item and its price, as a card")
+//!     .shows("items.get")
+//!     .owns("items.refresh")
+//!     .border(true)
+//!     // An origin it loads scripts, stylesheets, images and fonts from: one list for all of them.
+//!     .loads("https://cdn.cards.example");
+//! let tools = Tools::new("card-market", "1.0")
+//!     .read_tool("items.get", "An item and its price", |(), input: ItemId| async move {
+//!         Ok(Item { id: input.id, price: "2.50".into() })
+//!     })
+//!     .read_tool("items.refresh", "The item's price now", |(), input: ItemId| async move {
+//!         Ok(Item { id: input.id, price: "2.75".into() })
+//!     })
+//!     // Served at ui://card-market/item.
+//!     .ui(card);
+//! # let _ = tools.route::<()>();
+//! ```
+//!
+//! [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
 //!
 //! A screen's data is already available to agents through [`crate::Req::screen`]; tools cover
 //! the writes. Results go back as `structuredContent` and as the same JSON in a text block, for
@@ -204,8 +374,14 @@ use crate::json::{
     FromJson, ToJson,
 };
 
+pub(crate) mod view;
+
+/// What writes a type's schema for `corten::types` (`Types::tools`).
+type Declare = fn(&mut Generator) -> Value;
+
 /// Protocol revisions this server speaks, newest first. A request other than `initialize` whose
-/// `MCP-Protocol-Version` names another is answered 400 before its token is checked.
+/// `MCP-Protocol-Version` names another is answered 400, once its caller is found (an endpoint
+/// whose tools take one finds it before the body is read, as a route does).
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
 /// The header in which a client names the agreed revision on every request after `initialize`
@@ -226,8 +402,6 @@ pub enum ToolError {
     /// A service the tool calls failed ([`Refusal::Upstream`](crate::Refusal::Upstream)); the
     /// message goes back to the agent, which may try again later.
     Upstream(String),
-    /// No valid credentials: the response is HTTP 401 so the client can authenticate.
-    Unauthorized,
     /// The token is valid but lacks a scope this call needs. The text is the scopes to ask the
     /// authorization server for, space separated (`"inventory:read inventory:write"`; include
     /// those the client already holds that the call still needs, so it does not lose them). The
@@ -267,7 +441,7 @@ impl From<serde_json::Error> for ToolError {
 }
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
-/// A tool, given who [`Tools::auth`] says is calling: its output as JSON text.
+/// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
 
 /// Why a tool's call ended without its output: what the tool answered, or Corten's reading of its
@@ -276,35 +450,58 @@ enum Ran {
     Tool(ToolError),
     Corten(ToolError),
 }
-type Auth<A> = Arc<dyn Fn(&HeaderMap) -> Result<A, ToolError> + Send + Sync>;
 
 /// Where an MCP client gets a token for the endpoint: its OAuth 2.0 protected-resource metadata
 /// (RFC 9728), given to [`Tools::authorization`]. Corten serves it as JSON at the endpoint's
 /// well-known path (`/.well-known/oauth-protected-resource/mcp` for `/mcp`), and every 401 the
-/// endpoint answers names it: `WWW-Authenticate: Bearer resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp"`,
-/// with `scope` when [`Authorization::scopes`] lists some. With one, every request to the
-/// endpoint runs [`Tools::auth`] (`initialize` and `tools/list` too, as the spec asks), not only
-/// a tool call.
+/// endpoint answers names it: the challenge the caller's [`Identify`](crate::Identify) refused with
+/// gets `resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp"`, and
+/// to a `Bearer` challenge `scope` when [`Authorization::scopes`] lists some (RFC 6750 3), unless it
+/// names them itself.
 ///
 /// The document's `resource` is the endpoint's URL, the origin and the path of the route it is
-/// for (`https://cards.example/mcp`), which the token check takes from
-/// [`Authorization::resource`] to refuse a token issued for another server, as the spec requires:
+/// for (`https://cards.example/mcp`), which the caller's `Identify` takes from
+/// [`Authorization::resource`], kept in the routes' state, to refuse a token issued for another
+/// server, as the spec requires:
 ///
 /// ```
-/// use corten::{agent::{Authorization, ToolError, Tools}, caller, prelude::*};
+/// use corten::{agent::{Authorization, Tools}, caller, http::request::Parts, prelude::*};
 ///
 /// #[derive(Route)]
 /// #[route("/mcp")]
 /// struct Mcp;
 ///
-/// # fn token_for(_: &str, _: &str) -> Option<()> { Some(()) }
+/// /// The tools' routes' state: the audience a token must be issued for.
+/// #[derive(Clone)]
+/// struct Audience(String);
+///
+/// #[derive(Clone, Hash)]
+/// struct Agent(String);
+///
+/// # fn subject(_: &str, _: &str) -> Option<String> { Some("ann".into()) }
+/// impl Identify<Audience> for Agent {
+///     async fn identify(parts: &Parts, audience: &Audience) -> Result<Self, Refused> {
+///         // A real app checks the token's signature, expiry and audience here.
+///         let subject = caller::bearer(&parts.headers).and_then(|token| subject(token, &audience.0));
+///         subject.map(Agent).ok_or_else(|| Refused::unauthorized(Challenge::bearer("cards")))
+///     }
+/// }
+///
+/// #[derive(corten::FromJson)]
+/// struct Nothing {}
+/// #[derive(corten::ToJson)]
+/// struct Who { name: String }
+///
 /// let authorization = Authorization::new::<Mcp>("https://cards.example", "https://auth.example").scopes(&["inventory:read"]);
-/// let audience = authorization.resource().to_string();
-/// assert_eq!(audience, "https://cards.example/mcp");
+/// let audience = Audience(authorization.resource().to_string());
+/// assert_eq!(audience.0, "https://cards.example/mcp");
 /// let tools = Tools::new("card-market", "1.0")
 ///     .authorization(authorization)
-///     .auth(move |headers| caller::bearer(headers).and_then(|token| token_for(token, &audience)).ok_or(ToolError::Unauthorized));
-/// # let _ = tools;
+///     .read_tool("whoami", "Who the token names", |Caller(agent): Caller<Agent>, _: Nothing| async move {
+///         Ok(Who { name: agent.0 })
+///     });
+/// let methods: corten::Methods<Audience> = tools.route();
+/// # let _ = (methods, audience);
 /// ```
 ///
 /// The endpoint's path is the route's, a fixed path without a trailing slash, or the app does not
@@ -400,11 +597,12 @@ impl Authorization {
         // RFC 9728 3.1: the well-known path goes between the host and the resource's path.
         let well_known = format!("/.well-known/oauth-protected-resource{}", path.trim_end_matches('/'));
         let metadata = format!("{}{well_known}", self.origin);
+        let scope = (!self.scopes.is_empty()).then(|| self.scopes.join(" "));
         let mut unauthorized = crate::Challenge::scheme("Bearer").param("resource_metadata", &metadata);
-        if !self.scopes.is_empty() {
-            unauthorized = unauthorized.param("scope", &self.scopes.join(" "));
+        if let Some(scope) = &scope {
+            unauthorized = unauthorized.param("scope", scope);
         }
-        assert!(challenge.set(Protected { metadata, unauthorized }).is_ok(), "corten: an MCP endpoint is mounted once");
+        assert!(challenge.set(Protected { metadata, scope, unauthorized }).is_ok(), "corten: an MCP endpoint is mounted once");
         let mut document = json!({
             "resource": self.resource,
             "authorization_servers": self.servers,
@@ -460,6 +658,13 @@ const fn resource_path(path: &str) -> bool {
 /// `https://host[:port]`, lowercase and without its default port, or `http://` on `localhost`
 /// or a loopback address; `None` for anything else (a path, a bad port, another scheme).
 fn web_origin(origin: &str) -> Option<String> {
+    parse_origin(origin, false)
+}
+
+/// [`web_origin`], and with `sockets` `wss://` too, and `ws://` on `localhost` or a loopback
+/// address. A host is a name (no `*`), an IPv4 or a bracketed IPv6 address, a port a non-zero
+/// `u16`.
+fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
     let origin = origin.to_ascii_lowercase();
     let (scheme, at) = origin.split_once("://")?;
     let (host, port) = match at.rsplit_once(':') {
@@ -488,7 +693,9 @@ fn web_origin(origin: &str) -> Option<String> {
         || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
     let default = match scheme {
         "https" => 443,
+        "wss" if sockets => 443,
         "http" if loopback => 80,
+        "ws" if sockets && loopback => 80,
         _ => return None,
     };
     Some(match port.filter(|port| *port != default) {
@@ -507,14 +714,401 @@ fn scope_token(scope: &str) -> bool {
 struct Protected {
     /// The metadata document's URL.
     metadata: String,
-    /// The 401's `WWW-Authenticate`.
+    /// The scopes a client asks for, space separated, when [`Authorization::scopes`] lists some.
+    scope: Option<String>,
+    /// The 401's `WWW-Authenticate` for a caller sent to sign in, which names no challenge.
     unauthorized: crate::Challenge,
+}
+
+/// The MIME type of an MCP App's document (MCP Apps 2026-01-26, "UI Resource Format").
+const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+
+/// The MCP Apps extension's identifier, under `extensions` in `initialize`'s capabilities.
+const APP_EXTENSION: &str = "io.modelcontextprotocol/ui";
+
+/// A tool's view: an [MCP Apps] `ui://` resource, the HTML document at `ui://{endpoint}/{name}`
+/// that an agent host reads with `resources/read` and renders in a sandboxed frame for the result
+/// of each tool that names it ([`Ui::shows`], [`Ui::owns`]). Given to [`Tools::ui`]; the type is
+/// named for the spec's `_meta.ui`.
+///
+/// A host that renders MCP Apps reads the tool's `_meta.ui.resourceUri` in `tools/list`; one that
+/// does not still gets the call's text and `structuredContent`, as from any tool, so a view adds
+/// to a tool and never replaces its result. The host's frame loads nothing from another origin
+/// unless the view names it, in the spec's own lists ([`Ui::loads`], [`Ui::connects`],
+/// [`Ui::frames`], [`Ui::base`]).
+///
+/// The name is one segment of the URI's path, in lowercase, checked when it is given:
+///
+/// ```should_panic
+/// corten::agent::Ui::new("items/card", "<!doctype html><title>Item</title>");
+/// ```
+///
+/// An origin is `https://` and a host, with perhaps a port (`http://` only on `localhost` or a
+/// loopback address; a name or an IPv4 address, since a policy's source cannot hold an IPv6
+/// one), checked when it is given, so a source a page's policy takes but the spec's
+/// lists do not panics:
+///
+/// ```should_panic
+/// corten::agent::Ui::new("item", "<!doctype html><title>Item</title>").loads("'self'");
+/// ```
+///
+/// A permission is one the spec names, by its type, so a page's [`Feature`] does not build:
+///
+/// ```compile_fail,E0308
+/// use corten::agent::Ui;
+/// let _ = Ui::new("map", "<!doctype html><title>Map</title>").allow(corten::security::Feature::Camera);
+/// ```
+///
+/// [MCP Apps]: https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx
+/// [`Feature`]: crate::security::Feature
+#[derive(Clone, Debug)]
+pub struct Ui {
+    name: String,
+    title: Option<String>,
+    description: Option<String>,
+    html: String,
+    /// The tools it shows, each with whether only the view may call it (`visibility: ["app"]`).
+    shows: Vec<(String, bool)>,
+    border: Option<bool>,
+    /// `resourceDomains`, `connectDomains`, `frameDomains` and `baseUriDomains`, each origin once,
+    /// as [`parse_origin`] writes it.
+    loads: Vec<String>,
+    connects: Vec<String>,
+    frames: Vec<String>,
+    bases: Vec<String>,
+    /// The `permissions` it asks for, each once.
+    permissions: Vec<Permission>,
+    /// Written by [`Ui::view`], whose document's own policy loads nothing, so it declares no origin.
+    written: bool,
+}
+
+/// A permission a view asks the host for (MCP Apps' `permissions`); a host may refuse it, so the
+/// view checks for it before it uses the feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Permission {
+    /// `camera`: `getUserMedia` video.
+    Camera,
+    /// `microphone`: `getUserMedia` audio.
+    Microphone,
+    /// `geolocation`: the user's location.
+    Geolocation,
+    /// `clipboardWrite`: writing to the clipboard (`navigator.clipboard.writeText`).
+    ClipboardWrite,
+}
+
+impl Permission {
+    /// Its key in `permissions`.
+    const fn key(self) -> &'static str {
+        match self {
+            Permission::Camera => "camera",
+            Permission::Microphone => "microphone",
+            Permission::Geolocation => "geolocation",
+            Permission::ClipboardWrite => "clipboardWrite",
+        }
+    }
+}
+
+impl Ui {
+    /// A view named `name`, one segment of a URI's path in lowercase (`item`, `price-chart`), whose
+    /// document is `html`, a whole HTML document the host renders as it is. The name is the
+    /// resource's `name` in `resources/list`, the identifier MCP gives programs; [`Ui::title`] is
+    /// the one for people.
+    pub fn new(name: &str, html: impl Into<String>) -> Self {
+        assert!(
+            path_segment(name),
+            "corten: a view's name is one segment of its ui:// URI's path (lowercase letters, digits and \
+             -._~!$&'()*+,;=:@, and not . or ..), not {name:?}"
+        );
+        Ui {
+            name: name.into(),
+            title: None,
+            description: None,
+            html: html.into(),
+            shows: Vec::new(),
+            border: None,
+            loads: Vec::new(),
+            connects: Vec::new(),
+            frames: Vec::new(),
+            bases: Vec::new(),
+            permissions: Vec::new(),
+            written: false,
+        }
+    }
+
+    /// A view named `name` whose document Corten writes from `document`, an `html!` document with
+    /// `<Corten />` after its `<title>`, as a page's: Corten puts the stylesheets of `components`
+    /// (the view's own and its token files, as `App::components` takes them) and the scripts its
+    /// render used into it, inline, with the view runtime and `corten/host`, and a policy that
+    /// allows those two elements and nothing else, so the document loads nothing in the host's
+    /// frame. Its links open in the user's browser through the host, from `origin`, the app's
+    /// own (`https://cards.example`). Written once, as the app starts.
+    ///
+    /// The host reads the document before any call and without its arguments, so the view is a
+    /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
+    /// cannot hold panics here, naming it: a document that does not start with `<!DOCTYPE html>`
+    /// (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
+    /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
+    /// the render used that none of `components` has, a handler that takes a format, a field or an
+    /// upload's progress, a script that imports another module than `corten`, `corten/host` and
+    /// `corten/views` (or imports from them other than by name), or exports other than
+    /// `export function` and `export async function`, an element that loads from a URL or a
+    /// `style` attribute, a stylesheet with a `url(..)`, `image-set(..)` or `@import` that is not a
+    /// `data:` URL, and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it.
+    /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
+    /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
+    /// every script of the document: keep `await` inside functions.
+    ///
+    /// ```should_panic
+    /// use corten::prelude::*;
+    ///
+    /// let patch = html! {
+    ///     <!DOCTYPE html>
+    ///     <html lang="en"><head><title>"Item"</title><Corten /></head>
+    ///     <body><main><form method="post" data-patch><button>"Save"</button></form></main></body></html>
+    /// };
+    /// corten::agent::Ui::view("item", "https://cards.example", &[], patch);
+    /// ```
+    pub fn view(name: &str, origin: &str, components: &[crate::Component], document: impl crate::Document) -> Self {
+        let mut ui = Ui::new(name, String::new());
+        let written =
+            view::document(name, origin, components, &document).unwrap_or_else(|why| panic!("corten: the view {name}: {why}"));
+        ui.html = written.html;
+        ui.written = true;
+        ui
+    }
+
+    /// Panics for `method` on a view [`Ui::view`] wrote: its document's own policy
+    /// (`default-src 'none'`) would refuse whatever an origin the host allows serves.
+    fn declares(&self, method: &str) {
+        assert!(
+            !self.written,
+            "corten: the view {}: Ui::{method} names an origin, and Ui::view writes a document that loads nothing \
+             (its policy is default-src 'none'): put what it needs in the document, or write the document with Ui::new",
+            self.name
+        );
+    }
+
+    /// The view's name for people (`title` in `resources/list`), which a host may show.
+    pub fn title(mut self, title: &str) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// What the view is for, which `resources/list` gives hosts beside its name.
+    pub fn description(mut self, description: &str) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Shows the result of the endpoint's tool `tool`, which the agent and the view may both
+    /// call. Several tools may show one view; a tool shows one, and a view shows one at least.
+    pub fn shows(mut self, tool: &str) -> Self {
+        self.shows.push((tool.into(), false));
+        self
+    }
+
+    /// Shows `tool`, which only the view calls (a refresh, a page of results): hosts keep it out
+    /// of the agent's list of tools (`visibility: ["app"]`). It is listed to every client, and a
+    /// caller that sends `tools/call` for it is answered as for any tool, so it is no more private
+    /// than the others.
+    pub fn owns(mut self, tool: &str) -> Self {
+        self.shows.push((tool.into(), true));
+        self
+    }
+
+    /// Whether the host draws a border and background around the view (`prefersBorder`);
+    /// unset, the host decides.
+    pub fn border(mut self, border: bool) -> Self {
+        self.border = Some(border);
+        self
+    }
+
+    /// An origin the view loads static resources from (`resourceDomains`), like
+    /// `https://cdn.example`. Hosts allow it for scripts, stylesheets, images, fonts and media
+    /// alike (the spec has one list for all of them), so an origin named here for its images may
+    /// also run scripts in the view: name only one the app trusts with its scripts.
+    pub fn loads(mut self, origin: &str) -> Self {
+        self.declares("loads");
+        add_origin(&mut self.loads, "loads", origin, false);
+        self
+    }
+
+    /// An origin the view's `fetch`, `XMLHttpRequest`, `EventSource` and `WebSocket` may reach
+    /// (`connectDomains`): `https://` or `wss://`, or `http://` or `ws://` on `localhost` or a
+    /// loopback address. The view runs on the host's sandbox origin, which each host chooses, so
+    /// an API it calls with `fetch` allows that origin by CORS.
+    pub fn connects(mut self, origin: &str) -> Self {
+        self.declares("connects");
+        add_origin(&mut self.connects, "connects", origin, true);
+        self
+    }
+
+    /// An origin the view may show in an `<iframe>` (`frameDomains`).
+    pub fn frames(mut self, origin: &str) -> Self {
+        self.declares("frames");
+        add_origin(&mut self.frames, "frames", origin, false);
+        self
+    }
+
+    /// An origin the view's `<base href>` may name (`baseUriDomains`); with none named, the host
+    /// allows only the view's own origin (`base-uri 'self'`).
+    pub fn base(mut self, origin: &str) -> Self {
+        self.declares("base");
+        add_origin(&mut self.bases, "base", origin, false);
+        self
+    }
+
+    /// A permission the view asks the host for (`permissions`), which a host may refuse.
+    pub fn allow(mut self, permission: Permission) -> Self {
+        if !self.permissions.contains(&permission) {
+            self.permissions.push(permission);
+        }
+        self
+    }
+}
+
+/// Adds `origin` to `list` once, as [`parse_origin`] writes it, given to `Ui::{method}`, which
+/// takes `ws://` and `wss://` when `sockets`: panics, naming both, for anything else.
+fn add_origin(list: &mut Vec<String>, method: &str, origin: &str, sockets: bool) {
+    let Some(parsed) = parse_origin(origin, sockets) else {
+        let schemes = if sockets {
+            "https:// or wss://, or http:// or ws:// on localhost or a loopback address"
+        } else {
+            "https://, or http:// on localhost or a loopback address"
+        };
+        panic!(
+            "corten: a view's Ui::{method} takes an origin, {schemes}, a host and perhaps a port, with no \
+             path or wildcard, not {origin:?}"
+        );
+    };
+    // CSP's `host-source` has no IP literal, so a host would drop the source and the view would
+    // load nothing from it.
+    assert!(
+        !parsed.contains('['),
+        "corten: a view's Ui::{method} cannot name an IPv6 address, which a Content-Security-Policy source \
+         cannot hold; use localhost or 127.0.0.1, not {origin:?}"
+    );
+    if !list.contains(&parsed) {
+        list.push(parsed);
+    }
+}
+
+/// Whether `name` is one segment of a URI's path in lowercase (RFC 3986 `segment-nz` without
+/// percent-encoding or capitals, so the URI a host reads is the one written, and not a dot
+/// segment).
+fn path_segment(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~!$&'()*+,;=:@".contains(&b))
+}
+
+/// Whether the endpoint's name can be its views' `ui://` authority (RFC 3986 `reg-name` in
+/// lowercase, which a host may make it, without percent-encoding).
+fn authority(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._~!$&'()*+,;=".contains(&b))
+}
+
+/// An endpoint's views, checked and written when its route is made.
+struct Served {
+    /// `resources/list`'s result.
+    list: String,
+    /// Each view's `resources/read` result, by its URI.
+    read: BTreeMap<String, String>,
+    /// The `_meta` of each tool a view shows, by the tool's name.
+    meta: BTreeMap<String, Value>,
+}
+
+impl Served {
+    /// `views` of the endpoint `name`, whose tools are `tools`: panics, naming them, for an
+    /// endpoint name that cannot be the views' authority, two views at one URI, a view that shows
+    /// no tool or one the endpoint lacks, a tool one view names twice, or a tool two views show.
+    fn new<A>(name: &str, views: &[Ui], tools: &BTreeMap<String, Tool<A>>) -> Self {
+        assert!(
+            authority(name),
+            "corten: an MCP endpoint with a view is named for its ui:// URIs' authority (lowercase letters, \
+             digits and -._~!$&'()*+,;=), not {name:?}"
+        );
+        let mut listed = Vec::new();
+        let mut read = BTreeMap::new();
+        let mut meta: BTreeMap<String, Value> = BTreeMap::new();
+        for ui in views {
+            let uri = format!("ui://{name}/{}", ui.name);
+            assert!(!read.contains_key(&uri), "corten: two views of the MCP endpoint {name:?} are both {uri}");
+            assert!(
+                !ui.shows.is_empty(),
+                "corten: the view {uri} shows no tool, so no host would find it; name one with Ui::shows or Ui::owns"
+            );
+            for (at, (tool, app_only)) in ui.shows.iter().enumerate() {
+                assert!(
+                    tools.contains_key(tool),
+                    "corten: the view {uri} shows the tool {tool:?}, which the MCP endpoint {name:?} does not have"
+                );
+                assert!(
+                    !ui.shows[..at].iter().any(|(named, _)| named == tool),
+                    "corten: the view {uri} names the tool {tool:?} twice; a tool is shown (Ui::shows) or owned \
+                     (Ui::owns) once"
+                );
+                let mut shown = json!({ "resourceUri": uri });
+                if *app_only {
+                    shown["visibility"] = json!(["app"]);
+                }
+                if let Some(first) = meta.insert(tool.clone(), json!({ "ui": shown })) {
+                    let first = first["ui"]["resourceUri"].as_str().unwrap_or_default();
+                    panic!("corten: the tool {tool:?} is shown by the views {first} and {uri}; a tool has one view");
+                }
+            }
+            // `name` is the identifier MCP gives programs, `title` the one for people (MCP
+            // 2025-11-25, Resources).
+            let mut entry = json!({ "uri": uri, "name": ui.name, "mimeType": APP_MIME_TYPE });
+            if let Some(title) = &ui.title {
+                entry["title"] = json!(title);
+            }
+            if let Some(description) = &ui.description {
+                entry["description"] = json!(description);
+            }
+            listed.push(entry);
+            // Only what is declared: an empty list says nothing a missing one does not.
+            let mut csp = serde_json::Map::new();
+            for (key, list) in [
+                ("connectDomains", &ui.connects),
+                ("resourceDomains", &ui.loads),
+                ("frameDomains", &ui.frames),
+                ("baseUriDomains", &ui.bases),
+            ] {
+                if !list.is_empty() {
+                    csp.insert(key.into(), json!(list));
+                }
+            }
+            let mut declared = serde_json::Map::new();
+            if !csp.is_empty() {
+                declared.insert("csp".into(), Value::Object(csp));
+            }
+            if !ui.permissions.is_empty() {
+                let permissions = ui.permissions.iter().map(|permission| (permission.key().to_string(), json!({}))).collect();
+                declared.insert("permissions".into(), Value::Object(permissions));
+            }
+            if let Some(border) = ui.border {
+                declared.insert("prefersBorder".into(), json!(border));
+            }
+            let mut content = json!({ "uri": uri, "mimeType": APP_MIME_TYPE, "text": ui.html });
+            if !declared.is_empty() {
+                content["_meta"] = json!({ "ui": declared });
+            }
+            read.insert(uri, json!({ "contents": [content] }).to_string());
+        }
+        Served { list: json!({ "resources": listed }).to_string(), read, meta }
+    }
 }
 
 struct Tool<A> {
     description: String,
     input_schema: Value,
     output_schema: Value,
+    /// Its input's and output's schemas as `corten::types` declares them (`Types::tools`).
+    input_type: Declare,
+    output_type: Declare,
     read_only: bool,
     /// Calling it again with the same arguments does nothing more (`idempotentHint`): its input
     /// requires a `SubmitKey`, or it was added with [`Tools::idempotent_tool`].
@@ -525,19 +1119,26 @@ struct Tool<A> {
     handler: Handler<A>,
 }
 
-/// The tools one MCP endpoint offers. `A` is what [`Tools::auth`] proves about the caller (a
-/// user, a scope); it is `()` until `auth` is set.
+/// The tools one MCP endpoint offers. `A` is who calls them, the first argument every tool takes:
+/// `()` for anyone, or a [`crate::Caller`], which the endpoint finds for every request
+/// ([`ToolCaller`]).
 pub struct Tools<A = ()> {
     name: String,
     version: String,
-    auth: Auth<A>,
-    /// [`Tools::auth`] was set: a tool's answer is for the caller it found, never shared.
+    /// The tools take a caller, found for every request: every answer is that caller's, never
+    /// shared. Set when the route is made.
     checked: bool,
     tools: Arc<BTreeMap<String, Tool<A>>>,
     authorization: Option<Arc<Authorization>>,
     challenge: Arc<OnceLock<Protected>>,
-    /// The 401's challenge without an [`Authorization`], built once from the name.
+    /// The 401's challenge for a caller sent to sign in without an [`Authorization`], built once
+    /// from the name.
     named: crate::Challenge,
+    /// The views its tools show ([`Tools::ui`]), in the order given.
+    uis: Vec<Ui>,
+    /// The views as the endpoint serves them, written once when the route is made; `None` for an
+    /// endpoint without one, which answers as if MCP Apps did not exist.
+    served: Option<Arc<Served>>,
 }
 
 impl<A> Clone for Tools<A> {
@@ -545,53 +1146,86 @@ impl<A> Clone for Tools<A> {
         Tools {
             name: self.name.clone(),
             version: self.version.clone(),
-            auth: self.auth.clone(),
             checked: self.checked,
             tools: self.tools.clone(),
             authorization: self.authorization.clone(),
             challenge: self.challenge.clone(),
             named: self.named.clone(),
+            uis: self.uis.clone(),
+            served: self.served.clone(),
         }
     }
 }
 
-impl Tools<()> {
-    /// An endpoint whose tools anyone may call, until [`Tools::auth`] says otherwise.
+impl<A> Tools<A> {
+    /// An endpoint with no tools yet. Who may call them is the first argument the tools take: `()`
+    /// for anyone, or a [`crate::Caller`], so `A` is known from the first tool added (an endpoint
+    /// with none names it, `Tools::<()>::new`).
     pub fn new(name: &str, version: &str) -> Self {
         let printable = !name.is_empty() && name.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
         Tools {
             named: crate::Challenge::bearer(if printable { name } else { "mcp" }),
             name: name.into(),
             version: version.into(),
-            auth: Arc::new(|_| Ok(())),
             checked: false,
             tools: Arc::default(),
             authorization: None,
             challenge: Arc::default(),
+            uis: Vec::new(),
+            served: None,
         }
     }
+}
 
-    /// Checks every tool call before it runs (with an [`Authorization`], every request to the
-    /// endpoint): `Err(ToolError::Unauthorized)` answers 401, and `Ok(caller)` is passed to the
-    /// tool. It runs once per request. Set it before adding tools. A tool's answer is then that
-    /// caller's, as an answer that reads a [`crate::Caller`] is: never shared, whatever a middleware
-    /// writes on it; with an [`Authorization`], so is every answer the check lets through (the
-    /// list of tools, `initialize`).
-    pub fn auth<A, F>(self, auth: F) -> Tools<A>
-    where
-        F: Fn(&HeaderMap) -> Result<A, ToolError> + Send + Sync + 'static,
-    {
-        assert!(self.tools.is_empty(), "set Tools::auth before adding tools");
-        Tools {
-            name: self.name,
-            version: self.version,
-            auth: Arc::new(auth),
-            checked: true,
-            tools: Arc::default(),
-            authorization: self.authorization,
-            challenge: self.challenge,
-            named: self.named,
-        }
+/// Who calls an endpoint's tools, as each tool takes it: `()`, anyone, or [`crate::Caller<T>`],
+/// found by `T`'s [`Identify`](crate::Identify) for the routes' state `S`, the impl a route's
+/// handler reads. Corten implements it for those two alone.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not who may call these tools with the route's state `{S}`",
+    label = "the first argument the tools take",
+    note = "a tool's first argument is `()` for anyone, or `Caller<T>` where `T: Identify<{S}>`, the state the endpoint's route is made for (`tools.route::<{S}>().with_state(state)`)"
+)]
+pub trait ToolCaller<S>: Sized + Send + 'static + sealed::Sealed {
+    /// Whether the endpoint finds a caller for every request.
+    #[doc(hidden)]
+    const ASKS: bool;
+
+    /// The caller of a request, or why there is none.
+    #[doc(hidden)]
+    fn __find(parts: &http::request::Parts, state: &S) -> impl Future<Output = Result<Self, crate::Refused>> + Send;
+
+    /// The caller of an endpoint that finds none: `()`.
+    #[doc(hidden)]
+    fn __anyone() -> Option<Self>;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for () {}
+    impl<T> Sealed for crate::Caller<T> {}
+}
+
+impl<S: Sync> ToolCaller<S> for () {
+    const ASKS: bool = false;
+
+    fn __find(_: &http::request::Parts, _: &S) -> impl Future<Output = Result<Self, crate::Refused>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn __anyone() -> Option<Self> {
+        Some(())
+    }
+}
+
+impl<S: Sync, T: crate::Identify<S>> ToolCaller<S> for crate::Caller<T> {
+    const ASKS: bool = true;
+
+    fn __find(parts: &http::request::Parts, state: &S) -> impl Future<Output = Result<Self, crate::Refused>> + Send {
+        crate::Caller::<T>::find(parts, state)
+    }
+
+    fn __anyone() -> Option<Self> {
+        None
     }
 }
 
@@ -610,10 +1244,24 @@ fn keyed(input: &Value) -> bool {
 impl<A: Send + 'static> Tools<A> {
     /// Where clients get a token for the endpoint ([`Authorization`]): Corten serves its
     /// protected-resource metadata next to the endpoint and names it in every 401. Without it a
-    /// 401 names only `Bearer` and a realm (the endpoint's name, or `mcp` when the name is empty or
-    /// not printable ASCII), for tokens handed out by hand.
+    /// 401 names what the caller's `Identify` refused with, and a caller sent to sign in is told
+    /// `Bearer` and a realm (the endpoint's name, or `mcp` when the name is empty or not printable
+    /// ASCII), for tokens handed out by hand.
     pub fn authorization(mut self, authorization: Authorization) -> Self {
         self.authorization = Some(Arc::new(authorization));
+        self
+    }
+
+    /// A view the endpoint serves for the tools it shows ([`Ui`]), at `ui://{name}/{ui's name}`,
+    /// where `name` is the endpoint's, from [`Tools::new`]. With one, `initialize` names the
+    /// `resources` capability and the MCP Apps extension, and the endpoint answers
+    /// `resources/list` and `resources/read` as it answers `tools/list`: for the caller its tools
+    /// take, found first. The route panics when it is made, naming them, for a view that shows no
+    /// tool, a tool the endpoint lacks or one tool twice, two views at one URI, a tool two views
+    /// show, or an endpoint name that cannot be a URI's authority (lowercase letters, digits and
+    /// `-._~!$&'()*+,;=`).
+    pub fn ui(mut self, ui: Ui) -> Self {
+        self.uis.push(ui);
         self
     }
 
@@ -691,53 +1339,99 @@ impl<A: Send + 'static> Tools<A> {
         });
         let tools = Arc::get_mut(&mut self.tools).expect("add tools before serving");
         let well_formed = O::__well_formed();
-        let tool =
-            Tool { description: description.into(), input_schema, output_schema, read_only, idempotent, well_formed, handler };
+        let tool = Tool {
+            description: description.into(),
+            input_schema,
+            output_schema,
+            input_type: <I as FromJsonSchema>::json_schema,
+            output_type: <O as ToJsonSchema>::json_schema,
+            read_only,
+            idempotent,
+            well_formed,
+            handler,
+        };
         assert!(tools.insert(name.into(), tool).is_none(), "tool {name} is defined twice");
         self
     }
 
+    /// Each tool's name, with what declares its input's type and its output's (`Types::tools`).
+    pub(crate) fn types(&self) -> impl Iterator<Item = (&str, Declare, Declare)> {
+        self.tools.iter().map(|(name, tool)| (name.as_str(), tool.input_type, tool.output_type))
+    }
+
     /// The `POST` route for the endpoint, usually mounted at `/mcp` under [`crate::App::api`]:
-    /// `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`. With an
-    /// [`Authorization`], its metadata's route comes with it, so it goes under an API, where
-    /// Corten learns the endpoint's path.
+    /// `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`. Its tools' caller is
+    /// found with the route's state `S`, given as a route's is
+    /// (`tools.route::<Agents>().with_state(agents)`). With an [`Authorization`], its
+    /// metadata's route comes with it, so it goes under an API, where Corten learns the endpoint's
+    /// path.
     pub fn route<S: Clone + Send + Sync + 'static>(self) -> crate::Methods<S>
     where
-        A: 'static,
+        A: ToolCaller<S>,
     {
         let mut tools = self;
         // Each route has its own challenge, set when the metadata's route is placed.
         tools.challenge = Arc::default();
+        tools.checked = A::ASKS;
+        // The views, checked and written once: a link that dangles is a panic here, not a host's
+        // failed read.
+        if !tools.uis.is_empty() {
+            tools.served = Some(Arc::new(Served::new(&tools.name, &std::mem::take(&mut tools.uis), &tools.tools)));
+        }
         let companion = tools.authorization.clone().map(|authorization| {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
         });
         let tools = Arc::new(tools);
-        // Corten's own handler: it answers JSON-RPC errors in the protocol's shape itself.
-        let methods = crate::Methods::writes(crate::router::post(move |request: crate::http::Request| {
-            let tools = tools.clone();
-            async move {
-                let (parts, body) = request.into_parts();
-                // Only the headers go on: the rest of the head is dropped before the body is read,
-                // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
-                let (limit, headers) = {
-                    let mut parts = parts;
-                    (crate::extract::body_limit(&parts.extensions), std::mem::take(&mut parts.headers))
-                };
-                let limit = match limit {
-                    Ok(limit) => limit,
-                    Err(error) => return error.into_response(),
-                };
-                match crate::extract::whole(body, limit).await {
-                    Ok(body) => tools.handle(headers, &body).await,
-                    Err(error) => error.into_response(),
+        // Corten's own handler: it answers JSON-RPC errors in the protocol's shape itself. The
+        // caller is found from the head before the body is read, as a route's is, and its refusal
+        // is answered in JSON-RPC's envelope; an endpoint for anyone reads no caller, and its route
+        // takes the request alone.
+        let methods = if A::ASKS {
+            crate::Methods::writes(crate::router::post(
+                move |crate::extract::State(state): crate::extract::State<S>, request: crate::http::Request| {
+                    let tools = tools.clone();
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        match A::__find(&parts, &state).await {
+                            Ok(caller) => tools.answer(parts, body, caller).await,
+                            Err(refused) => tools.turned_away(&refused, &parts.headers),
+                        }
+                    }
+                },
+            ))
+        } else {
+            crate::Methods::writes(crate::router::post(move |request: crate::http::Request| {
+                let tools = tools.clone();
+                async move {
+                    let anyone = A::__anyone().expect("an endpoint for anyone has a caller");
+                    let (parts, body) = request.into_parts();
+                    tools.answer(parts, body, anyone).await
                 }
-            }
-        }));
+            }))
+        };
         crate::Methods(methods.0, methods.1, companion, std::marker::PhantomData)
     }
 
-    async fn handle(&self, headers: HeaderMap, body: &[u8]) -> Response {
+    /// The answer to a request whose caller is known: its body read, then its message.
+    async fn answer(&self, parts: http::request::Parts, body: crate::http::Body, caller: A) -> Response {
+        // Only the headers go on: the rest of the head is dropped before the body is read,
+        // as the `Bytes` extractor did, so a guard in its extensions is not held meanwhile.
+        let (limit, headers) = {
+            let mut parts = parts;
+            (crate::extract::body_limit(&parts.extensions), std::mem::take(&mut parts.headers))
+        };
+        let limit = match limit {
+            Ok(limit) => limit,
+            Err(error) => return error.into_response(),
+        };
+        match crate::extract::whole(body, limit).await {
+            Ok(body) => self.handle(headers, &body, caller).await,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    async fn handle(&self, headers: HeaderMap, body: &[u8], caller: A) -> Response {
         // A request whose `MCP-Protocol-Version` names a revision the endpoint does not speak is a
         // 400 (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version Header"), so a message
         // that cannot be read is one too, with the same JSON-RPC error as without the header.
@@ -755,31 +1449,21 @@ impl<A: Send + 'static> Tools<A> {
             // JSON-RPC batches were removed from MCP in 2025-06-18.
             return malformed(-32600, "invalid request: send one JSON-RPC message per request");
         }
-        // A revision the endpoint does not speak cannot be served whoever sends it, so it is
-        // refused before the token, as a body that is not JSON is. An `initialize` request is sent
-        // before a revision is agreed, so a header on it names none to check (MCP 2025-11-25,
-        // Lifecycle, "Version Negotiation"); one without an `id` is a notification, not that
-        // request, and is checked. Without the header a request is 2025-03-26's, which it speaks.
+        // A revision the endpoint does not speak cannot be served whoever sends it. An
+        // `initialize` request is sent before a revision is agreed, so a header on it names none to
+        // check (MCP 2025-11-25, Lifecycle, "Version Negotiation"); one without an `id` is a
+        // notification, not that request, and is checked. Without the header a request is
+        // 2025-03-26's, which it speaks.
         if !speaks && !(message.get("id").is_some() && message.get("method").and_then(Value::as_str) == Some("initialize")) {
             return unsupported_version(&headers);
         }
         let id = message.get("id").cloned();
-        // An endpoint that names where to get a token takes one on every request, as the spec
-        // asks, so a client without one is told where before it starts a session; a tool call
-        // gets the caller found here.
-        let mut caller = None;
-        if self.authorization.is_some() {
-            match (self.auth)(&headers) {
-                Ok(found) => caller = Some(found),
-                Err(error) => return self.refused(id.unwrap_or(Value::Null), error, &headers),
-            }
-        }
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
-        // Behind the endpoint-wide check (an `Authorization` with `Tools::auth`), every answer it
-        // let through is the caller's, the list of tools and `initialize` included: a shared copy
-        // would answer a request the check would have turned away.
-        let gated = self.checked && caller.is_some();
-        let answer = |res: Response| if gated { crate::cache::personal(res) } else { res };
+        // An endpoint whose tools take a caller found one for this request: every answer is that
+        // caller's, the list of tools and `initialize` included, though it goes out untyped and the
+        // request's `Authorization` alone does not make it private. A shared copy would answer a
+        // request its `Identify` would have turned away.
+        let answer = |res: Response| if self.checked { crate::cache::personal(res) } else { res };
         let Some(id) = id else {
             // A notification (`notifications/initialized`) or a response: nothing to answer.
             return answer(StatusCode::ACCEPTED.into_response());
@@ -788,79 +1472,112 @@ impl<A: Send + 'static> Tools<A> {
             return rpc_error(id, StatusCode::OK, -32600, "invalid request".into());
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
-        // A tool's answer to a caller `Tools::auth` found is that caller's: never shared, though it
-        // goes out untyped and the request's `Authorization` alone does not make it private. A
-        // shared copy would also answer a request the check would have turned away.
-        let for_caller = self.checked;
         let result = match method {
-            "tools/call" => match self.call(&headers, caller, params).await {
-                Err(CallError::Refused(error)) => return self.refused(id, error, &headers),
+            "tools/call" => match self.call(caller, params).await {
+                Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, &scope),
                 Err(CallError::Rpc(code, message)) => return rpc_error(id, StatusCode::OK, code, message),
                 // A result the endpoint made in the tool's place: Corten's, as its errors are.
                 Err(CallError::Failed(result)) => return crate::cache::unshared(reply_raw(&id, &result)),
-                Ok(result) if for_caller => return crate::cache::personal(reply_raw(&id, &result)),
-                Ok(result) => return reply_raw(&id, &result),
+                Ok(result) => return answer(reply_raw(&id, &result)),
             },
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
                 let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+                let mut capabilities = json!({ "tools": { "listChanged": false } });
+                if self.served.is_some() {
+                    // The `resources` capability (MCP 2025-11-25, Resources), and the extension
+                    // as SEP-1724 lists a server's, a field MCP 2026-07-28 defines; MCP Apps
+                    // 2026-01-26 names only the client's entry.
+                    capabilities["resources"] = json!({});
+                    capabilities["extensions"][APP_EXTENSION] = json!({});
+                }
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
+                    "capabilities": capabilities,
                     "serverInfo": { "name": self.name, "version": self.version },
                 })
             }
             "ping" => json!({}),
             "tools/list" => json!({ "tools": self.list() }),
+            "resources/list" | "resources/read" | "resources/templates/list" if self.served.is_some() => {
+                let served = self.served.as_deref().expect("an endpoint with views");
+                let result = match method {
+                    "resources/list" => served.list.as_str(),
+                    // The views are resources of fixed URIs; none is a template.
+                    "resources/templates/list" => r#"{"resourceTemplates":[]}"#,
+                    _ => {
+                        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                            return rpc_error(id, StatusCode::OK, -32602, "missing resource uri".into());
+                        };
+                        match served.read.get(uri) {
+                            Some(read) => read.as_str(),
+                            // MCP 2025-11-25, Resources, "Error Handling".
+                            None => return not_found(id, uri),
+                        }
+                    }
+                };
+                return answer(reply_raw(&id, result));
+            }
             _ => return rpc_error(id, StatusCode::OK, -32601, format!("method not found: {method}")),
         };
         answer(reply(id, Ok(result)))
     }
 
-    /// A request [`Tools::auth`] turned away, before any tool ran: 401 or 403 with the challenge
-    /// for a token the check did not take, 403 for a caller it knows and refuses, 503 when it
-    /// could not check (its provider is down), 500 (logged) for anything else. Never the answer,
-    /// and never shared ([`crate::cache::Unshared`]): each is about who is asking.
-    fn refused(&self, id: Value, error: ToolError, headers: &HeaderMap) -> Response {
-        match error {
-            ToolError::Unauthorized => self.unauthorized(id, sent_bearer(headers)),
-            ToolError::InsufficientScope(scope) => self.forbidden(id, &scope),
-            // A malformed request (RFC 6750 3.1), told so in the challenge.
-            ToolError::Invalid(message) => {
-                let mut res = rpc_error(id, StatusCode::BAD_REQUEST, -32600, format!("invalid request: {message}"));
-                let challenge = crate::Challenge::scheme("Bearer").param("error", "invalid_request");
-                res.headers_mut().insert(header::WWW_AUTHENTICATE, challenge.value().clone());
-                res
+    /// A request the caller's [`Identify`](crate::Identify) turned away, before its body was
+    /// read, so with no `id` (JSON-RPC's `null`): the refusal's status, its message or the
+    /// status's, and its header, as a route's [`crate::Caller`] answers it. A 401's challenge is
+    /// the app's, with RFC 9728's `resource_metadata` added when the endpoint has an
+    /// [`Authorization`], its scopes too when the challenge is `Bearer`, and RFC 6750's
+    /// `error="invalid_token"` when the request sent a bearer token and the challenge names no
+    /// error; a caller sent to sign in is given the endpoint's own challenge, since an agent has no
+    /// page to sign in on. A lookup that cannot run now is a 503, its error logged and not sent.
+    /// Never the answer, and never shared ([`crate::cache::Unshared`]): each is about who is asking.
+    fn turned_away(&self, refused: &crate::Refused, headers: &HeaderMap) -> Response {
+        use crate::caller::Told;
+        let (status, message, challenge, retry_after) = match refused.told() {
+            Told::SignIn(message) => {
+                let challenge = match self.challenge.get() {
+                    Some(protected) => protected.unauthorized.clone(),
+                    None => self.named.clone(),
+                };
+                (refused.status(), message, Some(challenge), None)
             }
-            ToolError::Forbidden(message) | ToolError::Refused(message) => {
-                rpc_error(id, StatusCode::FORBIDDEN, -32001, format!("not allowed: {message}"))
+            Told::Refusal { status, message, challenge, retry_after } => {
+                let challenge = challenge.map(|challenge| match self.challenge.get() {
+                    Some(protected) => {
+                        let challenge = challenge.or_param("resource_metadata", &protected.metadata);
+                        // `scope` is a `Bearer` parameter (RFC 6750 3); another scheme's is the app's.
+                        match &protected.scope {
+                            Some(scope) if challenge.is_bearer() => challenge.or_param("scope", scope),
+                            _ => challenge,
+                        }
+                    }
+                    None => challenge,
+                });
+                (status, message, challenge, retry_after)
             }
-            ToolError::Upstream(message) => {
-                rpc_error(id, StatusCode::SERVICE_UNAVAILABLE, -32603, format!("cannot check the token now: {message}"))
+            Told::Unavailable(error) => {
+                tracing::error!(error, "corten: who is asking the MCP endpoint cannot be known");
+                let message = "who is asking cannot be known now".to_string();
+                return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
             }
-            ToolError::Internal(error) => {
-                let error: &(dyn std::error::Error + 'static) = &*error;
-                tracing::error!(error, "corten: the MCP endpoint's auth check failed");
-                rpc_error(id, StatusCode::INTERNAL_SERVER_ERROR, -32603, "internal error".into())
-            }
-        }
-    }
-
-    /// The 401: the challenge, and `error="invalid_token"` when the request sent one (RFC 6750
-    /// 3.1; a request with no bearer token, or another scheme's credentials, is told only where
-    /// to get one). Without an [`Authorization`] its realm is the endpoint's name, or `mcp` when
-    /// the name is empty or not printable ASCII, since RFC 6750 (3) has `Bearer` followed by a
-    /// parameter.
-    fn unauthorized(&self, id: Value, sent: bool) -> Response {
-        let mut res = rpc_error(id, StatusCode::UNAUTHORIZED, -32001, "unauthorized".into());
-        let mut challenge = match self.challenge.get() {
-            Some(protected) => protected.unauthorized.clone(),
-            None => self.named.clone(),
         };
-        if sent {
-            challenge = challenge.param("error", "invalid_token");
+        let message = message.unwrap_or(match status {
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::FORBIDDEN => "not allowed",
+            StatusCode::TOO_MANY_REQUESTS => "too many requests",
+            _ => "refused",
+        });
+        let mut res = rpc_error(Value::Null, status, -32001, message.into());
+        if let Some(mut challenge) = challenge {
+            if status == StatusCode::UNAUTHORIZED && challenge.is_bearer() && sent_bearer(headers) {
+                challenge = challenge.or_param("error", "invalid_token");
+            }
+            res.headers_mut().insert(header::WWW_AUTHENTICATE, challenge.value().clone());
         }
-        res.headers_mut().insert(header::WWW_AUTHENTICATE, challenge.value().clone());
+        if let Some(retry_after) = retry_after {
+            res.headers_mut().insert(header::RETRY_AFTER, retry_after.clone());
+        }
         res
     }
 
@@ -891,19 +1608,24 @@ impl<A: Send + 'static> Tools<A> {
         self.tools
             .iter()
             .map(|(name, tool)| {
-                json!({
+                let mut listed = json!({
                     "name": name,
                     "description": tool.description,
                     "inputSchema": tool.input_schema,
                     "outputSchema": tool.output_schema,
                     "annotations": { "readOnlyHint": tool.read_only, "idempotentHint": tool.idempotent },
-                })
+                });
+                // The view a host shows its result in (MCP Apps 2026-01-26, "Resource Discovery").
+                if let Some(meta) = self.served.as_ref().and_then(|served| served.meta.get(name)) {
+                    listed["_meta"] = meta.clone();
+                }
+                listed
             })
             .collect()
     }
 
-    /// The call's `result`, as JSON text, for `caller` when the request's check found it already.
-    async fn call(&self, headers: &HeaderMap, caller: Option<A>, params: Value) -> Result<String, CallError> {
+    /// The call's `result`, as JSON text, for `caller`.
+    async fn call(&self, caller: A, params: Value) -> Result<String, CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -911,18 +1633,6 @@ impl<A: Send + 'static> Tools<A> {
             return Err(CallError::Rpc(-32602, "arguments must be an object".into()));
         }
         // Tool failures are results with isError, so the agent can read them and retry.
-        let caller = match caller {
-            Some(caller) => caller,
-            None => match (self.auth)(headers) {
-                Ok(caller) => caller,
-                Err(error @ (ToolError::Unauthorized | ToolError::InsufficientScope(_))) => {
-                    return Err(CallError::Refused(error))
-                }
-                // Other refusals are a result with isError, as they were before a check per
-                // request, but the check's, made before any tool ran: Corten's.
-                Err(error) => return Err(CallError::Failed(self.failed(name, error))),
-            },
-        };
         match (tool.handler)(caller, args).await {
             Ok(output) => {
                 // A derived output over types that write well-formed JSON goes into the envelope as
@@ -949,7 +1659,7 @@ impl<A: Send + 'static> Tools<A> {
                 ]
                 .concat())
             }
-            Err(Ran::Tool(error @ (ToolError::Unauthorized | ToolError::InsufficientScope(_)))) => Err(CallError::Refused(error)),
+            Err(Ran::Tool(ToolError::InsufficientScope(scope))) => Err(CallError::InsufficientScope(scope)),
             Err(Ran::Tool(error)) => Ok(self.failed(name, error)),
             // Arguments that do not fit the input, or an output that could not be written.
             Err(Ran::Corten(error)) => Err(CallError::Failed(self.failed(name, error))),
@@ -963,7 +1673,7 @@ impl<A: Send + 'static> Tools<A> {
             ToolError::Refused(message) => format!("refused, read the current state first: {message}"),
             ToolError::Upstream(message) => format!("a service it calls failed, try again later: {message}"),
             ToolError::Forbidden(message) => format!("not allowed: {message}"),
-            ToolError::Unauthorized | ToolError::InsufficientScope(_) => unreachable!("answered with a 401 or 403"),
+            ToolError::InsufficientScope(_) => unreachable!("answered with a 403"),
             ToolError::Internal(error) => {
                 let error: &(dyn std::error::Error + 'static) = &*error;
                 tracing::error!(tool = name, error, "corten: agent tool failed");
@@ -1040,14 +1750,13 @@ fn sent_bearer(headers: &HeaderMap) -> bool {
 }
 
 enum CallError {
-    /// The check turned the call away (`Unauthorized`, `InsufficientScope`): a 401 or 403.
-    Refused(ToolError),
+    /// The tool needs a scope its caller's token lacks: a 403 naming the scopes.
+    InsufficientScope(String),
     /// A call the endpoint cannot make (no tool, an unknown one, arguments that are not an
     /// object) or whose output it cannot write: a JSON-RPC error, answered by [`rpc_error`] alone.
     Rpc(i64, String),
-    /// A result with `isError` that the endpoint made, not the tool: the check turned the caller
-    /// away before any tool ran, the arguments did not fit the tool's input, or its output was not
-    /// one JSON object.
+    /// A result with `isError` that the endpoint made, not the tool: the arguments did not fit the
+    /// tool's input, or its output was not one JSON object.
     Failed(String),
 }
 
@@ -1057,6 +1766,13 @@ fn rpc_error(id: Value, status: StatusCode, code: i64, message: String) -> Respo
     let mut res = crate::cache::unshared(reply(id, Err((code, message))));
     *res.status_mut() = status;
     res
+}
+
+/// The error for a `resources/read` of a URI the endpoint does not serve: `-32002` with the URI
+/// in `data` (MCP 2025-11-25, Resources, "Error Handling"). Corten's, as [`rpc_error`]'s are.
+fn not_found(id: Value, uri: &str) -> Response {
+    let error = json!({ "code": -32002, "message": "resource not found", "data": { "uri": uri } });
+    crate::cache::unshared(json_response(json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string()))
 }
 
 fn reply(id: Value, result: Result<Value, (i64, String)>) -> Response {
@@ -1122,21 +1838,37 @@ mod tests {
         pong: bool,
     }
 
-    /// The caller, as the auth check proves it.
-    #[derive(Clone)]
+    /// The caller, as its bearer token names it, found for any routes' state. No token is a 401
+    /// that says how to send one; `expired` is a 401 that says the one sent is wrong (RFC 6750
+    /// 3.1); `banned` is a 403 with a message, `hurried` a 429 and `idp-down` a lookup that
+    /// cannot run now. Any other token is a caller of that name.
+    #[derive(Clone, Hash)]
     struct Agent(String);
+
+    impl<S: Sync> crate::Identify<S> for Agent {
+        async fn identify(parts: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+            let challenge = || crate::Challenge::bearer("test");
+            match crate::caller::bearer(&parts.headers) {
+                None => Err(crate::Refused::unauthorized(challenge())),
+                Some("expired") => Err(crate::Refused::unauthorized(challenge().param("error", "invalid_token"))),
+                Some("banned") => Err(crate::Refused::forbidden().message("suspended")),
+                Some("hurried") => Err(crate::Refused::too_many(std::time::Duration::from_millis(29_500))),
+                Some("idp-down") => Err(crate::Refused::unavailable("the identity provider timed out")),
+                Some(token) => Ok(Agent(token.to_string())),
+            }
+        }
+    }
 
     fn app() -> Router {
         let tools = Tools::new("test", "1.0")
-            .auth(|headers| crate::caller::bearer(headers).map(|t| Agent(t.to_string())).ok_or(ToolError::Unauthorized))
-            .tool("inventory.adjust", "Adjust quantity", |agent: Agent, input: Adjust| async move {
+            .tool("inventory.adjust", "Adjust quantity", |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
                 if input.id == "locked" {
                     return Err(ToolError::Forbidden(format!("{} may not change a locked item", agent.0)));
                 }
                 let _ = input.note;
                 Ok(Adjusted { id: input.id, quantity: 10 + input.delta })
             })
-            .read_tool("ping", "Answers pong", |_: Agent, _: Nothing| async { Ok(Pong { pong: true }) });
+            .read_tool("ping", "Answers pong", |_: crate::Caller<Agent>, _: Nothing| async { Ok(Pong { pong: true }) });
         crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router()
     }
 
@@ -1155,35 +1887,33 @@ mod tests {
     /// shared cache keeps it wherever it is answered ([`crate::cache::Unshared`]).
     #[tokio::test]
     async fn every_refusal_is_marked_as_corten_s() {
-        // With an [`Authorization`], so every failure of the check is answered as a refusal.
         let tools = Tools::new("test", "1.0")
             .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
-            .auth(|headers| match headers.get("authorization").and_then(|v| v.to_str().ok()) {
-                Some("Bearer banned") => Err(ToolError::Forbidden("suspended".into())),
-                Some("Bearer narrow") => Err(ToolError::InsufficientScope("inventory:write".into())),
-                Some("Bearer idp-down") => Err(ToolError::Upstream("the identity provider timed out".into())),
-                Some("Bearer broken") => Err(ToolError::internal("bad key")),
-                Some("Bearer two words") => Err(ToolError::Invalid("one token".into())),
-                Some(_) => Ok(Agent("writer".into())),
-                None => Err(ToolError::Unauthorized),
-            })
-            .tool("inventory.adjust", "Adjust quantity", |_: Agent, input: Adjust| async move {
-                Ok(Adjusted { id: input.id, quantity: input.delta })
-            });
+            .tool(
+                "inventory.adjust",
+                "Adjust quantity",
+                |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
+                    if agent.0 == "narrow" {
+                        return Err(ToolError::InsufficientScope("inventory:write".into()));
+                    }
+                    Ok(Adjusted { id: input.id, quantity: input.delta })
+                },
+            );
         let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
         let listed = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
         // A request in a revision the endpoint does not speak is refused with a 400; without the
         // header it is 2025-03-26's, whose malformed message is a 200 with a JSON-RPC error.
         let unspoken = Some("1999-01-01");
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "inventory.adjust", "arguments": { "id": "a", "delta": 1 } } }).to_string();
         for (item, body, token, version, status) in [
             ("not JSON", "{", Some("good"), unspoken, StatusCode::BAD_REQUEST),
             ("a revision it does not speak", &listed[..], Some("good"), unspoken, StatusCode::BAD_REQUEST),
             ("no token", &listed[..], None, None, StatusCode::UNAUTHORIZED),
+            ("a wrong token", &listed[..], Some("expired"), None, StatusCode::UNAUTHORIZED),
             ("not allowed", &listed[..], Some("banned"), None, StatusCode::FORBIDDEN),
-            ("a scope it lacks", &listed[..], Some("narrow"), None, StatusCode::FORBIDDEN),
-            ("the check cannot run", &listed[..], Some("idp-down"), None, StatusCode::SERVICE_UNAVAILABLE),
-            ("the check failed", &listed[..], Some("broken"), None, StatusCode::INTERNAL_SERVER_ERROR),
-            ("a malformed token", &listed[..], Some("two words"), None, StatusCode::BAD_REQUEST),
+            ("too many tries", &listed[..], Some("hurried"), None, StatusCode::TOO_MANY_REQUESTS),
+            ("the lookup cannot run", &listed[..], Some("idp-down"), None, StatusCode::SERVICE_UNAVAILABLE),
+            ("a scope the call needs", &call[..], Some("narrow"), None, StatusCode::FORBIDDEN),
         ] {
             let mut req = Request::post("/mcp").header("content-type", "application/json");
             if let Some(version) = version {
@@ -1202,29 +1932,29 @@ mod tests {
     async fn initialize_negotiates_the_protocol_version() {
         let (_, res) = rpc(
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }),
-            false,
+            true,
         )
         .await;
         assert_eq!(res["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(res["result"]["serverInfo"]["name"], "test");
         let (_, res) = rpc(
             json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } }),
-            false,
+            true,
         )
         .await;
         assert_eq!(res["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
-        let (status, _) = rpc(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), false).await;
+        let (status, _) = rpc(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), true).await;
         assert_eq!(status, StatusCode::ACCEPTED);
     }
 
     /// A request naming a revision the endpoint does not speak in `MCP-Protocol-Version` is a
-    /// 400 with a JSON-RPC error and no `id`, before its token is checked; one naming none is taken
+    /// 400 with a JSON-RPC error and no `id`, once its caller is found; one naming none is taken
     /// as 2025-03-26, which it speaks (MCP 2025-06-18 and 2025-11-25, Transports, "Protocol Version
     /// Header"). `initialize`, sent before a revision is agreed, is answered whatever it names.
     #[tokio::test]
     async fn an_unsupported_protocol_version_header_is_a_bad_request() {
         let request = |versions: &[&str], body: &str| {
-            let mut req = Request::post("/mcp").header("content-type", "application/json");
+            let mut req = Request::post("/mcp").header("content-type", "application/json").header("authorization", "Bearer ada");
             for version in versions {
                 req = req.header("mcp-protocol-version", *version);
             }
@@ -1265,20 +1995,26 @@ mod tests {
         let (status, _, text) = send(&app(), request(&["2099-01-01"], initialize)).await;
         let body: Value = serde_json::from_str(&text).unwrap();
         assert_eq!((status, &body["result"]["protocolVersion"]), (StatusCode::OK, &json!(PROTOCOL_VERSIONS[0])), "{text}");
-        // An endpoint that takes a token on every request refuses the revision before the token,
-        // and tells an `initialize` where to get one whatever its header names.
+        // The caller is found from the head before the body is read, as a route's is: a request
+        // without a token is told where to get one whatever revision it names, and one with a
+        // token is then refused a revision the endpoint does not speak.
         let protected = protected(Some(Authorization::new::<Mcp>("https://cards.example", "https://auth.example")));
+        let bare = |versions: &[&str], body: &str| {
+            let mut req = request(versions, body);
+            req.headers_mut().remove("authorization");
+            req
+        };
+        let (status, _, _) = send(&protected, bare(&["nonsense"], list)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the token comes before the revision");
         let (status, _, _) = send(&protected, request(&["nonsense"], list)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "the revision comes before the token");
-        let (status, _, _) = send(&protected, request(&["2025-11-25"], list)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "a revision it speaks is then told where to get a token");
-        let (status, _, _) = send(&protected, request(&["nonsense"], initialize)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a caller it found is then refused the revision");
+        let (status, _, _) = send(&protected, bare(&["nonsense"], initialize)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "an initialize is told where to get a token");
     }
 
     /// The status and body of `body` posted with each of these `MCP-Protocol-Version` headers.
     async fn malformed(body: &str, versions: &[&str]) -> (StatusCode, Value) {
-        let mut req = Request::post("/mcp").header("content-type", "application/json");
+        let mut req = Request::post("/mcp").header("content-type", "application/json").header("authorization", "Bearer ada");
         for version in versions {
             req = req.header("mcp-protocol-version", *version);
         }
@@ -1321,7 +2057,7 @@ mod tests {
         ] {
             assert_eq!(malformed(body, &[]).await, (StatusCode::OK, error.clone()), "{body}");
         }
-        let (status, body) = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }), false).await;
+        let (status, body) = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }), true).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["id"], 7);
         assert!(body["result"]["tools"].is_array());
@@ -1329,7 +2065,7 @@ mod tests {
 
     #[tokio::test]
     async fn schemas_come_from_the_input_and_output_types() {
-        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), false).await;
+        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), true).await;
         let tools = res["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0]["name"], "inventory.adjust");
@@ -1368,21 +2104,24 @@ mod tests {
         let (_, res) = rpc(call(json!({ "id": "locked", "delta": 1 })), true).await;
         assert_eq!(res["result"]["content"][0]["text"], "not allowed: ada may not change a locked item");
         let (status, res) = rpc(call(json!({ "id": "a" })), false).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "auth runs before the input is read");
-        assert_eq!(res["error"]["code"], -32001);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the caller is found before the input is read");
+        assert_eq!((&res["error"]["code"], &res["id"]), (&json!(-32001), &Value::Null), "nor is the body: {res}");
     }
 
     #[tokio::test]
     async fn bad_requests_get_json_rpc_errors() {
-        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "nope" }), false).await;
+        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "nope" }), true).await;
         assert_eq!(res["error"]["code"], -32601);
         let (_, res) =
-            rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "missing" } }), false).await;
+            rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "missing" } }), true).await;
         assert_eq!(res["error"]["code"], -32602);
-        let res = app().oneshot(Request::post("/mcp").body(Body::from("{")).unwrap()).await.unwrap();
+        let res = app()
+            .oneshot(Request::post("/mcp").header("authorization", "Bearer ada").body(Body::from("{")).unwrap())
+            .await
+            .unwrap();
         let body: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body["error"]["code"], -32700);
-        let (status, res) = rpc(json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }]), false).await;
+        let (status, res) = rpc(json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }]), true).await;
         assert_eq!((status, res["error"]["code"].clone()), (StatusCode::OK, json!(-32600)), "batches are refused, not accepted");
     }
 
@@ -1771,44 +2510,57 @@ mod tests {
     }
 
     /// An app whose agents get tokens from an authorization server: `reader` may read, `writer`
-    /// may write too.
+    /// may write too ([`Agent`] says who else is refused).
     fn protected(authorization: Option<Authorization>) -> Router {
         let tools = Tools::new("test", "1.0");
         let tools = match authorization {
             Some(authorization) => tools.authorization(authorization),
             None => tools,
         };
-        let tools = tools
-            .auth(|headers| {
-                let token = crate::caller::bearer(headers).filter(|t| *t != "expired");
-                token.map(|t| Agent(t.to_string())).ok_or(ToolError::Unauthorized)
-            })
-            .tool("inventory.adjust", "Adjust quantity", |agent: Agent, input: Adjust| async move {
+        let tools = tools.tool(
+            "inventory.adjust",
+            "Adjust quantity",
+            |crate::Caller(agent): crate::Caller<Agent>, input: Adjust| async move {
                 if agent.0 != "writer" {
                     return Err(ToolError::InsufficientScope("inventory:read inventory:write".into()));
                 }
                 Ok(Adjusted { id: input.id, quantity: input.delta })
-            });
+            },
+        );
         crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router()
     }
 
-    /// Without an [`Authorization`], a 401 names the endpoint as its realm, and `mcp` when its
-    /// name cannot be one (RFC 6750 3: `Bearer` is followed by a parameter).
+    /// A caller sent to sign in, which an agent cannot do: told where to get a token instead.
+    #[derive(Clone, Hash)]
+    struct Visitor;
+
+    impl<S: Sync> crate::Identify<S> for Visitor {
+        async fn identify(_: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+            Err(crate::Refused::sign_in(&Mcp))
+        }
+    }
+
+    /// A caller sent to sign in gets the endpoint's own 401: without an [`Authorization`], its
+    /// realm is the endpoint's name, and `mcp` when the name cannot be one (RFC 6750 3: `Bearer`
+    /// is followed by a parameter), and a token it sent is named invalid (RFC 6750 3.1).
     #[tokio::test]
-    async fn a_refusal_names_the_endpoint_as_its_realm() {
+    async fn a_caller_sent_to_sign_in_is_told_the_endpoint_s_realm() {
         for (name, realm) in [("inventory tools", "inventory tools"), ("caf\u{e9}", "mcp"), ("", "mcp")] {
-            let tools = Tools::new(name, "1.0").auth(|_| Err::<Agent, _>(ToolError::Unauthorized)).tool(
+            let tools = Tools::new(name, "1.0").tool(
                 "inventory.adjust",
                 "Adjust quantity",
-                |_: Agent, input: Adjust| async move { Ok(Adjusted { id: input.id, quantity: input.delta }) },
+                |_: crate::Caller<Visitor>, input: Adjust| async move { Ok(Adjusted { id: input.id, quantity: input.delta }) },
             );
             let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
-            let (status, headers, _) = send(&app, adjust(None)).await;
+            let (status, headers, body) = send(&app, adjust(None)).await;
             assert_eq!(
                 (status, headers["www-authenticate"].to_str().unwrap()),
                 (StatusCode::UNAUTHORIZED, &*format!(r#"Bearer realm="{realm}""#)),
                 "{name:?}"
             );
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["message"], "unauthorized", "{name:?}");
+            let (_, headers, _) = send(&app, adjust(Some("t"))).await;
+            assert_eq!(headers["www-authenticate"], format!(r#"Bearer realm="{realm}", error="invalid_token""#), "{name:?}");
         }
     }
 
@@ -1818,30 +2570,40 @@ mod tests {
         (parts.status, parts.headers, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
     }
 
-    /// With an [`Authorization`], a check that fails for any reason answers before any method
-    /// does (an identity provider that is down never lists the tools), and a tool call runs the
-    /// check once.
+    /// The routes' state of [`Counted`]: how many lookups ran.
+    #[derive(Clone)]
+    struct Lookups(Arc<std::sync::atomic::AtomicUsize>);
+
+    /// An [`Agent`], counting each lookup in the routes' state.
+    #[derive(Clone, Hash)]
+    struct Counted(Agent);
+
+    impl crate::Identify<Lookups> for Counted {
+        async fn identify(parts: &http::request::Parts, lookups: &Lookups) -> Result<Self, crate::Refused> {
+            lookups.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            <Agent as crate::Identify<Lookups>>::identify(parts, lookups).await.map(Counted)
+        }
+    }
+
+    /// With an [`Authorization`] or without, a lookup that refuses for any reason answers before
+    /// any method does (an identity provider that is down never lists the tools), as a route's
+    /// [`crate::Caller`] refuses it: its status, its message or the status's, and `Retry-After` on
+    /// a 429; a lookup that cannot run is a 503 whose error is logged, not sent. A tool call runs
+    /// the lookup once, with the routes' state.
     #[tokio::test]
-    async fn the_check_runs_once_and_every_failure_of_it_is_answered() {
-        let checks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = checks.clone();
+    async fn the_lookup_runs_once_and_every_refusal_of_it_is_answered() {
+        let lookups = Lookups(Arc::default());
         let tools = Tools::new("test", "1.0")
             .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
-            .auth(move |headers| {
-                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                match headers.get("authorization").and_then(|v| v.to_str().ok()) {
-                    Some("Bearer banned") => Err(ToolError::Forbidden("suspended".into())),
-                    Some("Bearer idp-down") => Err(ToolError::Upstream("the identity provider timed out".into())),
-                    Some("Bearer broken") => Err(ToolError::internal("bad key")),
-                    Some("Bearer two words") => Err(ToolError::Invalid("one token".into())),
-                    Some(_) => Ok(Agent("writer".into())),
-                    None => Err(ToolError::Unauthorized),
-                }
-            })
-            .tool("inventory.adjust", "Adjust quantity", |_: Agent, input: Adjust| async move {
-                Ok(Adjusted { id: input.id, quantity: input.delta })
-            });
-        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+            .tool(
+                "inventory.adjust",
+                "Adjust quantity",
+                |crate::Caller(Counted(agent)): crate::Caller<Counted>, input: Adjust| async move {
+                    Ok(Adjusted { id: format!("{}:{}", agent.0, input.id), quantity: input.delta })
+                },
+            );
+        let route = tools.route::<Lookups>().with_state(lookups.clone());
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(route)).router();
         let rpc = |token: &str, method: &str| {
             let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "name": "inventory.adjust", "arguments": { "id": "a", "delta": 1 } } });
             let req = Request::post("/mcp")
@@ -1849,26 +2611,31 @@ mod tests {
                 .header("authorization", format!("Bearer {token}"));
             req.body(Body::from(body.to_string())).unwrap()
         };
-        for (token, status, code) in [
-            ("banned", StatusCode::FORBIDDEN, -32001),
-            ("idp-down", StatusCode::SERVICE_UNAVAILABLE, -32603),
-            ("broken", StatusCode::INTERNAL_SERVER_ERROR, -32603),
-            ("two words", StatusCode::BAD_REQUEST, -32600),
+        for (token, status, code, message, retry_after) in [
+            ("banned", StatusCode::FORBIDDEN, -32001, "suspended", None),
+            ("hurried", StatusCode::TOO_MANY_REQUESTS, -32001, "too many requests", Some("30")),
+            ("idp-down", StatusCode::SERVICE_UNAVAILABLE, -32603, "who is asking cannot be known now", None),
         ] {
             for method in ["initialize", "tools/list", "tools/call"] {
-                let (got, headers, body) = send(&app, rpc(token, method)).await;
+                let ((got, headers, body), log) = logging(send(&app, rpc(token, method))).await;
                 assert_eq!(got, status, "{token} {method}: {body}");
-                // A malformed request is told so in the challenge (RFC 6750 3.1); the others carry none.
-                let challenge = (status == StatusCode::BAD_REQUEST).then_some(r#"Bearer error="invalid_request""#);
-                assert_eq!(headers.get("www-authenticate").map(|v| v.to_str().unwrap()), challenge, "{token} {method}");
+                assert_eq!(headers.get("www-authenticate"), None, "{token} {method}: no challenge");
+                assert_eq!(headers.get("retry-after").map(|v| v.to_str().unwrap()), retry_after, "{token} {method}");
                 let body: Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(body["error"]["code"], code, "{token} {method}");
+                assert_eq!(
+                    (&body["error"]["code"], &body["error"]["message"]),
+                    (&json!(code), &json!(message)),
+                    "{token} {method}"
+                );
                 assert!(body.get("result").is_none(), "{token} {method}: no tools listed");
+                let logged = log.contains("the identity provider timed out");
+                assert_eq!(logged, token == "idp-down", "{token} {method}: {log}");
             }
         }
-        checks.store(0, std::sync::atomic::Ordering::Relaxed);
-        let (status, _, _) = send(&app, rpc("good", "tools/call")).await;
-        assert_eq!((status, checks.load(std::sync::atomic::Ordering::Relaxed)), (StatusCode::OK, 1), "one check per call");
+        lookups.0.store(0, std::sync::atomic::Ordering::Relaxed);
+        let (status, _, body) = send(&app, rpc("writer", "tools/call")).await;
+        assert!(body.contains(r#""structuredContent":{"id":"writer:a","quantity":1}"#), "{body}");
+        assert_eq!((status, lookups.0.load(std::sync::atomic::Ordering::Relaxed)), (StatusCode::OK, 1), "one lookup per call");
     }
 
     fn adjust(token: Option<&str>) -> Request<Body> {
@@ -1889,7 +2656,8 @@ mod tests {
         // Other credentials than a bearer token are no token, nor is `Bearer` with only
         // whitespace after it: told where to get one, nothing more. A token outside visible ASCII,
         // which `caller::bearer` does not read, was sent, as was a bearer token on either of two
-        // `Authorization` lines: the check refuses it and the 401 says it is invalid (RFC 6750 3.1).
+        // `Authorization` lines: its `Identify` refuses it as no token, and the 401 says the one
+        // sent is invalid (RFC 6750 3.1).
         let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "inventory.adjust", "arguments": {} } });
         // Each request's `Authorization` lines, and whether its 401 names the token invalid.
         let requests: [(&[&[u8]], bool); 8] = [
@@ -1915,15 +2683,15 @@ mod tests {
         let (status, headers, body) = send(&app, adjust(None)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let metadata = "https://cards.example/.well-known/oauth-protected-resource/mcp";
-        assert_eq!(headers["www-authenticate"], format!(r#"Bearer resource_metadata="{metadata}", scope="inventory:read""#));
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["code"], -32001);
-        // A token that was sent and refused is named invalid (RFC 6750 3.1).
+        // The challenge its `Identify` gave, naming where to get a token and the scopes to ask for.
+        let scoped = format!(r#"resource_metadata="{metadata}", scope="inventory:read""#);
+        assert_eq!(headers["www-authenticate"], format!(r#"Bearer realm="test", {scoped}"#));
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((&body["error"]["code"], &body["error"]["message"]), (&json!(-32001), &json!("unauthorized")));
+        // A token that was sent and refused is named invalid (RFC 6750 3.1), as its `Identify` says.
         let (status, headers, _) = send(&app, adjust(Some("expired"))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            headers["www-authenticate"],
-            format!(r#"Bearer resource_metadata="{metadata}", scope="inventory:read", error="invalid_token""#)
-        );
+        assert_eq!(headers["www-authenticate"], format!(r#"Bearer realm="test", error="invalid_token", {scoped}"#));
         // The session cannot start without a token, so the client is told where to get one first.
         for method in ["initialize", "tools/list", "ping"] {
             let req = Request::post("/mcp").header("content-type", "application/json");
@@ -1989,7 +2757,11 @@ mod tests {
         assert_eq!(headers["www-authenticate"], r#"Bearer realm="test", error="invalid_token""#);
         let list = Request::post("/mcp").header("content-type", "application/json");
         let list = list.body(Body::from(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()));
-        assert_eq!(send(&app, list.unwrap()).await.0, StatusCode::OK, "tokens are checked per call, as before");
+        assert_eq!(
+            send(&app, list.unwrap()).await.0,
+            StatusCode::UNAUTHORIZED,
+            "every request finds its caller, as a route's does"
+        );
         let (status, headers, _) = send(&app, adjust(Some("reader"))).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(headers["www-authenticate"], r#"Bearer error="insufficient_scope", scope="inventory:read inventory:write""#);
@@ -1998,6 +2770,75 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND, "no document is served");
     }
 
+    /// A caller whose `Identify` refuses with a challenge of the app's own: `x-refuse: basic` is a
+    /// 401 that asks for `Basic` credentials, and `x-refuse: named` a `Bearer` 401 that names its
+    /// own `scope` and `resource_metadata`.
+    #[derive(Clone, Hash)]
+    struct OwnChallenge;
+
+    impl<S: Sync> crate::Identify<S> for OwnChallenge {
+        async fn identify(parts: &http::request::Parts, _: &S) -> Result<Self, crate::Refused> {
+            match parts.headers.get("x-refuse").map(HeaderValue::as_bytes) {
+                Some(b"basic") => Err(crate::Refused::unauthorized(crate::Challenge::basic("test"))),
+                Some(b"named") => Err(crate::Refused::unauthorized(
+                    crate::Challenge::bearer("test")
+                        .param("scope", "own:read")
+                        .param("resource_metadata", "https://own.example/.well-known/oauth-protected-resource"),
+                )),
+                _ => Ok(OwnChallenge),
+            }
+        }
+    }
+
+    /// An [`Authorization`] adds to an app's challenge only what it lacks and its scheme takes:
+    /// `resource_metadata` (RFC 9728 5.1) to any, and `scope` only to `Bearer`'s (RFC 6750 3), so a
+    /// `Basic` 401 names no scope and no token error, even for a request that sent `Authorization`;
+    /// and a challenge that names its own `scope` and `resource_metadata` keeps them, once each.
+    #[tokio::test]
+    async fn an_authorization_adds_to_an_app_s_challenge_only_what_it_lacks_and_takes() {
+        let authorization =
+            Authorization::new::<Mcp>("https://cards.example", "https://auth.example").scopes(&["inventory:read"]);
+        let tools = Tools::new("test", "1.0").authorization(authorization).tool(
+            "inventory.adjust",
+            "Adjust quantity",
+            |_: crate::Caller<OwnChallenge>, input: Adjust| async move { Ok(Adjusted { id: input.id, quantity: input.delta }) },
+        );
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let metadata = "https://cards.example/.well-known/oauth-protected-resource/mcp";
+        let refused = |refuse: &'static str, authorization: Option<&'static str>| {
+            let mut req = adjust(None);
+            req.headers_mut().insert("x-refuse", HeaderValue::from_static(refuse));
+            if let Some(authorization) = authorization {
+                req.headers_mut().insert("authorization", HeaderValue::from_static(authorization));
+            }
+            req
+        };
+        for sent in [None, Some("Basic YTpi"), Some("Bearer t")] {
+            let (status, headers, _) = send(&app, refused("basic", sent)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+            assert_eq!(
+                headers.get_all("www-authenticate").iter().collect::<Vec<_>>(),
+                [&HeaderValue::from_str(&format!(r#"Basic realm="test", resource_metadata="{metadata}""#)).unwrap()],
+                "{sent:?}"
+            );
+        }
+        let own = r#"scope="own:read", resource_metadata="https://own.example/.well-known/oauth-protected-resource""#;
+        for (sent, error) in [(None, ""), (Some("Bearer t"), r#", error="invalid_token""#)] {
+            let (status, headers, _) = send(&app, refused("named", sent)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{sent:?}");
+            assert_eq!(
+                headers.get_all("www-authenticate").iter().collect::<Vec<_>>(),
+                [&HeaderValue::from_str(&format!(r#"Bearer realm="test", {own}{error}"#)).unwrap()],
+                "{sent:?}"
+            );
+        }
+        // The control: the same endpoint serves a caller its `Identify` found.
+        let (status, _, body) = send(&app, adjust(None)).await;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body).unwrap()["result"]["isError"].clone()),
+            (StatusCode::OK, json!(false))
+        );
+    }
     /// A route served outside every stage at the metadata's path, which Corten adds when the app
     /// starts, would join its route there: refused then.
     #[test]
@@ -2009,7 +2850,7 @@ mod tests {
             pub struct Metadata;
         }
         let authorization = Authorization::new::<Mcp>("https://cards.example", "https://auth.example");
-        let tools = Tools::new("test", "1.0").authorization(authorization);
+        let tools = Tools::<()>::new("test", "1.0").authorization(authorization);
         let _ = crate::App::new(at_metadata::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
     }
 
@@ -2021,7 +2862,7 @@ mod tests {
     #[test]
     fn an_unstaged_route_beside_the_metadata_s_path_starts() {
         let authorization = Authorization::new::<Mcp>("https://cards.example", "https://auth.example");
-        let tools = Tools::new("test", "1.0").authorization(authorization);
+        let tools = Tools::<()>::new("test", "1.0").authorization(authorization);
         let _ = crate::App::new(beside_metadata::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
     }
 
@@ -2055,7 +2896,7 @@ mod tests {
     #[tokio::test]
     async fn the_metadata_is_not_the_apis_around_it() {
         let tools =
-            Tools::new("t", "1").authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"));
+            Tools::<()>::new("t", "1").authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"));
         let app =
             crate::App::new(crate::Routes::new()).api::<Root>(|api| api.route::<Mcp>(tools.route()).middleware(Deny)).router();
         let (status, _, body) =
@@ -2075,7 +2916,7 @@ mod tests {
     #[tokio::test]
     async fn the_metadata_is_not_an_areas_around_it() {
         let tools =
-            Tools::new("t", "1").authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"));
+            Tools::<()>::new("t", "1").authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"));
         let app = crate::App::new(crate::Routes::new())
             .area::<Mcp>(|area| area.route::<Mcp>(tools.route()))
             .area::<WellKnown>(|area| area.middleware(Deny))
@@ -2131,8 +2972,8 @@ mod tests {
     #[test]
     #[should_panic(expected = "but its Authorization was made for the route at \"/agents\"")]
     fn an_endpoint_mounted_at_another_route_is_refused_at_startup() {
-        let tools =
-            Tools::new("t", "1").authorization(Authorization::new::<Agents>("https://cards.example", "https://auth.example"));
+        let tools = Tools::<()>::new("t", "1")
+            .authorization(Authorization::new::<Agents>("https://cards.example", "https://auth.example"));
         let _ = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route()));
     }
 
@@ -2140,9 +2981,8 @@ mod tests {
     /// API, outside the area, and named in its 401.
     #[tokio::test]
     async fn an_endpoint_in_an_area_serves_its_metadata_too() {
-        let tools = Tools::new("t", "1")
-            .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
-            .auth(|_| Err::<(), _>(ToolError::Unauthorized));
+        let tools = Tools::<crate::Caller<Visitor>>::new("t", "1")
+            .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"));
         let app = crate::App::new(crate::Routes::new()).area::<Mcp>(|area| area.route::<Mcp>(tools.route())).router();
         let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
         let req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(body)).unwrap();
@@ -2233,11 +3073,11 @@ mod tests {
         );
     }
 
-    /// A tool's failure and the auth check's are logged as the error itself, so the log line
-    /// names each error under the message (a reset connection under "error sending request"),
-    /// while the agent is told "internal error" alone.
+    /// A tool's failure is logged as the error itself, so the log line names each error under the
+    /// message (a reset connection under "error sending request"), while the agent is told
+    /// "internal error" alone.
     #[tokio::test]
-    async fn a_tool_or_auth_failure_is_logged_with_each_cause_under_it() {
+    async fn a_tool_failure_is_logged_with_each_cause_under_it() {
         #[derive(Debug)]
         struct Failed(&'static str, Option<Box<dyn std::error::Error + Send + Sync>>);
         impl std::fmt::Display for Failed {
@@ -2254,26 +3094,445 @@ mod tests {
             let reset = Failed("client error (SendRequest)", Some(Box::new(Failed("connection reset", None))));
             ToolError::internal(Failed("error sending request", Some(Box::new(reset))))
         };
-        let tools = Tools::new("test", "1.0");
+        let tools = Tools::<()>::new("test", "1.0");
         let lines = Lines(std::sync::Arc::default());
-        let (result, refused) = {
+        let result = {
             let _logging = log_to(&lines);
-            (tools.failed("stock.set", failure()), tools.refused(json!(1), failure(), &HeaderMap::new()))
+            tools.failed("stock.set", failure())
         };
         assert!(result.contains(r#""text":"internal error""#), "{result}");
         assert!(!result.contains("connection reset"), "the agent is not told the cause: {result}");
-        assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = crate::body::to_bytes(refused.into_body(), usize::MAX).await.unwrap();
-        let body = String::from_utf8_lossy(&body);
-        assert!(!body.contains("connection reset") && !body.contains("error sending request"), "nor is the client: {body}");
-        assert!(body.contains("internal error"), "{body}");
         let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
         let logged: Vec<&str> = text.lines().collect();
-        assert_eq!(logged.len(), 2, "{text}");
-        for (line, says) in logged.iter().zip(["agent tool failed", "auth check failed"]) {
-            assert!(line.contains(says), "{line}");
-            assert!(line.contains("error=error sending request"), "{line}");
-            assert!(line.contains("error.sources=[client error (SendRequest), connection reset]"), "{line}");
+        assert_eq!(logged.len(), 1, "{text}");
+        assert!(logged[0].contains("agent tool failed"), "{text}");
+        assert!(logged[0].contains("error=error sending request"), "{text}");
+        assert!(logged[0].contains("error.sources=[client error (SendRequest), connection reset]"), "{text}");
+    }
+
+    /// The document of the views in these tests.
+    const CARD: &str = "<!doctype html><title>Item</title><main></main>";
+
+    /// An endpoint for anyone with four tools: `item.get` and `item.refresh` share the view `item`,
+    /// which owns `item.refresh`, `plain.get` shows the view `plain`, which declares nothing, and
+    /// `ping` has none.
+    fn with_views() -> Router {
+        let card =
+            Ui::new("item", CARD).title("Item card").description("An item, as a card").shows("item.get").owns("item.refresh");
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("plain.get", "Plain", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("ping", "Answers pong", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(card)
+            .ui(Ui::new("plain", "<!doctype html><title>Plain</title>").shows("plain.get"));
+        crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router()
+    }
+
+    /// `method` with `params`, posted to `app` (with a bearer token when given): its status, the
+    /// answer's JSON, and whether it is marked personal.
+    async fn ask(app: &Router, method: &str, params: Value, token: Option<&str>) -> (StatusCode, Value, bool) {
+        let mut req = Request::post("/mcp").header("content-type", "application/json");
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
         }
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
+        let res = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+        let (status, personal) = (res.status(), res.extensions().get::<crate::cache::Personal>().is_some());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap(), personal)
+    }
+
+    /// One read tool, `item.get`, on the endpoint `cards`, with `ui`: the route made.
+    fn route_with(ui: Ui) {
+        let _ = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(ui)
+            .route::<()>();
+    }
+
+    /// With a view, `initialize` names the `resources` capability and the MCP Apps extension, for
+    /// every revision it agrees; without one, it says only what it said before, and `resources/*`
+    /// are methods the endpoint does not have.
+    #[tokio::test]
+    async fn initialize_names_resources_and_the_ui_extension_only_for_an_endpoint_with_a_view() {
+        for version in PROTOCOL_VERSIONS {
+            let (_, res, _) = ask(&with_views(), "initialize", json!({ "protocolVersion": version }), None).await;
+            assert_eq!(
+                res["result"]["capabilities"],
+                json!({ "tools": { "listChanged": false }, "resources": {}, "extensions": { "io.modelcontextprotocol/ui": {} } }),
+                "{version}"
+            );
+        }
+        let initialize = json!({ "protocolVersion": "2025-11-25" });
+        let (_, res) = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize }), true).await;
+        assert_eq!(res["result"]["capabilities"], json!({ "tools": { "listChanged": false } }));
+        for method in ["resources/list", "resources/read", "resources/templates/list"] {
+            let (_, res) =
+                rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "uri": "ui://test/item" } }), true).await;
+            assert_eq!(res["error"]["code"], -32601, "{method}");
+        }
+    }
+
+    /// A tool a view shows names it in `_meta.ui`: `resourceUri` alone for one the agent and the view
+    /// both call (the spec's default visibility), with `visibility: ["app"]` for one the view owns;
+    /// a tool without a view has no `_meta`, and nothing writes the deprecated flat key.
+    #[tokio::test]
+    async fn a_tool_names_its_view_in_its_meta() {
+        let (_, res, _) = ask(&with_views(), "tools/list", json!({}), None).await;
+        let tools = res["result"]["tools"].as_array().unwrap();
+        let meta = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap().get("_meta").cloned();
+        assert_eq!(meta("item.get"), Some(json!({ "ui": { "resourceUri": "ui://cards/item" } })));
+        assert_eq!(meta("item.refresh"), Some(json!({ "ui": { "resourceUri": "ui://cards/item", "visibility": ["app"] } })));
+        assert_eq!(meta("plain.get"), Some(json!({ "ui": { "resourceUri": "ui://cards/plain" } })));
+        assert_eq!(meta("ping"), None);
+    }
+
+    /// `resources/list` names each view once, however many tools show it, with the MCP Apps MIME
+    /// type, and the title and description where they were given; there are no templates.
+    #[tokio::test]
+    async fn resources_list_names_a_shared_view_once() {
+        let (status, res, _) = ask(&with_views(), "resources/list", json!({}), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res["result"],
+            json!({ "resources": [
+                {
+                    "uri": "ui://cards/item",
+                    "name": "item",
+                    "title": "Item card",
+                    "description": "An item, as a card",
+                    "mimeType": "text/html;profile=mcp-app",
+                },
+                { "uri": "ui://cards/plain", "name": "plain", "mimeType": "text/html;profile=mcp-app" },
+            ] })
+        );
+        let (_, res, _) = ask(&with_views(), "resources/templates/list", json!({}), None).await;
+        assert_eq!(res["result"], json!({ "resourceTemplates": [] }));
+    }
+
+    /// `resources/read` answers one content item: the document, its MIME type and what it declares,
+    /// each origin once as the endpoint writes it, with no empty field; a view that declares nothing
+    /// has no `_meta`.
+    #[tokio::test]
+    async fn resources_read_answers_the_document_with_its_mime_type_and_what_it_declares() {
+        let card = Ui::new("item", CARD)
+            .shows("item.get")
+            .border(false)
+            .loads("https://cdn.example")
+            .loads("https://images.example")
+            .loads("https://CDN.example:443")
+            .loads("https://fonts.example:8443")
+            .allow(Permission::Camera)
+            .allow(Permission::ClipboardWrite);
+        let plain = Ui::new("plain", CARD)
+            .shows("plain.get")
+            .connects("wss://live.example")
+            .connects("http://localhost:8080")
+            .frames("https://player.example")
+            .base("https://cards.example");
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("plain.get", "Plain", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(card)
+            .ui(plain);
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let (status, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res["result"],
+            json!({ "contents": [{
+                "uri": "ui://cards/item",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": CARD,
+                "_meta": { "ui": {
+                    "csp": { "resourceDomains": ["https://cdn.example", "https://images.example", "https://fonts.example:8443"] },
+                    "permissions": { "camera": {}, "clipboardWrite": {} },
+                    "prefersBorder": false,
+                } },
+            }] }),
+            "each origin once; connectDomains, frameDomains and baseUriDomains are left out, not empty"
+        );
+        let (_, res, _) = ask(&app, "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
+        assert_eq!(
+            res["result"]["contents"][0]["_meta"],
+            json!({ "ui": { "csp": {
+                "connectDomains": ["wss://live.example", "http://localhost:8080"],
+                "frameDomains": ["https://player.example"],
+                "baseUriDomains": ["https://cards.example"],
+            } } })
+        );
+        let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/plain" }), None).await;
+        let contents = res["result"]["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0].get("_meta"), None, "{res}");
+    }
+
+    /// A read of a URI the endpoint does not serve is `-32002` naming it (MCP 2025-11-25), the URI
+    /// matched exactly; one without a URI is `-32602`.
+    #[tokio::test]
+    async fn a_read_of_an_unknown_or_missing_uri_is_a_json_rpc_error() {
+        let (status, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/lost" }), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            res,
+            json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32002, "message": "resource not found", "data": { "uri": "ui://cards/lost" } } })
+        );
+        let (_, res, _) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/Item" }), None).await;
+        assert_eq!(res["error"]["code"], -32002, "{res}");
+        for params in [json!({}), json!({ "uri": 7 }), Value::Null] {
+            let (_, res, _) = ask(&with_views(), "resources/read", params.clone(), None).await;
+            assert_eq!(res["error"]["code"], -32602, "{params}");
+        }
+    }
+
+    /// An endpoint whose tools take a caller finds it before it lists or reads a view, as before
+    /// it lists its tools, and answers that caller alone.
+    #[tokio::test]
+    async fn a_caller_s_endpoint_identifies_reads_of_its_views_and_answers_them_personal() {
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |_: crate::Caller<Agent>, _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"));
+        let app = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.route())).router();
+        let read = json!({ "uri": "ui://cards/item" });
+        for (method, params) in [("resources/list", json!({})), ("resources/read", read)] {
+            let (status, res, _) = ask(&app, method, params.clone(), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method}");
+            assert!(res.get("result").is_none(), "{method}: {res}");
+            let (status, res, personal) = ask(&app, method, params, Some("ada")).await;
+            assert_eq!(status, StatusCode::OK, "{method}");
+            assert!(res.get("result").is_some(), "{method}: {res}");
+            assert!(personal, "{method}: the caller's answer");
+        }
+        let (_, _, personal) = ask(&with_views(), "resources/read", json!({ "uri": "ui://cards/item" }), None).await;
+        assert!(!personal, "an endpoint for anyone answers anyone");
+    }
+
+    /// A client that never negotiates the extension calls a tool with a view as any other: its text
+    /// and its `structuredContent`.
+    #[tokio::test]
+    async fn a_client_that_never_negotiates_the_extension_still_gets_text_and_structured_content() {
+        let call = json!({ "name": "item.get", "arguments": {} });
+        let (status, res, _) = ask(&with_views(), "tools/call", call, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(res["result"]["structuredContent"], json!({ "pong": true }));
+        assert_eq!(res["result"]["content"], json!([{ "type": "text", "text": "{\"pong\":true}" }]));
+        assert_eq!(res["result"]["isError"], false);
+    }
+
+    /// The permissions a view asks for are the spec's keys, each once.
+    #[test]
+    fn a_view_asks_for_the_spec_s_permissions() {
+        let ui = Ui::new("map", CARD)
+            .allow(Permission::Geolocation)
+            .allow(Permission::Microphone)
+            .allow(Permission::Geolocation)
+            .allow(Permission::ClipboardWrite);
+        let keys: Vec<&str> = ui.permissions.iter().map(|permission| permission.key()).collect();
+        assert_eq!(keys, ["geolocation", "microphone", "clipboardWrite"]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the view ui://cards/item shows the tool \"item.gte\", which the MCP endpoint \"cards\" does not have"
+    )]
+    fn a_view_that_shows_a_tool_the_endpoint_lacks_is_refused_at_startup() {
+        route_with(Ui::new("item", CARD).shows("item.gte"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the view ui://cards/item shows no tool, so no host would find it")]
+    fn a_view_that_shows_no_tool_is_refused_at_startup() {
+        route_with(Ui::new("item", CARD));
+    }
+
+    #[test]
+    #[should_panic(expected = "two views of the MCP endpoint \"cards\" are both ui://cards/item")]
+    fn two_views_at_one_uri_are_refused_at_startup() {
+        let _ = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .ui(Ui::new("item", "<!doctype html>").shows("item.refresh"))
+            .route::<()>();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the tool \"item.get\" is shown by the views ui://cards/item and ui://cards/chart; a tool has one view"
+    )]
+    fn a_tool_two_views_show_is_refused_at_startup() {
+        let tools = Tools::new("cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .ui(Ui::new("chart", CARD).owns("item.get"));
+        let _ = tools.route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "the view ui://cards/item names the tool \"item.get\" twice")]
+    fn a_tool_one_view_shows_and_owns_is_refused_at_startup() {
+        route_with(Ui::new("item", CARD).shows("item.get").owns("item.get"));
+    }
+
+    #[test]
+    #[should_panic(expected = "the view ui://cards/item names the tool \"item.get\" twice")]
+    fn a_tool_one_view_shows_twice_is_refused_at_startup() {
+        route_with(Ui::new("item", CARD).shows("item.get").shows("item.get"));
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's name is one segment of its ui:// URI's path")]
+    fn a_view_name_that_is_not_one_path_segment_is_refused_at_startup() {
+        let _ = Ui::new("items/card", CARD);
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's name is one segment of its ui:// URI's path (lowercase letters")]
+    fn a_view_name_with_capitals_is_refused_at_startup() {
+        let _ = Ui::new("Item", CARD);
+    }
+
+    /// A view's name is one lowercase path segment, so the URI a host reads matches the one written.
+    #[test]
+    fn a_view_name_is_one_lowercase_path_segment_without_percent_encoding() {
+        for name in ["item", "price-chart", "a.b_c~d", "v1:card@2"] {
+            assert!(path_segment(name), "{name}");
+        }
+        for name in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "caf\u{e9}", "caf%C3%A9", "%2F", "Item", "priceChart"] {
+            assert!(!path_segment(name), "{name:?}");
+        }
+    }
+
+    /// An endpoint's name is its views' authority in lowercase, which a host may make it.
+    #[test]
+    fn an_endpoint_name_is_a_lowercase_authority() {
+        for name in ["cards", "card-market", "cards.example", "v1"] {
+            assert!(authority(name), "{name}");
+        }
+        for name in ["", "Cards", "card market", "cards/x", "cards:1", "caf%C3%A9", "caf\u{e9}"] {
+            assert!(!authority(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "an MCP endpoint with a view is named for its ui:// URIs' authority")]
+    fn an_endpoint_name_that_cannot_be_a_uri_s_authority_is_refused_with_a_view() {
+        let _ = Tools::new("card market", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .route::<()>();
+    }
+
+    #[test]
+    #[should_panic(expected = "an MCP endpoint with a view is named for its ui:// URIs' authority (lowercase letters")]
+    fn an_endpoint_name_with_capitals_is_refused_with_a_view() {
+        let _ = Tools::new("Cards", "1.0")
+            .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+            .ui(Ui::new("item", CARD).shows("item.get"))
+            .route::<()>();
+    }
+
+    /// A view's origin is parsed as the endpoint's own are ([`web_origin`]): `https` and a host
+    /// with perhaps a non-zero port, `http` only on loopback, no wildcard, path or keyword, written
+    /// one way; `wss`, and `ws` on loopback, only where sockets are allowed (`Ui::connects`).
+    #[test]
+    fn a_view_declares_origins_as_the_endpoint_parses_them() {
+        for (given, sockets, origin) in [
+            ("https://cdn.example", false, "https://cdn.example"),
+            ("HTTPS://CDN.example:443", false, "https://cdn.example"),
+            ("https://fonts.example:8443", false, "https://fonts.example:8443"),
+            ("http://localhost:3000", false, "http://localhost:3000"),
+            ("http://127.0.0.1", false, "http://127.0.0.1"),
+            ("https://[::1]:8443", false, "https://[::1]:8443"),
+            ("wss://live.example", true, "wss://live.example"),
+            ("wss://live.example:443", true, "wss://live.example"),
+            ("ws://localhost:8080", true, "ws://localhost:8080"),
+            ("https://api.example", true, "https://api.example"),
+        ] {
+            assert_eq!(parse_origin(given, sockets).as_deref(), Some(origin), "{given}");
+        }
+        for (given, sockets) in [
+            ("'self'", true),
+            ("data:", true),
+            ("https:", true),
+            ("blob:https://cdn.example", true),
+            ("ftp://cdn.example", true),
+            ("https://cdn.example/", true),
+            ("https://cdn.example/js", true),
+            ("https://cdn.example?x", true),
+            ("https://cdn.example:", true),
+            ("https://cdn.example:80a", true),
+            ("https://cdn.example:0", true),
+            ("https://cdn.example:99999", true),
+            ("https://user@cdn.example", true),
+            ("https://", true),
+            ("https://.example", true),
+            ("https://cdn..example", true),
+            ("https://-cdn.example", true),
+            ("https://*.example.com", true),
+            ("https://cdn.*.example", true),
+            ("http://cdn.example", true),
+            ("http://127.attacker.example", true),
+            ("ws://live.example", true),
+            ("wss://live.example", false),
+            ("ws://localhost:8080", false),
+            ("'nonce-abc'", true),
+            ("'sha256-abc'", true),
+        ] {
+            assert_eq!(parse_origin(given, sockets), None, "{given}, sockets {sockets}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
+    fn a_keyword_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("'self'");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a view's Ui::connects takes an origin, https:// or wss://, or http:// or ws:// on localhost or a loopback address, a host and perhaps a port, with no path or wildcard, not \"https://api.example/v1\""
+    )]
+    fn a_path_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).connects("https://api.example/v1");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::frames takes an origin")]
+    fn a_scheme_alone_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).frames("data:");
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a view's Ui::loads takes an origin, https://, or http:// on localhost or a loopback address, a host and perhaps a port, with no path or wildcard, not \"https://*.example.com\""
+    )]
+    fn a_wildcard_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("https://*.example.com");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::connects cannot name an IPv6 address")]
+    fn an_ipv6_address_is_refused_for_a_view() {
+        let _ = Ui::new("item", CARD).connects("http://[::1]:3000");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
+    fn plain_http_off_loopback_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).loads("http://cdn.example");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::loads takes an origin")]
+    fn a_socket_is_refused_where_the_view_loads_from() {
+        let _ = Ui::new("item", CARD).loads("wss://live.example");
+    }
+
+    #[test]
+    #[should_panic(expected = "a view's Ui::base takes an origin")]
+    fn a_base_off_https_is_refused_at_startup() {
+        let _ = Ui::new("item", CARD).base("http://cards.example");
     }
 }

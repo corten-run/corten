@@ -1,0 +1,1 @@
+- Request Cost's `reset-own` case waits for the serving thread to park before each request and requires the same syscall sequence on every socket, so its instruction windows count the same work. [#3515 Make Request Cost's reset-own windows count the same work, so its noise stops failing unrelated counted changes](https://github.com/corten-run/corten/issues/3515)
