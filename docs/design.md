@@ -18469,11 +18469,11 @@ rules something out.
     named output, an `unstaged` route, another method, two writes on one route, and a route
     generic over a type. A call writes the arguments into the route's URL and body, refusing as
     invalid one the input does not have, a missing one and an object where the URL takes text,
-    and is sent through the app's own routes, those that answered its MCP request, which the call
-    finds by their address among the routes its endpoint is served by (`Reentries` and `Reentry`
-    in `crates/corten/src/router.rs`; under `App::per_core`, the worker's own copy, whose route
-    paths its own requests write their counts on): the path must reach the same route, which then runs its
-    entry's stages and middleware as a client's request does (the app's middleware and its area's
+    and is sent through the app's own routes, which the router gives an endpoint with a route tool
+    as it is made (`Dispatch::bind_route_tools` and `Reentry` in `crates/corten/src/router.rs`): a
+    copy that shares each route's path, handlers and stages with the routes that answer the MCP
+    request, under `App::per_core` the worker's own, whose route paths its own requests write
+    their counts on. The path must reach the same route, which then runs its entry's stages and middleware as a client's request does (the app's middleware and its area's
     or API's, its deadline, the security policy and the route's `without(..)`, with the app's
     shared state), each middleware seeing the route's method, URL, body and `MatchedPath`, so a
     middleware that decides by route or method decides for the call. The MCP request went through
@@ -18535,19 +18535,16 @@ rules something out.
     `Option<Caller<T>>`, `Caller::find`), and its policy reads the same origin. For an endpoint
     with a route tool the router copies, for each `POST` it is sent and before the stages, the
     client's headers a call would forward, its `PeerAddr` and the connection's value (where the
-    request has one, as on a connection `serve_wrapped_with` serves), and gives it where the
-    routes that answered it are: their address, a number, with no count taken on them. Only the
-    body says whether the message calls a route tool, so this is done for every message. What a
-    message reads that every thread shares is the list of connection value types to copy, listed
-    once as serving starts (`client::forward_info`), each link set once and never written again:
-    an acquire load of the list's head and of each link's next, with no lock. A message writes
-    nothing shared: no count on the routes or on the app's state. A call to a route tool finds
-    the routes that answered its MCP request among those its endpoint is served by
-    (`router::Reentries`: the app's routes and each per-core worker's copy join it as they are
-    made, held without a count, so the endpoint keeps none alive), by their address, taking that
-    list's lock and a count on the routes it goes through, for that call alone; under
-    `App::per_core` they are the worker's own, so no worker writes on another's. A message that
-    is no route tool's call drops what was kept. Every other route,
+    request has one, as on a connection `serve_wrapped_with` serves). Only the body says whether
+    the message calls a route tool, so this is done for every message. Only the connection knows its
+    value's type, so the request says how to copy it (`client::ForwardInfo`, a function pointer in
+    its extensions): a `POST` alone does, as a message is one, and only to an app with a route
+    tool, which its router notes as the routes are made and keeps inside the app's layers and
+    access log. A service of the app's own (`Server::serve_wrapped_with`) may hold a router with
+    such a tool where Corten cannot see it, so each of its `POST`s says so. A call borrows its
+    endpoint's routes and its tool's input to send its request, and takes no count on either: by
+    reading the code, neither a message nor a call reads or writes anything other threads share
+    that an MCP message on main, or a client's own request to the route, does not. Every other route,
     an endpoint without a route tool among them, pays one flag read in the router (in a build with
     `agent`). The endpoint's
     `Tools<A>` still decides who may call the endpoint at all ([Choice 93](#choice-tool-caller)).
@@ -18609,15 +18606,19 @@ rules something out.
     make a route's caller depend on the surface; going through the tower layers or the app's
     access log again, which would count or log one client request twice, since an ordinary tower
     layer does not read Corten's mark (above); sending the call through the routes `App::router`
-    made rather than those that answered its MCP request (this Choice's form before its eighth
-    review), which under `App::per_core` wrote each call's counts on routes every worker shares;
-    a lock around the list of connection value types, read for every message (the same form);
-    giving each message a count on the routes that answered it (this Choice's form before its
-    ninth review), a shared write for every message to the endpoint, a call or not, where a call
-    needs the count only for itself; taking the client's address and the connection's value
-    from the MCP request as the endpoint's middleware left it (the same form), so a `PeerAddr` or
+    made rather than the worker's own, which under `App::per_core` wrote each call's counts on
+    routes every worker shares; giving each message a count on the routes that answered it, a
+    shared write for every message to the endpoint, a call or not; keeping those routes' address
+    with each message for a call to find them by, in a list of the app's routes and its workers'
+    copies, under a lock every worker's calls took; a process-wide list of the connection value
+    types to copy, which every message read (under a lock, then with acquire loads); saying how to
+    copy the connection's value in every request's extensions, which cost an ordinary request on
+    such a connection about 211 instructions (1.2%: 17,449.4 against main's 17,238.7) for what
+    only an MCP message reads (each an earlier form of this Choice, the last a draft); taking the
+    client's address and the connection's value
+    from the MCP request as the endpoint's middleware left it (an earlier form too), so a `PeerAddr` or
     `ConnectionInfo` a middleware set reached the route; a route at the tool's path that the
-    arguments miss as `Internal` (the same form), which told the caller nothing it could correct;
+    arguments miss as `Internal` (an earlier form too), which told the caller nothing it could correct;
     forwarding the MCP request's headers as
     the endpoint's middleware left them (this Choice's form before its sixth review), which let a
     header that middleware adds or rewrites (a trusted identity header, an `Authorization` it
@@ -18661,52 +18662,36 @@ rules something out.
     Stands on: measured (`tests::cache::what_an_mcp_call_costs` and
     `tests::cache::what_a_wrapped_request_costs` under callgrind with jemalloc preloaded, 1,200
     requests less 200 over 1,000, allocations as calls into the allocator, rustc 1.100.1 and
-    valgrind 3.26.0, on 2026-12-21: this form at `072173c0cf` (the binary counted: the commits
-    after it change only a test's formatting, documentation and comments), each figure counted
-    twice and given as its first count, the two counts moving by at most 1.2 instructions and by
-    no allocation; and, counted in an earlier round on the same day (the round that counted
-    `16f7038d7c`, each figure twice, the two moving by at most 3.4 instructions and by no
-    allocation but in one of main's `route` counts, 4 allocations fewer over the 1,000
-    requests), main at `0956f36678`
-    (the wrapped test copied in, which it lacks), `96659947f2` (review 7's form, whose
-    `crates/corten` is `6cdf7ce62b`'s) and `326691ad30` (review 4's form, which ran the app's
-    middleware once for a route tool's call):
-    a call to a closure tool is 24,315.5 instructions and 51 allocations against main's 24,247.0
-    and 51, 68.5 (0.28%) more, one whose tool takes the caller 27,531.7 and 57 against 27,456.5
-    and 57, a refused call 27,041.2 and 56 against 26,994.1 and 56, a call to a tool the endpoint
-    does not have 24,675.3 and 49 against 24,640.8 and 49, and `tools/list` 60,853.6 and 159
-    (main's test has no such case); a route alone is 10,462.0 and 20 against 10,463.9 and 20, and
-    one that takes its caller 13,301.3 and 26 against 13,302.3 and 26; in an app with middleware
-    of its own (one that writes six caching headers) a route is 18,703.0 and 27 against main's
-    18,712.1 and 27, and a closure tool's call 32,553.1 and 58 against 32,497.2 and 58. An
+    valgrind 3.26.0, on 2026-12-21: this form at `84c461232f`, each case counted twice, the two
+    counts within 1.2 instructions and with the same allocations, their mean shown; and, counted
+    earlier the same day, main at `0956f36678`, this branch's base (the wrapped test copied in,
+    which it lacks), and `326691ad30` (review 4's form, which ran the app's middleware once for a
+    route tool's call), each twice, within 3.4 instructions and by no allocation but in one of
+    main's `route` counts, 4 fewer over the 1,000 requests:
+    a call to a closure tool is 24,330.5 instructions and 51 allocations against main's 24,247.0
+    and 51, 83.5 (0.34%) more, one whose tool takes the caller 27,594.8 and 57 against 27,456.5
+    and 57, 138.3 (0.50%) more, a refused call 27,057.2 and 56 against 26,994.1 and 56, a call to a
+    tool the endpoint does not have 24,695.0 and 49 against 24,640.8 and 49, and `tools/list`
+    60,865.6 and 159 (main's test has no such case); a route alone is 10,460.8 and 20 against
+    10,463.9 and 20, and one that takes its caller 13,301.8 and 26 against 13,302.3 and 26; in an
+    app with middleware of its own (one that writes six caching headers) a route is 18,704.6 and 27
+    against 18,712.1 and 27, and a closure tool's call 32,566.2 and 58 against 32,497.2 and 58. An
     ordinary request on a connection `serve_wrapped_with` serves, in a build with `agent`, is
-    17,235.9 and 11 against main's 17,238.7 and 11; the connection's value types are registered
-    once as serving starts (`client::forward_info`), each set once and read without a lock, and
-    read only by the router for a `POST` to an endpoint with a route tool. A call to a route tool
-    is a closure tool's call and a request to its route: 34,706.5 and 64 for a `GET`, 39,895.1
-    and 79 for a JSON `POST` and 40,720.3 and 79 for a form's, against 34,581.4 and 63, 39,774.6
-    and 78 and 40,595.8 and 78 at `96659947f2`, 120.5 to 125.1 instructions and one allocation
-    more where the client sent no header a call forwards (these messages send only
-    `Content-Type` and `Accept`), as where the routes that answered the MCP request are, with
-    the client's address and the connection's value, now goes with every message in an entry of
-    its extensions (by reading the code; the allocation was not traced). With one it forwards
+    17,237.3 and 11 against 17,238.7 and 11. A call to a route tool
+    is a closure tool's call and a request to its route: 34,434.2 and 64 for a `GET`, 39,623.7
+    and 79 for a JSON `POST` and 40,449.5 and 79 for a form's. With one header it forwards
     (`MCP_FORWARD`, as a client's `Host`, which every HTTP/1.1 request carries, or its
-    `Authorization` would be) a `GET`'s call is 35,896.9 and 66 against 35,975.1 and 66 and a
-    JSON `POST`'s 41,217.8 and 81 against 41,299.5 and 81, 78.2 and 81.7 fewer, with no lock
-    taken to read the connection's value types and no count taken on shared state for a message
-    (the call takes its count on the routes it goes through, above). `tools/list` on an endpoint
-    with route tools is 53,614.8 and 130 against 53,487.1 and 129 with no header to forward, and
-    55,032.5 and 134 against 55,109.2 and 134 with one: a message that is no call pays the copy
-    of the client's headers, 1,417.7 instructions and four allocations here, so that no
-    middleware can add to what reaches the route; on an endpoint without one it is 61,496.3 and
-    160 against 61,496.4 and 160. In an app with
+    `Authorization` would be) a `GET`'s call is 35,625.3 and 66 and a JSON `POST`'s 40,947.0 and
+    81. `tools/list` on an endpoint with route tools is 53,503.6 and 130 with no header to forward
+    and 54,920.3 and 134 with one: a message that is no call pays the copy of the client's headers,
+    1,416.7 instructions and four allocations here, so that no middleware can add to what reaches
+    the route. In an app with
     middleware, a route tool's call runs that middleware for the route's request as well as for
-    the MCP request: a `GET`'s call is 50,647.9 instructions and 78 allocations against 45,302.5
-    and 71 at `326691ad30` (5,345.4, 11.8%, and 7 more) and a JSON `POST`'s 55,847.1 and 93
-    against 50,499.8 and 86 (5,347.3 and 7 more), where the same middleware costs a closure
-    tool's call 8,237.6 and 7 (its call with the middleware less without); at `96659947f2` the
-    two were 50,526.3 and 77 and 55,728.8 and 92. That is this feature's own cost, not a fix's:
-    route tools are not on main and `326691ad30` is this feature's earlier form, so the
+    the MCP request: a `GET`'s call is 50,381.2 instructions and 78 allocations against 45,302.5
+    and 71 at `326691ad30` (5,078.7, 11.2%, and 7 more) and a JSON `POST`'s 55,581.0 and 93
+    against 50,499.8 and 86 (5,081.2 and 7 more), where the same middleware costs a closure
+    tool's call 8,235.7 and 7 (its call with the middleware less without). That is this
+    feature's own cost, not a fix's: route tools are not on main and `326691ad30` is this feature's earlier form, so the
     [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost), which is for a fix
     to code on main, does not decide it. It is accepted because the order README.md (Values) gives
     when two values conflict puts correctness and security before performance: only a middleware
@@ -18719,18 +18704,15 @@ rules something out.
     (run there with the mark's column taken out of what its middleware records, as that commit
     has no `ToolCall`): the app's middleware saw `POST /derived/mcp` twice and never the routes'
     `GET /derived/items/1` or `DELETE /derived-api/things/2`. The cost is followed in
-    [#3547 A route tool's call pays the app's middleware twice: about 5,350 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
+    [#3547 A route tool's call pays the app's middleware twice: about 5,080 more instructions and 7 allocations in an app with a six-header middleware](https://github.com/corten-run/corten/issues/3547).
     The Request Cost kit's `page`, `json`, `screen-json`, `post`, `text` and `get-browser` were 5
     to 8 instructions fewer at `fef01d5a32` than at `34825cb719` and `page-browser` 51 more
     (208,556 against 208,505), each with the same allocations and the same answers but the
     shell's key, which the build's ID sets; its probe builds Corten without `agent`, and it was not
     counted again for this round, whose ordinary requests are the `route` and wrapped cases
-    above; what other threads share is not in a count: the acquire loads of the connection value
-    types each message to an endpoint with a route tool makes, and the lock on the routes its
-    endpoint is served by that each route tool's call takes, which every per-core worker's calls
-    take alike, have no [`multiworker`](../bench/placement/README.md#two-workers) reading, which
-    [CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) asks of a lock or shared atomic a request
-    did not reach before); reasoned (a tool call that reaches its route as a
+    above; what other threads share is not in a count: by reading the code, neither a message nor a
+    call takes a lock, a count or a shared atomic beyond those of an MCP message on main and of an
+    ordinary request to the route); reasoned (a tool call that reaches its route as a
     request does keeps one set of stages, one caller lookup and one refusal path for each action,
     and the build refuses what cannot be one); platform (HTTP's status classes, MCP's tool result and error
     envelopes, RFC 9457's `detail`, RFC 6750's `scope`); value (Value 4, no route reached another
@@ -18744,11 +18726,9 @@ rules something out.
     a tool's call; an app needs a forwarded header this Choice withholds, or one it forwards proves
     unsafe to forward, or a route's response header it drops (a `Set-Cookie`) in a tool's answer;
     a middleware needs more than the mark to tell a tool's call from its MCP request; or a route
-    tool's call costs more over a closure tool's than measured above; or a `multiworker` reading
-    shows the lock a route tool's call takes, or the loads each message makes, costing a second
-    worker.
+    tool's call costs more over a closure tool's than measured above.
 
-    Last checked: 2026-12-21, at `072173c0cf`, the route-tool tests in
+    Last checked: 2026-12-21, at `84c461232f`, the route-tool tests in
     `crates/corten/src/agent.rs` (`derived_routes`, among them
     `every_middleware_sees_a_route_tool_s_call_as_its_route_s_request`,
     `a_route_tool_s_call_goes_through_its_worker_s_own_routes`,
@@ -18760,14 +18740,15 @@ rules something out.
     `a_client_cannot_mark_its_request_a_tool_call`,
     `a_route_s_401_is_the_endpoint_s_unless_the_endpoint_took_the_request_s_token`,
     `a_route_tool_s_route_reads_the_client_s_address_and_the_connection_s_value`,
-    `a_peer_or_connection_value_the_endpoint_s_middleware_sets_does_not_reach_the_route` and
-    `arguments_that_reach_another_route_are_the_caller_s_to_correct`, the doctests on
-    `ToolCall`, `RouteTool` and `Mixed`), `Answered`, `Reentries`, `Reentering` and `Reentry`,
-    by which a call finds and goes through the routes that answered the MCP request, and the
-    router's call to `agent::sent` in `crates/corten/src/router.rs`, `forward_info` and
+    `a_peer_or_connection_value_the_endpoint_s_middleware_sets_does_not_reach_the_route`,
+    `arguments_that_reach_another_route_are_the_caller_s_to_correct` and
+    `only_a_post_to_an_app_with_a_route_tool_says_how_to_copy_the_connection_s_value`, the doctests on
+    `ToolCall`, `RouteTool` and `Mixed`), `RouteEndpoint`, `Reentry` and
+    `Dispatch::bind_route_tools`, by which a call goes through its worker's own routes, and
+    the router's call to `agent::sent` in `crates/corten/src/router.rs`, `ForwardInfo` and
     `forwarded_info` in `crates/corten/src/client.rs`, the generation in
     `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`; 2026-12-21, the
-    counts above at `072173c0cf`, `0956f36678`, `96659947f2` and `326691ad30`, each counted
+    counts above at `84c461232f`, `0956f36678` and `326691ad30`, each counted
     twice, the middleware test failing on `326691ad30`, and the Request Cost kit's at
     `fef01d5a32`.
 
