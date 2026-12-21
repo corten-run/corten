@@ -984,6 +984,19 @@ async fn a_data_clients_failure_varies_as_the_browsers_error_page_does() {
             assert_eq!(vary(&headers), [PAGE_VARY], "{path}");
         }
     }
+    // A failure that brought its own `Vary` keeps it, with the page's names beside it.
+    let own = app(
+        Table::new().route(
+            "/own",
+            get(|| async { (StatusCode::NOT_FOUND, [(http::header::VARY, "Cookie, Accept")], "gone").into_response() }),
+        ),
+        None,
+    );
+    let (status, headers, body) = call_with(own, "GET", "/own", None, Some("application/json")).await;
+    assert_eq!((status, headers["content-type"].to_str().unwrap()), (StatusCode::NOT_FOUND, "application/problem+json"), "{body}");
+    let names: Vec<String> = vary(&headers).iter().flat_map(|line| line.split(", ").map(str::to_ascii_lowercase).collect::<Vec<_>>()).collect();
+    assert!(names.starts_with(&["cookie".into(), "accept".into()]), "{names:?}");
+    assert_eq!(names.iter().filter(|name| *name == "corten" || *name == "accept").count(), 2, "{names:?}");
     #[cfg(feature = "json")]
     for accept in ["application/json", "text/html"] {
         let json = app(Table::new().route("/figure", get(|| async { Err::<crate::Json<u32>, Error>(Error::not_found()) })), None);

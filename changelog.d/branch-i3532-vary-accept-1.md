@@ -1,0 +1,1 @@
+- A data client's Problem Details from a page route, the 406 a page without data gives it included, now says `Vary: corten, accept` as the browser's error page does. [#3532 A data client's Problem Details from a page route does not name Accept in Vary, while the browser's error page does](https://github.com/corten-run/corten/issues/3532)

@@ -94,6 +94,31 @@ pub(crate) fn vary_on_language(asked: bool, headers: &mut HeaderMap) -> bool {
     }
 }
 
+/// A request for data's failure from a page route: Problem Details, where a browser gets the error
+/// page (or, on a route without it, the failure as made), chosen by the mode header and `Accept`
+/// as the page's own answer is. So it says `Vary: corten, accept` as the error page does
+/// (RFC 9110, 12.5.5; #3532), the 406 [`Req::page`] gives a data client included. A `Vary` the
+/// failure brought (a screen's own, a handler's) keeps its lines, with the names they lack beside.
+#[cold]
+fn vary_as_the_page(headers: &mut HeaderMap) {
+    if !headers.contains_key(header::VARY) {
+        headers.insert(header::VARY, HeaderValue::from_static(VARY));
+        return;
+    }
+    let named = |name: &[u8]| {
+        headers.get_all(header::VARY).iter().any(|line| {
+            line.as_bytes().split(|&b| b == b',').map(<[u8]>::trim_ascii).any(|each| each == b"*" || each.eq_ignore_ascii_case(name))
+        })
+    };
+    let missing = match (named(b"corten"), named(b"accept")) {
+        (true, true) => return,
+        (false, false) => VARY,
+        (false, true) => "corten",
+        (true, false) => "accept",
+    };
+    headers.append(header::VARY, HeaderValue::from_static(missing));
+}
+
 /// The rest of [`vary_on_language`]: `accept-language` added unless a line names it or `*`.
 #[inline(never)]
 fn name_language(headers: &mut HeaderMap) {
@@ -4777,8 +4802,15 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
         } else if !said.has(Words::ERROR_PAGES) || json || res.extensions().get::<crate::answer::Answered>().is_some() {
             // A JSON route's failure, and any failure a request for data is answered, is JSON with
             // the app's page or without it: the word takes the page alone. (`error_pages` is a
-            // word outside an API only, so `json` here is a request for data.)
-            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
+            // word outside an API only, so `json` here is a request for data.) Outside an API, the
+            // request for data was given JSON where a browser gets the page, so it varies as the
+            // page does, unless its route answers JSON to both ([`vary_as_the_page`]).
+            let asked = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
+            let mut res = crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()));
+            if asked {
+                vary_as_the_page(res.headers_mut());
+            }
+            res
         } else {
             without_the_page(res)
         };
