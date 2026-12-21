@@ -523,7 +523,21 @@ where
         let retry_after = response.headers().get(http::header::RETRY_AFTER).cloned();
         if !response.status().is_success() {
             let status = response.status();
-            return Err(__route_status_error(status, retry_after.as_ref()));
+            let json = response
+                .headers()
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with("application/json"));
+            let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
+            let detail = json
+                .then(|| serde_json::from_slice::<Value>(&body).ok())
+                .flatten()
+                .and_then(|value| value.get("detail").and_then(Value::as_str).map(str::to_owned));
+            let error = __route_status_error(status, retry_after.as_ref());
+            return Err(match detail {
+                Some(detail) => __route_error_with_message(error, detail),
+                None => error,
+            });
         }
         let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
         if screen {
@@ -540,6 +554,16 @@ where
                 .map_err(|error| ToolError::internal(format!("route tool wrote non-UTF-8 JSON: {error}")))
         }
     })
+}
+
+fn __route_error_with_message(error: ToolError, message: String) -> ToolError {
+    match error {
+        ToolError::Invalid(_) => ToolError::Invalid(message),
+        ToolError::Refused(_) => ToolError::Refused(message),
+        ToolError::Upstream(_) => ToolError::Upstream(message),
+        ToolError::Forbidden(_) => ToolError::Forbidden(message),
+        ToolError::Internal(_) | ToolError::InsufficientScope(_) => error,
+    }
 }
 
 /// The final extractor of a derived route tool's handler. The route macro uses the handler's
