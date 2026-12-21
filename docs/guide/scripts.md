@@ -1645,7 +1645,7 @@ which closes its dialog. Tool names, arguments and outputs are checked against t
 writes a `Tools` interface into `types/app.d.ts` from the endpoint's tools (`Types::tools`).
 
 The view's document holds its scripts inline, each a function rather than a module, after a
-runtime of its own, `embed.js` (14,515 bytes, 5,941 gzipped): the runtime of
+runtime of its own, `embed.js` (14,523 bytes, 5,941 gzipped): the runtime of
 [pages that use only handlers](#pages-that-use-only-handlers) with `corten/host`, and `corten/views`
 after it when a script imports that.
 `corten/host` does the handshake as the document loads (`ui/initialize`, then

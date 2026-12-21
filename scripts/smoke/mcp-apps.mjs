@@ -508,8 +508,9 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       links.join() === new URL("/items/item_9", origin ?? "").href,
       `${links.join()} (origin ${origin})`,
     );
-    // No natural case in the example: the other links a view may have, an image map's area and
-    // SVG's links, whose `href` comes before an `xlink:href`. Each goes where an `<a href>` does.
+    // No natural case in the example: the other links a view may have, an image map's area, SVG's
+    // links, whose `href` comes before an `xlink:href`, and one in an open shadow tree. Each goes
+    // where an `<a href>` does.
     await view.evaluate(() => {
       const [svgNs, xlink] = ["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"];
       const map = document.createElement("map");
@@ -539,22 +540,24 @@ export async function mcpAppBridge(browser, name, host, item, check) {
         link.append(shape);
         svg.append(link);
       }
-      document.body.prepend(map, image, svg);
+      const shadowed = document.createElement("div");
+      shadowed.attachShadow({ mode: "open" }).innerHTML = '<a href="/items/shadow"><span id="smoke-shadow">Shadow</span></a>';
+      document.body.prepend(map, image, svg, shadowed);
       /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop = 0;
     });
     // The area takes the image's clicks, so Playwright would say it covers the image.
     await view.click("#smoke-area", { force: true });
     // A click the script does not take navigates the frame, and the next link is gone with the view.
-    for (const id of ["svg", "xlink", "both", "xlink-fragment"]) await view.click(`#smoke-${id}`, { timeout: 3000 }).catch(() => {});
-    await page.waitForFunction(() => /** @type {any} */ (window).__host.links.length > 4, null, { timeout: 3000 }).catch(() => {});
+    for (const id of ["svg", "xlink", "both", "shadow", "xlink-fragment"]) await view.click(`#smoke-${id}`, { timeout: 3000 }).catch(() => {});
+    await page.waitForFunction(() => /** @type {any} */ (window).__host.links.length > 5, null, { timeout: 3000 }).catch(() => {});
     await page.waitForTimeout(300);
     const others = await state().then((s) => s.links.slice(1));
     const scrolled = await view
       .evaluate(() => /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop > 0 && document.activeElement?.id === "smoke-target")
       .catch((/** @type {Error} */ e) => e.message);
     check(
-      `${name}: an area's link and SVG's, by href or xlink:href, go to the host, and an xlink:href fragment scrolls the view`,
-      others.join() === ["area", "svg", "xlink", "both"].map((path) => new URL(`/items/${path}`, origin ?? "").href).join() && scrolled === true,
+      `${name}: an area's link, SVG's by href or xlink:href and one in a shadow tree go to the host, and an xlink:href fragment scrolls the view`,
+      others.join() === ["area", "svg", "xlink", "both", "shadow"].map((path) => new URL(`/items/${path}`, origin ?? "").href).join() && scrolled === true,
       `${others.join()}; scrolled ${scrolled}; at ${view.url()}`,
     );
     const forms = await view.evaluate(() => {
