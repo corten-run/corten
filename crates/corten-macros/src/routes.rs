@@ -618,7 +618,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     const __OUTPUT_CHECK: () = ::corten::agent::__route_output_check::<_, _, Self::State, __A4>(__A9);
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
-                    fn __input_schema() -> ::serde_json::Value { __A12 }
+                    fn __input_schema() -> ::serde_json::Value { __A11 }
                     fn __output_schema() -> ::serde_json::Value { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
@@ -629,8 +629,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                         __A7: ::corten::caller::__ProvideCaller,
                     {
                         ::std::boxed::Box::pin(async move {
-                            let __path = __A13;
-                            let __body = __A14;
+                            let __path = __A12;
+                            let __body = __A13;
                             ::corten::agent::__route_call::<__A7, Self::State, Self, _>(
                                 ::corten::route::__A8::<_, _, Self::State>(__A9).with_state(state),
                                 ::corten::http::Method::__A10,
