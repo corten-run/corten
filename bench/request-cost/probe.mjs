@@ -549,7 +549,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const byteFile = requestedBytes ? join(directory, "requested-bytes") : undefined;
   /** @type {(number[] | null)[] | undefined} */
   const cuts = byteFile ? [] : undefined;
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset || headReset } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");

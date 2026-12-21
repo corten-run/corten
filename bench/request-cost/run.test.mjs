@@ -459,14 +459,17 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
 });
 
-test("only counted body-reset probes disable page decay", { skip }, async (t) => {
+test("only counted reset probes disable page decay", { skip }, async (t) => {
   const out = mkdtempSync(join(tmpdir(), "reset-answer-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   const normal = "background_thread:false,tcache_max:524288";
   for (const [name, options, expected] of [
     ["body-reset-own", ["--reps", "1"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
     ["body-reset-own", ["--allocations"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
-    ["body-reset-own", ["--answers", out], normal], ["reset-own", ["--allocations"], normal],
+    ["body-reset-own", ["--answers", out], normal],
+    ["reset-own", ["--reps", "1"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["reset-own", ["--allocations"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["reset-own", ["--answers", out], normal],
   ]) {
     const run = await running("count.mjs", ["--cases", name, ...options], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
     assert.equal(run.status, 0, run.stderr);

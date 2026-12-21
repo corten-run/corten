@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { cases } from "./requests.mjs";
 import { resetRecords } from "./socket-events.mjs";
 
-export const RESET_OWN_SEQUENCE = "parked-reset-own/v1";
+export const RESET_OWN_SEQUENCE = "parked-reset-own/v2";
 const REPLY_BYTES = 317;
 const REQUEST_BUFFER = 2560;
 const RESET_BUFFER = 2501;
