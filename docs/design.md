@@ -18379,7 +18379,7 @@ rules something out.
     data sides independently; or a measured call-cost comparison shows the route path exceeds the
     accepted hand-written tool cost.
 
-    Last checked: 2026-12-20, commit `bf17c038ce`, the route-tool macro, endpoint dispatch and status-table tests in
+    Last checked: 2026-12-20, commit `f4e0e9f938`, the route-tool macro, endpoint dispatch and status-table tests in
     crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
     and crates/corten/src/router.rs, and the first-slice guide and architecture wording.
 
