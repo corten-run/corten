@@ -604,7 +604,11 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 method.clone()
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let args = route.args.clone().unwrap_or_default();
+            let args = route
+                .args
+                .as_deref()
+                .map(route_tool_type_args)
+                .unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
             let screen = if method.to_string() == "get" && route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
@@ -618,7 +622,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     type State = __A1;
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
-                    fn __input_schema() -> ::serde_json::Value { __A11 }
+                    fn __input_schema() -> ::serde_json::Value { __A12 }
                     fn __output_schema() -> ::serde_json::Value { ::corten::agent::__route_output_schema::<__A4>() }
                     fn __read_only() -> bool { __A5 }
                     fn __idempotent() -> bool { __A6 }
@@ -1838,6 +1842,27 @@ fn lifetime_args(after_name: &[TokenTree]) -> Option<String> {
     params.retain(|p| !p.is_empty());
     let lifetimes = params.iter().all(|p| matches!(p.first(), Some(TokenTree::Punct(q)) if q.as_char() == '\''));
     lifetimes.then(|| format!("<{}>", vec!["'_"; params.len()].join(", ")))
+}
+
+/// A route tool owns its route value for the duration of a call. Borrowed route structs therefore
+/// use a concrete static lifetime in the generated tool impl rather than the handler's elided one.
+fn route_tool_type_args(args: &str) -> String {
+    let mut out = String::with_capacity(args.len());
+    let mut chars = args.chars().peekable();
+    while let Some(ch) = chars.next() {
+        out.push(ch);
+        if ch == '\'' {
+            while let Some(next) = chars.peek().copied() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            out.push_str("static");
+        }
+    }
+    out
 }
 
 /// `#[derive(.., Route, ..)]`, by any path ending in `Route`.
