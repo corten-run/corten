@@ -328,6 +328,10 @@ fn a_module_becomes_a_function_body() {
     const DECIMAL: Component = note("const n = 1.\nexport function f() {}\n", &[]);
     let (decimal, named) = inline(its_script(&DECIMAL), &[]).unwrap();
     assert_eq!((decimal.as_str(), named), ("const n = 1.\nfunction f() {}\n", vec!["f".to_string()]));
+    // A name of underscores is no number, so `_.export` is a member.
+    const UNDERSCORE: Component = note("const v = _.export\nfunction g() {}\nexport function f() {}\n", &[]);
+    let (underscore, named) = inline(its_script(&UNDERSCORE), &[]).unwrap();
+    assert_eq!((underscore.as_str(), named), ("const v = _.export\nfunction g() {}\nfunction f() {}\n", vec!["f".to_string()]));
     assert_eq!(
         body,
         "const { keep, ready: r } = __corten;\nconst { call } = __corten;\nconst { Row, rows } = __corten_views;\nconst note = 'export function no() {} import { x } from \"corten\"';\nfunction save(a) { return keep(() => a); }\nasync function load() { await r; }\nfunction own() {}\n"

@@ -2487,7 +2487,8 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                     i += 1;
                 }
                 let fraction = start > 0 && bytes[start - 1] == b'.';
-                if !fraction && source[start..i].bytes().all(|c| c.is_ascii_digit() || c == b'_') {
+                let digits = bytes[start].is_ascii_digit() && source[start..i].bytes().all(|c| c.is_ascii_digit() || c == b'_');
+                if !fraction && digits {
                     number_end = i;
                 }
                 // `a.import(..)` and `a.from` are properties, not the keywords.
