@@ -1551,14 +1551,24 @@ mod tests {
         assert_eq!(
             create["inputSchema"],
             json!({
+                "$defs": {
+                    "ItemQuery": {
+                        "description": "The item page's parameters: `?offers=all` after \"Show all\".",
+                        "properties": { "offers": { "anyOf": [{ "$ref": "#/$defs/Shown" }, { "type": "null" }] } },
+                        "type": "object",
+                    },
+                    "Shown": { "description": "Which offers the page shows: the first five unless all.", "enum": ["all"], "type": "string" },
+                },
+                "additionalProperties": false,
                 "description": "A price alert as an agent or a partner asks for it: the form's fields (same names, same\nrules) plus the item.",
                 "properties": {
                     "email": { "description": "The email address to send the alert to.", "type": "string" },
                     "id": { "description": "Item id, like item_17.", "type": "string" },
                     "title": { "type": "string" },
                     "target_price": { "description": "Decimal dollars, like 4.50.", "type": "string" },
+                    "view": { "$ref": "#/$defs/ItemQuery" },
                 },
-                "required": ["id", "title", "email", "target_price"],
+                "required": ["id", "view", "title", "email", "target_price"],
                 "type": "object",
             }),
             "the input schema comes from FromJson's reading of the struct"
