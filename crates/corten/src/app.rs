@@ -892,6 +892,8 @@ impl Server {
         if listeners.is_empty() {
             return Err(no_listeners("Server"));
         }
+        #[cfg(feature = "agent")]
+        D::forward();
         self.run(listeners, wrap, service, stop, prepare_supplied).await;
         Ok(())
     }
@@ -2456,8 +2458,8 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         // A route-derived MCP tool's call reaches its route through these routes and their stages,
-        // inside the app's tower layers and access log, which saw the MCP request, and past the
-        // middleware the MCP request went through (`crate::router::Reentry`).
+        // the app's middleware and its route's area's or API's among them, inside the app's tower
+        // layers and access log, which saw the MCP request (`crate::router::Reentry`).
         #[cfg(feature = "agent")]
         let reentry = shared.clone();
         let access = self.access_log.then(|| scopes.clone());
@@ -2778,6 +2780,8 @@ where
     M: Middleware,
     R: FnOnce(&[L], usize),
 {
+    #[cfg(feature = "agent")]
+    D::forward();
     let (tasks, grace) = (std::mem::take(&mut app.tasks), app.grace);
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
@@ -4469,6 +4473,12 @@ pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C>;
 
+    /// Lets a route-derived MCP tool's call copy this kind of connection's value into the request
+    /// it sends its route (`crate::client::forward_info`): called once when serving starts, so a
+    /// request pays nothing for it.
+    #[cfg(feature = "agent")]
+    fn forward();
+
     #[cfg(test)]
     fn insert(&self, extensions: &mut http::Extensions);
 }
@@ -4480,6 +4490,9 @@ impl ConnectionData for () {
         connection
     }
 
+    #[cfg(feature = "agent")]
+    fn forward() {}
+
     #[cfg(test)]
     fn insert(&self, _: &mut http::Extensions) {}
 }
@@ -4489,6 +4502,11 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C> {
         Informed { connection, info: self }
+    }
+
+    #[cfg(feature = "agent")]
+    fn forward() {
+        crate::client::forward_info::<T>();
     }
 
     #[cfg(test)]
@@ -4534,9 +4552,6 @@ impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         req.extensions_mut().insert(self.info.clone());
-        // A route-derived MCP tool's call copies the value into its route's request by this.
-        #[cfg(feature = "agent")]
-        req.extensions_mut().insert(crate::client::ForwardInfo(crate::client::forward_info::<T>));
         self.connection.call(req)
     }
 }
@@ -5710,12 +5725,6 @@ where
         self.run_offered(req, route, crate::router::UNREAD)
     }
 
-    #[cfg(feature = "agent")]
-    fn middleware(&self, path: &str) -> Option<crate::router::Passed> {
-        let scope = self.scope.as_deref().unwrap_or_else(|| self.layer.scopes.at(path));
-        Some(crate::router::Passed { app: S::app_middleware(), stack: scope.middleware.clone() })
-    }
-
     fn run_offered(self: Arc<Self>, req: Request, route: &Route, offered: crate::router::Negotiated) -> crate::router::Answering {
         // A declined plan's offer, read once for the plan and the ordinary stages both.
         #[cfg(feature = "compress-rust")]
@@ -5880,10 +5889,6 @@ pub(crate) trait Steps: Send + Sync + 'static {
 
     fn has_middleware(scope: &Self::Scope<'_>) -> bool;
 
-    /// Whether the app has middleware of its own, which every staged request goes through.
-    #[cfg(feature = "agent")]
-    fn app_middleware() -> bool;
-
     /// The type names of the steps a request in `scope` goes through, for a refusal at startup.
     fn names(scope: &Self::Scope<'_>) -> Vec<&'static str>;
 
@@ -5908,11 +5913,6 @@ impl<M: Middleware> Steps for Plain<M> {
         std::any::TypeId::of::<M>() != std::any::TypeId::of::<()>()
     }
 
-    #[cfg(feature = "agent")]
-    fn app_middleware() -> bool {
-        Self::has_middleware(&())
-    }
-
     fn names(_: &()) -> Vec<&'static str> {
         if Self::has_middleware(&()) {
             vec![std::any::type_name::<M>()]
@@ -5921,7 +5921,6 @@ impl<M: Middleware> Steps for Plain<M> {
         }
     }
 
-    #[cfg(not(feature = "agent"))]
     #[inline]
     fn run<'a>(
         &'a self,
@@ -5930,24 +5929,6 @@ impl<M: Middleware> Steps for Plain<M> {
         (): (),
     ) -> impl Future<Output = Response> + Send + 'a {
         self.0.call(req, crate::middleware::Handle(ends))
-    }
-
-    // A route-derived MCP tool's call has been through the app's middleware as its MCP request
-    // (`crate::router::Reentered`), so it goes to its route past it.
-    #[cfg(feature = "agent")]
-    #[inline]
-    fn run<'a>(
-        &'a self,
-        mut req: Request,
-        ends: &'a crate::middleware::Ends<'a>,
-        (): (),
-    ) -> impl Future<Output = Response> + Send + 'a {
-        use crate::middleware::Next as _;
-        use futures_util::future::Either;
-        if Self::has_middleware(&()) && req.extensions_mut().remove::<crate::router::Reentered>().is_some() {
-            return Either::Right(crate::middleware::Handle(ends).run(req));
-        }
-        Either::Left(self.0.call(req, crate::middleware::Handle(ends)))
     }
 }
 
@@ -5966,11 +5947,6 @@ impl<M: Middleware> Steps for Scoped<M> {
         !stack.is_empty() || Plain::<M>::has_middleware(&())
     }
 
-    #[cfg(feature = "agent")]
-    fn app_middleware() -> bool {
-        Plain::<M>::has_middleware(&())
-    }
-
     fn names(stack: &Self::Scope<'_>) -> Vec<&'static str> {
         let mut names = Plain::<M>::names(&());
         names.extend(stack.iter().map(|step| step.name()));
@@ -5978,7 +5954,6 @@ impl<M: Middleware> Steps for Scoped<M> {
     }
 
     #[inline]
-    #[cfg_attr(not(feature = "agent"), allow(clippy::let_and_return))]
     fn run<'a>(
         &'a self,
         req: Request,
@@ -5986,25 +5961,10 @@ impl<M: Middleware> Steps for Scoped<M> {
         stack: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a {
         use futures_util::future::Either;
-        // A route-derived MCP tool's call goes past the app's middleware and the area's or API's
-        // its MCP request has been through (`crate::router::Reentered`), then through the rest.
-        #[cfg(feature = "agent")]
-        let mut req = req;
-        #[cfg(feature = "agent")]
-        if Plain::<M>::has_middleware(&()) || !stack.is_empty() {
-            if let Some(crate::router::Reentered(passed)) = req.extensions_mut().remove::<crate::router::Reentered>() {
-                use crate::middleware::Next as _;
-                let stack = stack.get(passed..).unwrap_or_default();
-                return Either::Right(crate::middleware::Rest { stack, ends }.run(req));
-            }
-        }
-        let run = match stack {
+        match stack {
             [] => Either::Left(self.0.call(req, crate::middleware::Handle(ends))),
             stack => Either::Right(self.0.call(req, crate::middleware::Rest { stack, ends })),
-        };
-        #[cfg(feature = "agent")]
-        let run = Either::Left(run);
-        run
+        }
     }
 }
 

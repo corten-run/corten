@@ -53,20 +53,48 @@ use crate::{app::Bound, Error, Signal};
 #[derive(Clone, Debug)]
 pub struct ConnectionInfo<T>(pub T);
 
-/// How a route-derived MCP tool's call ([`crate::agent::Tools::from_route`]) copies the
-/// connection's value into the request it sends its route: put beside the value by Corten's own
-/// connection ([`crate::serve_wrapped_with`]), which knows its type. A value an app's own connection
-/// loop inserts has none, so its tools' routes go without it.
+/// A copy of one type of connection value from a request's extensions into another's.
 #[cfg(feature = "agent")]
-#[derive(Clone, Copy)]
-pub(crate) struct ForwardInfo(pub(crate) fn(&http::Extensions, &mut http::Extensions));
+type CopyInfo = fn(&http::Extensions, &mut http::Extensions);
 
-/// [`ForwardInfo`]'s copy of a `ConnectionInfo<T>`.
+/// How a route-derived MCP tool's call ([`crate::agent::Tools::from_route`]) copies the
+/// connection's value into the request it sends its route: a copy for each type of value
+/// Corten's own connection ([`crate::serve_wrapped_with`], [`crate::Server::serve_wrapped_with`])
+/// has been started to serve, which knows the type, put here once when serving starts
+/// ([`forward_info`]), so a request carries nothing for it. A value of another type, one an app's
+/// own connection loop inserts, does not go with the call.
 #[cfg(feature = "agent")]
-pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>(from: &http::Extensions, to: &mut http::Extensions) {
-    if let Some(info) = from.get::<ConnectionInfo<T>>() {
-        to.insert(info.clone());
+static FORWARDED: std::sync::RwLock<Vec<(std::any::TypeId, CopyInfo)>> = std::sync::RwLock::new(Vec::new());
+
+/// Lets a route-derived MCP tool's call copy a `ConnectionInfo<T>` ([`FORWARDED`]), once for `T`.
+#[cfg(feature = "agent")]
+pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>() {
+    fn copy<T: Clone + Send + Sync + 'static>(from: &http::Extensions, to: &mut http::Extensions) {
+        if let Some(info) = from.get::<ConnectionInfo<T>>() {
+            to.insert(info.clone());
+        }
     }
+    let id = std::any::TypeId::of::<T>();
+    let known = |list: &[(std::any::TypeId, CopyInfo)]| list.iter().any(|(known, _)| *known == id);
+    if known(&FORWARDED.read().unwrap_or_else(std::sync::PoisonError::into_inner)) {
+        return;
+    }
+    let mut list = FORWARDED.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !known(&list) {
+        list.push((id, copy::<T>));
+    }
+}
+
+/// The connection's value in `from`, a request's extensions, as a route tool's call takes it into
+/// its route's request ([`FORWARDED`]); `None` when the request has none.
+#[cfg(feature = "agent")]
+pub(crate) fn forwarded_info(from: &http::Extensions) -> Option<http::Extensions> {
+    let list = FORWARDED.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut to = http::Extensions::new();
+    for (_, copy) in list.iter() {
+        copy(from, &mut to);
+    }
+    (!to.is_empty()).then_some(to)
 }
 
 impl<T: Send + Sync + 'static> ConnectionInfo<T> {

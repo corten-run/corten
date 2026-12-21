@@ -9887,6 +9887,43 @@ fn what_a_route_call_costs() {
     });
 }
 
+/// What a request costs on Corten's own connection after a step that gives a value
+/// (`serve_wrapped_with`, whose every request carries a `ConnectionInfo`): `WRAPPED_REQUESTS` (200)
+/// `GET`s of a route that answers text, one at a time on one kept-alive connection, its client in
+/// the same thread. Counted like [`what_an_mcp_call_costs`], in a build with and without `agent`.
+#[test]
+#[ignore]
+fn what_a_wrapped_request_costs() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let requests: usize = std::env::var("WRAPPED_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let app = App::new(Routes::from(Table::new().route("/", get(|| async { "ok" })))).kept_answers(0);
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let step = |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "handshake")));
+        let server = tokio::spawn(crate::app::run_wrapped_with(listeners, step, app, async {
+            let _ = stopped.await;
+        }));
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut answer, mut chunk) = (Vec::new(), [0u8; 1024]);
+        for _ in 0..requests {
+            client.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\naccept: text/plain\r\n\r\n").await.unwrap();
+            answer.clear();
+            while !answer.ends_with(b"\r\n\r\nok") {
+                let read = client.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the connection closed: {}", String::from_utf8_lossy(&answer));
+                answer.extend_from_slice(&chunk[..read]);
+            }
+            assert!(answer.starts_with(b"HTTP/1.1 200 "), "{}", String::from_utf8_lossy(&answer));
+        }
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    });
+}
+
 /// The error page of its own an app has in [`what_settling_a_page_costs`]'s `custom` case.
 async fn settle_error_page(_: Failure, req: Req) -> HtmlResult {
     req.test_page("Missing", html! { <p>"Nothing here."</p> })
