@@ -9696,13 +9696,15 @@ async fn cost_derived_form(crate::Form(item): crate::Form<CostItem>) -> crate::J
 #[cfg(feature = "agent")]
 #[crate::routes]
 mod cost_derived_routes {
-    #[route("/derived-get", get = super::cost_derived_get, tool = "derived.get", tool_output = super::CostFound)]
+    use super::{cost_derived_form, cost_derived_get, cost_derived_json, CostFound};
+
+    #[route("/derived-get", get = cost_derived_get, tool = "derived.get", tool_output = CostFound)]
     pub struct Get;
 
-    #[route("/derived-json", post = super::cost_derived_json, tool(idempotent) = "derived.json", tool_output = super::CostFound)]
+    #[route("/derived-json", post = cost_derived_json, tool(idempotent) = "derived.json", tool_output = CostFound)]
     pub struct Json;
 
-    #[route("/derived-form", post = super::cost_derived_form, tool(idempotent) = "derived.form", tool_output = super::CostFound)]
+    #[route("/derived-form", post = cost_derived_form, tool(idempotent) = "derived.form", tool_output = CostFound)]
     pub struct Form;
 }
 
@@ -9774,9 +9776,9 @@ fn what_an_mcp_call_costs() {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
-        "derived-get" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
-        "derived-json" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
-        "derived-form" => Tools::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
+        "derived-get" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
+        "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
         _ => Tools::new("cost", "1.0")
             .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
             .route(),

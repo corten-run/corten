@@ -329,9 +329,9 @@ pub(crate) fn expand(
                 for field in fields {
                     names.extend(q("__A0,", &[literal(&field.key)]));
                 }
-                q("const __FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names])
+                q("const __FIELD_NAMES: &'static [&'static ::core::primitive::str] = &[__A0];", &[names])
             }
-            _ => q("const __FIELD_NAMES: &'static [&'static str] = &[];", &[]),
+            _ => q("const __FIELD_NAMES: &'static [&'static ::core::primitive::str] = &[];", &[]),
         }
     } else {
         TokenStream::new()

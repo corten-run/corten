@@ -741,6 +741,16 @@ impl RouteToolBodyArgs for () {
     }
 }
 
+impl<S> RouteToolBodyArgs for (crate::extract::State<S>,) {
+    const __FIELD_NAMES: &'static [&'static str] = &[];
+    fn __schema() -> Value {
+        json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+    fn __body(_: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
+        Ok((Vec::new(), "application/json"))
+    }
+}
+
 #[doc(hidden)]
 pub fn __route_body_schema<H, T, S>(_: H) -> Value
 where
