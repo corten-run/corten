@@ -1592,11 +1592,13 @@ impl Wire {
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
-                // Compression looks for `no-transform` in the map of an event stream's answer,
-                // which a settled block keeps the line out of.
-                if wire.is_empty() || fields.next().is_some() || crate::cache::no_transform([value].into_iter()) {
+                if wire.is_empty() || fields.next().is_some() {
                     return None;
                 }
+                // A scope's line is Corten's own default ([`Applied::lines`] settles an empty
+                // answer). One of an app's own could say `no-transform`, which compression looks
+                // for in the map, where a settled block does not put it.
+                debug_assert_eq!(*value, crate::cache::PRIVATE, "a scope's Cache-Control is Corten's default");
                 let run = policies.push(wire.clone(), false);
                 wire.extend_from_slice(b"cache-control: ");
                 wire.extend_from_slice(value.as_bytes());
