@@ -2358,7 +2358,7 @@ impl<A: Send + 'static> Tools<A> {
                 Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, scope.as_deref()),
                 // A route tool's route refused its caller as unknown: the endpoint's 401, so the
                 // client learns where to get credentials.
-                Err(CallError::Unauthorized(unauthorized)) => return self.unauthorized(id, unauthorized, &headers),
+                Err(CallError::Unauthorized(unauthorized)) => return self.unauthorized(id, *unauthorized, &headers),
                 Err(CallError::Rpc(code, message)) => return rpc_error(id, StatusCode::OK, code, message),
                 // A result the endpoint made in the tool's place: Corten's, as its errors are.
                 Err(CallError::Failed(result)) => return crate::cache::unshared(reply_raw(&id, &result)),
@@ -2436,8 +2436,8 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The endpoint's 401 for a route tool's route that refused its caller as unknown: with the
     /// challenge the route sent, completed as the endpoint's are, or the endpoint's own.
-    fn unauthorized(&self, id: Value, unauthorized: Box<Unauthorized>, headers: &HeaderMap) -> Response {
-        let Unauthorized { challenge, message } = *unauthorized;
+    fn unauthorized(&self, id: Value, unauthorized: Unauthorized, headers: &HeaderMap) -> Response {
+        let Unauthorized { challenge, message } = unauthorized;
         let challenge = challenge.map_or_else(|| self.own_challenge(), |challenge| self.completed(challenge));
         self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, headers)
     }
@@ -2549,7 +2549,13 @@ impl<A: Send + 'static> Tools<A> {
 
     /// The call's `result`, as JSON text, for `caller`, and whether a route tool's route answered it
     /// (for the caller its `Identify` found from what the request forwarded).
-    async fn call(&self, caller: A, params: Value, headers: &HeaderMap, head: Option<&Head>) -> Result<(String, bool), CallError> {
+    async fn call(
+        &self,
+        caller: A,
+        params: Value,
+        headers: &HeaderMap,
+        head: Option<&Head>,
+    ) -> Result<(String, bool), CallError> {
         let name = params.get("name").and_then(Value::as_str).ok_or(CallError::Rpc(-32602, "missing tool name".into()))?;
         let tool = self.tools.get(name).ok_or_else(|| CallError::Rpc(-32602, format!("unknown tool: {name}")))?;
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));

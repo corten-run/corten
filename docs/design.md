@@ -18495,7 +18495,9 @@ rules something out.
 
     Last checked: 2026-12-21, at `fef01d5a32`, the route-tool tests in `crates/corten/src/agent.rs`
     (`derived_routes`, the doctests on `RouteTool`), `Reentry` in `crates/corten/src/router.rs`,
-    the generation in `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`.
+    the generation in `crates/corten-macros/src/routes.rs`, and card-market's `alerts.create`;
+    2026-12-21, the counts above at `fef01d5a32`, whose call path the head keeps (it unboxes a route's 401 one step
+    sooner, on a path no counted call takes).
 
 ## Rules
 
