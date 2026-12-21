@@ -10341,9 +10341,9 @@ async fn a_planned_read_reads_no_offer_the_head_has_no_coding_in() {
 
 /// A staged request whose head is its `Host` alone looks up no `Accept-Encoding`, `Cookie` or
 /// `Authorization` line (`cache::host_alone`), and is answered as the same request with another
-/// line beside `Host`, which is looked up; a head with any of those lines is answered by it, and a
-/// head of one such line without `Host` is still read. An API's route and a page's, each staged
-/// by the body its handler takes.
+/// line beside `Host`, which is looked up; a head with any of those lines is answered by it (its
+/// offer coded only with `compress-rust`), and a head of one such line without `Host` is still
+/// read. An API's route and a page's, each staged by the body its handler takes.
 #[tokio::test]
 async fn a_staged_head_of_its_host_alone_is_answered_as_with_another_line() {
     let minute = Duration::from_secs(60);
@@ -10377,7 +10377,8 @@ async fn a_staged_head_of_its_host_alone_is_answered_as_with_another_line() {
             assert!(!head.contains("\r\ncontent-encoding: "), "{own} {path}: {head}");
             assert!(head.contains("\r\ncache-control: public, max-age=60\r\n"), "{own} {path}: {head}");
             let (_, coded) = ask("Accept-Encoding: gzip\r\n").await;
-            assert!(coded.contains("\r\ncontent-encoding: gzip\r\n"), "{own} {path}: {coded}");
+            let gzip = cfg!(feature = "compress-rust");
+            assert_eq!(coded.contains("\r\ncontent-encoding: gzip\r\n"), gzip, "{own} {path}: {coded}");
             for credential in ["Authorization: Bearer t\r\n", "Cookie: session=abc\r\n"] {
                 let (_, personal) = ask(credential).await;
                 assert!(personal.contains("\r\ncache-control: private, no-cache\r\n"), "{own} {path} {credential:?}: {personal}");
@@ -10395,7 +10396,8 @@ async fn a_staged_head_of_its_host_alone_is_answered_as_with_another_line() {
             }
         };
         let coded = one(header::ACCEPT_ENCODING, "gzip").await;
-        assert_eq!(coded.get(header::CONTENT_ENCODING).map(|value| value.as_bytes()), Some(&b"gzip"[..]), "{path}");
+        let gzip = cfg!(feature = "compress-rust").then_some(&b"gzip"[..]);
+        assert_eq!(coded.get(header::CONTENT_ENCODING).map(|value| value.as_bytes()), gzip, "{path}");
         for (name, value) in [(header::AUTHORIZATION, "Bearer t"), (header::COOKIE, "session=abc")] {
             let personal = one(name.clone(), value).await;
             assert_eq!(personal[header::CACHE_CONTROL], "private, no-cache", "{path} {name}");
