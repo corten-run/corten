@@ -8,8 +8,8 @@ use crate::model::{ApiItem, ItemView};
 
 #[derive(Clone)]
 pub enum Source {
-    Api { client: reqwest::Client, base: Arc<str>, pub(crate) agents: Arc<[String]> },
-    Fixture { catalog: Arc<Catalog>, pub(crate) agents: Arc<[String]> },
+    Api { client: reqwest::Client, base: Arc<str>, agents: Arc<[String]> },
+    Fixture { catalog: Arc<Catalog>, agents: Arc<[String]> },
 }
 
 /// Items held in memory: by id, and in id order (`item_2` before `item_10`) for the pages that
