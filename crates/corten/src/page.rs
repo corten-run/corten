@@ -248,28 +248,14 @@ impl Mode {
         if *method == http::Method::CONNECT {
             return ((Mode::Document, false), false);
         }
-        let mut accepts = headers.get_all(header::ACCEPT).iter();
-        let first_accept = accepts.next();
         let asked = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
             Mode::said(None, || None)
         } else {
-            Mode::said(headers.get(MODE_HEADER), || first_accept)
+            Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT))
         }.0;
-        let accepts_html = if asked.0 != Mode::Data {
-            false
-        } else if let Some(first) = first_accept {
-            if may_name_html(first.as_bytes()) {
-                admits_html(Some(first), accepts)
-            } else if let Some(next) = accepts.next() {
-                admits_html(Some(next), accepts)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
+        let accepts_html = asked.0 == Mode::Data && admits_html_for_request(headers);
         if asked != (Mode::Document, false) && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
             ((Mode::Document, false), false)
         } else {
@@ -300,6 +286,17 @@ impl Mode {
 #[inline]
 fn accept(headers: &HeaderMap) -> &str {
     headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+fn admits_html_for_request(headers: &HeaderMap) -> bool {
+    let Some(first) = headers.get(header::ACCEPT) else { return false };
+    // A map with one value for every key cannot have another Accept line. Avoid constructing its
+    // multivalue iterator on the common application/json screen request.
+    if headers.len() == headers.keys_len() {
+        return may_name_html(first.as_bytes()) && admits_html(Some(first), std::iter::empty());
+    }
+    let mut values = headers.get_all(header::ACCEPT).iter();
+    admits_html(values.next(), values)
 }
 
 /// Whether `Accept` gives the page's `text/html; charset=utf-8` a weight above zero (RFC 9110
