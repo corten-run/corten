@@ -610,7 +610,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             let input_type = if method.to_string() == "get" {
                 q("<Self as ::corten::route::FromUrl>::__tool_schema_with(__g)", &[])
             } else {
-                q("::corten::agent::__route_input_type::<_, _, Self::State, Self>(__A9, __g)", std::slice::from_ref(handler))
+                q("::corten::agent::__route_input_type::<_, _, Self::State, Self>(__A0, __g)", std::slice::from_ref(handler))
             };
             let description = proc_macro::Literal::string(&route.doc);
             let name = proc_macro::Literal::string(tool);
