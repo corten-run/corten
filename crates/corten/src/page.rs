@@ -264,23 +264,20 @@ impl Mode {
     fn read(headers: &HeaderMap, check_html: bool) -> (((Mode, bool), bool), Option<&HeaderValue>, bool) {
         // A short request often names neither field. Check the names once in that
         // case, and leave the first-line rule to the usual lookups otherwise.
-        let (asked, accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+        let (asked, accept_text, accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
             && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
         {
-            (Mode::said(None, || None).0, None, false)
+            (Mode::said(None, || None), "", None, false)
         } else {
             let mut accepts = headers.get_all(header::ACCEPT).iter();
             let first = accepts.next();
             let more = accepts.next().is_some();
-            (Mode::said(headers.get(MODE_HEADER), || first).0, first, more)
+            let (asked, accept_text) = Mode::said(headers.get(MODE_HEADER), || first);
+            (asked, accept_text, first, more)
         };
         // A browser's navigation names HTML first, so the start is looked at before the line is
         // searched: `str::contains` prepares a search made for long text before it looks.
-        let html = || {
-            accept.is_some_and(|accept| {
-                accept.to_str().ok().is_some_and(|accept| accept.starts_with("text/html") || accept.contains("text/html"))
-            })
-        };
+        let html = || accept_text.starts_with("text/html") || accept_text.contains("text/html");
         ((asked, check_html && !asked.1 && asked.0 == Mode::Document && html()), accept, more)
     }
 }
