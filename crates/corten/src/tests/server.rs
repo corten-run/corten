@@ -4,6 +4,36 @@ use super::*;
 const PER_CORE_WAIT: Duration = Duration::from_secs(5);
 
 #[cfg(target_os = "linux")]
+fn own_tcp_listener_inodes(port: u16) -> std::collections::HashSet<u64> {
+    use std::os::unix::fs::read_link;
+
+    let sockets: std::collections::HashSet<_> = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| read_link(entry.path()).ok())
+        .filter_map(|path| path.to_str().and_then(|path| path.strip_prefix("socket:[")).and_then(|path| path.strip_suffix(']')))
+        .filter_map(|inode| inode.parse::<u64>().ok())
+        .collect();
+    std::fs::read_to_string("/proc/self/net/tcp")
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let local_port = fields.get(1)?.rsplit_once(':')?.1;
+            let state = fields.get(3)?;
+            let inode = fields.get(9)?.parse().ok()?;
+            (u16::from_str_radix(local_port, 16).ok() == Some(port) && *state == "0A" && sockets.contains(&inode)).then_some(inode)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn listener_is_listening(listener: &std::net::TcpListener) -> bool {
+    socket2::SockRef::from(listener).is_listener().unwrap()
+}
+
+#[cfg(target_os = "linux")]
 async fn worker_answer(stream: &mut tokio::net::TcpStream) -> (String, String) {
     tokio::time::timeout(PER_CORE_WAIT, read_answer(stream)).await.expect("worker answered")
 }
@@ -1600,6 +1630,9 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         let handles = pool.handles.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let listener = listener.into_std().unwrap();
+        let probe = listener.try_clone().unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let run = async move {
             serve_per_core(
@@ -1626,10 +1659,10 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         } else {
             tokio::spawn(run)
         };
-        (addr, stop, server)
+        (addr, probe, stop, server)
     };
     // Only the workers have a Tokio time driver, and the only worker will be blocked.
-    let (idle, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
+    let (idle, idle_probe, stop_idle, idle_server) = serve(Table::new().route("/", get(|| async { "ready" })), true).await;
     let ask = b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n";
     let mut stream = tokio::net::TcpStream::connect(idle).await.unwrap();
     stream.write_all(ask).await.unwrap();
@@ -1669,7 +1702,7 @@ async fn per_core_shutdown_is_bounded_when_another_server_blocks_the_worker() {
         let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         assert!(logs.contains("the connection close count may be incomplete"), "{logs}");
     }
-    assert!(tokio::net::TcpStream::connect(idle).await.is_err(), "even its duplicate TCP socket stopped listening");
+    assert!(!listener_is_listening(&idle_probe), "even its duplicate TCP socket stopped listening");
     release.send(()).expect("the worker was still blocked when the idle server returned");
     assert_eq!(worker_answer(&mut busy).await.1, "unblocked");
     stop_busy.send(()).unwrap();
@@ -1750,10 +1783,11 @@ async fn per_core_public_serve_stops_its_own_socket_before_a_blocked_worker_retu
     let app = App::new(Routes::from(routes)).per_core().deadline(None).shutdown_grace(Duration::from_millis(50));
     let server = tokio::spawn(crate::serve(app));
     let port = tokio::time::timeout(PER_CORE_WAIT, handler.recv()).await.unwrap().unwrap();
+    let inodes = own_tcp_listener_inodes(port);
+    assert!(!inodes.is_empty(), "the public server did not expose its own listening socket");
     crate::shutdown();
     tokio::time::timeout(PER_CORE_WAIT, server).await.unwrap().unwrap().unwrap();
-    let error = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert!(own_tcp_listener_inodes(port).is_disjoint(&inodes), "the public server's own socket still listens");
     release.send(()).expect("the worker had not returned when the socket stopped listening");
 }
 
@@ -1953,11 +1987,22 @@ async fn per_core_sockets_gives_each_worker_a_listening_socket_of_its_own() {
 
     let pool = WorkerPool::start(2, |_| WorkerPool::runtime()).unwrap();
     let listeners = bind(Some("127.0.0.1"), 0).await.unwrap();
+    let mut probes = Vec::new();
+    let listeners = listeners
+        .into_iter()
+        .map(|listener| {
+            let listener = listener.into_std().unwrap();
+            probes.push(listener.try_clone().unwrap());
+            tokio::net::TcpListener::from_std(listener).unwrap()
+        })
+        .collect::<Vec<_>>();
     let address = listeners[0].local_addr().unwrap();
     let routes = Table::new().route("/", get(|| async { std::thread::current().name().unwrap().to_owned() }));
     let grace = Duration::from_millis(50);
     let (stop, stopped) = oneshot::channel();
     let handles = pool.handles.clone();
+    let probes = Arc::new(std::sync::Mutex::new(probes));
+    let plan_probes = probes.clone();
     let server = tokio::spawn(serve_per_core(
         listeners,
         plain,
@@ -1971,6 +2016,7 @@ async fn per_core_sockets_gives_each_worker_a_listening_socket_of_its_own() {
             assert!(queues, "no connection limit");
             let plan = prepare_owned_tcp(listeners, workers, watch, queues);
             assert_eq!(plan.siblings.len(), 1, "one socket of its own for the second worker");
+            plan_probes.lock().unwrap().extend(plan.siblings.iter().map(|listener| listener.try_clone().unwrap()));
             plan
         },
     ));
@@ -1993,11 +2039,9 @@ async fn per_core_sockets_gives_each_worker_a_listening_socket_of_its_own() {
     assert_eq!(refused.kind(), ErrorKind::AddrInUse);
     stop.send(()).unwrap();
     timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
-    // Several tries, each from a new port, so any queue the address could hash to is reached.
-    for _ in 0..16 {
-        let error = timeout(PER_CORE_WAIT, TcpStream::connect(address)).await.unwrap().expect_err("a socket still listens");
-        assert!(matches!(error.kind(), ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset), "{error}");
-    }
+    let probes = probes.lock().unwrap();
+    assert_eq!(probes.len(), 2, "one probe for each worker's listening socket");
+    assert!(probes.iter().all(|listener| !listener_is_listening(listener)), "a worker socket still listens");
 }
 
 /// On a listener the app supplies, [`App::per_core_sockets`] gives the second worker a socket of
