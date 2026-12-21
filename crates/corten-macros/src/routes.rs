@@ -617,6 +617,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 impl ::corten::agent::RouteTool for __A0 {
                     type State = __A1;
                     const __INPUT_CHECK: () = ::corten::agent::__route_no_input_collision::<Self, _, _, Self::State>(__A8);
+                    const __OUTPUT_CHECK: () = ::corten::agent::__route_output_check::<_, _, Self::State, __A4>(__A8);
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
                     fn __input_schema() -> ::serde_json::Value { __A12 }

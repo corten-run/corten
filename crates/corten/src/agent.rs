@@ -475,6 +475,49 @@ pub type RouteToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>
 ///     pub struct Write;
 /// }
 /// ```
+///
+/// A route parameter and a body field cannot have the same public name: the merged MCP object
+/// would have two meanings.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct Body { id: String }
+/// #[derive(ToJson)]
+/// struct Answer { ok: bool }
+///
+/// async fn save(_: Params<routes::Item>, Json(_: Body)) -> JsonResult<Answer> {
+///     Ok(Json(Answer { ok: true }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/items/{id}", post = save, tool(idempotent) = "items.save", tool_output = Answer)]
+///     pub struct Item { pub id: String }
+/// }
+/// ```
+///
+/// A form-derived tool must name its typed output; a browser-only form answer is not a tool result.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[derive(Fields)]
+/// struct Input { name: String }
+/// #[derive(ToJson)]
+/// struct Answer { ok: bool }
+///
+/// async fn save(Form(_: Input)) -> JsonResult<Answer> {
+///     Ok(Json(Answer { ok: true }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/save", post = save, tool(idempotent) = "save")]
+///     pub struct Save;
+/// }
+/// ```
 pub trait RouteTool: Sized {
     type State: Clone + Send + Sync + 'static;
     const __INPUT_CHECK: ();
@@ -732,6 +775,27 @@ where
         }
         at += 1;
     }
+}
+
+#[doc(hidden)]
+pub trait RouteToolOutput<T: ?Sized> {}
+
+#[cfg(feature = "json")]
+impl<T: crate::json::ToJson + ?Sized> RouteToolOutput<T> for crate::Json<T> {}
+
+#[cfg(feature = "json")]
+impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::JsonError> {}
+
+impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Screen<T>> {}
+impl<T: ?Sized> RouteToolOutput<T> for crate::HtmlResponse<crate::ForOne, crate::Mixed<T>> {}
+impl<T: ?Sized, A: RouteToolOutput<T>> RouteToolOutput<T> for Result<A, crate::Error> {}
+
+#[doc(hidden)]
+pub const fn __route_output_check<H, T, S, D: ?Sized>(_: H)
+where
+    H: Copy + crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    <H as crate::answer::Signature<T>>::Out: RouteToolOutput<D>,
+{
 }
 
 #[doc(hidden)]
