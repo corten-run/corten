@@ -431,7 +431,8 @@ through them again. A layer (`App::layer`) that decides by path or method saw on
 endpoint's path and never decides for the call: put a check that guards a route or a method (a
 `DELETE`, an admin prefix) in middleware, which does. What those layers or a middleware put in the
 MCP request's extensions does not reach the route: of them only the client's address (`PeerAddr`)
-and the connection's value (`ConnectionInfo`) go with the call.
+and the connection's value (`ConnectionInfo`) go with the call, as the router found them before
+any middleware ran, so one a middleware sets on the MCP request does not reach the route.
 
 What the client sends is what the route's `Identify` reads. A route whose `Identify` reads a
 bearer token (an API's, or an area's that takes one) finds the caller from the MCP request's
@@ -486,8 +487,11 @@ set it for the endpoint's path, not the route's; an action whose result is a coo
 is no tool.
 
 A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
-cannot be a tool. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool` remain for a tool
-that is no route.
+cannot be a tool: a call to one the app does not serve is the tool's `Internal` failure. Arguments
+that give a path another of the app's routes answers (`new` for `/items/{id}` beside
+`/items/new`), or no route does, are the tool's `Invalid` failure, which names the path, so the
+caller can give another value. `Tools::tool`, `Tools::read_tool` and `Tools::idempotent_tool`
+remain for a tool that is no route.
 
 ### Where a form posts
 

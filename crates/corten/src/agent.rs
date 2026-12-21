@@ -3912,9 +3912,8 @@ mod tests {
         // As serving a `ConnectionInfo<&'static str>` does.
         crate::client::forward_info::<&'static str>();
         let tools = Tools::<()>::new("where", "1.0").from_route::<where_routes::Where>();
-        let router = crate::App::new(where_routes::router())
-            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()).middleware(Forges))
-            .router();
+        let router =
+            crate::App::new(where_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(tools.route()).middleware(Forges)).router();
         let message = call("where.get", json!({})).to_string();
         let mut req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(message)).unwrap();
         req.extensions_mut().insert(crate::PeerAddr(std::net::SocketAddr::from(([203, 0, 113, 9], 4711))));
