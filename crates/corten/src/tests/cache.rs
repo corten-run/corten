@@ -9734,7 +9734,9 @@ mod cost_derived_routes {
 /// what `checked` adds to `call` compares with what reading a caller adds to a route. With
 /// `derived-get`, `derived-json` and `derived-form`, the endpoint's one tool is a route the app
 /// also serves (`Tools::from_route`), whose call is a request to it through the app's routes: a
-/// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. With
+/// `GET` with no parameters, a `POST` of a JSON body and a `POST` of a form. `list` and `derived-list`
+/// are `tools/list` to the endpoints of `call` and `derived-get`: a message that is no call, which
+/// an endpoint with a route tool answers without copying what a call to one forwards. With
 /// `MCP_CDN` set, a staged middleware writes the six caching headers a CDN reads first on every
 /// answer, and each answer is checked to keep them (`kept`) or
 /// not (`dropped`). Counted under callgrind at two numbers of requests, as
@@ -9778,9 +9780,10 @@ fn what_an_mcp_call_costs() {
         "derived-form" => {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"derived.form","arguments":{"id":"7"}}}"#
         }
+        "list" | "derived-list" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
         "unfit" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{}}}"#,
         "unknown" => r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lost","arguments":{}}}"#,
-        other => panic!("MCP_CASE is call, checked, unfit, unknown, route, route-checked, derived-get, derived-json or derived-form, not {other:?}"),
+        other => panic!("MCP_CASE is call, checked, unfit, unknown, list, route, route-checked, derived-get, derived-json, derived-form or derived-list, not {other:?}"),
     };
     let checked = case == "checked" || case == "route-checked";
     let route = match case.as_str() {
@@ -9799,7 +9802,7 @@ fn what_an_mcp_call_costs() {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
-        "derived-get" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-get" | "derived-list" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
         "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
         "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
         _ => Tools::new("cost", "1.0")
@@ -9833,6 +9836,8 @@ fn what_an_mcp_call_costs() {
                     assert!(body.contains(r#""isError":false"#) && body.contains(r#"\"id\":\"7\""#), "{body}")
                 }
                 "unfit" => assert!(body.contains(r#""isError":true"#), "{body}"),
+                "list" => assert!(body.contains(r#""name":"find""#), "{body}"),
+                "derived-list" => assert!(body.contains(r#""name":"derived.get""#), "{body}"),
                 _ => assert!(body.contains(r#""code":-32602"#), "{body}"),
             }
             if let Some(kept) = kept {
@@ -11960,7 +11965,7 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     const OWN: &[(&str, &str, usize, &str)] = &[
         (
             "agent.rs",
-            "return self.refused_caller(id, StatusCode::UNAUTHORIZED",
+            "self.refused_caller(id, StatusCode::UNAUTHORIZED",
             1,
             "a route tool's route refused its caller: `refused_caller` answers through `rpc_error`, which marks it",
         ),

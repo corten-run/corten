@@ -1197,7 +1197,9 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
     match parts.status {
         StatusCode::UNAUTHORIZED => Ran::Unauthorized(Unauthorized { challenge: challenges.next(), message: detail }),
         StatusCode::FORBIDDEN => {
-            match challenges.find(|challenge| challenge.is_bearer() && challenge.get("error").as_deref() == Some("insufficient_scope")) {
+            match challenges
+                .find(|challenge| challenge.is_bearer() && challenge.get("error").as_deref() == Some("insufficient_scope"))
+            {
                 Some(challenge) => Ran::Scope(challenge.get("scope").filter(|scope| scope.split(' ').all(scope_token))),
                 None => Ran::Tool(route_failure(parts.status, None, detail)),
             }
@@ -2350,13 +2352,7 @@ impl<A: Send + 'static> Tools<A> {
                 Err(CallError::InsufficientScope(scope)) => return self.forbidden(id, scope.as_deref()),
                 // A route tool's route refused its caller as unknown: the endpoint's 401, so the
                 // client learns where to get credentials.
-                Err(CallError::Unauthorized(Unauthorized { challenge, message })) => {
-                    let challenge = match challenge {
-                        Some(challenge) => self.completed(challenge),
-                        None => self.own_challenge(),
-                    };
-                    return self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, &headers);
-                }
+                Err(CallError::Unauthorized(unauthorized)) => return self.unauthorized(id, unauthorized, &headers),
                 Err(CallError::Rpc(code, message)) => return rpc_error(id, StatusCode::OK, code, message),
                 // A result the endpoint made in the tool's place: Corten's, as its errors are.
                 Err(CallError::Failed(result)) => return crate::cache::unshared(reply_raw(&id, &result)),
@@ -2430,6 +2426,13 @@ impl<A: Send + 'static> Tools<A> {
             }
         };
         self.refused_caller(Value::Null, status, message, challenge, retry_after, headers)
+    }
+
+    /// The endpoint's 401 for a route tool's route that refused its caller as unknown: with the
+    /// challenge the route sent, completed as the endpoint's are, or the endpoint's own.
+    fn unauthorized(&self, id: Value, Unauthorized { challenge, message }: Unauthorized, headers: &HeaderMap) -> Response {
+        let challenge = challenge.map_or_else(|| self.own_challenge(), |challenge| self.completed(challenge));
+        self.refused_caller(id, StatusCode::UNAUTHORIZED, message.as_deref(), Some(challenge), None, headers)
     }
 
     /// The endpoint's own challenge, for a caller with no scheme to name (one sent to sign in): its
@@ -2879,7 +2882,10 @@ mod tests {
     async fn derived_feed(
         crate::Params(feed): crate::Params<derived_routes::DerivedFeed>,
     ) -> crate::Public<crate::JsonResult<DerivedValue>> {
-        crate::Public::new(std::time::Duration::from_secs(60), crate::JsonResult::Ok(crate::Json(DerivedValue { value: feed.name })))
+        crate::Public::new(
+            std::time::Duration::from_secs(60),
+            crate::JsonResult::Ok(crate::Json(DerivedValue { value: feed.name })),
+        )
     }
 
     /// A write that reads no body: its URL and its caller.
@@ -2960,7 +2966,8 @@ mod tests {
             if !self.1 {
                 return next.run(req).await;
             }
-            let [deny, scope, garble, text] = ["x-deny", "x-scope", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
+            let [deny, scope, garble, text] =
+                ["x-deny", "x-scope", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
             if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
             }
