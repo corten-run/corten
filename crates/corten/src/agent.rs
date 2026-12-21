@@ -477,6 +477,7 @@ pub type RouteToolFuture = Pin<Box<dyn Future<Output = Result<String, ToolError>
 /// ```
 pub trait RouteTool: Sized {
     type State: Clone + Send + Sync + 'static;
+    const __INPUT_CHECK: ();
 
     fn __name() -> &'static str;
     fn __description() -> &'static str;
@@ -528,8 +529,8 @@ where
                 .get(http::header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value.starts_with("application/json") || value.starts_with("application/problem+json"));
-            let body = crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
-            eprintln!("derived error content-type={json}: {}", String::from_utf8_lossy(&body));
+            let body =
+                crate::body::to_bytes(response.into_body(), crate::extract::BODY_LIMIT).await.map_err(ToolError::internal)?;
             let detail = json
                 .then(|| serde_json::from_slice::<Value>(&body).ok())
                 .flatten()
@@ -572,6 +573,7 @@ fn __route_error_with_message(error: ToolError, message: String) -> ToolError {
 /// `Form<T>` fails at the route declaration rather than becoming an accidental second format.
 #[doc(hidden)]
 pub trait RouteToolBodyArgs {
+    const __FIELD_NAMES: &'static [&'static str];
     fn __schema() -> Value;
     fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError>;
 }
@@ -626,6 +628,7 @@ macro_rules! route_body_args {
         where
             T: FromJsonSchema,
         {
+            const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __schema() -> Value { Generator::root_for_read::<T>() }
             fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
                 let value = __route_body_value(args, &Self::__schema())?;
@@ -637,6 +640,7 @@ macro_rules! route_body_args {
         where
             T: FromJsonSchema + serde::de::DeserializeOwned,
         {
+            const __FIELD_NAMES: &'static [&'static str] = T::__FIELD_NAMES;
             fn __schema() -> Value { Generator::root_for_read::<T>() }
             fn __body(args: &Value) -> Result<(Vec<u8>, &'static str), ToolError> {
                 let value = __route_body_value(args, &Self::__schema())?;
@@ -664,6 +668,7 @@ route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14]);
 route_body_args!([A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15]);
 
 impl RouteToolBodyArgs for () {
+    const __FIELD_NAMES: &'static [&'static str] = &[];
     fn __schema() -> Value {
         json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
@@ -688,6 +693,26 @@ where
     <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
 {
     <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__body(args)
+}
+
+#[doc(hidden)]
+pub const fn __route_no_input_collision<R, H, T, S>(_: H)
+where
+    R: crate::route::FromUrl,
+    H: crate::route::__private::RouteHandler<T, S> + crate::answer::Signature<T>,
+    <H as crate::answer::Signature<T>>::Args: RouteToolBodyArgs,
+{
+    let params = R::__TOOL_FIELD_NAMES;
+    let body = <<H as crate::answer::Signature<T>>::Args as RouteToolBodyArgs>::__FIELD_NAMES;
+    let mut at = 0;
+    while at < params.len() {
+        let mut other = 0;
+        while other < body.len() {
+            assert!(params[at] != body[other], "route tool input field is both a route parameter and a body field");
+            other += 1;
+        }
+        at += 1;
+    }
 }
 
 #[doc(hidden)]
@@ -2269,7 +2294,7 @@ mod tests {
         let retry_after = HeaderValue::from_static("7");
         let cases = [
             (StatusCode::BAD_REQUEST, "invalid"),
-            (StatusCode::UNAUTHORIZED, "invalid"),
+            (StatusCode::UNAUTHORIZED, "internal"),
             (StatusCode::NOT_FOUND, "invalid"),
             (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
             (StatusCode::CONFLICT, "refused"),

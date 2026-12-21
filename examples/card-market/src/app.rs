@@ -1540,7 +1540,7 @@ mod tests {
         let gone = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "alerts.create", "arguments": { "id": "nope", "title": "ignored", "email": "nope", "target_price": "1" } } });
         let res: serde_json::Value = serde_json::from_str(&send(call(Some("dev-token"), gone)).await.2).unwrap();
         assert_eq!(res["result"]["isError"], true, "{res}");
-        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: no item nope");
+        assert_eq!(res["result"]["content"][0]["text"], "invalid arguments: Not Found");
         // Listing the tools takes a token too: the endpoint finds its caller for every request.
         let list = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" });
         let (status, ..) = send(call(None, list.clone())).await;

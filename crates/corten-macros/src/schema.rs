@@ -322,6 +322,17 @@ pub(crate) fn expand(
         Body::Enum { tagging, variants } => enumeration(side, tagging, variants),
     };
     let inline = described(inline, doc);
+    let field_names = if side == Side::Read {
+        match body {
+            Body::Object { fields, .. } => {
+                let names = fields.iter().map(|field| literal(&field.key)).collect::<Vec<_>>();
+                q("const __FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names.into_iter().collect()])
+            }
+            _ => q("const __FIELD_NAMES: &'static [&'static str] = &[];", &[]),
+        }
+    } else {
+        TokenStream::new()
+    };
     let mut item = q("#[automatically_derived] impl", &[]);
     item.extend(impl_generics.clone());
     item.extend(side.trait_path());
@@ -347,12 +358,14 @@ pub(crate) fn expand(
                     Written as _,
                 };
                 __A2
+                __A4
             }",
             &[
                 TokenTree::Literal(schema_name).into(),
                 side.trait_path(),
                 inline,
                 q(if side == Side::Read { "true" } else { "false" }, &[]),
+                field_names,
             ],
         ),
     ))]);

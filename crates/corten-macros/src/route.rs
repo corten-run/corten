@@ -417,6 +417,8 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     let typed: Vec<(&Field, TokenStream)> = fields.iter().zip(&types).map(|(f, t)| (f, t.clone())).collect();
     let describe = describe_body(&typed, &in_path)?;
     let mut schema = TokenStream::new();
+    let field_names = fields.iter().map(|field| literal(&field.name)).collect::<Vec<_>>();
+    let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[field_names.into_iter().collect()]);
     let mut path = TokenStream::new();
     schema.extend(q(
         "fn __tool_schema() -> ::serde_json::Value {
@@ -463,6 +465,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
             __A8
             __A9
             __A10
+            __A11
         }",
         &[
             TokenTree::Ident(twin).into(),
@@ -476,6 +479,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
             describe,
             schema,
             path,
+            field_names,
         ],
     ));
     Ok(out)

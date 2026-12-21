@@ -604,11 +604,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 method.clone()
             };
             let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
-            let args = route
-                .args
-                .as_deref()
-                .map(route_tool_type_args)
-                .unwrap_or_default();
+            let args = route.args.as_deref().map(route_tool_type_args).unwrap_or_default();
             let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("route tool type parses");
             let screen = if method.to_string() != "get" || route.data.is_some() { "true" } else { "false" };
             let description = proc_macro::Literal::string(&route.doc);
@@ -620,6 +616,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 "#[automatically_derived]
                 impl ::corten::agent::RouteTool for __A0 {
                     type State = __A1;
+                    const __INPUT_CHECK: () = ::corten::agent::__route_no_input_collision::<Self, _, _, Self::State>(__A8);
                     fn __name() -> &'static str { __A2 }
                     fn __description() -> &'static str { __A3 }
                     fn __input_schema() -> ::serde_json::Value { __A12 }

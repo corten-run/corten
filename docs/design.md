@@ -18345,10 +18345,14 @@ rules something out.
     Tools<A> still decides whether the call is for anyone or takes the one Caller<T> found by
     the endpoint's route state ([Choice 93](#choice-tool-caller)). The route's successful JSON
     response is the tool result; when the response is a screen, the tool returns its data member.
-    This first slice accepts only static routes with an empty JSON input. It does not make
-    patch_or answer Screen<T> implicitly: a future mixed answer will name lazy patch, page and
-    data sides explicitly, as [Choice 55](#choice-screen-read) requires.
-    The status table is one framework mapping: 400, 401, 404 and 422 are Invalid; 403 is
+    The input is the object merge of Params<Route> and the selected handler's Json<T> or Form<T>
+    schema. Path and query values fill the URL; the rest becomes the corresponding JSON or
+    urlencoded body, and an inputless route uses the empty object. A duplicate name is rejected by
+    the generated const check. A form is never taught to read JSON. A mixed answer names lazy
+    patch, page and data sides explicitly, as [Choice 55](#choice-screen-read) requires; patch_or
+    does not answer Screen<T> implicitly.
+    The status table is one framework mapping: 400, 404 and 422 are Invalid; 401 is Internal
+    because the endpoint already identified its caller before the route ran; 403 is
     Forbidden; 409, 410, 412 and 429 are Refused (retaining Retry-After for 429); 502, 503 and
     504 are Upstream; redirects and other 4xx are Invalid; and every other status is Internal.
     There is no new ToolError variant.
@@ -18372,7 +18376,7 @@ rules something out.
     data sides independently; or a measured call-cost comparison shows the route path exceeds the
     accepted hand-written tool cost.
 
-    Last checked: 2026-12-20, commit `93b910705c`, the route-tool macro, endpoint dispatch and status-table tests in
+    Last checked: 2026-12-20, commit `cadf40bf3e`, the route-tool macro, endpoint dispatch and status-table tests in
     crates/corten/src/agent.rs, crates/corten-macros/src/routes.rs, crates/corten/src/route.rs
     and crates/corten/src/router.rs, and the first-slice guide and architecture wording.
 

@@ -63,6 +63,10 @@ pub trait ToJsonSchema {
     note = "derive FromJson on it; a Fields or UrlValue type has it already (deriving FromJson beside them is E0119); for another crate's type, implement FromJsonSchema for a #[serde(transparent)] newtype around it"
 )]
 pub trait FromJsonSchema {
+    /// Top-level names this type reads, for compile-time composition checks.
+    #[doc(hidden)]
+    const __FIELD_NAMES: &'static [&'static str] = &[];
+
     /// The schema, or a `$ref` from [`Generator::define`] with `read` set to `true`.
     fn json_schema(generator: &mut Generator) -> Value;
 

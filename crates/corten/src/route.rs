@@ -3968,6 +3968,9 @@ pub trait FromUrl {
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
+    /// Names of all route inputs, including path and query fields, for derived-tool checks.
+    #[doc(hidden)]
+    const __TOOL_FIELD_NAMES: &'static [&'static str] = &[];
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
