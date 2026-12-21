@@ -327,10 +327,7 @@ fn markup_read_as_text_in_html_and_as_elements_in_svg_is_read_both_ways() {
         (r#"<noscript><!--</noscript><img src="https://x.example/a.png" alt="">--></noscript>"#, "(src)"),
         (r#"<textarea><a title="</textarea><img src='https://x.example/a.png' alt=''>"></textarea>"#, "(src)"),
         // Read one way in HTML and the other in SVG, in one document.
-        (
-            r#"<title><!--</title><svg><title><img src="https://x.example/a.png" alt=""></title></svg>--></title>"#,
-            "(src)",
-        ),
+        (r#"<title><!--</title><svg><title><img src="https://x.example/a.png" alt=""></title></svg>--></title>"#, "(src)"),
         // Only "</title" and a space, "/" or ">" ends one.
         (r#"<title></titles a="</title><img src='https://x.example/a.png' alt=''>"></title>"#, "(src)"),
         // In SVG a CDATA section is text to "]]>"; in HTML a comment to ">".
@@ -355,11 +352,17 @@ fn markup_read_as_text_in_html_and_as_elements_in_svg_is_read_both_ways() {
 #[test]
 fn every_candidate_of_a_srcset_and_an_old_background_are_read() {
     let missed = not_refused(&[
-        (r#"<img srcset="data:image/png;base64,AA 1x, https://x.example/a.png 2x" alt="">"#, "loads \"https://x.example/a.png\" (srcset)"),
+        (
+            r#"<img srcset="data:image/png;base64,AA 1x, https://x.example/a.png 2x" alt="">"#,
+            "loads \"https://x.example/a.png\" (srcset)",
+        ),
         (r#"<img srcset="data:image/png;base64,AA,, /a.png 2x" alt="">"#, "loads \"/a.png\" (srcset)"),
         (r#"<img srcset="data:image/png;base64,AA (x, y), /a.png" alt="">"#, "loads \"/a.png\" (srcset)"),
         (r#"<picture><source srcset="data:image/png;base64,AA 1x,/a.png 2x"><img alt=""></picture>"#, "(srcset)"),
-        (r#"<table background="https://x.example/a.png"><tr><td>x</td></tr></table>"#, "loads \"https://x.example/a.png\" (background)"),
+        (
+            r#"<table background="https://x.example/a.png"><tr><td>x</td></tr></table>"#,
+            "loads \"https://x.example/a.png\" (background)",
+        ),
         (r#"<table><tr><td background="/a.png">x</td></tr></table>"#, "(background)"),
         // An href loads on any element but a link.
         (r#"<svg><linearGradient id="g" href="https://x.example/g.svg#g"></linearGradient></svg>"#, "(href)"),
