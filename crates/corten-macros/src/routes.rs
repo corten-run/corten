@@ -1541,7 +1541,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
                     return err(literal.span(), "tool_description is a string: tool_description = \"Sets a price alert.\"");
                 }
-                if matches!(written.as_str(), "\"\"" | "r\"\"") {
+                if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
                     return err(literal.span(), "tool_description is not empty: leave it out and the route's doc comment is the tool's description");
                 }
                 serves.tool_description = Some(text[0].clone());
