@@ -200,9 +200,11 @@ if (HOST) {
 
   // A link is followed by the host: the frame may not leave its document (the sandbox's
   // `frame-src`) or open a window (no `allow-popups`), and its base is the sandbox's, not the app's.
+  // Each element whose click the browser would follow is one: `<a>`, an image map's `<area>`, and
+  // SVG's `<a>`, by its `href` or, without one, its `xlink:href` (SVG 2, linking).
   addEventListener("click", (event) => {
-    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-    const href = link?.getAttribute("href") ?? "";
+    const link = event.target instanceof Element ? event.target.closest("a[*|href], area[href]") : null;
+    const href = link?.getAttribute("href") ?? link?.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "";
     if (!link || event.defaultPrevented) return;
     // A fragment of this document scrolls the view, as on a page, but in script: a host whose
     // proxy loads the view with `srcdoc` would have the browser navigate the frame to the proxy's

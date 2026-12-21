@@ -18465,8 +18465,9 @@ rules something out.
     imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
-    promises, a link's click (but a `#fragment`'s, which scrolls in script using HTML's potential
-    indicated-element lookup since a view loaded by
+    promises, a link's click (an `<a href>`'s, an `<area href>`'s, or SVG's `<a>`'s by its `href` or
+    `xlink:href`: each address the check lets stand as a link's; but a `#fragment`'s, which scrolls
+    in script using HTML's potential indicated-element lookup since a view loaded by
     `srcdoc` would leave its document for one) becomes `ui/open-link` read against the app's
     origin, and a submit is cancelled but a `method="dialog"` one; each tool's input and output reach scripts as the `Tools` interface `corten::types`
     writes. On a page the module is served like `corten/keys` and does nothing, since only the

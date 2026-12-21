@@ -508,6 +508,54 @@ export async function mcpAppBridge(browser, name, host, item, check) {
       links.join() === new URL("/items/item_9", origin ?? "").href,
       `${links.join()} (origin ${origin})`,
     );
+    // No natural case in the example: the other links a view may have, an image map's area and
+    // SVG's links, whose `href` comes before an `xlink:href`. Each goes where an `<a href>` does.
+    await view.evaluate(() => {
+      const [svgNs, xlink] = ["http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"];
+      const map = document.createElement("map");
+      map.name = "smoke-map";
+      const area = document.createElement("area");
+      area.setAttribute("href", "/items/area");
+      map.append(area);
+      const image = document.createElement("img");
+      image.id = "smoke-area";
+      image.alt = "Map";
+      image.useMap = "#smoke-map";
+      image.width = image.height = 40;
+      image.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+      area.shape = "default";
+      const svg = document.createElementNS(svgNs, "svg");
+      svg.setAttribute("width", "120");
+      svg.setAttribute("height", "40");
+      /** @type {[string, string | null, string | null][]} */
+      const links = [["svg", "/items/svg", null], ["xlink", null, "/items/xlink"], ["both", "/items/both", "/items/not"], ["xlink-fragment", null, "#smoke-target"]];
+      for (const [i, [id, href, old]] of links.entries()) {
+        const link = document.createElementNS(svgNs, "a");
+        if (href) link.setAttribute("href", href);
+        if (old) link.setAttributeNS(xlink, "xlink:href", old);
+        const shape = document.createElementNS(svgNs, "rect");
+        shape.id = `smoke-${id}`;
+        for (const [k, v] of Object.entries({ x: i * 30, y: 0, width: 25, height: 40 })) shape.setAttribute(k, String(v));
+        link.append(shape);
+        svg.append(link);
+      }
+      document.body.prepend(map, image, svg);
+      /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop = 0;
+    });
+    // The area takes the image's clicks, so Playwright would say it covers the image.
+    await view.click("#smoke-area", { force: true });
+    for (const id of ["svg", "xlink", "both", "xlink-fragment"]) await view.click(`#smoke-${id}`);
+    await page.waitForFunction(() => /** @type {any} */ (window).__host.links.length > 4, null, { timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const others = await state().then((s) => s.links.slice(1));
+    const scrolled = await view
+      .evaluate(() => /** @type {HTMLElement} */ (document.getElementById("smoke-box")).scrollTop > 0 && document.activeElement?.id === "smoke-target")
+      .catch((/** @type {Error} */ e) => e.message);
+    check(
+      `${name}: an area's link and SVG's, by href or xlink:href, go to the host, and an xlink:href fragment scrolls the view`,
+      others.join() === ["area", "svg", "xlink", "both"].map((path) => new URL(`/items/${path}`, origin ?? "").href).join() && scrolled === true,
+      `${others.join()}; scrolled ${scrolled}`,
+    );
     const forms = await view.evaluate(() => {
       const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("smoke-dialog"));
       const submits = /** @type {any} */ (globalThis).__submits;
