@@ -242,16 +242,26 @@ impl Mode {
     }
 
     #[inline(always)]
-    fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> (((Mode, bool), bool), Option<&'a HeaderValue>, bool) {
+    fn for_handler<'a>(method: &http::Method, extensions: &Extensions, headers: &'a HeaderMap) -> ((Mode, bool), Option<&'a HeaderValue>, bool) {
         const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
         if *method == http::Method::CONNECT {
-            return (DOCUMENT, None, false);
+            return (DOCUMENT.0, None, false);
         }
-        let mut read = Self::read(headers, false);
-        if read.0 != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
-            read.0 = DOCUMENT;
+        let (asked, accept, more) = if headers.keys_len() <= crate::response::COMPACT_HEADERS
+            && !headers.keys().any(|name| name == header::ACCEPT || name == MODE_HEADER)
+        {
+            (Mode::said(None, || None).0, None, false)
+        } else {
+            let mut accepts = headers.get_all(header::ACCEPT).iter();
+            let first = accepts.next();
+            let more = accepts.next().is_some();
+            (Mode::said(headers.get(MODE_HEADER), || first).0, first, more)
+        };
+        if asked != DOCUMENT.0 && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            (DOCUMENT.0, accept, more)
+        } else {
+            (asked, accept, more)
         }
-        read
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
@@ -2584,7 +2594,7 @@ impl Req {
     fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
         let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (((mode, fetched), _), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
+        let ((mode, fetched), first_accept, more_accept) = Mode::for_handler(method, extensions, headers);
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
         let (takes_html, deferred_accept) = if write || mode != Mode::Data {
             (true, None)
