@@ -18367,8 +18367,12 @@ rules something out.
     `ClipboardWrite`), so a permission the spec lacks does not build; and `Ui::border` for
     `prefersBorder`. An origin is parsed as the endpoint's own are: `https` and a host, perhaps
     with a non-zero port, `http` only on `localhost` or a loopback address, written lowercase
-    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; anything
-    else panics at startup naming the method and the value. That refuses the spec's wildcard
+    without its default port, and for `Ui::connects` `wss` too, and `ws` on loopback; a host whose
+    last label is a number (digits, or `0x` and hex digits) is an IPv4 address, read and written as
+    the WHATWG URL parser does (`127.1` is `127.0.0.1`), or refused where that parser fails
+    (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), so no numeric host is written that `new URL` throws on
+    or that names another host than the browser reads; anything else panics at startup naming the
+    method and the value. That refuses the spec's wildcard
     subdomains (`https://*.example.com`): a wildcard in `resourceDomains` lets every subdomain run
     scripts in the view, one serving users' uploads included, so each origin is named. The one
     field left unwritten is `domain`, the view's own sandbox origin, whose format each host
@@ -18406,7 +18410,7 @@ rules something out.
     are named by strings the endpoint already checks at startup ([Rule 8](#rule-compile-errors)).
 
     `Ui::view` writes the document from an `html!` document, an explicit list of components and
-    the app's public origin when the app starts
+    the app's public origin (parsed and written as the origins above are) when the app starts
     ([#3519 Render an html! view as a self-contained MCP App document that works under the host's sandbox and declared CSP](https://github.com/corten-run/corten/issues/3519)):
     one inline `<style>` (the components' stylesheets, `tokens!` files among them, and the values
     the render wrote), one inline `<script type="module">` (the view runtime `embed.js`, which is
@@ -18417,16 +18421,48 @@ rules something out.
     and fonts as `data:` only, `base-uri 'none'`, `form-action 'none'` and Trusted Types. It loads
     nothing, so it declares no `_meta.ui.csp`, `Ui::loads`, `connects`, `frames` and `base` panic
     on it, and it holds under the sandbox's policy (the spec's default when nothing is declared)
-    and its own together. What it cannot hold panics at startup, naming the view: live parts,
-    parts to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
+    and its own together. What it cannot hold panics at startup, naming the view: live parts, parts
+    to read again and the whole runtime's other marks (`WHOLE_ONLY` in `js/marks.js`), and
     `data-patch` forms (they need the app's server), script forms a function body cannot be
     (imports other than by name from `corten`, `corten/host` and `corten/views`, exports other than
     functions, `import.meta`, dynamic imports), the format, field, upload, part, events and keys
-    modules by name, an element that loads a URL or a `style` attribute, a stylesheet's `url(..)`,
-    `image-set(..)` or `@import` that is not a `data:` URL, and inline text with `</script`,
-    `<!--`, `</style` or a NUL. A top-level `await` in a script is not refused, since Corten does
-    not parse scripts, and stops every script of the document: a documented limit. A script that
-    talks to the host imports `corten/host`
+    modules by name, a `style` attribute, a stylesheet's `@import`, inline text with `</script`,
+    `<!--`, `</style` or a NUL, and anything in its markup or stylesheet that would make a request
+    its policy blocks, with one exception: a form's address (`action`, `formaction`), whose post
+    the policy refuses as it is sent. A link's `ping` and an `attributionsrc`, which make requests
+    of their own, are refused whatever they hold. The policy allows `data:` only for `img-src` and
+    `font-src`, so a `data:` URL is held only where the fetch is an image or a font: the `src` of
+    an `<img>`, an `<input>` or a `<mglyph>`, a `poster`, each candidate of a `srcset`, the
+    obsolete `background` on any element, the `href` of SVG's `image` and `feImage`, a CSS image
+    (`background-image`, `content`, `cursor`, `list-style-image`, `border-image`, a mask without a
+    `#`) and an `@font-face` rule's `src`. A reference to the document's own element (`#id`) is
+    held only where it names an element rather than fetches: an `href` on any element but `<a>` and
+    `<area>` (whose addresses are where the user goes, not loads) and SVG's `image` and `feImage`
+    (which fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a paint server,
+    filter, clip path, marker or mask (`fill`, `stroke`, `filter`, `clip-path`, `marker-start`,
+    `mask`) in a stylesheet or a presentation attribute. Everything else is refused: any URL in the
+    `src` of a `<video>`, an `<audio>`, a `<source>` or a `<track>` and in `html!`'s other URL
+    attributes, a `data:` URL that names a document (a paint server's, a `<use>`'s), a URL in a
+    custom property or another property (where what it loads is not known), an image a `var()`
+    gives, and an SVG animation (`set`, `animate` and the rest) that sets an attribute that loads,
+    or sets a presentation attribute to a URL its property refuses. A stylesheet is read as CSS
+    Syntax tokens, with the tokenizer the components' stylesheets are compiled with, each URL (of a
+    `url(..)`, a `src(..)`, an `image(..)` or an `image-set(..)`) by the declaration it is in.
+    Markup is read as the HTML tokenizer reads it, and where that depends on whether an element is
+    HTML's or SVG's (a `<title>`'s or `<textarea>`'s content, a `<![CDATA[`), which the check does
+    not follow, it is read both ways and refused if either reading loads. A quoted value in a tag
+    one reading reads can hold the tags another reads (`<textarea><a title='</textarea>`), which
+    read again from each would take time in the square of the length, so the check reads at most
+    16 times the markup's length and refuses markup that would need more (its error names `&lt;`
+    and `&gt;` for such values); in what it checks, a named character reference other than the
+    five Corten writes is refused rather than read, since the parser knows some two thousand.
+    Each errs toward refusing markup that would load nothing over starting a view whose loads its
+    policy blocks. A `<meta http-equiv="refresh">` (its `http-equiv` in any case, its references
+    read) is refused as `<base>` is: it is navigation, which the policy does not govern, and would
+    send the host's frame anywhere, and a view, whose links open through the host, never needs it.
+    A top-level `await` in a script is not refused, since Corten does not parse scripts,
+    and stops every script of the document: a documented limit. A script that talks to the host
+    imports `corten/host`
     ([#3520 A view in an MCP Apps host has no typed bridge to its tool's input, result and other tools](https://github.com/corten-run/corten/issues/3520)):
     `shown` and `context` take a `signal` and return nothing, `call` and `openLink` return
     promises, a link's click (but a `#fragment`'s, which scrolls in script using HTML's potential
@@ -18458,7 +18494,10 @@ rules something out.
     any server can define its own, additional capabilities", so the `extensions` key that MCP
     2026-07-28 and the draft define is allowed in the revisions the endpoint speaks, and
     2025-11-25's Lifecycle's "Only use capabilities that were successfully negotiated", which
-    `resources` meets); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
+    `resources` meets; the WHATWG URL Standard's host parser, for an IPv4 address and a host whose
+    last label is a number; the HTML tokenizer's RCDATA, RAWTEXT and CDATA states, which the
+    markup scan follows; and CSP Level 3's `img-src` for SVG `<image>`, `<feImage>` and a `mask`
+    without `#`, and `form-action` in a policy a `<meta>` delivers); measured (`tests::cache::what_an_mcp_call_costs` under callgrind with jemalloc
     preloaded, a release build with `--features agent`, 1,200 calls less 200 over 1,000, two runs
     of each case at `7339283315` and at `d0c7cda9e3`, which agreed within 0.1 instructions, the
     first shown: a call to an endpoint for anyone is 23,719.8 instructions and 51 allocations
@@ -18507,7 +18546,11 @@ rules something out.
     tests and doctests in `crates/corten/src/agent.rs` and the MCP cache tests at `04f5ef19fa`; 2026-12-20, the view's document and
     `corten/host` at `13b361d295` against `@modelcontextprotocol/ext-apps` 2.2.0 (`AppBridge`, the
     spec's sandbox proxy as its basic host writes it, and that proxy loading the view by `srcdoc`)
-    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit.
+    in `examples/card-market/smoke.mjs`, in Chromium, Firefox and WebKit; 2026-12-21, in review
+    at `1d73cf122d`, the origin rule ported to JavaScript against Node's WHATWG `URL` on 277,499
+    random hosts of digits, `a` to `g`, `x` and dots, with no disagreement, and the markup scan
+    traced against the HTML tokenizer's states and CSS Syntax, with no input found that loads past
+    it (the CSP premises were reasoned from the specification, not run in a browser for this change).
 
 ## Rules
 
@@ -18761,12 +18804,12 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `@layer_other` are not supported. Unknown statements are refused even inside raw bodies.
     Escaped or non-ASCII at-rule and class names are not supported.
 
-   The macro and startup custom-property check share [CSS Syntax Level 3
-   tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization). URL payloads are opaque,
-   even with escaped names, and comments between tokens are not spaces. Source spans keep
-   the original UTF-8 bytes: for a quoted `url()`, the function span ends at `(` and all
-   following whitespace is trivia (including both bytes of CRLF), rather than absorbing
-   all but the last whitespace code point as the spec algorithm does. A comment before
+   The macro, the startup custom-property check and a view's check of what its stylesheet loads
+   share [CSS Syntax Level 3 tokenization](https://www.w3.org/TR/css-syntax-3/#tokenization).
+   URL payloads are opaque, even with escaped names, and comments between tokens are not spaces.
+   Source spans keep the original UTF-8 bytes: for a quoted `url()`, the function span ends at
+   `(` and all following whitespace is trivia (including both bytes of CRLF), rather than
+   absorbing all but the last whitespace code point as the spec algorithm does. A comment before
    the quote takes the unquoted URL path, not the quoted function path. The macro refuses
    mismatched block delimiters, bad strings and bad URLs instead of letting browser recovery
    consume later components. Static CSS is checked as UTF-8, with one leading BOM removed

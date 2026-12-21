@@ -663,7 +663,9 @@ fn web_origin(origin: &str) -> Option<String> {
 
 /// [`web_origin`], and with `sockets` `wss://` too, and `ws://` on `localhost` or a loopback
 /// address. A host is a name (no `*`), an IPv4 or a bracketed IPv6 address, a port a non-zero
-/// `u16`.
+/// `u16`. A host whose last label is a number is an IPv4 address, read and written as the URL
+/// parser reads and writes one (`127.1` is `127.0.0.1`), or refused (`999.0.0.1`, `cards.123`),
+/// as the browser's `new URL` refuses it.
 fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
     let origin = origin.to_ascii_lowercase();
     let (scheme, at) = origin.split_once("://")?;
@@ -680,6 +682,12 @@ fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
     if !named && v6.is_none() {
         return None;
     }
+    let v4 = match named.then(|| ipv4_host(host)).flatten() {
+        Some(Some(ip)) => Some(ip),
+        Some(None) => return None,
+        None => None,
+    };
+    let host = v4.map_or_else(|| host.to_string(), |ip| ip.to_string());
     // Parsed, so `:0443` is the default port and `:08443` is written `:8443`.
     let port = match port {
         None => None,
@@ -690,7 +698,7 @@ fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
     let loopback = host == "localhost"
         || host.ends_with(".localhost")
         || v6.is_some_and(|ip| ip.is_loopback())
-        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+        || v4.is_some_and(|ip| ip.is_loopback());
     let default = match scheme {
         "https" => 443,
         "wss" if sockets => 443,
@@ -702,6 +710,41 @@ fn parse_origin(origin: &str, sockets: bool) -> Option<String> {
         Some(port) => format!("{scheme}://{host}:{port}"),
         None => format!("{scheme}://{host}"),
     })
+}
+
+/// The IPv4 address the WHATWG URL parser reads `host` (a lowercase name) as when its last label,
+/// before a trailing `.`, is a number (digits, or `0x` and hex digits): `Some(None)` when the
+/// parser refuses it (`999.0.0.1`, `1.2.3.4.5`, `cards.123`), `None` for a name. Each label is
+/// a decimal, octal (`0` first) or hex (`0x` first) number, and the last fills what the others
+/// leave (`127.1` is `127.0.0.1`).
+fn ipv4_host(host: &str) -> Option<Option<std::net::Ipv4Addr>> {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    // A label's value, `u64::MAX` for one past every bound; `None` for a label that is no number.
+    let number = |label: &str| -> Option<u64> {
+        let (digits, radix) = match label.strip_prefix("0x") {
+            Some(hex) => (hex, 16),
+            None if label.len() > 1 && label.starts_with('0') => (&label[1..], 8),
+            None => (label, 10),
+        };
+        if label.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+            return None;
+        }
+        Some(if digits.is_empty() { 0 } else { u64::from_str_radix(digits, radix).unwrap_or(u64::MAX) })
+    };
+    let last = host.rsplit('.').next().unwrap_or(host);
+    let ends_in_number = (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || number(last).is_some();
+    if !ends_in_number {
+        return None;
+    }
+    let Some(numbers) = host.split('.').map(number).collect::<Option<Vec<u64>>>().filter(|n| n.len() <= 4) else {
+        return Some(None);
+    };
+    let (last, rest) = numbers.split_last()?;
+    if rest.iter().any(|n| *n > 255) || *last >= 1 << (8 * (5 - numbers.len())) {
+        return Some(None);
+    }
+    let address = rest.iter().enumerate().fold(*last, |address, (i, n)| address + (n << (8 * (3 - i))));
+    Some(u32::try_from(address).ok().map(std::net::Ipv4Addr::from))
 }
 
 /// RFC 6749's `scope-token`: printable ASCII but space, `"` and `\`.
@@ -842,19 +885,47 @@ impl Ui {
     /// render used into it, inline, with the view runtime and `corten/host`, and a policy that
     /// allows those two elements and nothing else, so the document loads nothing in the host's
     /// frame. Its links open in the user's browser through the host, from `origin`, the app's
-    /// own (`https://cards.example`). Written once, as the app starts.
+    /// own (`https://cards.example`), read as [`Ui::loads`] reads one (`https` and a host with
+    /// perhaps a non-zero port, `http` only on `localhost` or a loopback address, a host whose last
+    /// label is a number an IPv4 address the URL parser reads) and written lowercase without its
+    /// default port. Written once, as the app starts.
     ///
     /// The host reads the document before any call and without its arguments, so the view is a
     /// shell its script fills from the tool's result (`shown` in `corten/host`). What the document
-    /// cannot hold panics here, naming it: a document that does not start with `<!DOCTYPE html>`
-    /// (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
+    /// cannot hold panics here, naming it: another `origin`, a document that does not start with
+    /// `<!DOCTYPE html>` (a browser would draw it in quirks mode) or has no `<Corten />`, a live part
     /// (`<corten-live>`), a part to read again (`ReadAgain`), a `data-patch` form, a script module
     /// the render used that none of `components` has, a handler that takes a format, a field or an
     /// upload's progress, a script that imports another module than `corten`, `corten/host` and
     /// `corten/views` (or imports from them other than by name), or exports other than
-    /// `export function` and `export async function`, an element that loads from a URL or a
-    /// `style` attribute, a stylesheet with a `url(..)`, `image-set(..)` or `@import` that is not a
-    /// `data:` URL, and a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it.
+    /// `export function` and `export async function`, a `style` attribute, a
+    /// `<meta http-equiv="refresh">` (navigation, which the policy does not govern), a stylesheet's
+    /// `@import`, a stylesheet or script with `</script`, `</style`, `<!--` or a NUL in it, and
+    /// anything in the markup or a stylesheet that would make a request the document's policy
+    /// blocks, but for one exception: a form's address (`action`, `formaction`), whose post the
+    /// policy refuses as it is sent. A link's `ping` and an `attributionsrc` are refused whatever
+    /// they hold. The policy allows `data:` only for images and fonts, so a `data:` URL is held
+    /// only as one: an `<img>`'s, an `<input>`'s or a `<mglyph>`'s `src`, a `poster`, each
+    /// candidate of a `srcset`, a `background` (on any element), the `href` of SVG's `image` and
+    /// `feImage`, a CSS image (`background-image`, `content`, `cursor`, `list-style-image`,
+    /// `border-image`, a mask without a `#`) and an `@font-face` rule's `src`. A reference to the
+    /// document's own element (`#id`) is held only where it names one: an `href` on any element but
+    /// `<a>` and `<area>` (not checked: they are where the user goes) and SVG's `image` and
+    /// `feImage` (which fetch it as an image), as on `<use>` or a gradient, and the `url(..)` of a
+    /// paint server, filter, clip path, marker or mask (`fill`, `stroke`, `clip-path`) in a
+    /// stylesheet or an SVG presentation attribute. Anything else is refused: a `<video>`'s, an
+    /// `<audio>`'s, a `<source>`'s or a `<track>`'s `src`, a `data:` URL as a paint server or in a
+    /// `<use>`, a `url(..)` in a custom property, an image a `var()` gives, and an SVG animation
+    /// (`set`, `animate` and the rest) that sets an attribute that loads, or sets a presentation
+    /// attribute to a URL its property refuses. A stylesheet's `url(..)`, `src(..)`, `image(..)`
+    /// and `image-set(..)` are read as CSS Syntax reads them (`\75 rl(` is a `url(`), each by the
+    /// declaration it is in. A named character reference other than `&amp;`, `&lt;`, `&gt;`,
+    /// `&quot;` and `&apos;` in what is checked is refused (write the character or a numeric
+    /// reference). Markup is read as the HTML tokenizer reads it, and what it reads as text in HTML
+    /// and as elements in an `<svg>` or a `<math>` (the content of a `<title>`, a `<textarea>` or a
+    /// `<noscript>`, a `<![CDATA[`) is read both ways. Markup that would take more than 16 reads of
+    /// its length to check (a quoted value in such text that holds `<` or `>`, which each reading
+    /// reads again) is refused.
     /// Since the document loads nothing, [`Ui::loads`], [`Ui::connects`], [`Ui::frames`] and
     /// [`Ui::base`] panic on such a view. A top-level `await` in a script is not refused, but stops
     /// every script of the document: keep `await` inside functions.
@@ -2952,6 +3023,25 @@ mod tests {
             ("https://cards.example:65535", Some("https://cards.example:65535")),
             ("https://cards.example:0443", Some("https://cards.example")),
             ("https://cards.example:08443", Some("https://cards.example:8443")),
+            // A host whose last label is a number is an IPv4 address, as the URL parser reads one,
+            // or refused, as `new URL` refuses it; a label that only starts like one is a name.
+            ("https://1.2.3.4", Some("https://1.2.3.4")),
+            ("https://1.2.3.4.", Some("https://1.2.3.4")),
+            ("http://127.1:8080", Some("http://127.0.0.1:8080")),
+            ("https://0x7F.0.0.010", Some("https://127.0.0.8")),
+            ("https://16909060", Some("https://1.2.3.4")),
+            ("https://999.0.0.1", None),
+            ("https://1.2.3.4.5", None),
+            ("https://1.2.3.256", None),
+            ("https://1.2.65536", None),
+            ("https://09.0.0.1", None),
+            ("https://99999999999999999999999", None),
+            ("https://cards.123", None),
+            ("https://cards.0x1", None),
+            ("https://cards.0x", None),
+            ("https://cards.0xg", Some("https://cards.0xg")),
+            ("https://cards.123a", Some("https://cards.123a")),
+            ("https://123.cards", Some("https://123.cards")),
         ] {
             assert_eq!(web_origin(given).as_deref(), origin, "{given}");
         }
@@ -3469,6 +3559,8 @@ mod tests {
             ("https://", true),
             ("https://.example", true),
             ("https://cdn..example", true),
+            ("https://cdn.123", true),
+            ("https://999.0.0.1", true),
             ("https://-cdn.example", true),
             ("https://*.example.com", true),
             ("https://cdn.*.example", true),

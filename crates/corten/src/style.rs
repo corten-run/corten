@@ -1196,6 +1196,9 @@ pub(crate) fn collect<T>(render: impl FnOnce() -> T) -> (T, Vec<&'static crate::
 mod scan;
 #[cfg(test)]
 use scan::custom_properties;
+/// The CSS Syntax tokenizer, for a view's check of what its stylesheet loads.
+#[cfg(feature = "agent")]
+pub(crate) use scan::syntax as css_syntax;
 pub(crate) use scan::{stylesheet_text, Scanner};
 
 #[doc(hidden)]
