@@ -91,8 +91,8 @@ same data, but `text/html, application/json` still asks for the document.
 A data client's success and failures share one form: a page without data does not answer its
 `GET` or `HEAD` with HTML it did not ask for, and when `req.page_with_status` answers at a 4xx or 5xx,
 the data client gets that status as Problem Details instead of the page.
-A page route's answer, a failure included, says `Vary: corten, accept`: the browser's error page and
-the data client's Problem Details at the same URL tell a cache which request headers chose them.
+Where a browser gets the error page, a data client's Problem Details say `Vary: corten, accept` as
+that page does, so a cache tells the two apart at one URL.
 A [CONNECT request](app.md#connect-tunnels) always uses document mode, regardless of `Accept` or `corten`.
 
 One handler serves every mode, and `req.mode` says which. A `data-patch` form's handler answers
