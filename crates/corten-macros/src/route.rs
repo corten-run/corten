@@ -296,7 +296,9 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
                 type Params = ();
                 type Path = ();
                 fn __read(_: (), _: &str) -> ::core::result::Result<Self::Params, ::corten::form::FormError> { Ok(()) }
+                #[cfg(feature = \"json\")]
                 fn __tool_schema() -> ::serde_json::Value { ::serde_json::json!({ \"type\": \"object\", \"properties\": {}, \"additionalProperties\": false }) }
+                #[cfg(feature = \"json\")]
                 fn __tool_path(_: &::serde_json::Value, _: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> { Ok(__A4.to_owned()) }
             }",
             &[
@@ -424,7 +426,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
     let field_names = q("const __TOOL_FIELD_NAMES: &'static [&'static str] = &[__A0];", &[names]);
     let mut path = TokenStream::new();
     schema.extend(q(
-        "fn __tool_schema() -> ::serde_json::Value {
+        "#[cfg(feature = \"json\")] fn __tool_schema() -> ::serde_json::Value {
             #[allow(unused_imports)]
             use ::corten::route::__private::{Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};
             let mut __g = ::corten::json::schema::Generator::new();
@@ -441,7 +443,7 @@ fn from_url(item: &Item, fields: &[Field], segments: &[Segment], suffixes: &[(St
         &[schema_body(fields, &types)?],
     ));
     let path_body = q(
-        "fn __tool_path(__args: &::serde_json::Value, __body: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+        "#[cfg(feature = \"json\")] fn __tool_path(__args: &::serde_json::Value, __body: &::serde_json::Value) -> ::core::result::Result<::std::string::String, ::std::string::String> {
             let __object = __args.as_object().ok_or_else(|| \"route tool arguments are not an object\".to_owned())?;
             let __body_properties = __body.get(\"properties\").and_then(::serde_json::Value::as_object).ok_or_else(|| \"route tool body schema is not an object\".to_owned())?;
             let mut __out = ::std::string::String::new();

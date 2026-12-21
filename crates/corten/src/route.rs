@@ -3978,11 +3978,13 @@ pub trait FromUrl {
     /// surface; the route derive supplies these for every route so an application feature set
     /// cannot silently fall back to an empty tool path.
     #[doc(hidden)]
+    #[cfg(feature = "json")]
     fn __tool_schema() -> serde_json::Value {
         serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false })
     }
 
     #[doc(hidden)]
+    #[cfg(feature = "json")]
     fn __tool_path(_: &serde_json::Value, _: &serde_json::Value) -> Result<String, String> {
         Err("this route has no derived tool path".into())
     }
