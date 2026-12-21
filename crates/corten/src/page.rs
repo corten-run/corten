@@ -1911,10 +1911,6 @@ pub(crate) struct Shared {
     /// a bound of 0, or without a `Public` route it keeps. Under `corten dev` it keeps and gives none
     /// (`crate::kept::Verdict`).
     pub kept: Option<crate::kept::Answers>,
-    /// The app's routes, for a route-derived MCP tool's call to reach its route through them
-    /// ([`crate::router::Reentry`]); set once [`crate::App::router`] has made them.
-    #[cfg(feature = "agent")]
-    pub reentry: crate::router::Reentry,
 }
 
 // Keep the source as well as all 64 bits: a build ID is not an executable
@@ -2187,8 +2183,6 @@ impl Shared {
             not_pages: Default::default(),
             layout_reads: Box::default(),
             kept: None,
-            #[cfg(feature = "agent")]
-            reentry: Default::default(),
         }
     }
 }

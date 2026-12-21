@@ -57,16 +57,27 @@ pub struct ConnectionInfo<T>(pub T);
 #[cfg(feature = "agent")]
 type CopyInfo = fn(&http::Extensions, &mut http::Extensions);
 
+/// One type of connection value a route-derived MCP tool's call copies ([`FORWARDED`]), and the
+/// link to the next type's.
+#[cfg(feature = "agent")]
+struct Forwarded {
+    id: std::any::TypeId,
+    copy: CopyInfo,
+    next: std::sync::OnceLock<&'static Forwarded>,
+}
+
 /// How a route-derived MCP tool's call ([`crate::agent::Tools::from_route`]) copies the
 /// connection's value into the request it sends its route: a copy for each type of value
 /// Corten's own connection ([`crate::serve_wrapped_with`], [`crate::Server::serve_wrapped_with`])
 /// has been started to serve, which knows the type, put here once when serving starts
 /// ([`forward_info`]), so a request carries nothing for it. A value of another type, one an app's
-/// own connection loop inserts, does not go with the call.
+/// own connection loop inserts, does not go with the call. Each link is set once, as serving
+/// starts, and never written again, so a message reads the list with no lock and writes nothing.
 #[cfg(feature = "agent")]
-static FORWARDED: std::sync::RwLock<Vec<(std::any::TypeId, CopyInfo)>> = std::sync::RwLock::new(Vec::new());
+static FORWARDED: std::sync::OnceLock<&'static Forwarded> = std::sync::OnceLock::new();
 
-/// Lets a route-derived MCP tool's call copy a `ConnectionInfo<T>` ([`FORWARDED`]), once for `T`.
+/// Lets a route-derived MCP tool's call copy a `ConnectionInfo<T>` ([`FORWARDED`]), once for `T`:
+/// a link for each type served, kept for the life of the process.
 #[cfg(feature = "agent")]
 pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>() {
     fn copy<T: Clone + Send + Sync + 'static>(from: &http::Extensions, to: &mut http::Extensions) {
@@ -75,13 +86,14 @@ pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>() {
         }
     }
     let id = std::any::TypeId::of::<T>();
-    let known = |list: &[(std::any::TypeId, CopyInfo)]| list.iter().any(|(known, _)| *known == id);
-    if known(&FORWARDED.read().unwrap_or_else(std::sync::PoisonError::into_inner)) {
-        return;
-    }
-    let mut list = FORWARDED.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !known(&list) {
-        list.push((id, copy::<T>));
+    let mut at = &FORWARDED;
+    loop {
+        // The first to reach an empty link sets it; one that raced it there reads the type it set.
+        let link = at.get_or_init(|| Box::leak(Box::new(Forwarded { id, copy: copy::<T>, next: std::sync::OnceLock::new() })));
+        if link.id == id {
+            return;
+        }
+        at = &link.next;
     }
 }
 
@@ -89,10 +101,11 @@ pub(crate) fn forward_info<T: Clone + Send + Sync + 'static>() {
 /// its route's request ([`FORWARDED`]); `None` when the request has none.
 #[cfg(feature = "agent")]
 pub(crate) fn forwarded_info(from: &http::Extensions) -> Option<http::Extensions> {
-    let list = FORWARDED.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut to = http::Extensions::new();
-    for (_, copy) in list.iter() {
-        copy(from, &mut to);
+    let mut link = FORWARDED.get();
+    while let Some(each) = link {
+        (each.copy)(from, &mut to);
+        link = each.next.get();
     }
     (!to.is_empty()).then_some(to)
 }

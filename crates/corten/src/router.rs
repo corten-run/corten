@@ -1494,24 +1494,26 @@ impl Router {
     }
 }
 
-/// The app's routes as it serves them, for a request Corten makes while it answers another of
-/// the app's: a route-derived MCP tool's call (`corten::agent::Tools::from_route`) reaches its
-/// route through the stages that route's entry has (its areas' or API's, its `without(..)`, or
-/// its lane), the app's middleware and its area's or API's among them, with the same failures, as
-/// a client's request for the same URL would. Set once, when
-/// [`crate::App::router`] has made the routes; held weakly, as the app's shared state that holds it
-/// is held by the stages the routes hold.
+/// The app's routes as they answered a request, for a request Corten makes while it answers that
+/// one: a route-derived MCP tool's call (`corten::agent::Tools::from_route`) reaches its route
+/// through the stages that route's entry has (its areas' or API's, its `without(..)`, or its
+/// lane), the app's middleware and its area's or API's among them, with the same failures, as a
+/// client's request for the same URL would. The routes that answered the MCP request, inside every
+/// app layer, give it to that request ([`crate::agent::sent`]): under [`crate::App::per_core`] a
+/// worker's own copy ([`Router::for_worker`]), so the call writes its counts (its route's path) on
+/// that worker's routes, as the worker's requests do, not on routes every worker shares.
 #[cfg(feature = "agent")]
-#[derive(Default)]
-pub(crate) struct Reentry(std::sync::OnceLock<std::sync::Weak<Dispatch>>);
+#[derive(Clone)]
+pub(crate) struct Reentry(Arc<Dispatch>);
 
 #[cfg(feature = "agent")]
 impl Reentry {
-    /// Points at `router`'s routes, made inside every app layer, the first time only.
-    pub(crate) fn set(&self, router: &Router) {
-        if let Inner::Routes(dispatch) = &router.inner {
-            let _ = self.0.set(Arc::downgrade(dispatch));
-        }
+    /// The routes `router` answers with, for a test that keeps a request's headers as the router
+    /// does ([`crate::agent::sent`]).
+    #[cfg(test)]
+    pub(crate) fn of(router: &Router) -> Reentry {
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        Reentry(Arc::clone(dispatch))
     }
 
     /// `req` through the route its path matches, which must be the one written `pattern`, as
@@ -1522,9 +1524,7 @@ impl Reentry {
     /// it: a plan reads what Corten's connection noted of the head it read, which is not this
     /// request's, and a declined plan's answer is the stages' anyway.
     pub(crate) fn answer(&self, mut req: Request, pattern: &str) -> Result<Answering, &'static str> {
-        let Some(dispatch) = self.0.get().and_then(std::sync::Weak::upgrade) else {
-            return Err("the app that serves the route is not running");
-        };
+        let dispatch = &self.0;
         let (at, matched, whole) = {
             let path = req.uri().path();
             let Ok(found) = dispatch.paths.at(path) else { return Err("the app serves no route at the tool's path") };
@@ -1586,7 +1586,7 @@ impl Dispatch {
     }
 
     #[inline]
-    fn answer(&self, mut req: Request, edge: bool) -> RouterFuture {
+    fn answer(self: &Arc<Self>, mut req: Request, edge: bool) -> RouterFuture {
         let fix = Fix::of(req.method(), edge);
         let path = req.uri().path();
         let routed = match self.paths.at(path) {
@@ -1634,10 +1634,10 @@ impl Dispatch {
         // plan's own checks read there: they go in the map before anything else reads it.
         self.fill(&mut req);
         // An MCP endpoint with a route tool keeps what the client sent, before any middleware can
-        // add to it, for a call to forward.
+        // add to it, for a call to forward, and these routes, for the call to go through.
         #[cfg(feature = "agent")]
         if sent && *req.method() == Method::POST {
-            crate::agent::sent(&mut req);
+            crate::agent::sent(&mut req, Reentry(Arc::clone(self)));
         }
         #[cfg(not(feature = "agent"))]
         let () = sent;

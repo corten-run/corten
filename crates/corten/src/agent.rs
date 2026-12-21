@@ -518,14 +518,18 @@ pub struct ToolCall(());
 /// header a middleware of the app's, or of the endpoint's area or API, adds or changes on the MCP
 /// request (a trusted identity header, an `Authorization` it rewrites) does not reach a route in
 /// another scope, which a client's own request to that route would not carry either. Only Corten
-/// makes one; the endpoint takes it out of its request ([`Head::of`]).
+/// makes one; the endpoint takes it out of its request ([`Head::of`]). With them, the routes that
+/// answered the request, for a call to go through ([`crate::router::Reentry`]).
 #[derive(Clone)]
-pub(crate) struct Sent(HeaderMap);
+pub(crate) struct Sent {
+    headers: HeaderMap,
+    routes: crate::router::Reentry,
+}
 
-/// Keeps what the client sent of `req`'s headers ([`Sent`]): called by the router for a `POST` to
-/// an MCP endpoint with a route-derived tool, after the connection's lines are in the map and
-/// before the stages, for each message to such an endpoint with a header to forward.
-pub(crate) fn sent(req: &mut crate::http::Request) {
+/// Keeps what the client sent of `req`'s headers, and the routes that answer it, `routes`
+/// ([`Sent`]): called by the router for a `POST` to an MCP endpoint with a route-derived tool,
+/// after the connection's lines are in the map and before the stages.
+pub(crate) fn sent(req: &mut crate::http::Request, routes: crate::router::Reentry) {
     let mut headers = HeaderMap::new();
     for (name, value) in req.headers() {
         if forwarded(name) {
@@ -537,10 +541,8 @@ pub(crate) fn sent(req: &mut crate::http::Request) {
             headers.append(name.clone(), value.clone());
         }
     }
-    // A request with nothing to forward keeps nothing, and allocates nothing for it.
-    if !headers.is_empty() {
-        req.extensions_mut().insert(Sent(headers));
-    }
+    // A request with nothing to forward keeps an empty map, which allocates nothing.
+    req.extensions_mut().insert(Sent { headers, routes });
 }
 
 /// What an endpoint with a route-derived tool keeps of the MCP request's head when it drops the
@@ -548,30 +550,36 @@ pub(crate) fn sent(req: &mut crate::http::Request) {
 /// the HTTP version, the target (its scheme and authority when it had them), the headers the
 /// client sent ([`Sent`], kept by the router, moved here), the client's address, the connection's
 /// value ([`crate::ConnectionInfo`], as Corten's [`crate::serve_wrapped_with`] gives it,
-/// `crate::client::forwarded_info`), and the app that serves the request. Made for every message
-/// such an endpoint is sent: the connection's value, where the request has one, is copied for
-/// each, since the head is dropped before the body says whether the message calls a route tool.
+/// `crate::client::forwarded_info`), and the routes that answered the request ([`Sent`] too). Made
+/// for every message such an endpoint is sent: the connection's value, where the request has one,
+/// is copied for each, since the head is dropped before the body says whether the message calls a
+/// route tool.
 pub(crate) struct Head {
     version: http::Version,
     uri: http::Uri,
     headers: HeaderMap,
     peer: Option<crate::PeerAddr>,
     info: Option<http::Extensions>,
-    shared: Option<Arc<crate::page::Shared>>,
+    routes: Option<crate::router::Reentry>,
 }
 
 impl Head {
     /// What `parts`, about to be dropped but for their headers, keep for a route tool's call; their
-    /// target and the client's headers are taken. A request the router kept no headers of (one
-    /// with none to forward, or one a middleware replaced with a request of its own) forwards none.
+    /// target, the client's headers and the routes are taken. A request the router kept nothing of
+    /// (one a middleware replaced with a request of its own, or one sent the endpoint outside
+    /// Corten's router) forwards no header, and its call has no routes to go through.
     fn of(parts: &mut http::request::Parts) -> Head {
+        let (headers, routes) = match parts.extensions.remove::<Sent>() {
+            Some(Sent { headers, routes }) => (headers, Some(routes)),
+            None => (HeaderMap::new(), None),
+        };
         Head {
             version: parts.version,
             uri: std::mem::take(&mut parts.uri),
-            headers: parts.extensions.remove::<Sent>().map_or_else(HeaderMap::new, |Sent(sent)| sent),
+            headers,
             peer: parts.extensions.get::<crate::PeerAddr>().copied(),
             info: crate::client::forwarded_info(&parts.extensions),
-            shared: crate::Signal::staged(&parts.extensions).and_then(crate::Signal::shared).cloned(),
+            routes,
         }
     }
 }
@@ -590,7 +598,7 @@ pub(crate) struct Forward {
     origin: Option<(http::uri::Scheme, http::uri::Authority)>,
     headers: HeaderMap,
     extensions: http::Extensions,
-    shared: Option<Arc<crate::page::Shared>>,
+    routes: Option<crate::router::Reentry>,
 }
 
 impl Forward {
@@ -605,7 +613,7 @@ impl Forward {
         let mut headers = std::mem::take(&mut head.headers);
         // The three the route's request says of itself, where the client sent nothing to forward.
         headers.reserve(3);
-        Forward { version: head.version, origin, headers, extensions, shared: head.shared.take() }
+        Forward { version: head.version, origin, headers, extensions, routes: head.routes.take() }
     }
 }
 
@@ -1202,7 +1210,7 @@ fn route_request(input: &RouteInput, args: Value, forward: Forward) -> Result<cr
         target.push('?');
         target.push_str(&query);
     }
-    let Forward { version, origin, mut headers, mut extensions, shared: _ } = forward;
+    let Forward { version, origin, mut headers, mut extensions, routes: _ } = forward;
     // Set by Corten alone: what a middleware reads to tell the call from a client's own request.
     extensions.insert(ToolCall(()));
     let uri = match origin {
@@ -1251,11 +1259,11 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
 /// parsed, so what goes into the JSON-RPC envelope is one JSON value, whatever a middleware did to
 /// the route's bytes.
 async fn route_call(input: Arc<RouteInput>, args: Value, mut forward: Forward) -> Result<String, Ran> {
-    let Some(shared) = forward.shared.take() else {
-        return Err(Ran::Corten(ToolError::internal("a route tool's endpoint is not served by an App, which its route needs")));
+    let Some(routes) = forward.routes.take() else {
+        return Err(Ran::Corten(ToolError::internal("a route tool's endpoint was not reached through an app's routes, which its route needs")));
     };
     let request = route_request(&input, args, forward).map_err(Ran::Corten)?;
-    let answering = shared.reentry.answer(request, input.pattern).map_err(|why| Ran::Corten(ToolError::internal(why)))?;
+    let answering = routes.answer(request, input.pattern).map_err(|why| Ran::Corten(ToolError::internal(why)))?;
     // The MCP request's connection keeps that request's deadline for its shutdown; the route's
     // deadline stage, which tells a connection its route's, does not reach it.
     let (parts, body) = crate::client::Unbound(answering).await.into_parts();
@@ -3397,6 +3405,49 @@ mod tests {
         assert_eq!(api, [delete], "the API's");
     }
 
+    /// Writes where the route's path each request to the item matched is kept, and whether it is a
+    /// route tool's call: the routes that matched it (a per-core worker's copy has its own paths).
+    struct Matched(Arc<std::sync::Mutex<Vec<(usize, bool)>>>);
+
+    impl crate::Middleware for Matched {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            if let Some(matched) = req.extensions().get::<crate::middleware::MatchedPath>() {
+                if matched.as_str() == "/derived/items/{id}" {
+                    let tool = req.extensions().get::<ToolCall>().is_some();
+                    self.0.lock().unwrap().push((matched.as_str().as_ptr() as usize, tool));
+                }
+            }
+            next.run(req).await
+        }
+    }
+
+    /// Under `App::per_core`, a route tool's call goes through the routes of the worker that
+    /// answered its MCP request, as that worker's own requests to the route do, not through routes
+    /// every worker shares: the matched route's path is the worker's own.
+    #[tokio::test]
+    async fn a_route_tool_s_call_goes_through_its_worker_s_own_routes() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tools = Tools::<()>::new("derived", "1.0").from_route::<derived_routes::DerivedItem>();
+        let router = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)))
+            .middleware(Matched(Arc::clone(&seen)))
+            .area(|area| derived_routes::area(area, DerivedState("kept")))
+            .router();
+        let bearer = [("authorization", "Bearer ada")];
+        let mut places = Vec::new();
+        for routes in [router.clone(), router.for_worker(), router.for_worker()] {
+            let answer = derived_rpc(&routes, call("derived.get", json!({ "id": "1" })), &bearer).await;
+            assert_eq!(answer["result"]["structuredContent"]["value"], "ada kept 1 ", "{answer}");
+            let req = Request::get("/derived/items/1").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+            assert_eq!(send(&routes, req).await.0, StatusCode::OK);
+            let [(call, true), (own, false)] = seen.lock().unwrap().drain(..).collect::<Vec<_>>()[..] else {
+                panic!("one call and one client request to the item");
+            };
+            assert_eq!(call, own, "the call matched on the routes that answered its MCP request");
+            places.push(own);
+        }
+        assert!(places[0] != places[1] && places[1] != places[2] && places[0] != places[2], "each worker's own: {places:?}");
+    }
+
     /// Counts the requests it sees that are no route tool's call, as a rate limit would.
     struct CountsClients(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -3845,7 +3896,7 @@ mod tests {
         ] {
             req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
-        sent(&mut req);
+        sent(&mut req, crate::router::Reentry::of(&Router::from(Table::new())));
         let (mut parts, _) = req.into_parts();
         let forward = Forward::of(&mut Head::of(&mut parts));
         let mut kept: Vec<&str> = forward.headers.keys().map(HeaderName::as_str).collect();
