@@ -523,7 +523,7 @@ pub(crate) async fn create_alert(
 ) -> HtmlResult<Mixed<AlertSet>> {
     let (t, id) = (req.t(), at.id);
     // An alert on an item that does not exist is a 404, whatever its fields say.
-    let item = source.item(&id).await?.ok_or_else(Error::not_found)?;
+    let item = source.item(&id).await?.ok_or_else(|| Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))?;
     let message = match set_alert(t, &item, &form.email, &form.target_price) {
         Ok(message) => message,
         Err(errors) => {
