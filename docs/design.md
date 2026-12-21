@@ -4101,7 +4101,7 @@ rules something out.
     the 404 page 153 and was taken out);
     measured (the #3536 follow-up at `6c66240834` against main `1f5d4287cd`, the same native
     request-cost fixture on CPU 0 with Callgrind and three counts per row: the vacant-`Vary`
-    page failures fell by 9 to 11 instructions a request, `page-data-406` 23,978 to 23,969,
+    page failures fell by 9 to 12 instructions a request, `page-data-406` 23,978 to 23,969,
     `screen-data-404` 17,868 to 17,858, and `without-data-404` 17,869 to 17,857, and the
     plain-text typed-parameter failure fell 24, `rejected-text-400` 21,214 to 21,190. The
     browser failures, sign-in redirect and ordinary `json`, `text` and `get-browser` rows were
